@@ -29,11 +29,18 @@ import { parseResult, ResultRefusal } from '@temrax/schema';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import {
+  parseRouterJobRecord,
+  RouterJobRecordRefusal,
+  type RouterJobRecord,
+} from '@temrax/schema/router-job-record';
+import { createHash } from 'node:crypto';
+import {
   attributeUsage,
   claudeTranscriptSource,
   codexRolloutSource,
   readRecordFile,
   readTelemetryRecord,
+  routerJobRecordSource,
   routerProbeGateSource,
   routerResultSource,
   TelemetryRecordRefusal,
@@ -56,6 +63,7 @@ export const OBSERVE_OPTIONS = {
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
   '--router-results': 'list',
+  '--router-job-records': 'list',
   '--verify-results': 'list',
   '--expect': 'list',
 } as const;
@@ -72,6 +80,9 @@ const RESULT_BYTES = 1024 * 1024;
 const RESULT_FILE = 'result.json';
 // The verify result file `temrax verify run` writes; only files of exactly this name are read.
 const VERIFY_RESULT_FILE = 'verify-result.json';
+// The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
+// name the pinned review starter gives it.
+const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
@@ -87,6 +98,7 @@ interface ObserveRequest {
   readonly codexSessions: string;
   readonly codexGiven: boolean;
   readonly routerResults: readonly string[];
+  readonly routerJobRecords: readonly string[];
   readonly verifyResults: readonly string[];
   readonly expected: readonly string[];
 }
@@ -163,6 +175,9 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
   const routerResults = options
     .values('--router-results')
     .map((value) => resolve(hostPath(host, value, '--router-results')));
+  const routerJobRecords = options
+    .values('--router-job-records')
+    .map((value) => resolve(hostPath(host, value, '--router-job-records')));
   const verifyResults = options
     .values('--verify-results')
     .map((value) => resolve(hostPath(host, value, '--verify-results')));
@@ -180,6 +195,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     codexSessions: codex.path,
     codexGiven: codex.given,
     routerResults,
+    routerJobRecords,
     verifyResults,
     expected,
   };
@@ -189,6 +205,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...(codex.given ? [[codex.path, '--codex-sessions']] : []),
     ...routerResults.map((path) => [path, '--router-results']),
+    ...routerJobRecords.map((path) => [path, '--router-job-records']),
     ...verifyResults.map((path) => [path, '--verify-results']),
   ] as const) {
     const state = rootState(host.platform, path);
@@ -450,9 +467,17 @@ interface ResultKind {
   readonly adapter: string;
   /** The candidate a result names (`null` for none), or `undefined` when the text is no result. */
   candidate(text: string): string | null | undefined;
-  /** The sources that read a result file; `readable` is whether its own reader accepted it. */
-  sources(readable: boolean): readonly TelemetrySource[];
+  /**
+   * The sources that read a result file; `readable` is whether its own reader accepted it, and
+   * `digest` is the SHA-256 of its bytes.
+   */
+  sources(readable: boolean, digest: string): readonly TelemetrySource[];
 }
+
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/** Where each result read went: the delivery it was journaled with, or left for a later run. */
+type ResultPlaces = Map<string, { readonly delivery: string | null } | 'awaiting'>;
 
 // Result files: each is journaled with the delivery its candidate commit binds to, or without one
 // when it names no candidate; a result whose candidate binds to no delivery yet is left for a
@@ -463,6 +488,7 @@ async function readResults(
   merges: readonly DeliveryMerge[],
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
+  places: ResultPlaces = new Map(),
 ): Promise<number> {
   const records: {
     record: { bytes: Uint8Array };
@@ -516,21 +542,104 @@ async function readResults(
         });
   let awaiting = 0;
   for (const { record, readable, candidate } of records) {
+    const digest = sha256(record.bytes);
     const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
     if (candidate !== null && delivery === null) {
       awaiting += 1;
+      places.set(digest, 'awaiting');
       continue;
     }
+    places.set(digest, { delivery });
     const context = delivery === null ? {} : { delivery };
-    for (const source of kind.sources(readable))
+    for (const source of kind.sources(readable, digest))
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
   }
   return awaiting;
 }
 
+interface JobRecordFile {
+  readonly record: { readonly bytes: Uint8Array };
+  // The record as its schema reads it, or null for a record of another version or form.
+  readonly job: RouterJobRecord | null;
+}
+
+// Router job records below the given roots, by exact file name; a link or a file the record reader
+// refuses is counted as refused, as for results.
+function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobRecordFile[] {
+  // Without the option the source is not asked for, and the report names no count for it.
+  if (request.routerJobRecords.length === 0) return [];
+  const counts = tally(collected, routerJobRecordSource.adapter);
+  const files: JobRecordFile[] = [];
+  for (const root of request.routerJobRecords) {
+    if (rootState(request.platform, root) !== 'folder') {
+      counts.refused += 1;
+      continue;
+    }
+    for (const found of entriesBelow(root, (name) => JOB_RECORD_FILES.has(name))) {
+      if (found.kind === 'refused') {
+        counts.refused += 1;
+        continue;
+      }
+      let record;
+      try {
+        record = readRecordFile(root, found.path, RESULT_BYTES);
+      } catch (error) {
+        if (!(error instanceof TelemetryRecordRefusal)) throw error;
+        counts.refused += 1;
+        continue;
+      }
+      counts.read += 1;
+      let job: RouterJobRecord | null;
+      try {
+        job = parseRouterJobRecord(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
+      } catch (error) {
+        if (!(error instanceof RouterJobRecordRefusal) && !(error instanceof TypeError))
+          throw error;
+        job = null;
+      }
+      files.push({ record, job });
+    }
+  }
+  return files;
+}
+
+/** The result digests that a readable job record names: their inferred probe-gate gap is not read. */
+function coveredResults(files: readonly JobRecordFile[]): ReadonlySet<string> {
+  return new Set(files.flatMap(({ job }) => (job?.result == null ? [] : [job.result])));
+}
+
+// Job records go with their result: journaled with the delivery the result was journaled with, or
+// left for a later run while the result waits for its delivery or was not handed over in this run
+// (its events would otherwise change once it is). A record without a result (`doctor`'s probes) has
+// no delivery; a record of another version or form is one gap of the adapter, never zero.
+function readJobRecords(
+  files: readonly JobRecordFile[],
+  places: ResultPlaces,
+  collected: Collected,
+  telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
+): number {
+  let awaiting = 0;
+  for (const { record, job } of files) {
+    let context = {};
+    if (job !== null && job.result !== null) {
+      const place = places.get(job.result);
+      if (place === undefined || place === 'awaiting') {
+        awaiting += 1;
+        continue;
+      }
+      if (place.delivery !== null) context = { delivery: place.delivery };
+    }
+    collected.lines.push(
+      ...readTelemetryRecord(routerJobRecordSource, record, { ...telemetry, context }),
+    );
+  }
+  return awaiting;
+}
+
 // Router results: a result of another format is one gap of the result source; its probe gates are
-// not known.
-const routerResults = (request: ObserveRequest): ResultKind => ({
+// not known. A result whose job record is read has its probe calls there, so its probe gates are not
+// inferred again.
+const routerResults = (request: ObserveRequest, covered: ReadonlySet<string>): ResultKind => ({
   roots: request.routerResults,
   file: RESULT_FILE,
   bytes: RESULT_BYTES,
@@ -544,8 +653,12 @@ const routerResults = (request: ObserveRequest): ResultKind => ({
       throw error;
     }
   },
-  sources: (readable) =>
-    readable ? [routerResultSource, routerProbeGateSource] : [routerResultSource],
+  sources: (readable, digest) =>
+    !readable
+      ? [routerResultSource]
+      : covered.has(digest)
+        ? [routerResultSource]
+        : [routerResultSource, routerProbeGateSource],
 });
 
 // The live verify result source: the `verify-result` adapter restricted to the verify result format
@@ -625,13 +738,17 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     stream: request.stream,
   });
   collected.lines.push(...windows.lines);
+  const jobRecordFiles = readJobRecordFiles(request, collected);
+  const resultPlaces: ResultPlaces = new Map();
   const awaiting = await readResults(
     request,
-    routerResults(request),
+    routerResults(request, coveredResults(jobRecordFiles)),
     merges.merges,
     collected,
     telemetry,
+    resultPlaces,
   );
+  const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
   const verifyAwaiting =
     request.verifyResults.length === 0
       ? 0
@@ -697,8 +814,9 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       gaps: report.gaps.length,
       report: written.markdown,
       reportJson: written.json,
-      // The report's run facts name router results only; the verify results left for a later run
-      // are named here.
+      // The report's run facts name router results only; the job records and verify results left
+      // for a later run are named here.
+      routerJobRecordsAwaiting: jobRecordsAwaiting,
       verifyResultsAwaitingBinding: verifyAwaiting,
     }),
   );

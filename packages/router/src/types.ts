@@ -126,6 +126,9 @@ export interface AttemptReport {
   // What the client showed, in closed values only; the probe record keeps it. In memory only:
   // never written to a result.
   readonly diagnostic?: ProbeDiagnostic;
+  // False when the adapter started no model call (it refused before its client run, or the client
+  // did not start); absent when the adapter does not say. In memory only.
+  readonly modelCall?: boolean;
 }
 
 // Why a command call has no command line the profile probe can attribute: a character or token

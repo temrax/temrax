@@ -58,7 +58,7 @@ import {
   repositoryName,
   utf8File,
 } from './review-input.ts';
-import { checkOutputFiles, writeJobProbeRecord } from './route.ts';
+import { checkOutputFiles, writeJobRecordOf } from './route.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -596,25 +596,36 @@ function jobProfiles(eligible: readonly { readonly profile: ModelProfile }[]): M
   return fallback === undefined ? [first] : [first, fallback];
 }
 
-function writeEvidence(request: RunRequest, result: Result, text: string | null): boolean {
-  writeResultFile(request.resultFile, result);
-  if (request.answerFile === null || text === null) return false;
+// The result and the answer; it answers the result's text, which the job record's digest names.
+function writeEvidence(
+  request: RunRequest,
+  result: Result,
+  text: string | null,
+): { readonly resultText: string; readonly answerWritten: boolean } {
+  const resultText = writeResultFile(request.resultFile, result);
+  if (request.answerFile === null || text === null) return { resultText, answerWritten: false };
   writeFileSync(request.answerFile, text, { flag: 'wx' });
-  return true;
+  return { resultText, answerWritten: true };
 }
 
-// The probe record of a job that ran, written as `route` writes it; only with `--probe-record`. It
-// comes after the result and answer files and before the record store, so a failed write leaves the
-// store unchanged. A round without a job (a current record, a blocked plan or assignment, a plan
-// that could not be made) never reaches it and writes none.
+// The job record of a job that ran, written as `route` writes it: to `--probe-record` when given,
+// else beside the result. It comes after the result and answer files and before the record store; a
+// record that cannot be written changes neither the store nor the exit. A round without a job (a
+// current record, a blocked plan or assignment, a plan that could not be made) writes none.
 function writeProbeRecord(
   request: RunRequest,
   job: JobRun,
+  resultText: string,
   readConfinement: ReadConfinement,
 ): string | null {
-  if (request.probeRecordFile === null) return null;
-  writeJobProbeRecord(request.probeRecordFile, job, readConfinement);
-  return request.probeRecordFile;
+  return writeJobRecordOf(
+    job.result.job,
+    request.resultFile,
+    resultText,
+    request.probeRecordFile,
+    job,
+    readConfinement,
+  ).file;
 }
 
 // `run`: the planned round of the role; a current record answers without a job.
@@ -716,10 +727,11 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     callerProvider: request.callerProvider,
     configDir: null,
   });
-  const answerWritten = writeEvidence(request, job.result, job.text);
+  const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
   const probeRecord = writeProbeRecord(
     request,
     job,
+    resultText,
     codexJobSettings(config, host.home, places, settings).confinement.kind,
   );
   // The job's files, and its deny paths that did not exist, by role: the output line is the only

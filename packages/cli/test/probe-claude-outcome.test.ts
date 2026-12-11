@@ -18,8 +18,23 @@ import {
 } from '@temrax/router';
 import type { ProviderAdapter, ReviewView } from '@temrax/router';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { probeFolders, probeRecordText, profileProbe } from '../src/probe.ts';
+import { probeFolders, profileProbe } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
+import { jobRecord, jobRecordText } from '../src/job-record.ts';
+
+// The job record of the given probes, as `route` writes it, without a result.
+const recordText = (entries: readonly ProbeEntry[]) =>
+  jobRecordText(
+    jobRecord({
+      job: 'example-job-1',
+      result: null,
+      readConfinement: 'strict',
+      probes: entries,
+      probeExceptions: [],
+      deny: { leftOut: [], missing: [] },
+    }),
+  );
+
 import { removeAll } from './support/world.ts';
 import {
   ANTHROPIC_KEY,
@@ -134,6 +149,7 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
   assert.ok(entry !== undefined);
   assert.deepEqual(Object.keys(entry).sort(), [
     'billing',
+    'call',
     'channel',
     'diagnostic',
     'effort',
@@ -142,9 +158,11 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
     'outcome',
     'passed',
     'profile',
+    'provider',
     'trace',
   ]);
   assert.equal(entry.profile, anthropicPrimary.id);
+  assert.equal(entry.provider, 'anthropic');
   assert.equal(entry.outcome, 'credit_exhausted');
   assert.deepEqual(entry.diagnostic, {
     authentication: 'matched',
@@ -154,10 +172,10 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
     progress: 'none',
     usage: 'absent',
   });
-  // The written record: schema version 1, every new value from its closed list, no key.
-  const text = probeRecordText(entries, 'strict');
+  // The written record: schema version 2, every new value from its closed list, no key.
+  const text = recordText(entries);
   const record = JSON.parse(text) as { schemaVersion: number; probes: ProbeEntry[] };
-  assert.equal(record.schemaVersion, 1);
+  assert.equal(record.schemaVersion, 2);
   for (const probe of record.probes) {
     assert.ok(probe.outcome === null || (OUTCOMES as readonly string[]).includes(probe.outcome));
     assert.ok(probe.diagnostic !== null);
@@ -302,4 +320,30 @@ test('A1-5: a probe that throws writes its failed entry, keeps the checkout of a
     );
     assert.equal(readdirSync(checkouts).length, kind === 'unconfirmed' ? 1 : 0, kind);
   }
+});
+
+test('a probe whose adapter started no model call records no call; its twin with the run records the call', async (t) => {
+  // An effort the Claude CLI does not take: the adapter refuses before any launch.
+  const refused = launcher([]);
+  const adapter = claudeCliProvider({
+    billing: 'api',
+    executable: EXECUTABLE,
+    environment: { PATH: '/usr/bin' },
+    launch: refused.launch,
+    maxBudgetUsd: 1,
+  });
+  const { input, profiles } = probeInput(folder(t), adapter, {
+    profiles: [{ ...anthropicPrimary, effort: 'unknown-effort' }],
+  });
+  const entries: ProbeEntry[] = [];
+  await profileProbe(input, (entry) => entries.push(entry))({
+    adapter: 'claude-cli',
+    billing: 'api',
+    profiles,
+  });
+  assert.equal(refused.commands.length, 0);
+  assert.equal(entries[0]!.call, null);
+  // Twin: the clean rejection ran: a call whose usage the client did not report.
+  const ran = await probeClaude(t, CLEAN);
+  assert.deepEqual(ran.entries[0]!.call, { usage: null });
 });

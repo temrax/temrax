@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 2,
+  "kind": "router-job-record",
+  "job": "example-job-1",
+  "result": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "readConfinement": "strict",
+  "probes": [
+    {
+      "channel": "claude-cli",
+      "billing": "api",
+      "provider": "anthropic",
+      "profile": "example-primary",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "passed": true,
+      "failed": [],
+      "trace": null,
+      "outcome": null,
+      "diagnostic": null,
+      "call": {
+        "usage": {
+          "inputTokens": 1000,
+          "outputTokens": 200
+        },
+        "priceCatalog": "temrax-bundled-dcb8c7774e646335",
+        "apiEquivalentCostUsd": 0.008,
+        "amountPaidUsd": 0.008
+      },
+      "qualification": null
+    },
+    {
+      "channel": "codex-cli",
+      "billing": "subscription",
+      "provider": "openai",
+      "profile": "example-codex",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh",
+      "passed": true,
+      "failed": [],
+      "trace": null,
+      "outcome": null,
+      "diagnostic": null,
+      "call": null,
+      "qualification": "remembered",
+      "qualifiedAt": "2030-01-02T03:04:05.000Z"
+    },
+    {
+      "channel": "claude-cli",
+      "billing": "subscription",
+      "provider": "anthropic",
+      "profile": "example-primary",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "passed": false,
+      "failed": ["completed", "answer"],
+      "trace": null,
+      "outcome": "credit_exhausted",
+      "diagnostic": {
+        "authentication": "matched",
+        "run": "failed",
+        "exit": "nonzero",
+        "errorCode": "billing_error",
+        "progress": "none",
+        "usage": "absent"
+      },
+      "call": {
+        "usage": null,
+        "priceCatalog": "temrax-bundled-dcb8c7774e646335",
+        "apiEquivalentCostUsd": null,
+        "amountPaidUsd": null
+      },
+      "qualification": null
+    }
+  ],
+  "probeExceptions": [],
+  "deny": {
+    "leftOut": [],
+    "missing": []
+  }
+}

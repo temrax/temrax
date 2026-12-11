@@ -65,5 +65,5 @@ the option the path is unchanged (subscription billing, no key).
   holds, the job's signal and deadline), the gate's memory key per profile in `dispatch.ts` and
   `qualifiedProbe`, and the control checks after the gate. `probeAdapter` still reads its key
   through `ProbeInput.credentials` until then.
-- M1.A1c: the entry's `provider`, `usage` and cost, the job record written by default, and the
-  observer adapter that decodes it. The entry fields added here are what it reads for each probe.
+- M1.A1c2: the entry's `provider` and its model `call`, the job record written by default, and
+  the observer adapter that decodes it (`docs/design/router-job-record.md`).

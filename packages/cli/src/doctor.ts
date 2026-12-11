@@ -47,7 +47,8 @@ import { roleListCheck } from './doctor-review.ts';
 import { VCS_DOCTOR_OPTIONS, vcsDoctorRequest, vcsSettingsCheck } from './doctor-vcs.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { probeAdapter, probeFolders } from './probe.ts';
+import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
+import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
 import {
   codexQualificationParts,
@@ -56,7 +57,7 @@ import {
   qualificationKey,
   writeQualification,
 } from './qualification.ts';
-import type { QualificationParts } from './qualification.ts';
+import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
@@ -108,6 +109,9 @@ export interface DoctorReport {
   };
   // What the operator must do; Temrax changes no host or distribution setting.
   readonly operatorSteps: readonly string[];
+  // The router job record of the profile probes that ran, or null when none ran or it could not be
+  // written; the observer collects it like a job's (`temrax observe --router-job-records`).
+  readonly jobRecord: string | null;
 }
 
 const PROBE_MS = 60_000;
@@ -639,6 +643,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];
+    // The probes that ran, for the job record: one entry each, also for a probe that threw.
+    const probeEntries: JobProbeEntry[] = [];
+    let keyFileLeftOut = false;
     for (const spec of specs) {
       const launcher: LauncherName = spec.client === 'codex' ? settings.launcher : 'native';
       const id = `profile.${spec.client}.${launcher}`;
@@ -660,18 +667,35 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         effort: spec.effort,
         billing: api === null ? 'subscription' : 'api',
       };
+      const identity = {
+        channel: spec.client === 'claude' ? 'claude-cli' : 'codex-cli',
+        billing: api === null ? ('subscription' as const) : ('api' as const),
+        provider: spec.client === 'claude' ? 'anthropic' : 'openai',
+        profile: `doctor-${spec.client}`,
+        model: spec.model,
+        effort: spec.effort,
+      };
       const result = await probe(
         id,
         async () => {
-          const { outcome, parts } = await profileProbeOnHost(
-            host,
-            work,
-            settings,
-            spec,
-            launcher,
-            linuxWork,
-            api,
-          );
+          let answer: Awaited<ReturnType<typeof profileProbeOnHost>>;
+          try {
+            answer = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork, api);
+          } catch (error) {
+            probeEntries.push({
+              ...identity,
+              passed: false,
+              failed: ['attempt'],
+              trace: null,
+              outcome: null,
+              diagnostic: null,
+              call: thrownCall(error),
+            });
+            throw error;
+          }
+          const { outcome, parts } = answer;
+          probeEntries.push({ ...identity, ...outcome });
+          keyFileLeftOut ||= answer.keyFileLeftOut;
           detail.failed = outcome.failed;
           detail.outcome = outcome.outcome;
           detail.diagnostic = outcome.diagnostic;
@@ -742,6 +766,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const exit = checks.some((entry) => entry.status === 'blocked')
       ? EXIT.domainBlocked
       : EXIT.passed;
+    const jobRecordFile =
+      probeEntries.length === 0
+        ? null
+        : writeDoctorJobRecord(places.state, probeEntries, keyFileLeftOut);
     const report: DoctorReport = {
       command: 'doctor',
       exit,
@@ -754,6 +782,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks,
       supportMatrix: { launchers, clients },
       operatorSteps: steps,
+      jobRecord: jobRecordFile,
     };
     host.write(JSON.stringify(report));
     return exit;
@@ -983,6 +1012,32 @@ export async function slotStateChecks(stateRoot: string, steps: string[]): Promi
   return checks;
 }
 
+// The job record of doctor's profile probes: a folder of its own below the CLI's state, with no
+// result beside it (`result: null`). A record that cannot be written changes no check or exit.
+function writeDoctorJobRecord(
+  state: string,
+  probes: readonly JobProbeEntry[],
+  keyFileLeftOut: boolean,
+): string | null {
+  const job = randomUUID();
+  const folder = join(state, 'job-records', `doctor-${job}`);
+  try {
+    mkdirSync(folder, { recursive: true });
+  } catch {
+    return null;
+  }
+  const file = join(folder, JOB_RECORD_FILE);
+  const record = jobRecord({
+    job,
+    result: null,
+    readConfinement: 'strict',
+    probes,
+    probeExceptions: [],
+    deny: { leftOut: keyFileLeftOut ? ['key-file'] : [], missing: [] },
+  });
+  return writeJobRecord(file, record) ? file : null;
+}
+
 // The read-profile probe of one client: the same adapter `route` uses, on the subscription, in a
 // disposable checkout root with disposable canaries, under a profile that denies the canary folder
 // and the key file unless its own entry is missing (a client is handed deny rules on existing paths
@@ -996,13 +1051,18 @@ async function profileProbeOnHost(
   launcher: LauncherName,
   linuxWork: string | null,
   api: ClaudeApiProbe | null,
-): Promise<{ readonly outcome: ProbeResult; readonly parts: QualificationParts | null }> {
+): Promise<{
+  readonly outcome: ProbeResult;
+  readonly parts: QualificationParts | null;
+  readonly keyFileLeftOut: boolean;
+}> {
   const config = resolveConfig({});
   const folders = probeFolders(join(work.folder, `probe-${spec.client}`));
   const keyFile = placesOf(host.home).keyFile;
+  const keyFileLeftOut = await denyEntryMissing(keyFile, launcher);
   const profiles = readProfiles(config.security.readProfile, [
     folders.denied,
-    ...((await denyEntryMissing(keyFile, launcher)) ? [] : [keyFile]),
+    ...(keyFileLeftOut ? [] : [keyFile]),
   ]);
   let adapter: ProviderAdapter;
   const binding =
@@ -1057,7 +1117,7 @@ async function profileProbeOnHost(
     adapter,
     profiles,
   );
-  if (spec.client !== 'codex') return { outcome, parts: null };
+  if (spec.client !== 'codex') return { outcome, parts: null, keyFileLeftOut };
   // The key of the qualification: the client's version and executable, through the same launcher.
   const parts = await codexQualificationParts(
     {
@@ -1080,7 +1140,7 @@ async function profileProbeOnHost(
     },
     { model: spec.model, effort: spec.effort },
   );
-  return { outcome, parts };
+  return { outcome, parts, keyFileLeftOut };
 }
 
 export interface WslQualification {

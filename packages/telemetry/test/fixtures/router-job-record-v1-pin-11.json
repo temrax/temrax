@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "readConfinement": "strict",
+  "probes": [
+    {
+      "channel": "claude-cli",
+      "billing": "api",
+      "model": "example-claude-model",
+      "effort": "high",
+      "passed": false,
+      "failed": ["completed", "answer"],
+      "trace": null,
+      "qualification": null
+    }
+  ],
+  "probeExceptions": [],
+  "deny": {
+    "leftOut": ["key-file"],
+    "missing": []
+  }
+}

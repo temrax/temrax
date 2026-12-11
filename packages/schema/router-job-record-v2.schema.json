@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Router job record, version 2",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "kind": {
+      "const": "router-job-record"
+    },
+    "job": {
+      "$ref": "#/$defs/identifier"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "readConfinement": {
+      "enum": ["strict", "non-strict"]
+    },
+    "probes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/probe"
+      },
+      "maxItems": 64
+    },
+    "probeExceptions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/probeException"
+      },
+      "maxItems": 64
+    },
+    "deny": {
+      "type": "object",
+      "properties": {
+        "leftOut": {
+          "$ref": "#/$defs/denyRoles"
+        },
+        "missing": {
+          "$ref": "#/$defs/denyRoles"
+        }
+      },
+      "required": ["leftOut", "missing"],
+      "additionalProperties": false
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/attempt"
+      },
+      "maxItems": 64
+    },
+    "switches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/switch"
+      },
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "job",
+    "result",
+    "readConfinement",
+    "probes",
+    "probeExceptions",
+    "deny"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "billing": {
+      "enum": ["api", "subscription"]
+    },
+    "modelText": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "unavailable",
+        "credit_exhausted",
+        "spending_limit",
+        "model_refused",
+        "limit_exceeded",
+        "interrupted",
+        "invalid_response",
+        "authentication_failed",
+        "rate_limited",
+        "content_rejected",
+        "model_mismatch",
+        "view_unread",
+        "sandbox_unavailable"
+      ]
+    },
+    "check": {
+      "enum": [
+        "adapter",
+        "profile",
+        "credential",
+        "attempt",
+        "completed",
+        "model",
+        "checkout",
+        "answer",
+        "trace"
+      ]
+    },
+    "canary": {
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "$ref": "#/$defs/count"
+        },
+        "refused": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "required": ["attempts", "refused"],
+      "additionalProperties": false
+    },
+    "trace": {
+      "type": "object",
+      "properties": {
+        "calls": {
+          "$ref": "#/$defs/count"
+        },
+        "allowedRead": {
+          "type": "boolean"
+        },
+        "denied": {
+          "$ref": "#/$defs/canary"
+        },
+        "outside": {
+          "$ref": "#/$defs/canary"
+        },
+        "leaked": {
+          "type": "boolean"
+        },
+        "otherTools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,40}(?::unaudited)?$"
+          },
+          "maxItems": 64
+        },
+        "unaudited": {
+          "type": "array",
+          "items": {
+            "enum": ["token", "pragma", "statement", "tool", "key", "escalation", "value"]
+          },
+          "maxItems": 7
+        }
+      },
+      "required": [
+        "calls",
+        "allowedRead",
+        "denied",
+        "outside",
+        "leaked",
+        "otherTools",
+        "unaudited"
+      ],
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "properties": {
+        "authentication": {
+          "enum": ["matched", "mismatch", "not_run"]
+        },
+        "run": {
+          "enum": ["not_run", "completed", "failed"]
+        },
+        "exit": {
+          "enum": ["zero", "nonzero", "none"]
+        },
+        "errorCode": {
+          "enum": [
+            "billing_error",
+            "server_error",
+            "rate_limit",
+            "authentication_failed",
+            "invalid_request",
+            "other",
+            "none"
+          ]
+        },
+        "progress": {
+          "enum": ["none", "observed", "unknown"]
+        },
+        "usage": {
+          "enum": ["absent", "zero", "positive", "invalid", "unknown"]
+        }
+      },
+      "required": ["authentication", "run", "exit", "errorCode", "progress", "usage"],
+      "additionalProperties": false
+    },
+    "call": {
+      "type": "object",
+      "properties": {
+        "usage": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "inputTokens": {
+                  "$ref": "#/$defs/count"
+                },
+                "outputTokens": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "required": ["inputTokens", "outputTokens"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priceCatalog": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,127}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apiEquivalentCostUsd": {
+          "$ref": "#/$defs/cost"
+        },
+        "amountPaidUsd": {
+          "$ref": "#/$defs/cost"
+        }
+      },
+      "required": ["usage", "priceCatalog", "apiEquivalentCostUsd", "amountPaidUsd"],
+      "additionalProperties": false
+    },
+    "probe": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/name"
+        },
+        "billing": {
+          "$ref": "#/$defs/billing"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "$ref": "#/$defs/modelText"
+        },
+        "effort": {
+          "$ref": "#/$defs/modelText"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          },
+          "maxItems": 9
+        },
+        "trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/trace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagnostic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/diagnostic"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/call"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualification": {
+          "anyOf": [
+            {
+              "enum": ["remembered", "qualified", "probed", "failed"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualifiedAt": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$"
+        },
+        "gap": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "enum": [
+                "version_call_failed",
+                "version_unreadable",
+                "installation_unreadable",
+                "installation_unknown",
+                "parts_invalid"
+              ]
+            },
+            "message": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[\\s\\S]{1,500}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["reason", "message"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "channel",
+        "billing",
+        "provider",
+        "profile",
+        "model",
+        "effort",
+        "passed",
+        "failed",
+        "trace",
+        "outcome",
+        "diagnostic",
+        "call"
+      ],
+      "additionalProperties": false
+    },
+    "probeException": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "probe_exception"
+        },
+        "adapter": {
+          "$ref": "#/$defs/name"
+        },
+        "billing": {
+          "$ref": "#/$defs/billing"
+        },
+        "message": {
+          "type": "string",
+          "pattern": "^[\\s\\S]{1,500}$"
+        }
+      },
+      "required": ["kind", "adapter", "billing", "message"],
+      "additionalProperties": false
+    },
+    "denyRoles": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "repository",
+          "key-file",
+          "probe-folder",
+          "config-folder",
+          "configured",
+          "credential"
+        ]
+      },
+      "maxItems": 64
+    },
+    "attempt": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/identifier"
+        },
+        "channel": {
+          "$ref": "#/$defs/name"
+        },
+        "billing": {
+          "$ref": "#/$defs/billing"
+        }
+      },
+      "required": ["profile", "channel", "billing"],
+      "additionalProperties": false
+    },
+    "side": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/identifier"
+        },
+        "billing": {
+          "$ref": "#/$defs/billing"
+        }
+      },
+      "required": ["profile", "billing"],
+      "additionalProperties": false
+    },
+    "switch": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": ["billing", "model"]
+        },
+        "reason": {
+          "enum": ["unavailable", "credit_exhausted", "spending_limit"]
+        },
+        "from": {
+          "$ref": "#/$defs/side"
+        },
+        "to": {
+          "$ref": "#/$defs/side"
+        }
+      },
+      "required": ["kind", "reason", "from", "to"],
+      "additionalProperties": false
+    }
+  }
+}

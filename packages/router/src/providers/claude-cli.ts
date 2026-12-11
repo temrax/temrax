@@ -294,6 +294,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     ...reported,
     rejectedBeforeInference: run !== null && rejectedBeforeInference(run),
     diagnostic: claudeDiagnostic(authentication, run),
+    modelCall: run !== null && run.started,
   });
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
