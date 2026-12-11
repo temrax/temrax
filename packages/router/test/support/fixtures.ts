@@ -17,7 +17,15 @@ export const OPENAI_KEY = 'invented-openai-key-value-0001';
 export const ANTHROPIC_KEY = 'invented-anthropic-key-value-0002';
 
 // Every provider the tests name.
-export const RELEASED_PROVIDERS = ['openai', 'anthropic', 'invented', 'alpha', 'beta', 'stub'];
+export const RELEASED_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'google',
+  'invented',
+  'alpha',
+  'beta',
+  'stub',
+];
 
 export const config = {
   credentials: {
