@@ -718,7 +718,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
               launcher,
               linuxWork,
               api,
-              personal.state === 'marked' ? personal.allowance : null,
+              allowance,
             );
           } catch (error) {
             probeEntries.push({
