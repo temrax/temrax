@@ -25,7 +25,13 @@ export type {
 } from './validity-failure.ts';
 export { classifyChange } from './content.ts';
 export type { ChangeClass, ChangeKind } from './content.ts';
-export { judgeQueueRun, QueueRunSeamRefusal } from './queue-run.ts';
+export {
+  judgeQueueRun,
+  QueueRunSeamRefusal,
+  queueRunReads,
+  queueSubjectWith,
+  resolveQueueSubject,
+} from './queue-run.ts';
 export type {
   EntryRead,
   QueueRunAnswer,
@@ -33,6 +39,10 @@ export type {
   QueueRunInput,
   QueueRunReason,
   QueueRunReasonCode,
+  QueueRunReads,
+  QueueSubject,
+  QueueSubjectAnswer,
+  QueueSubjectInput,
   ServerVerifyView,
 } from './queue-run.ts';
 export {

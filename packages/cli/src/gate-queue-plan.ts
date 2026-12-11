@@ -32,7 +32,9 @@ import {
   planServerRun,
   readHistory,
   carriedBasis,
+  PublishedStoreRefusal,
   readPublishedApprovals,
+  readPublishedContracts,
   recordDigest,
   resolveCommit,
   treeOf,
@@ -43,12 +45,15 @@ import {
   type StoredConfirmation,
   type ToolCommand,
 } from '@temrax/verify';
+import { resolveQueueSubject } from '@temrax/gate';
+import { ownRepository, queueSubjectSeams } from './gate-queue-run.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { FetchRefusal, transportOf } from './records-fetch.ts';
 import { readContract } from './verify.ts';
 import {
   PlanStopped,
@@ -62,6 +67,10 @@ import {
 /** The options of `temrax gate queue-plan`; none answers for a check. */
 export const GATE_QUEUE_PLAN_OPTIONS = {
   '--repository': 'value',
+  // Row M7.6e: the repository Q, H and the published records are fetched from, as G's `--remote`.
+  // With it P resolves the pull request, its head and the chosen contract itself, with G's readers;
+  // `--pull-request`, `--head` and `--contract`, when given too, must agree.
+  '--remote': 'value',
   '--repository-name': 'value',
   '--pull-request': 'value',
   '--base': 'value',
@@ -114,21 +123,192 @@ export async function historyDonor(
   }
 }
 
+/** `--remote`, as G takes it: an https URL or a full path. */
+function remoteOf(remote: string): string {
+  try {
+    transportOf(remote);
+  } catch (error) {
+    if (error instanceof FetchRefusal)
+      throw new CliRefusal('invalid_option', 'option --remote takes an https URL or a full path');
+    throw error;
+  }
+  return remote;
+}
+
+/** The subject P plans: the repository it reads, the pull request, its head H and the contract. */
+type SubjectOf =
+  | {
+      readonly outcome: 'resolved';
+      readonly target: GitRepository;
+      readonly pullRequest: number;
+      readonly head: string;
+      readonly contract: ContractHead;
+    }
+  | {
+      readonly outcome: 'refused';
+      readonly reason: string;
+      readonly detail?: Readonly<Record<string, unknown>>;
+      /** The pull request and head P read from Q's entry before it refused, when it got that far. */
+      readonly entry: { readonly pullRequest: number; readonly head: string } | null;
+    };
+
+/**
+ * The subject of P's plan. With `--repository` it is the explicit options. With `--remote` (row
+ * M7.6e) P reads it as G does: Q's queue entry, Q and H, and the published records fetched into its
+ * own repository through G's seams, `resolveQueueSubject` for the pull request, H and the chosen
+ * contract's digest, and the contract head from the published contract store; explicit options,
+ * when given too, must agree (`subject_mismatch`). A step that fails refuses with G's reason.
+ */
+async function subjectOf(input: {
+  readonly host: Host;
+  readonly work: string;
+  readonly git: string;
+  readonly repository: string | undefined;
+  readonly remote: string | null;
+  readonly gh: string | null;
+  readonly name: string;
+  readonly base: string;
+  readonly group: string;
+  readonly given: GivenSubject | null;
+}): Promise<SubjectOf> {
+  const { host, given } = input;
+  if (input.remote === null)
+    return {
+      outcome: 'resolved',
+      target: {
+        repository: input.repository!,
+        git: input.git,
+      },
+      pullRequest: given!.pullRequest,
+      head: given!.head,
+      contract: given!.contract,
+    };
+  if (input.gh === null)
+    throw new CliRefusal('invalid_option', 'option --remote needs --gh for the queue entry');
+  const folder = join(input.work, 'own');
+  mkdirSync(folder);
+  const target = await ownRepository(input.git, folder);
+  const resolved = await resolveQueueSubject(
+    queueSubjectSeams({
+      git: target,
+      folder,
+      remote: input.remote,
+      name: input.name,
+      group: input.group,
+      base: input.base,
+      runner: host.github?.(input.gh) ?? ghCommand({ program: input.gh }),
+    }),
+  );
+  if (resolved.outcome === 'refused')
+    return {
+      outcome: 'refused',
+      reason: resolved.reason.code,
+      detail: resolved.reason.detail,
+      entry: resolved.entry,
+    };
+  const { subject } = resolved;
+  const entry = { pullRequest: subject.pullRequest, head: subject.head };
+  // The chosen head from the published contract store at the configuration of B.
+  const configuration = await readBase(target, input.base);
+  // Resolving refused before for a configuration without a contract store (`records_refused`).
+  const contractRef = configuration.settings.git.contractRef;
+  if (contractRef === undefined)
+    return { outcome: 'refused', reason: 'contract_unreadable', entry };
+  let contract: ContractHead | undefined;
+  try {
+    contract = (await readPublishedContracts({ ...target, ref: contractRef })).revisions.find(
+      (revision) => revision.digest === subject.contract,
+    )?.head;
+  } catch (error) {
+    if (error instanceof PublishedStoreRefusal)
+      return {
+        outcome: 'refused',
+        reason: 'contract_unreadable',
+        detail: { reason: error.reason },
+        entry,
+      };
+    throw error;
+  }
+  if (contract === undefined)
+    return {
+      outcome: 'refused',
+      reason: 'contract_unstored',
+      detail: { contract: subject.contract },
+      entry,
+    };
+  if (
+    given !== null &&
+    (given.pullRequest !== subject.pullRequest ||
+      given.head !== subject.head ||
+      recordDigest(given.contract) !== subject.contract)
+  )
+    return {
+      outcome: 'refused',
+      reason: 'subject_mismatch',
+      detail: {
+        given: {
+          pullRequest: given.pullRequest,
+          head: given.head,
+          contract: recordDigest(given.contract),
+        },
+        resolved: {
+          pullRequest: subject.pullRequest,
+          head: subject.head,
+          contract: subject.contract,
+        },
+      },
+      entry,
+    };
+  return {
+    outcome: 'resolved',
+    target,
+    pullRequest: subject.pullRequest,
+    head: subject.head,
+    contract,
+  };
+}
+
+/** What the explicit options name of the subject, or `null` when none of them is given. */
+interface GivenSubject {
+  readonly pullRequest: number;
+  readonly head: string;
+  readonly contract: ContractHead;
+}
+
 /** `temrax gate queue-plan [options]`. */
 export async function gateQueuePlan(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_QUEUE_PLAN_OPTIONS);
-  const target: GitRepository = {
-    repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
-    git: gitExecutable(host, options),
-  };
+  const gitProgram = gitExecutable(host, options);
   const repository = repositoryName(requiredValue(options, '--repository-name'));
-  const pullRequest = Number(pullRequestNumber(requiredValue(options, '--pull-request')));
   const base = commitValue(requiredValue(options, '--base'), '--base');
-  const head = commitValue(requiredValue(options, '--head'), '--head');
   const group = commitValue(requiredValue(options, '--group'), '--group');
-  const contract: ContractHead = readContract(
-    hostPath(host, requiredValue(options, '--contract'), '--contract'),
+  const remoteOption = options.value('--remote');
+  const repositoryOption = options.value('--repository');
+  if ((remoteOption === undefined) === (repositoryOption === undefined))
+    throw new CliRefusal('invalid_option', 'name exactly one of --repository and --remote');
+  const ghOption = options.value('--gh');
+  if (remoteOption !== undefined && ghOption === undefined)
+    throw new CliRefusal('invalid_option', 'option --remote needs --gh for the queue entry');
+  const gh = ghOption === undefined ? null : hostPath(host, ghOption, '--gh');
+  const remote = remoteOption === undefined ? null : remoteOf(remoteOption);
+  const repositoryPath =
+    repositoryOption === undefined ? undefined : hostPath(host, repositoryOption, '--repository');
+  const explicit = ['--pull-request', '--head', '--contract'].filter(
+    (name) => options.value(name) !== undefined,
   );
+  if (remoteOption === undefined || explicit.length > 0) {
+    // Without --remote all three are required; with it, all three or none.
+    for (const name of ['--pull-request', '--head', '--contract']) requiredValue(options, name);
+  }
+  // The forms of the explicit subject options; the contract file is read after every form check.
+  const givenForm =
+    explicit.length === 0
+      ? null
+      : {
+          pullRequest: Number(pullRequestNumber(requiredValue(options, '--pull-request'))),
+          head: commitValue(requiredValue(options, '--head'), '--head'),
+          contract: hostPath(host, requiredValue(options, '--contract'), '--contract'),
+        };
   const out = hostPath(host, requiredValue(options, '--out'), '--out');
   if (existsSync(out))
     throw new CliRefusal('invalid_option', 'option --out names a folder that exists');
@@ -157,15 +337,23 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       commit: requiredValue(options, '--pin-commit'),
     },
   };
+  // Every option form is checked; only now is the contract file read.
+  const given: GivenSubject | null =
+    givenForm === null ? null : { ...givenForm, contract: readContract(givenForm.contract) };
+  // What the answer line names of the subject: the explicit options, or what P read.
+  const seen: { pullRequest: number | null; head: string | null } = {
+    pullRequest: given?.pullRequest ?? null,
+    head: given?.head ?? null,
+  };
   const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
       JSON.stringify({
         command: 'gate',
         subcommand: 'queue-plan',
         exit,
-        pullRequest,
+        pullRequest: seen.pullRequest,
         base,
-        head,
+        head: seen.head,
         group,
         ...fields,
       }),
@@ -180,14 +368,39 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       'a variable of the step environment is given twice',
     );
   const profile: Profile = { environment, tools };
-  const ghOption = options.value('--gh');
-  const gh = ghOption === undefined ? null : hostPath(host, ghOption, '--gh');
   const plannedAt = (host.now ?? (() => new Date()))().toISOString();
   const profileDigest = environmentProfileDigest(environment, tools);
   const places = verifyPlaces(placesOf(host.home).state);
   for (const folder of [places.root, places.jobs]) mkdirSync(folder, { recursive: true });
   const work = mkdtempSync(join(places.root, 'queue-plan-'));
   try {
+    const resolved = await subjectOf({
+      host,
+      work,
+      git: gitProgram,
+      repository: repositoryPath,
+      remote,
+      gh,
+      name: repository,
+      base,
+      group,
+      given,
+    });
+    if (resolved.outcome === 'refused') {
+      // The line names what P read from Q's entry once it read it, the explicit options before.
+      if (resolved.entry !== null) {
+        seen.pullRequest = resolved.entry.pullRequest;
+        seen.head = resolved.entry.head;
+      }
+      return line(EXIT.domainBlocked, {
+        outcome: 'unplanned',
+        reason: resolved.reason,
+        ...(resolved.detail === undefined ? {} : { detail: resolved.detail }),
+      });
+    }
+    const { target, pullRequest, head, contract } = resolved;
+    seen.pullRequest = pullRequest;
+    seen.head = head;
     const tree = await treeOf(target, group);
     if ((await resolveCommit(target, head)) !== head)
       throw new CliRefusal('commit_unknown', 'option --head names no commit of the repository');
