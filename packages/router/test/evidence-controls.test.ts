@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { nativeLauncher, PathResolutionStopped } from '../src/index.ts';
+import { nativeLauncher, PathResolutionStopped, withinPathControls } from '../src/index.ts';
 import type { AttemptRequest, ModelEvidence } from '../src/index.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
@@ -97,4 +97,50 @@ test('the native launcher checks the job controls around its lookup; without the
   // Twin: no record of the thread, within the controls: no evidence, no halt.
   assert.equal(await binding.modelEvidence(THREAD, { deadline: Date.now() + 60_000 }), null);
   assert.equal(await binding.modelEvidence(THREAD), null);
+});
+
+test('a lookup whose reading stalls ends at the deadline or the abort at once, and its signal fires', async () => {
+  for (const reason of ['deadline', 'aborted'] as const) {
+    let seen: AbortSignal | undefined;
+    const controller = new AbortController();
+    const started = Date.now();
+    const waiting = withinPathControls(
+      reason === 'deadline' ? { deadline: Date.now() + 30 } : { signal: controller.signal },
+      (signal) => {
+        seen = signal;
+        return new Promise<never>(() => undefined);
+      },
+    );
+    if (reason === 'aborted') setTimeout(() => controller.abort(), 30);
+    await assert.rejects(
+      waiting,
+      (error) => error instanceof PathResolutionStopped && error.reason === reason,
+    );
+    assert.ok(Date.now() - started < 5_000, reason);
+    assert.equal(seen?.aborted, true, reason);
+  }
+});
+
+test('twin: a lookup that settles within the controls gives its own value or error, and its signal stays quiet', async () => {
+  let seen: AbortSignal | undefined;
+  const value = await withinPathControls({ deadline: Date.now() + 60_000 }, async (signal) => {
+    seen = signal;
+    return 'read';
+  });
+  assert.equal(value, 'read');
+  assert.equal(seen?.aborted, false);
+  await assert.rejects(
+    withinPathControls({ deadline: Date.now() + 60_000 }, async () => {
+      throw new Error('invented read failure');
+    }),
+    /invented read failure/u,
+  );
+  // A deadline beyond the longest single timer does not end the wait early.
+  assert.equal(
+    await withinPathControls({ deadline: Date.now() + 2 ** 31 + 60_000 }, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return 'late but within';
+    }),
+    'late but within',
+  );
 });

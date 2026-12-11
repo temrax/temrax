@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
-import { codexBuilderDigest, PathResolutionStopped } from '@temrax/router';
+import { codexBuilderDigest, PathResolutionStopped, withinPathControls } from '@temrax/router';
 import type {
   ModelProfile,
   PathControls,
@@ -253,10 +253,11 @@ function installationDigest(files: readonly (readonly [string, string])[]): stri
   return sha256(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 }
 
-const fileDigest = (path: string) =>
+// The file's digest; the signal stops the reading between chunks.
+export const fileDigest = (path: string, signal?: AbortSignal) =>
   new Promise<string>((resolve, reject) => {
     const hash = createHash('sha256');
-    createReadStream(path)
+    createReadStream(path, { signal })
       .on('data', (chunk) => hash.update(chunk))
       .on('end', () => resolve(hash.digest('hex')))
       .on('error', reject);
@@ -271,22 +272,27 @@ export async function hostInstallationDigest(
   controls: PathControls = {},
 ): Promise<string | null> {
   const files: [string, string][] = [];
-  const walk = async (folder: string): Promise<boolean> => {
-    for (const name of await readdir(folder)) {
-      // The job's controls stop the hashing between files: a halt, never a missing digest.
-      checkControls(controls);
-      const path = join(folder, name);
-      const entry = await lstat(path);
-      if (entry.isDirectory()) {
-        if (!(await walk(path))) return false;
-      } else if (entry.isFile())
-        files.push([relative(root, path).split(sep).join('/'), await fileDigest(path)]);
-      else return false;
-    }
-    return true;
+  // The job's controls end the hashing at once, also within one file: a halt, never a missing digest.
+  const hashed = (signal: AbortSignal) => {
+    const walk = async (folder: string): Promise<boolean> => {
+      for (const name of await readdir(folder)) {
+        signal.throwIfAborted();
+        const path = join(folder, name);
+        const entry = await lstat(path);
+        if (entry.isDirectory()) {
+          if (!(await walk(path))) return false;
+        } else if (entry.isFile())
+          files.push([relative(root, path).split(sep).join('/'), await fileDigest(path, signal)]);
+        else return false;
+      }
+      return true;
+    };
+    return walk(root);
   };
   try {
-    return (await walk(root)) && files.length > 0 ? installationDigest(files) : null;
+    return (await withinPathControls(controls, hashed)) && files.length > 0
+      ? installationDigest(files)
+      : null;
   } catch (error) {
     if (error instanceof PathResolutionStopped) throw error;
     return null;
@@ -453,7 +459,8 @@ export async function codexQualificationAnswer(
       installationSha256 = await wslInstallationDigest(source, controls);
     else {
       const root = await nativeInstallationRoot(source.executable);
-      if (root !== null) installationSha256 = await hostDigest(root, controls);
+      if (root !== null)
+        installationSha256 = await withinPathControls(controls, () => hostDigest(root, controls));
     }
     checkControls(controls);
   } catch (error) {
