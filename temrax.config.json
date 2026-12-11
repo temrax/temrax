@@ -152,6 +152,7 @@
           "packages/schema/config-v3.schema.json",
           "packages/schema/config-v4.schema.json",
           "packages/schema/config-v5.schema.json",
+          "packages/schema/config-v6.schema.json",
           "packages/schema/gate-acceptance-v1.schema.json",
           "packages/schema/gate-decision-v1.schema.json",
           "packages/schema/observer-event-v1.schema.json",
