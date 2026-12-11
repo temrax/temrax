@@ -198,14 +198,19 @@ export interface Analysis {
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
 
 const ROUTER = 'router-result';
+// The router job record's probe calls: valued as attempts are, beside the job's own attempts.
+const JOB_RECORD = 'router-job-record';
+/** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
+const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
 const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
 const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
 const PPM = 1_000_000n;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-// The event ids of the router-result adapter: SHA-256 of adapter, record digest, kind and place.
-const routerEventId = (digest: string, kind: string, place: string) =>
-  sha256([ROUTER, digest, kind, place].join('\n'));
+// The event ids of a router adapter: SHA-256 of adapter, record digest, kind and place. A job
+// record's events take the digest of the job's result, which the result's outcome names.
+const adapterEventId = (adapter: string, digest: string, kind: string, place: string) =>
+  sha256([adapter, digest, kind, place].join('\n'));
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const EVENT_ID = /^[0-9a-f]{64}$/u;
 // An adapter id: lowercase words joined by hyphens, as the adapters name themselves.
@@ -288,33 +293,41 @@ interface RouterAttempt {
   readonly operation: 'review' | 'qa' | 'role';
 }
 
-// Router attempts by their usage event id, paired with the recorded API-equivalent amount through
-// the adapter's event ids: one review outcome per result names the result's digest.
+// Router calls by their usage event id, paired with the recorded API-equivalent amount through the
+// adapters' event ids: one review outcome per result names the result's digest, under which the
+// result's attempts (`attempt-<n>`) and its job record's probe calls (`probe-<n>`) are found. A
+// probe call whose job record names no result is valued from its usage alone.
 function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, RouterAttempt> {
   const byId = new Map(events.map((event) => [event.eventId, event]));
   const attempts = new Map<string, RouterAttempt>();
   for (const outcome of events) {
     if (outcome.kind !== 'review_outcome' || outcome.source.adapter !== ROUTER) continue;
     const digest = outcome.payload.result;
-    for (let index = 0; ; index++) {
-      const place = `attempt-${index}`;
-      const usage = byId.get(routerEventId(digest, 'usage', place));
-      const cost = byId.get(routerEventId(digest, 'cost', `${place}-api-equivalent`));
-      const known = [
-        routerEventId(digest, 'gap', `${place}-usage`),
-        routerEventId(digest, 'cost', `${place}-amount-paid`),
-        routerEventId(digest, 'gap', `${place}-cost`),
-      ].some((id) => byId.has(id));
-      if (usage === undefined && cost === undefined && !known) break;
-      if (usage?.kind !== 'usage') continue;
-      attempts.set(usage.eventId, {
-        usage,
-        recordedUsd:
-          cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
-            ? cost.payload.amountUsd
-            : null,
-        operation: outcome.payload.operation,
-      });
+    for (const [adapter, prefix] of [
+      [ROUTER, 'attempt'],
+      [JOB_RECORD, 'probe'],
+    ] as const) {
+      const id = (kind: string, place: string) => adapterEventId(adapter, digest, kind, place);
+      for (let index = 0; ; index++) {
+        const place = `${prefix}-${index}`;
+        const usage = byId.get(id('usage', place));
+        const cost = byId.get(id('cost', `${place}-api-equivalent`));
+        const known = [
+          id('gap', `${place}-usage`),
+          id('cost', `${place}-amount-paid`),
+          id('gap', `${place}-cost`),
+        ].some((known) => byId.has(known));
+        if (usage === undefined && cost === undefined && !known) break;
+        if (usage?.kind !== 'usage') continue;
+        attempts.set(usage.eventId, {
+          usage,
+          recordedUsd:
+            cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
+              ? cost.payload.amountUsd
+              : null,
+          operation: outcome.payload.operation,
+        });
+      }
     }
   }
   return attempts;
@@ -451,7 +464,8 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 
 /**
  * Analyses a journal. Each usage event is valued once: per response for the client adapters, per
- * attempt for router results (from the recorded amount, see `valueAttempt`), unless per-response
+ * call for router results and the probe calls of router job records (from the recorded amount, see
+ * `valueAttempt`), unless per-response
  * usage of the same run (`context.run`, or the run its attribution gives) supersedes the attempt;
  * such a response takes the attempt's operation as its part. A usage belongs to the delivery its
  * own context names or, for session usage, the delivery its attribution names; every other usage is
@@ -520,7 +534,7 @@ export function analyze(input: AnalysisInput): Analysis {
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
-    } else if (event.source.adapter === ROUTER) {
+    } else if (ROUTER_CALLS.has(event.source.adapter)) {
       if (run !== undefined && runsWithResponses.has(run)) {
         superseded += 1;
         continue;

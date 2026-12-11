@@ -325,6 +325,13 @@ const failedAt = (check: ProbeCheck, call: ProbeCall | null = null): ProbeResult
 // An error from anywhere else in the probe started no client run.
 const unconfirmedCalls = new WeakSet<object>();
 
+/** The model call of a probe that threw: an unconfirmed end of its client run, else none. */
+export function thrownCall(error: unknown): ProbeCall | null {
+  return error !== null && typeof error === 'object' && unconfirmedCalls.has(error)
+    ? { usage: null }
+    : null;
+}
+
 // What a probe observed of a report, for its classification.
 export interface ProbeObservation {
   readonly reported: AttemptReport;
@@ -564,8 +571,7 @@ export function profileProbe(
     try {
       result = await probeAdapter(input, adapter, profiles);
     } catch (error) {
-      const called = error !== null && typeof error === 'object' && unconfirmedCalls.has(error);
-      onProbe(entry(failedAt('attempt', called ? { usage: null } : null)));
+      onProbe(entry(failedAt('attempt', thrownCall(error))));
       throw error;
     }
     onProbe(entry(result));

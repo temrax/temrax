@@ -47,13 +47,12 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * names a new protected file first (row M7.5p named the confirmation's schema, which row M7.5a
  * added; row M7.6p named the two manifests of the queue run's verify jobs, which row M7.6a2 added;
  * row M7.6bp names the queue run's history index and its artifact manifest, which row M7.6b adds;
- * row M1.A1cp names the router job record's schema, which row M1.A1c adds).
+ * row M1.A1cp named the router job record's schema, which row M1.A1c2 added).
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
 const PENDING_PATHS: readonly string[] = [
   'packages/schema/ci-history-run-v1.schema.json',
-  'packages/schema/router-job-record-v2.schema.json',
   'packages/schema/verify-history-index-v1.schema.json',
 ];
 
