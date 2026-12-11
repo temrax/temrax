@@ -82,8 +82,8 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 // enqueued then. The plain gate never runs under `required`.
 //
 // Every pinned child runs with TEMP, TMP and TMPDIR set to a folder the launcher creates fresh for
-// the run below `.temrax/tmp/launcher` in the user's home folder and removes after it, so no
-// verdict's validity depends on the calling session's temporary folder.
+// the run below the CLI's private state folder (`.temrax/state/launcher` in the user's home folder)
+// and removes after it, so no verdict's validity depends on the calling session's temporary folder.
 //
 // The launcher builds the gate's argument list itself; nothing the caller supplies is passed
 // through. Exit codes: 3 refused before any write; 2 stopped under `required`; otherwise the exit
@@ -506,9 +506,14 @@ export interface GateRun {
   readonly line: unknown;
 }
 
-/** The parent of the launcher's temporary folders on this host: below the user's home folder. */
-export function hostTemporaryRoot(): string {
-  return join(homedir(), '.temrax', 'tmp', 'launcher');
+/**
+ * The CLI's private state folder on this host, `.temrax/state` in the user's home folder
+ * (`placesOf(home).state` in `packages/cli/src/places.ts`). The CLI creates it private to the user
+ * (`createPrivateFolder`: on Windows an access list of its own that grants only the user, and
+ * hands that grant down); the launcher never creates it.
+ */
+export function hostPrivateRoot(): string {
+  return join(homedir(), '.temrax', 'state');
 }
 
 /**
@@ -1149,54 +1154,26 @@ export interface LauncherSeams extends GhSeams {
   /** Runs the pinned records command; the pinned tool's by default. */
   runRecords?(argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv): RecordsRun;
   /**
-   * The parent of the launcher's temporary folder for this run (`hostTemporaryRoot()` on the host);
-   * required, so no caller falls back to the session's temporary folder.
+   * The CLI's private state folder (`hostPrivateRoot()` on the host), below which the launcher's
+   * run folders inherit its access list; required, so no caller falls back to the session's
+   * temporary folder.
    */
-  readonly temporaryRoot: string;
+  readonly privateRoot: string;
   /** Writes the launcher's one output line. */
   line(value: Record<string, unknown>): void;
 }
 
 /**
- * Gives a folder the launcher just created an access list of its own with only the user, who also
- * becomes its owner, as the CLI and the supervisor make their own folders private. Mode bits mean
- * nothing on Windows, and an entry inherited from the home folder (another account's, say) would
- * let the supervisor's owner check refuse the folder.
+ * The launcher's folder for this run: `launcher/run-` plus a random suffix below the CLI's private
+ * state folder, made with plain `mkdir` (mode 0700), so it inherits that folder's access list and
+ * the launcher sets none itself. The state folder must exist already: one the launcher made would
+ * not be private, so without it the launcher refuses.
  */
-function makePrivateOnWindows(folder: string): void {
-  const system = process.env.SystemRoot ?? process.env.SYSTEMROOT;
-  if (!system) throw new Error('the system folder is unknown');
-  const run = (tool: string, args: readonly string[]) =>
-    spawnSync(join(system, 'System32', tool), args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-      timeout: 15000,
-    });
-  const who = run('whoami.exe', ['/user', '/fo', 'csv', '/nh']);
-  const sid = /"(S-1-[0-9-]+)"\s*$/iu.exec(who.stdout ?? '')?.[1];
-  if (who.status !== 0 || sid === undefined) throw new Error('the user is unknown');
-  if (run('icacls.exe', [folder, '/setowner', `*${sid}`]).status !== 0)
-    throw new Error('the owner was not set');
-  if (run('icacls.exe', [folder, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`]).status !== 0)
-    throw new Error('the access list was not set');
-}
-
-/**
- * The launcher's folder for this run: `run-` plus a random suffix below `root`, created fresh with
- * mode 0700, and on Windows private to the user. A folder made but not made private is removed.
- */
-export function createTemporaryFolder(root: string, platform: NodeJS.Platform): string {
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const folder = mkdtempSync(join(root, 'run-'));
-  if (platform !== 'win32') return folder;
-  try {
-    makePrivateOnWindows(folder);
-  } catch (error) {
-    rmSync(folder, { recursive: true, force: true });
-    throw error;
-  }
-  return folder;
+export function createTemporaryFolder(privateRoot: string): string {
+  if (!statSync(privateRoot).isDirectory()) throw new Error('the private root is no folder');
+  const parent = join(privateRoot, 'launcher');
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  return mkdtempSync(join(parent, 'run-'));
 }
 
 /**
@@ -1227,7 +1204,7 @@ export function launch(
   }
   let temporary: string;
   try {
-    temporary = createTemporaryFolder(seams.temporaryRoot, platform);
+    temporary = createTemporaryFolder(seams.privateRoot);
   } catch {
     seams.line({
       launcher: 'refused',
@@ -1377,7 +1354,7 @@ function main(args: readonly string[]): number {
     {
       ...hostSeams(searchList),
       runGate: runPinnedGate,
-      temporaryRoot: hostTemporaryRoot(),
+      privateRoot: hostPrivateRoot(),
       line: (value) => process.stdout.write(`${JSON.stringify(value)}\n`),
     },
     ownFiles(),

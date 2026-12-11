@@ -766,17 +766,20 @@ base and builds the half of steps 1 to 3 that is not the command's
   `required` it names the runs (`attempts`).
 - **The launcher's temporary folder, both stages.** Every pinned child (the gate, the preliminary
   form, the confirmation query, the records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a
-  folder the launcher creates fresh for this run (`run-` plus a random suffix, mode 0700) below
-  `.temrax/tmp/launcher` in the user's home folder, the rule of the CLI's places: every place derives
-  from the home folder. On Windows, where mode bits mean nothing, the launcher makes the user the
-  folder's owner and gives it an access list of its own with only the user, as the CLI and the
-  supervisor make their own folders private: an entry the home folder hands down (another account's
-  full access, seen on the own host) would otherwise let the supervisor's owner check refuse it. It is removed after the run, whatever the run answered. So a verdict's
-  validity never depends on the calling session's `TEMP`: in a session whose `TEMP` carries a foreign
-  access entry, the helper that builds the review views refuses the folder (`helper_start_failed`,
-  then `validity_unknown`), and the preliminary form would stop every reviewed delivery. A folder
-  that cannot be created exits 3 with `temporary_unavailable` before anything runs; one that cannot
-  be removed is named on standard error and changes no exit. Git's own calls keep their environment.
+  folder the launcher creates fresh for this run: `launcher/run-` plus a random suffix below the
+  CLI's private state folder, `.temrax/state` in the user's home folder (`placesOf(home).state` in
+  `packages/cli/src/places.ts`). The CLI creates that folder private to the user
+  (`createPrivateFolder`: on Windows an access list of its own that grants only the user and hands
+  the grant down). The launcher makes its folders with a plain `mkdir` (mode 0700), so they inherit
+  that list, and sets no access list itself. It never creates the state folder: one it made would
+  not be private (mode bits mean nothing on Windows, and the home folder may hand down another
+  account's access, as on the own host), so without it the launcher exits 3 with
+  `temporary_unavailable` before anything runs; any CLI command that keeps state creates it. The
+  run folder is removed after the run, whatever the run answered; one that cannot be removed is named
+  on standard error and changes no exit. So a verdict's validity never depends on the calling
+  session's `TEMP`: in a session whose `TEMP` carries a foreign access entry, the helper that
+  builds the review views refuses the folder (`helper_start_failed`, then `validity_unknown`), and
+  the preliminary form would stop every reviewed delivery. Git's own calls keep their environment.
   The folder holds no secret: the children write their scratch files there, as they would in `TEMP`.
 - **The line under `required`:** `launcher` (`submitted`, `stopped`, `submit_refused` or
   `refused`), `queueGate: required`, `pin`, `base`, `recovery` when the class chose the judge,

@@ -1754,7 +1754,8 @@ The command is the same. The base's last `queue-gate` record chooses what the la
    land (REQ-GATE-010); the landing on a green decision comes with the switch of the required set.
 
 A stop exits 2 and enqueues nothing. Every pinned child runs with a temporary folder the launcher
-owns, below `.temrax/tmp/launcher` in the home folder, so a session's own `TEMP` cannot make a
+owns, below the CLI's private `.temrax/state` in the home folder (any CLI command that keeps
+state creates it), so a session's own `TEMP` cannot make a
 verdict's view unbuildable.
 
 ## Fallback while the router was observing

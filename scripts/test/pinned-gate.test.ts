@@ -296,7 +296,7 @@ function desk(
       readMergingAccount: () => account,
       say: () => undefined,
       workingFolder: folder,
-      temporaryRoot: join(folder, 'launcher-tmp'),
+      privateRoot: folder,
       runGate: (argv) => {
         record.gates.push(argv);
         return gate;

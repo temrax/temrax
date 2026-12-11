@@ -285,9 +285,9 @@ is passed through.
    `stop` when it stopped; under `observing` it is unchanged.
 8. **The temporary folder.** Every pinned child (gate, preliminary judgement, confirmation query,
    records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a folder the launcher creates
-   fresh for the run below `.temrax/tmp/launcher` in the user's home folder (mode 0700; on Windows
-   owned by the user with an access list of only the user) and removes afterwards, whatever the run
-   answered; one it cannot remove is named on standard error. A verdict's validity then never
+   fresh for the run below `.temrax/state/launcher` in the user's home folder with a plain `mkdir`,
+   inheriting the access list of the CLI's private state folder, which it never creates itself
+   (without it: `temporary_unavailable`), and removes afterwards, whatever the run answered; one it cannot remove is named on standard error. A verdict's validity then never
    depends on the calling session's temporary folder.
 
 Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; 2 for a stop

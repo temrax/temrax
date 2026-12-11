@@ -303,6 +303,7 @@ interface Desk {
   readonly calls: Call[];
   readonly writes: (readonly string[])[];
   readonly lines: Record<string, any>[];
+  /** The parent of the launcher's run folders: `launcher` below the private root. */
   readonly temporaryRoot: string;
 }
 
@@ -314,6 +315,8 @@ interface Answers {
   readonly records?: readonly (() => RecordsRun)[];
   /** Runs inside each child's call, while the launcher's folder exists. */
   readonly during?: (folder: string) => void;
+  /** The CLI's private state folder as the seam names it; the desk's own folder by default. */
+  readonly privateRoot?: string;
 }
 
 function desk(t: TestContext, w: World, answers: Answers = {}): Desk {
@@ -323,7 +326,8 @@ function desk(t: TestContext, w: World, answers: Answers = {}): Desk {
   const calls: Call[] = [];
   const writes: (readonly string[])[] = [];
   const lines: Record<string, any>[] = [];
-  const temporaryRoot = join(folder, 'launcher-tmp');
+  const privateRoot = answers.privateRoot ?? folder;
+  const temporaryRoot = join(privateRoot, 'launcher');
   let records = 0;
   const child =
     <T>(name: Call['child'], answer: () => T) =>
@@ -369,7 +373,7 @@ function desk(t: TestContext, w: World, answers: Answers = {}): Desk {
     readMergingAccount: () => account,
     say: () => undefined,
     workingFolder: folder,
-    temporaryRoot,
+    privateRoot,
     runGate: child('gate', answers.gate ?? (() => ({ exit: 0, line: { outcome: 'observed' } }))),
     runPreliminary: child('preliminary', answers.preliminary ?? (() => preliminaryLine(w))),
     runConfirmation: child('confirmation', answers.confirmation ?? (() => confirmed(w))),
@@ -679,26 +683,37 @@ test('the temporary folder: every pinned child gets the launcher folder, not the
   }
 });
 
-test('the temporary folder: a root that cannot be made refuses temporary_unavailable before anything runs', (t) => {
+test('the temporary folder: without the CLI private state folder the launcher refuses temporary_unavailable and makes none', (t) => {
   const w = world(t);
-  const d = desk(t, w);
-  // A file where the root's folder would be.
-  mkdirSync(dirname(d.temporaryRoot), { recursive: true });
-  writeFileSync(d.temporaryRoot, 'no folder\n');
+  const missing = join(w.root, 'no-state');
+  const d = desk(t, w, { privateRoot: missing });
   assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 3);
   assert.equal(d.lines[0]?.code, 'temporary_unavailable');
   assert.deepEqual(d.calls, []);
   assert.deepEqual(d.writes, []);
+  assert.equal(existsSync(missing), false);
+  // A file in its place is no folder either.
+  writeFileSync(missing, 'no folder\n');
+  const file = desk(t, w, { privateRoot: missing });
+  assert.equal(launch(w.input(), searchList(t), file.seams, OWN), 3);
+  assert.equal(file.lines[0]?.code, 'temporary_unavailable');
 });
 
 test(
-  'the temporary folder: the Windows owner check accepts the launcher folder',
+  'the temporary folder: below the CLI private folder the Windows owner check accepts the run folder',
   { skip: process.platform !== 'win32' },
   async (t) => {
     const { checkOwnedFolder } = await import('../../packages/supervisor/src/windows/folders.ts');
+    const { createPrivateFolder } = await import('../../packages/cli/src/places.ts');
     const w = world(t);
+    const home = mkdtempSync(join(tmpdir(), 'pinned-gate-required-home-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    // The state folder as the CLI makes it: private to the user, the grant handed down.
+    const state = join(home, 'state');
+    createPrivateFolder(state, 'win32', process.env);
     let checked = 0;
     const d = desk(t, w, {
+      privateRoot: state,
       during: (folder) => {
         checkOwnedFolder(folder);
         checked += 1;
@@ -706,15 +721,17 @@ test(
     });
     assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 0);
     assert.equal(checked, 3);
-    // A plain folder beside it, made as the session makes its own: on a host whose home folder hands
-    // write access to another account, the check refuses it, which is the case the launcher avoids.
-    const plain = mkdtempSync(join(d.temporaryRoot, 'plain-'));
+    // A plain folder beside the state folder, as a session makes its own: on a host whose home
+    // folder hands write access to another account, the check refuses it.
+    const plain = mkdtempSync(join(home, 'plain-'));
     let plainRefused = false;
     try {
       checkOwnedFolder(plain);
     } catch {
       plainRefused = true;
     }
-    t.diagnostic(`a plain folder in the same root: ${plainRefused ? 'refused' : 'accepted'}`);
+    t.diagnostic(
+      `a plain folder beside the state folder: ${plainRefused ? 'refused' : 'accepted'}`,
+    );
   },
 );
