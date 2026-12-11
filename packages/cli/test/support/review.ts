@@ -119,10 +119,16 @@ interface Pull {
 export async function setup(
   t: TestContext,
   answer: string,
-  options: { readonly effectLevel?: 'observing' | 'required'; readonly config?: unknown } = {},
+  options: {
+    readonly effectLevel?: 'observing' | 'required';
+    readonly config?: unknown;
+    // The providers of the world's personal-host mark, or null for none; both by default.
+    readonly personal?: readonly string[] | null;
+  } = {},
 ): Promise<Pull> {
   const world = makeWorld(t, {
     config: options.config ?? reviewOnly(options.effectLevel ?? 'required'),
+    ...(options.personal === undefined ? {} : { personal: options.personal }),
   });
   const stub = claudeStub(join(world.root, 'claude'), { billing: 'subscription', answer });
   const bare = join(world.root, 'pulls.git');
