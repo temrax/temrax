@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.6f","previous":null,"protective":true,"revision":1,"risks":["merge-path"],"schemaVersion":2,"scope":["docs/design/","packages/cli/","packages/gate/","packages/verify/"],"surfaces":[]}
