@@ -249,7 +249,7 @@ test('the CI-shaped world: P carries the chain, V on a checkout with Q alone run
     'ci-verify-run',
   );
   assert.notEqual(ranManifest.green, null);
-  assert.equal(ranManifest.binding.contract, w.bound);
+  assert.equal(ranManifest.plan.contract, w.bound);
   // The chain is in V's own checkout now, never pushed anywhere.
   assert.notEqual(git(fresh, 'for-each-ref', CONTRACTS), '');
 });
