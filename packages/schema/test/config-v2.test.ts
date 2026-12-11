@@ -45,7 +45,7 @@ test('version 2 is version 1 plus the observation section and nothing else', () 
 
 test('claim 8: version 2 reads its example and refuses an unknown version beside it', () => {
   assert.deepEqual(parseConfig(versionTwo), JSON.parse(versionTwo));
-  refused(versionTwo.replace('"schemaVersion": 2', '"schemaVersion": 6'), 'unsupported_version');
+  refused(versionTwo.replace('"schemaVersion": 2', '"schemaVersion": 7'), 'unsupported_version');
   refused(versionTwo.replace('"schemaVersion": 2', '"schemaVersion": 2.5'), 'invalid_document');
   refused(
     versionTwo.replace('"schemaVersion": 2', '"schemaVersion": 2.00000000000000001'),

@@ -318,6 +318,8 @@ export type EffectiveConfig =
   | EffectiveConfigV4
   | EffectiveConfigV5
   | EffectiveConfigV6;
+/** A configuration of version 5 or later: every section of version 5. */
+export type EffectiveConfigFromV5 = EffectiveConfigV5 | EffectiveConfigV6;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

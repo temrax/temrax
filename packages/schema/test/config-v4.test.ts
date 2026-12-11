@@ -64,7 +64,7 @@ test('version 4 is version 3 plus the evidence section and the two router read f
 
 test('claim 8: version 4 reads its example and refuses an unknown version beside it', () => {
   assert.deepEqual(parseConfig(versionFour), JSON.parse(versionFour));
-  refused(versionFour.replace('"schemaVersion": 4', '"schemaVersion": 6'), 'unsupported_version');
+  refused(versionFour.replace('"schemaVersion": 4', '"schemaVersion": 7'), 'unsupported_version');
   refused(versionFour.replace('"schemaVersion": 4', '"schemaVersion": 4.5'), 'invalid_document');
   refused(
     versionFour.replace('"schemaVersion": 4', '"schemaVersion": 4.00000000000000001'),

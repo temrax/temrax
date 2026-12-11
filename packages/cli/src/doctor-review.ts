@@ -2,6 +2,7 @@
 // always skips. In configuration version 5 a role names no author family, so the entries skipped
 // for every author set are those of a role of `router.assignments` without a `review.familyPolicy`
 // entry: such a role is blocked (REQ-REVIEW-003). The check only reads the configuration.
+import { fromVersion5 } from '@temrax/core/config';
 import type { EffectiveConfig, FamilyPolicy } from '@temrax/core/config';
 import type { Check } from './doctor.ts';
 
@@ -18,7 +19,7 @@ export interface SkippedRole {
 
 /** The role lists of `config` whose entries the family policy skips for every author set. */
 export function skippedRoleEntries(config: EffectiveConfig): SkippedRole[] {
-  if (config.schemaVersion !== 5 && config.schemaVersion !== 6) return [];
+  if (!fromVersion5(config)) return [];
   const policies = new Set(config.review.familyPolicy.map((entry) => entry.role));
   return config.router.assignments
     .filter((assignment) => !policies.has(assignment.role))
@@ -35,7 +36,7 @@ export function skippedRoleEntries(config: EffectiveConfig): SkippedRole[] {
  * an operator step.
  */
 export function roleListCheck(id: string, config: EffectiveConfig, steps: string[]): Check {
-  if (config.schemaVersion !== 5 && config.schemaVersion !== 6)
+  if (!fromVersion5(config))
     return {
       id,
       status: 'not_run',

@@ -212,7 +212,7 @@ test('the base configuration: before version 5 the check is not run as unconfigu
     [older.roles.status, older.roles.reason, older.roles.detail],
     ['not_run', 'review_unconfigured', { version: 4 }],
   );
-  const refused = await baseChecks(t, { schemaVersion: 6 });
+  const refused = await baseChecks(t, { schemaVersion: 7 });
   assert.equal(refused.configuration.reason, 'configuration_refused');
   assert.deepEqual(
     [refused.roles.status, refused.roles.reason],

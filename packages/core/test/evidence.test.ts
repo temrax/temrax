@@ -112,11 +112,11 @@ test('claim 8: overrides cannot touch evidence, and a version-1 override still w
   assert.equal(one.schemaVersion, 1);
   assert.equal(Object.hasOwn(one, 'evidence'), false);
   assert.throws(
-    () => resolveConfig({ project: versionFour, override: '{"schemaVersion":6}' }),
+    () => resolveConfig({ project: versionFour, override: '{"schemaVersion":7}' }),
     isRefusal('unsupported_version', 'override'),
   );
   assert.throws(
-    () => resolveConfig({ project: '{"schemaVersion":6}' }),
+    () => resolveConfig({ project: '{"schemaVersion":7}' }),
     isRefusal('unsupported_version', 'project'),
   );
 });

@@ -2,6 +2,7 @@
 // received against its required surfaces, and the writer the interactive `temrax gate accept`
 // calls. Only a listed approver counts, and only for the accepted state: the head, its tree, the
 // contract and the image that lands. `docs/design/gate.md` is the note.
+import { fromVersion5 } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type GovernanceStore } from '@temrax/core/governance-store';
@@ -149,7 +150,7 @@ export async function writeAcceptance(
   input: AcceptanceInput,
   config: EffectiveConfig,
 ): Promise<AcceptanceWrite> {
-  if (config.schemaVersion !== 5) return refused('gate_unconfigured');
+  if (!fromVersion5(config)) return refused('gate_unconfigured');
   const kinds = refCollisions(config);
   if (kinds.length > 0) return refused('ref_collision', { kinds });
   if (!isListedApprover(input.account, config)) return refused('approver_unlisted');

@@ -1,6 +1,7 @@
 // Shared-kernel seams of verification evidence (record 0004 decisions 9 to 11, record 0005
 // decision 6, record 0008 decisions 3 to 5). Stack adapters and verify both depend on these and
 // never on each other; the entry layer supplies the adapters, transports and stores.
+import { fromVersion4 } from '@temrax/schema/config';
 import { createHash } from 'node:crypto';
 import {
   ConfigRefusal,
@@ -43,8 +44,7 @@ export type {
  * observation namespace (REQ-VERIFY-021), which version 4 refuses on reading.
  */
 export function evidenceSettings(config: EffectiveConfig): EvidenceSettings {
-  if (config.schemaVersion === 4 || config.schemaVersion === 5 || config.schemaVersion === 6)
-    return config.evidence;
+  if (fromVersion4(config)) return config.evidence;
   if (config.schemaVersion !== 1) {
     const root = 'refs/temrax/' + config.observation.namespace;
     const { approvalRef, markerRef } = evidenceDefaults.git;

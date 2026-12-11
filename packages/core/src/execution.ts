@@ -1,6 +1,7 @@
 // Shared-kernel seams of execution (record 0002 decisions 7, 11 and 14, record 0005 decision 6,
 // record 0007 decisions 6 to 9, record 0008 decision 2). Resource adapters and slots both depend on
 // these and never on each other; the entry layer supplies the adapters.
+import { fromVersion4 } from '@temrax/schema/config';
 import { join } from 'node:path';
 import {
   ConfigRefusal,
@@ -115,10 +116,7 @@ export function executionSettings(config: EffectiveConfig): ExecutionSettings {
  */
 export function verifyExecutionSettings(config: EffectiveConfig): ExecutionSettings {
   const settings = executionSettings(config);
-  const stateDir =
-    config.schemaVersion === 4 || config.schemaVersion === 5 || config.schemaVersion === 6
-      ? config.evidence.verify.stateDir
-      : undefined;
+  const stateDir = fromVersion4(config) ? config.evidence.verify.stateDir : undefined;
   if (stateDir === undefined) return settings;
   return Object.freeze({ ...settings, slots: Object.freeze({ ...settings.slots, stateDir }) });
 }
