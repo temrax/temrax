@@ -365,3 +365,15 @@ test('A2-19: a switch at the API probe, then a failed subscription probe: the re
     [],
   );
 });
+
+test('a V1 stream whose zero counter is written as 1e-400 is no clean rejection: probe_failed, no subscription call; the plain V1 stream is its twin (A2-15)', async (t) => {
+  const written = V1_CLEAN.replace('"input_tokens":0', '"input_tokens":1e-400');
+  assert.notEqual(written, V1_CLEAN);
+  const { result, entries, subscription } = await job(t, { stream: written });
+  assert.equal(result.cause, 'probe_failed');
+  assert.deepEqual(
+    entries.map((entry) => [entry.billing, entry.outcome, entry.diagnostic?.usage ?? null]),
+    [['api', 'invalid_response', 'invalid']],
+  );
+  assert.equal(subscription.commands.length, 0);
+});

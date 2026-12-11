@@ -100,6 +100,7 @@ interface Job {
   readonly covers?: readonly string[];
   readonly restore?: 'ok' | 'fails';
   readonly abortAtProbe?: boolean;
+  readonly haltDuringRestore?: 'abort' | 'deadline';
   readonly deadlineAtProbe?: boolean;
 }
 
@@ -147,6 +148,8 @@ async function run(job: Job): Promise<Ran> {
           save: () => undefined,
           restore: () => {
             restores += 1;
+            if (job.haltDuringRestore === 'abort') controller.abort();
+            if (job.haltDuringRestore === 'deadline') now = 2_000;
             if (job.restore === 'fails') throw new Error('invented restore failure');
           },
         }
@@ -356,6 +359,22 @@ test('A2-9: a writing job across a switch at the probe: restore, writer, abort a
   assert.equal(late.result.cause, 'deadline');
   assert.equal(late.restores, 0);
   assert.deepEqual(late.result.switches, []);
+  // A halt during the restore keeps its own cause, also when the restore then fails, and the switch
+  // is not taken; its twins are the restore that succeeds and the one that fails without a halt.
+  for (const halt of ['abort', 'deadline'] as const)
+    for (const restore of ['ok', 'fails'] as const) {
+      const ran = await run({
+        ...qa,
+        subscription: { writer: 'confirmed' },
+        haltDuringRestore: halt,
+        restore,
+      });
+      const name = `${halt} during a restore that ${restore === 'ok' ? 'succeeds' : 'fails'}`;
+      assert.equal(ran.result.cause, halt === 'abort' ? 'aborted' : 'deadline', name);
+      assert.deepEqual(ran.result.switches, [], name);
+      assert.deepEqual(ran.calls.attempts, [], name);
+      assert.equal(ran.restores, 1, name);
+    }
 });
 
 test('A2-10: a primary attempt, then a switch at the fallback probe whose writer lacks confirmed end: the result keeps the attempt, its cost and the chain', async () => {

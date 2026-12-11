@@ -455,11 +455,17 @@ export async function dispatch(
     if (nextBilling === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
       return stopped('budget');
     if (request.guard) {
+      let restored = true;
       try {
         await request.guard.restore();
       } catch {
-        return stopped('restore_failed');
+        restored = false;
       }
+      // A halt during the restore keeps its own cause, whether the restore failed or not, and the
+      // step is not taken.
+      if (request.signal?.aborted) return stopped('aborted');
+      if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+      if (!restored) return stopped('restore_failed');
     }
     const from = { profile: profile.id, billing };
     if (action === 'switch_billing') {
