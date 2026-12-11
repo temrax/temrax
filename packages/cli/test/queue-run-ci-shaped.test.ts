@@ -19,6 +19,7 @@ import { EXIT } from '../src/outcome.ts';
 import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok } from '../../vcs-github/test/support/world.ts';
+import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { APPROVE, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -164,6 +165,7 @@ async function ciWorld(t: TestContext) {
   ];
   assert.equal(await run(plan, host), EXIT.passed, JSON.stringify(world.line()));
   assert.equal(world.line().outcome, 'planned');
+  const planDigest = world.line().manifest as string;
   /** V's checkout as the workflow makes it: a new repository with the group commit alone. */
   const checkout = (name: string) => {
     const folder = join(world.root, name);
@@ -187,7 +189,21 @@ async function ciWorld(t: TestContext) {
     '--git',
     gitPath(),
   ];
-  return { world, base, head, group, one, two, bound, contractFile, planFolder, checkout, vRun };
+  return {
+    world,
+    base,
+    head,
+    group,
+    one,
+    two,
+    bound,
+    contractFile,
+    planFolder,
+    planDigest,
+    queue,
+    checkout,
+    vRun,
+  };
 }
 
 type CiWorld = Awaited<ReturnType<typeof ciWorld>>;
@@ -294,4 +310,104 @@ test('a plan without the full chain, a superseded bound head and an altered reco
     JSON.stringify(w.world.line()),
   );
   assert.ok(readdirSync(join(out, 'evidence')).length > 0);
+});
+
+/** An artifact folder as GitHub serves it: a zip of its manifest and evidence. */
+const zipOf = (folder: string) =>
+  writeZip([
+    { name: 'manifest.json', bytes: new Uint8Array(readFileSync(join(folder, 'manifest.json'))) },
+    ...readdirSync(join(folder, 'evidence')).map((name) => ({
+      name: `evidence/${name}`,
+      bytes: new Uint8Array(readFileSync(join(folder, 'evidence', name))),
+    })),
+  ]);
+
+test('G admits the green artifact V wrote in the CI-shaped world; one bound to another contract is refused', async (t) => {
+  const w = await ciWorld(t);
+  const out = join(w.world.root, 'v-out');
+  assert.equal(
+    await run(w.vRun(w.checkout('v'), w.planFolder, out), w.world.host),
+    EXIT.passed,
+    JSON.stringify(w.world.line()),
+  );
+  const green = w.world.line().green as string;
+  const g = async (verify: string, name: string) => {
+    const archives: Record<string, Uint8Array> = { '11': zipOf(w.planFolder), '12': zipOf(verify) };
+    const listed = (artifact: string, id: string) => ({
+      id: Number(id),
+      name: artifact,
+      size_in_bytes: archives[id]!.length,
+      expired: false,
+      workflow_run: { id: 4711, head_sha: w.group },
+    });
+    const listing = JSON.stringify({
+      total_count: 2,
+      artifacts: [listed('temrax-plan-1', '11'), listed('temrax-verify-1', '12')],
+    });
+    const host: Host = {
+      ...w.world.host,
+      github: () => ({
+        run: async (args, input, limit) => {
+          const path = args.at(-1)!;
+          if (path.endsWith('/actions/runs/4711/artifacts?per_page=100'))
+            return { exit: 0, stdout: new TextEncoder().encode(listing) };
+          const zip = /\/actions\/artifacts\/([0-9]+)\/zip$/u.exec(path);
+          if (zip !== null) return { exit: 0, stdout: archives[zip[1]!]! };
+          return w.queue.runner.run(args, input, limit);
+        },
+      }),
+    };
+    const gOut = join(w.world.root, name);
+    await run(
+      [
+        'gate',
+        'queue-run',
+        '--remote',
+        w.world.repository,
+        '--repository-name',
+        REPOSITORY,
+        '--base',
+        w.base,
+        '--group',
+        w.group,
+        '--run',
+        '4711',
+        '--attempt',
+        '1',
+        '--out',
+        gOut,
+        '--gh',
+        join(w.world.root, 'gh-stand-in'),
+        '--git',
+        gitPath(),
+        '--enforcing',
+        'scripts/ci/',
+        '--plan-digest',
+        w.planDigest,
+        '--workflow-ref',
+        `${REPOSITORY}/.github/workflows/queue-gate-shadow.yml@refs/heads/main`,
+        '--workflow-sha',
+        w.base,
+        '--pin-tag',
+        'pin-14',
+        '--pin-commit',
+        w.base,
+        '--history-out',
+        `${gOut}-history`,
+      ],
+      host,
+    );
+    return w.world.line();
+  };
+  const admitted = await g(out, 'g');
+  assert.deepEqual(admitted.verify, { status: 'verified', green }, JSON.stringify(admitted));
+  // The twin: V's manifest bound to another contract than P's plan.
+  const other = join(w.world.root, 'v-other');
+  cpSync(out, other, { recursive: true });
+  const manifestFile = join(other, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  manifest.plan.contract = recordDigest(w.one);
+  writeFileSync(manifestFile, JSON.stringify(manifest));
+  const refused = await g(other, 'g-twin');
+  assert.equal(refused.verify.status, 'refused', JSON.stringify(refused.verify));
 });
