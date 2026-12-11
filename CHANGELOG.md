@@ -3,7 +3,7 @@
 All notable changes to the published Temrax packages are recorded here: the CLI `temrax` and the
 `@temrax/*` packages it ships with. Each release gets a section `## <version>` with the date of its
 tag; a release of 0.x may break compatibility only in a new minor version, and every break names
-how to move over. Nothing has been published yet; the first version to publish is 0.4.0.
+how to move over. The first published version was 0.4.0.
 
 Every release section carries the four release items of REQ-DIST-013: the guarantees, each labelled
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
