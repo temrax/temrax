@@ -693,7 +693,11 @@ request that lowers the record. The local launcher reads the same record at the 
 meaning. The verdict effect level stays `observing` and is deferred: the gate does not read it
 ([gate](gate.md), "The decision").
 
-**The queue path under `required` (built in row M7.7).**
+**The queue path under `required` (built in rows M7.7a and M7.7b).** Row M7.7a builds steps 1 and 2
+and the command's half of step 3 in the product: `temrax gate --preliminary` and the merge path's
+refusal under `required` ([gate](gate.md), "The preliminary judgement"; [gate command](gate-command.md)).
+Row M7.7b builds the launcher's half: the pin check, the call of the preliminary form, and the one
+enqueue path.
 
 1. From base and pin, the launcher runs a preliminary local judgement with its own state
    `evidence_pending`: every reason is absent, `verify_missing` or `verify_observing`.
