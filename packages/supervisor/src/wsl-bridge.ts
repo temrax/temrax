@@ -1,10 +1,9 @@
-import { decodeNativePath } from '@temrax/core';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { frame, Frames } from './frames.ts';
 import { nativeExecution } from './execution.ts';
 import type { ExecutionCommand } from './execution.ts';
 import { requirePlatform } from './posix/state.ts';
+import { readRecords } from './wsl-records.ts';
 
 const frames = new Frames(),
   controller = new AbortController();
@@ -34,21 +33,8 @@ async function request(item: Record<string, unknown>): Promise<void> {
         suffix = item.suffix as string;
       if (!isAbsolute(directory) || !/^[0-9a-f-]{36}\.jsonl$/.test(suffix))
         throw new Error('invalid-record-request');
-      const records: string[] = [];
-      const walk = (folder: string) => {
-        if (!lstatSync(folder).isDirectory()) throw new Error('invalid-record-directory');
-        for (const bytes of readdirSync(folder, { encoding: 'buffer' })) {
-          const name = decodeNativePath(bytes);
-          const path = join(folder, name),
-            entry = lstatSync(path);
-          if (entry.isSymbolicLink()) throw new Error('linked-record');
-          if (entry.isDirectory()) walk(path);
-          else if (entry.isFile() && name.endsWith(suffix))
-            records.push(decodeNativePath(readFileSync(path)));
-        }
-      };
-      walk(directory);
-      result = records;
+      // Asynchronous, so that a cancel frame is read during the walk and stops it at its next step.
+      result = await readRecords(directory, suffix, controller.signal);
     } else throw new Error('invalid-operation');
     if (protocolFailed) throw new Error('protocol-failed');
     process.stdout.write(frame({ id, type: 'terminal', result }));
