@@ -421,7 +421,8 @@ test(
       const reviews = reviewCalls(stub.calls());
       if (slow) {
         assert.equal(exit, EXIT.jobBlocked);
-        assert.equal(result.status === 'blocked' ? result.cause : null, 'deadline');
+        // The router's `deadline` halt, as the result schema names it.
+        assert.equal(result.status === 'blocked' ? result.cause : null, 'time_limit_exceeded');
         assert.equal(reviews.length, 0);
         // The probe's run was started, and its whole tree ended with the job's limit.
         assert.ok(existsSync(pidFile));
