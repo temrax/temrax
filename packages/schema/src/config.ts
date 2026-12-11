@@ -35,7 +35,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [5, compileResultSchema(schemaV5)],
   [6, compileResultSchema(schemaV6)],
 ]);
-const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5];
+const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5, 6];
 const maximumConfigLength = 1024 * 1024;
 /** Variable names with this prefix belong to observation; credentials cannot use them. */
 // A layer or an effective configuration: what the version guards need.
