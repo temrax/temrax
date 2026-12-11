@@ -93,8 +93,9 @@ The check reads the attempt's own record after the model call. There is no sandb
 it: `codex sandbox` of Codex 0.167.1 has none of the options the inference call runs with
 (`--ignore-user-config`, `--ignore-rules`, `--strict-config`), so it would put the Codex home's own
 configuration under the profile and not run under exactly the attempt's backend and profile. The
-session-record reader is part of the audit version (now 2): a qualification remembered under
-version 1 no longer counts, and the first job afterwards probes again.
+session-record reader is part of the audit version (now 3, since the reader stops on the job's
+controls): a qualification remembered under an earlier version no longer counts, and the first job
+afterwards probes again.
 
 A role with the policy `other-model` (such as `review.second.role`) takes its first review from the
 newest verdict of the role `--first-role` names; without the option, from the one `other-family`

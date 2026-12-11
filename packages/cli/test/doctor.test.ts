@@ -45,6 +45,15 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 
 const linux = process.platform === 'linux';
 
+// The profile the probes below run with.
+const PROBE_PROFILE = {
+  id: 'p',
+  provider: 'openai',
+  family: 'gpt',
+  model: 'invented-model',
+  effort: 'high',
+} as const;
+
 function report(world: World): DoctorReport {
   return JSON.parse(world.lines.at(-1)!) as DoctorReport;
 }
@@ -526,17 +535,14 @@ test('an adapter that declares a tool trace passes the probe only with a traced 
     const result = await probeAdapter(
       {
         adapters: [adapter],
-        profiles: [
-          { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
-        ],
         config,
-        credentials: { read: () => undefined },
         checkoutRoot: checkouts,
         folders,
         resolvePath: async (_adapter, path) => path,
       },
       adapter,
       readProfiles(config.security.readProfile, [folders.denied]),
+      { profile: PROBE_PROFILE, credential: null },
     );
     assert.equal(result.passed, mode === 'traced', mode);
     assert.equal(result.trace === null, mode === 'missing', mode);
@@ -575,11 +581,7 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
   const { passed } = await probeAdapter(
     {
       adapters: [adapter],
-      profiles: [
-        { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
-      ],
       config,
-      credentials: { read: () => undefined },
       checkoutRoot: checkouts,
       folders,
       resolvePath: async (_adapter, path) => {
@@ -589,6 +591,7 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
     },
     adapter,
     readProfiles(config.security.readProfile, [folders.denied]),
+    { profile: PROBE_PROFILE, credential: null },
   );
   assert.equal(passed, false);
   assert.equal(resolved.length, 2);

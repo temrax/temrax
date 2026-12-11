@@ -164,6 +164,7 @@ export function sessionEvidence(
 export async function nativeModelEvidence(
   home: string,
   thread: string,
+  signal?: AbortSignal,
 ): Promise<ModelEvidence | null> {
   if (!THREAD.test(thread)) return null;
   const records: string[] = [];
@@ -171,13 +172,15 @@ export async function nativeModelEvidence(
     const walk = async (folder: string): Promise<void> => {
       if (!(await lstat(folder)).isDirectory()) throw new Error('invalid-record-directory');
       for (const bytes of await readdir(folder, { encoding: 'buffer' })) {
+        // A stopped lookup reads no further; its caller has already answered the halt.
+        signal?.throwIfAborted();
         const name = decodeNativePath(bytes),
           path = join(folder, name),
           entry = await lstat(path);
         if (entry.isSymbolicLink()) throw new Error('linked-record');
         if (entry.isDirectory()) await walk(path);
         else if (entry.isFile() && name.endsWith(thread + '.jsonl'))
-          records.push(decodeNativePath(await readFile(path)));
+          records.push(decodeNativePath(await readFile(path, { signal })));
       }
     };
     await walk(join(home, 'sessions'));

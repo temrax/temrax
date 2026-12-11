@@ -3,10 +3,16 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
-import { codexBuilderDigest } from '@temrax/router';
-import type { ModelProfile, ProcessOutcome, ProfileProbe, ProviderAdapter } from '@temrax/router';
+import { codexBuilderDigest, PathResolutionStopped, withinPathControls } from '@temrax/router';
+import type {
+  ModelProfile,
+  PathControls,
+  ProcessOutcome,
+  ProfileProbe,
+  ProviderAdapter,
+} from '@temrax/router';
 import { decodeJsonText, readSchemaVersion } from '@temrax/schema/json-text';
-import { PROBE_CRITERIA_VERSION, probedProfile, probePrompt, profileProbe } from './probe.ts';
+import { PROBE_CRITERIA_VERSION, probePrompt, profileProbe, selectedAdapter } from './probe.ts';
 import type { ProbeEntry, ProbeInput } from './probe.ts';
 
 // What a remembered qualification of the `strict` read confinement is bound to: the client and how
@@ -247,10 +253,11 @@ function installationDigest(files: readonly (readonly [string, string])[]): stri
   return sha256(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 }
 
-const fileDigest = (path: string) =>
+// The file's digest; the signal stops the reading between chunks.
+export const fileDigest = (path: string, signal?: AbortSignal) =>
   new Promise<string>((resolve, reject) => {
     const hash = createHash('sha256');
-    createReadStream(path)
+    createReadStream(path, { signal })
       .on('data', (chunk) => hash.update(chunk))
       .on('end', () => resolve(hash.digest('hex')))
       .on('error', reject);
@@ -260,25 +267,43 @@ const fileDigest = (path: string) =>
  * The digest of every regular file below a host folder, or null when the folder holds a link or
  * anything else that is neither a folder nor a regular file.
  */
-export async function hostInstallationDigest(root: string): Promise<string | null> {
+export async function hostInstallationDigest(
+  root: string,
+  controls: PathControls = {},
+): Promise<string | null> {
   const files: [string, string][] = [];
-  const walk = async (folder: string): Promise<boolean> => {
-    for (const name of await readdir(folder)) {
-      const path = join(folder, name);
-      const entry = await lstat(path);
-      if (entry.isDirectory()) {
-        if (!(await walk(path))) return false;
-      } else if (entry.isFile())
-        files.push([relative(root, path).split(sep).join('/'), await fileDigest(path)]);
-      else return false;
-    }
-    return true;
+  // The job's controls end the hashing at once, also within one file: a halt, never a missing digest.
+  const hashed = (signal: AbortSignal) => {
+    const walk = async (folder: string): Promise<boolean> => {
+      for (const name of await readdir(folder)) {
+        signal.throwIfAborted();
+        const path = join(folder, name);
+        const entry = await lstat(path);
+        if (entry.isDirectory()) {
+          if (!(await walk(path))) return false;
+        } else if (entry.isFile())
+          files.push([relative(root, path).split(sep).join('/'), await fileDigest(path, signal)]);
+        else return false;
+      }
+      return true;
+    };
+    return walk(root);
   };
   try {
-    return (await walk(root)) && files.length > 0 ? installationDigest(files) : null;
-  } catch {
+    return (await withinPathControls(controls, hashed)) && files.length > 0
+      ? installationDigest(files)
+      : null;
+  } catch (error) {
+    if (error instanceof PathResolutionStopped) throw error;
     return null;
   }
+}
+
+// The job's abort and deadline, checked between steps of a lookup.
+function checkControls(controls: PathControls): void {
+  if (controls.signal?.aborted) throw new PathResolutionStopped('aborted');
+  if (controls.deadline !== undefined && Date.now() >= controls.deadline)
+    throw new PathResolutionStopped('deadline');
 }
 
 // The manifests that mark the root of a native client's package around its `bin` folder: the
@@ -317,32 +342,43 @@ export interface PartsSource {
   readonly launcher: 'native' | 'wsl';
   readonly distribution: string | null;
   readonly platform: NodeJS.Platform;
-  readonly run: (executable: string, args: readonly string[]) => Promise<ProcessOutcome>;
+  readonly run: (
+    executable: string,
+    args: readonly string[],
+    controls?: PathControls,
+  ) => Promise<ProcessOutcome>;
+}
+
+// A helper call the job's controls ended: a halt of the job, never a gap that starts a probe. An
+// expiry of the call's own time limit before the job's deadline stays an ordinary failure.
+function stoppedByControls(answer: ProcessOutcome, controls: PathControls): void {
+  if (answer.aborted || controls.signal?.aborted) throw new PathResolutionStopped('aborted');
+  if (answer.expired && controls.deadline !== undefined && Date.now() >= controls.deadline)
+    throw new PathResolutionStopped('deadline');
 }
 
 const SUM_LINE = /^([0-9a-f]{64}) [ *](\/.+)$/u;
 
 // In WSL: the client's package resolved from its launcher link (an npm launcher script names the
 // package root two folders up), every file of it by `sha256sum`, and the system's bubblewrap.
-async function wslInstallationDigest(source: PartsSource): Promise<string | null> {
-  const lines = (outcome: ProcessOutcome) =>
-    outcome.code === 0 ? outcome.stdout.split('\n').filter((line) => line !== '') : null;
-  const resolved = lines(await source.run('/usr/bin/readlink', ['-f', source.executable]));
+async function wslInstallationDigest(
+  source: PartsSource,
+  controls: PathControls,
+): Promise<string | null> {
+  const lines = (outcome: ProcessOutcome) => {
+    stoppedByControls(outcome, controls);
+    return outcome.code === 0 ? outcome.stdout.split('\n').filter((line) => line !== '') : null;
+  };
+  const run = (executable: string, args: readonly string[]) =>
+    source.run(executable, args, controls);
+  const resolved = lines(await run('/usr/bin/readlink', ['-f', source.executable]));
   if (resolved?.length !== 1 || !posix.isAbsolute(resolved[0]!)) return null;
   const launcher = resolved[0]!;
   const root = launcher.endsWith('/bin/codex.js')
     ? posix.dirname(posix.dirname(launcher))
     : posix.dirname(launcher);
   const sums = lines(
-    await source.run('/usr/bin/find', [
-      root,
-      '-type',
-      'f',
-      '-exec',
-      '/usr/bin/sha256sum',
-      '{}',
-      '+',
-    ]),
+    await run('/usr/bin/find', [root, '-type', 'f', '-exec', '/usr/bin/sha256sum', '{}', '+']),
   );
   if (sums === null || sums.length === 0) return null;
   const files: [string, string][] = [];
@@ -351,7 +387,7 @@ async function wslInstallationDigest(source: PartsSource): Promise<string | null
     if (!match || !match[2]!.startsWith(`${root}/`)) return null;
     files.push([match[2]!.slice(root.length + 1), match[1]!]);
   }
-  const bwrap = lines(await source.run('/usr/bin/sha256sum', ['/usr/bin/bwrap']));
+  const bwrap = lines(await run('/usr/bin/sha256sum', ['/usr/bin/bwrap']));
   const system = bwrap === null ? 'absent' : (SUM_LINE.exec(bwrap[0] ?? '')?.[1] ?? null);
   if (system === null) return null;
   files.push(['/usr/bin/bwrap', system]);
@@ -394,28 +430,41 @@ const thrownMessage = (error: unknown): string =>
 export async function codexQualificationAnswer(
   source: PartsSource,
   profile: Pick<ModelProfile, 'model' | 'effort'>,
-  hostDigest: (root: string) => Promise<string | null> = hostInstallationDigest,
+  hostDigest: (
+    root: string,
+    controls?: PathControls,
+  ) => Promise<string | null> = hostInstallationDigest,
+  // The job's signal and deadline: a step they stop throws `PathResolutionStopped`, a halt of the
+  // job, never a gap that starts a fresh probe.
+  controls: PathControls = {},
 ): Promise<PartsAnswer> {
   const gap = (reason: PartsGapReason, message: string | null = null): PartsAnswer => ({
     parts: null,
     gap: { reason, message },
   });
+  checkControls(controls);
   let answer: ProcessOutcome;
   try {
-    answer = await source.run(source.executable, ['--version']);
+    answer = await source.run(source.executable, ['--version'], controls);
   } catch (error) {
+    if (error instanceof PathResolutionStopped) throw error;
     return gap('version_call_failed', thrownMessage(error));
   }
+  stoppedByControls(answer, controls);
   const version = answer.code === 0 ? answer.stdout.trim() : '';
   if (!VERSION.test(version)) return gap('version_unreadable');
   let installationSha256: string | null = null;
   try {
-    if (source.launcher === 'wsl') installationSha256 = await wslInstallationDigest(source);
+    if (source.launcher === 'wsl')
+      installationSha256 = await wslInstallationDigest(source, controls);
     else {
       const root = await nativeInstallationRoot(source.executable);
-      if (root !== null) installationSha256 = await hostDigest(root);
+      if (root !== null)
+        installationSha256 = await withinPathControls(controls, () => hostDigest(root, controls));
     }
+    checkControls(controls);
   } catch (error) {
+    if (error instanceof PathResolutionStopped) throw error;
     return gap('installation_unreadable', thrownMessage(error));
   }
   if (installationSha256 === null) return gap('installation_unknown');
@@ -453,8 +502,13 @@ export interface QualifiedProbeInput {
   readonly folder: string;
   readonly maxAgeDays: number;
   readonly now: () => number;
-  // The key parts of a Codex adapter, or the reason they cannot be learned.
-  readonly parts: (adapter: ProviderAdapter, profile: ModelProfile) => Promise<PartsAnswer>;
+  // The key parts of a Codex adapter for the active profile, or the reason they cannot be learned,
+  // under the job's controls: a lookup they stop throws `PathResolutionStopped`.
+  readonly parts: (
+    adapter: ProviderAdapter,
+    profile: ModelProfile,
+    controls: PathControls,
+  ) => Promise<PartsAnswer>;
 }
 
 const CODEX = 'codex-cli';
@@ -469,23 +523,34 @@ export function adapterConfinement(adapter: ProviderAdapter): ReadConfinement {
  * entry: the job's record names the confinement. Under `strict` a remembered pass of the adapter's
  * key lets it start without a model call; otherwise the probe runs once: a pass is remembered, a
  * failure forgets any pass of that key. When the key parts cannot be learned, the probe runs and its
- * entry names the reason. Every other adapter is probed per job as before.
+ * entry names the reason. Every other adapter is probed per job as before. Everything is keyed by
+ * the active profile of the request. A lookup the job's controls stop answers bare `false` without
+ * a probe: dispatch reads the halt from its own controls.
  */
 export function qualifiedProbe(
   input: QualifiedProbeInput,
   onProbe: (entry: JobProbeEntry) => void,
 ): ProfileProbe {
   return async (request) => {
-    const adapter = input.probe.adapters.find(
-      (entry) => entry.id === request.adapter && entry.billing === request.billing,
-    );
-    const profile = adapter && probedProfile(input.probe, adapter);
-    if (adapter?.id !== CODEX || profile === undefined)
+    const adapter = selectedAdapter(input.probe, request);
+    const { profile } = request;
+    if (adapter?.id !== CODEX)
       return profileProbe(input.probe, (entry) => onProbe({ ...entry, qualification: null }))(
         request,
       );
     if (adapterConfinement(adapter) === 'non-strict') return true;
-    const { parts, gap } = await input.parts(adapter, profile);
+    let answer: PartsAnswer;
+    try {
+      answer = await input.parts(adapter, profile, {
+        signal: request.signal,
+        deadline: request.deadline,
+      });
+    } catch (error) {
+      // A halt is no gap: no fresh probe starts.
+      if (error instanceof PathResolutionStopped) return false;
+      throw error;
+    }
+    const { parts, gap } = answer;
     const key = parts === null ? null : qualificationKey(parts);
     if (key !== null) {
       const stored = await readQualification(input.folder, key, input.now(), input.maxAgeDays);

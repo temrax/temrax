@@ -18,11 +18,61 @@ export function checkPathControls(controls: PathControls): void {
   if (controls.deadline !== undefined && Date.now() >= controls.deadline)
     throw new PathResolutionStopped('deadline');
 }
+
+// The longest wait one timer holds; a later deadline is waited for in steps of it.
+const LONGEST_TIMER_MS = 2_147_483_647;
+
+/**
+ * Waits for a lookup under the job's controls. An abort or the deadline ends the wait at once with
+ * `PathResolutionStopped`, also while the lookup's own reading is stalled; the lookup gets a signal
+ * that fires then, so that its reading stops at its next step. A lookup that settles first gives its
+ * own value or error.
+ */
+export async function withinPathControls<T>(
+  controls: PathControls,
+  lookup: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  checkPathControls(controls);
+  const stop = new AbortController();
+  let release = (): void => undefined;
+  const halted = new Promise<never>((_resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = (reason: 'aborted' | 'deadline') => {
+      release();
+      stop.abort();
+      reject(new PathResolutionStopped(reason));
+    };
+    const onAbort = () => end('aborted');
+    const arm = (deadline: number) => {
+      const left = deadline - Date.now();
+      if (left <= 0) return end('deadline');
+      timer = setTimeout(() => arm(deadline), Math.min(left, LONGEST_TIMER_MS));
+    };
+    release = () => {
+      clearTimeout(timer);
+      controls.signal?.removeEventListener('abort', onAbort);
+    };
+    controls.signal?.addEventListener('abort', onAbort, { once: true });
+    if (controls.deadline !== undefined) arm(controls.deadline);
+  });
+  halted.catch(() => undefined);
+  const running = lookup(stop.signal);
+  running.catch(() => undefined);
+  try {
+    return await Promise.race([running, halted]);
+  } finally {
+    release();
+  }
+}
 export interface Launcher {
   readonly launch: ProcessLauncher;
   readonly location: 'native' | 'wsl';
   readonly resolvePath: (path: string, controls?: PathControls) => Promise<string>;
-  readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
+  // The job's controls stop the lookup: a stopped lookup throws `PathResolutionStopped`.
+  readonly modelEvidence: (
+    thread: string,
+    controls?: PathControls,
+  ) => Promise<ModelEvidence | null>;
 }
 const bindings = new WeakMap<ProcessLauncher, Launcher>();
 // Internal construction seam; not part of the package's public exports.
@@ -50,7 +100,13 @@ export function nativeLauncher(options: {
       return path;
     },
     launch: nativeExecution(options.slot, { CODEX_HOME: options.codexHome }),
-    modelEvidence: (thread) => nativeModelEvidence(options.codexHome, thread),
+    modelEvidence: async (thread, controls = {}) => {
+      const evidence = await withinPathControls(controls, (signal) =>
+        nativeModelEvidence(options.codexHome, thread, signal),
+      );
+      checkPathControls(controls);
+      return evidence;
+    },
   };
   return registerLauncher(binding);
 }
@@ -72,20 +128,25 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
       return wslPath(options, path, controls);
     },
     launch: wslExecution(options, { CODEX_HOME: options.codexHome }),
-    async modelEvidence(thread) {
+    async modelEvidence(thread, controls = {}) {
+      checkPathControls(controls);
       if (!THREAD.test(thread)) return null;
-      try {
-        const records = await wslRequest(options, {
-          operation: 'records',
-          directory: posix.join(options.codexHome, 'sessions'),
-          suffix: thread + '.jsonl',
-        });
-        return Array.isArray(records) && records.every((value) => typeof value === 'string')
-          ? sessionEvidence(thread, records, 'posix')
-          : null;
-      } catch {
-        return null;
-      }
+      // The controls' signal cancels the request; the wait ends with them at once.
+      const records = await withinPathControls(controls, (signal) =>
+        wslRequest(
+          options,
+          {
+            operation: 'records',
+            directory: posix.join(options.codexHome, 'sessions'),
+            suffix: thread + '.jsonl',
+          },
+          signal,
+        ).catch(() => null),
+      );
+      checkPathControls(controls);
+      return Array.isArray(records) && records.every((value) => typeof value === 'string')
+        ? sessionEvidence(thread, records, 'posix')
+        : null;
     },
   };
   return registerLauncher(binding);

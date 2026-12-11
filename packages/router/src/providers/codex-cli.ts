@@ -70,7 +70,14 @@ export interface CodexCliOptions {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly launch: ProcessLauncher;
   // Reads the model evidence of a thread from where the launcher keeps the session records.
-  readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
+  // The job's controls stop the lookup; a stopped lookup throws `PathResolutionStopped`.
+  readonly modelEvidence: (
+    thread: string,
+    controls?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly deadline?: number | undefined;
+    },
+  ) => Promise<ModelEvidence | null>;
   // The read confinement; absent means `strict`. `non-strict` names the host paths of the
   // credential files it denies as a best effort.
   readonly confinement?: CodexConfinement;
@@ -442,7 +449,25 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     if (run.started) started();
     const { report: classified, thread } = classifyCodex(run);
     if (thread === null) return classified;
-    const evidence = await options.modelEvidence(thread);
+    // The lookup runs under the job's controls: stopped by them, the attempt is a halt, never a
+    // missing evidence that reads as another model.
+    let looked: ModelEvidence | null;
+    try {
+      looked = await options.modelEvidence(thread, {
+        signal: request.signal,
+        deadline: request.deadline,
+      });
+    } catch (error) {
+      if (error instanceof PathResolutionStopped)
+        return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
+          detail:
+            error.reason === 'aborted'
+              ? 'aborted by the caller'
+              : 'deadline reached during the model evidence lookup',
+        });
+      throw error;
+    }
+    const evidence = looked;
     const mismatch =
       evidence === null ||
       evidence.model !== request.model ||
