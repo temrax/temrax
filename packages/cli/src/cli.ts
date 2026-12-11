@@ -1,6 +1,7 @@
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
+import { hostCommand } from './host-mark.ts';
 import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -9,9 +10,9 @@ import { route } from './route.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
-// The commands of the primary contract. `route`, `doctor`, `observe`, `slot`, `verify`, `review`
-// and `gate` exist in this phase; `render` belongs to a later phase and answers with a structured
-// refusal instead of a placeholder result.
+// The commands of the primary contract. `route`, `doctor`, `observe`, `slot`, `verify`, `review`,
+// `gate` and `host` exist in this phase; `render` belongs to a later phase and answers with a
+// structured refusal instead of a placeholder result.
 const COMMANDS = {
   route,
   doctor,
@@ -20,6 +21,7 @@ const COMMANDS = {
   verify,
   review: reviewCommand,
   gate: gateCommand,
+  host: hostCommand,
   render: null,
 } as const;
 
@@ -40,6 +42,7 @@ export const USAGE = [
   '  review   status and run: the round of a role on a pull request, its record and report',
   '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces;',
   '           choose the contract and check the records to publish',
+  "  host     mark this host personal for named providers' subscriptions, or unmark it",
   '',
   'Commands of later phases (refused with command_not_in_phase):',
   '  render',

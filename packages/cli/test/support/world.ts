@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import type { TestContext } from 'node:test';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
+import { markText, writeMark } from '../../../router/test/support/personal-host.ts';
+import { personalHostPlace } from '../../src/host.ts';
 import type { Host } from '../../src/host.ts';
 import { createPrivateFolder } from '../../src/places.ts';
 
@@ -108,17 +110,25 @@ function commitAll(repository: string, message: string): string {
   return git(repository, ['rev-parse', 'HEAD']);
 }
 
-export function makeWorld(
-  t: TestContext,
-  options: { readonly config?: unknown; readonly candidateFiles?: Record<string, string> } = {},
-): World {
+export interface WorldOptions {
+  readonly config?: unknown;
+  readonly candidateFiles?: Record<string, string>;
+  // The providers the world's personal-host mark lists, or null for a host without a mark. A
+  // world is marked for both providers unless a test says otherwise.
+  readonly personal?: readonly string[] | null;
+}
+
+export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-cli-')));
   t.after(() => removeAll(root));
   const home = join(root, 'home');
   const temporary = join(root, 'temporary');
   const repository = join(root, 'repository');
+  // Windows keeps the personal-host mark in the local application data folder.
+  const localFolder = join(root, 'local-app-data');
   mkdirSync(home);
   mkdirSync(temporary);
+  if (process.platform === 'win32') mkdirSync(localFolder);
   // The home of the test is private as a real user's home is: the supervisor refuses slots that
   // other users can write.
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
@@ -142,7 +152,9 @@ export function makeWorld(
     platform: process.platform,
     environment: {
       PATH: process.env.PATH,
-      ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+      ...(process.platform === 'win32'
+        ? { SystemRoot: process.env.SystemRoot, ['LOCALAPPDATA']: localFolder }
+        : {}),
     },
     home,
     temporary,
@@ -156,6 +168,8 @@ export function makeWorld(
     wslExecution: (wsl) => wslExecution(wsl),
     wslShell: async () => ({ code: null, stdout: '' }),
   };
+  const personal = options.personal === undefined ? ['openai', 'anthropic'] : options.personal;
+  if (personal !== null) writeMark(personalHostPlace(host), markText(personal));
   return {
     root,
     home,

@@ -1,5 +1,8 @@
 import { isSupervised } from '@temrax/supervisor/execution';
+import { coversSubscription } from '../host.ts';
+import type { PersonalHostAllowance } from '../host.ts';
 import { launcherBinding } from '../launchers/index.ts';
+import { RouterRefusal } from '../refusal.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -25,7 +28,12 @@ export interface ClaudeCliOptions {
   readonly launch: ProcessLauncher;
   readonly maxBudgetUsd: number;
   readonly operations?: readonly Operation[];
+  // The host's allowance from `readPersonalHost`: the subscription billing needs one that covers
+  // Anthropic. API billing does not read it.
+  readonly personalHost?: PersonalHostAllowance | null;
 }
+
+const PROVIDER = 'anthropic';
 
 // Host-session variables of a calling Claude Code session: the nested call must run as a plain
 // CLI, or it may take over the host's own authentication.
@@ -308,9 +316,20 @@ export function claudeDiagnostic(
 // The Claude CLI under one billing: API billing on the configured key, or the subscription.
 // Before any inference `auth status` must show exactly that billing; otherwise nothing runs.
 // Every report carries the early-rejection statement and the diagnostic of the attempt.
-export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
+export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
+  // The options as they were at construction: the checks below and every attempt read this copy,
+  // so a caller that changes its own object afterwards (its billing, above all) changes nothing.
+  const options: ClaudeCliOptions = Object.freeze({
+    ...given,
+    environment: Object.freeze({ ...given.environment }),
+  });
   const invalid = (reason: string) => new TypeError(`claude-cli: ${reason}`);
   if (options.billing !== 'api' && options.billing !== 'subscription') throw invalid('billing');
+  if (options.billing === 'subscription' && !coversSubscription(options.personalHost, PROVIDER))
+    throw new RouterRefusal(
+      'subscription_not_personal',
+      `the subscription of provider ${PROVIDER} is not allowed on this host: no personal-host mark covers it, or this is a CI run`,
+    );
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
   if (!(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)) throw invalid('budget');
   const operations = options.operations ?? ['review', 'qa'];
@@ -451,7 +470,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       confirmedEnd: isSupervised(options.launch),
     },
     id: 'claude-cli',
-    provider: 'anthropic',
+    provider: PROVIDER,
     billing: options.billing,
     operations,
     usageFormat: 'claude-stream-json',

@@ -27,6 +27,7 @@ import {
   openaiFallback,
   openaiPrimary,
 } from './fixtures.ts';
+import { personalHost } from './personal-host.ts';
 import { bound } from './view.ts';
 
 export { anthropicFallback, anthropicPrimary, openaiFallback, openaiPrimary };
@@ -151,6 +152,7 @@ export function context(registry: ProviderRegistry, fields: Partial<JobContext> 
     config,
     catalog,
     priceCatalog: 'invented-catalog-2026-11-30',
+    personalHost: personalHost(),
     ...fields,
   };
 }

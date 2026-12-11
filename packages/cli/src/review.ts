@@ -34,12 +34,20 @@ import {
   writeVerdict,
 } from '@temrax/review';
 import type { DomainAnswer, DomainBlockCode, Locale, RoundPlan } from '@temrax/review';
-import { findingLines, refusedResult, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
+import {
+  findingLines,
+  readPersonalHost,
+  refusedResult,
+  ROUTES,
+  routerLimits,
+  writeResultFile,
+} from '@temrax/router';
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
@@ -726,6 +734,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     bound,
     callerProvider: request.callerProvider,
     configDir: null,
+    personalHost: readPersonalHost(personalHostPlace(host)),
   });
   const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
   const probeRecord = writeProbeRecord(

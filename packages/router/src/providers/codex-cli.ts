@@ -4,7 +4,10 @@ import type { PathControls } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
 import { lstat, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import { coversSubscription } from '../host.ts';
+import type { PersonalHostAllowance } from '../host.ts';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
+import { RouterRefusal } from '../refusal.ts';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
 import type {
@@ -81,7 +84,12 @@ export interface CodexCliOptions {
   // The read confinement; absent means `strict`. `non-strict` names the host paths of the
   // credential files it denies as a best effort.
   readonly confinement?: CodexConfinement;
+  // The host's allowance from `readPersonalHost`; the Codex CLI runs only on the subscription, so
+  // it needs one that covers OpenAI.
+  readonly personalHost?: PersonalHostAllowance | null;
 }
+
+const PROVIDER = 'openai';
 
 export type CodexConfinement = ReadConfinementSpec;
 
@@ -354,6 +362,11 @@ export function classifyCodex(run: ProcessOutcome): {
 // never receives an API key: the login must be the subscription, or nothing runs.
 export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`codex-cli: ${reason}`);
+  if (!coversSubscription(options.personalHost, PROVIDER))
+    throw new RouterRefusal(
+      'subscription_not_personal',
+      `the subscription of provider ${PROVIDER} is not allowed on this host: no personal-host mark covers it, or this is a CI run`,
+    );
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
   const binding = launcherBinding(options.launch);
   if (!binding) throw invalid('launcher binding required');
@@ -508,7 +521,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       confirmedEnd: isSupervised(options.launch),
     },
     id: 'codex-cli',
-    provider: 'openai',
+    provider: PROVIDER,
     billing: 'subscription',
     operations: ['review'],
     usageFormat: 'codex-exec-json',

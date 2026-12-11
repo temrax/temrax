@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import type { Transport } from '@temrax/router';
+import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
@@ -67,6 +67,12 @@ export interface Host {
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
   // with recorded answers.
   readonly github?: (gh: string) => GitHubRunner;
+}
+
+// Where the router reads this host's personal-host mark: the platform, the environment as the
+// process got it (before the reduction a child's environment gets) and the home folder.
+export function personalHostPlace(host: Host): PersonalHostPlace {
+  return { platform: host.platform, environment: host.environment, home: host.home };
 }
 
 const SHELL_MS = 60_000;
