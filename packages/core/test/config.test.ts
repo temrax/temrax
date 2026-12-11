@@ -64,7 +64,7 @@ test('an invalid lower layer cannot be hidden by a valid run override', () => {
     isRefusal('invalid_document', 'project'),
   );
   assert.throws(
-    () => resolveConfig({ project: '{"schemaVersion":6}', override: '{"schemaVersion":1}' }),
+    () => resolveConfig({ project: '{"schemaVersion":7}', override: '{"schemaVersion":1}' }),
     isRefusal('unsupported_version', 'project'),
   );
 });

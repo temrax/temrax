@@ -2,6 +2,7 @@
 // records on a pull request and plans its next round; `run` reviews the round, writes the bound
 // record, reports it through the VCS adapter and answers under the verdict's effect level.
 // `docs/design/review-command.md` is the note.
+import { fromVersion5 } from '@temrax/core/config';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -230,7 +231,7 @@ async function baseConfig(
       );
     throw error;
   }
-  if (config.schemaVersion !== 5)
+  if (!fromVersion5(config))
     throw new CliRefusal('review_unconfigured', 'the base configuration has no review section');
   return config;
 }

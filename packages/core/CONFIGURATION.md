@@ -1,6 +1,6 @@
 # Configuration loader
 
-Import `loadConfig`, `resolveConfig` and `ConfigRefusal` from `@temrax/core/config`. The loader serves the standalone router without a procedure package. It uses the versioned reader at `@temrax/schema/config` and the published schemas `@temrax/schema/config-v1.schema.json`, `config-v2.schema.json`, `config-v3.schema.json`, `config-v4.schema.json` and `config-v5.schema.json`. The documented [example](../../docs/examples/temrax.config.json) contains invented identifiers and an unroutable example endpoint; it is not this repository's active configuration.
+Import `loadConfig`, `resolveConfig` and `ConfigRefusal` from `@temrax/core/config`. The loader serves the standalone router without a procedure package. It uses the versioned reader at `@temrax/schema/config` and the published schemas `@temrax/schema/config-v1.schema.json`, `config-v2.schema.json`, `config-v3.schema.json`, `config-v4.schema.json`, `config-v5.schema.json` and `config-v6.schema.json`. The documented [example](../../docs/examples/temrax.config.json) contains invented identifiers and an unroutable example endpoint; it is not this repository's active configuration.
 
 ```ts
 import { loadConfig } from '@temrax/core/config';
@@ -67,3 +67,7 @@ Configured patterns use ECMAScript regular expressions with the `u` flag. Each l
 ## Contract evidence
 
 The v1 to v4 readers, schemas and invented fixtures stay available beside version 5; tests pin the v1 to v4 schema bytes. At this package's merge, any subsequent widening, narrowing or semantic change requires a new version. The independent `config-oracle.json` expectation table was authored before the implementation. Tests exercise its boundary and precedence decisions through public entries, and a real temporary Git repository demonstrates that candidate content and replacement refs do not affect the selected base. These are P1 evidence for claim 8 and the configuration part of candidate isolation; the later gate supplies the remaining end-to-end evidence.
+
+## Version 6
+
+Version 6 adds the project's data release, `security.providerData` (REQ-SEC-003): per provider, the operations, commit sides and attachments that may go to it, and file classes withheld from it in addition to the global exclusions. Every section of version 5 keeps its meaning, and the per-run override cannot set the release. Without a release the router sends nothing once its enforcement lands (M1.S1b). Field forms are in [the design note](../../docs/design/config-v6-provider-data.md). This repository's own file moves to version 6 together with a pin whose reader knows it.

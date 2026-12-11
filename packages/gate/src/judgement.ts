@@ -3,6 +3,7 @@
 // only, and every required surface against the acceptances. Closed by default: the gate is open
 // only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
 // is the note.
+import { fromVersion5 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { eligibleUse } from '@temrax/review';
@@ -192,7 +193,7 @@ function judgeRole(
 // The reasons of the delivery as a whole: configuration, contract and verify.
 function deliveryReasons(input: JudgementInput, config: EffectiveConfig): GateReason[] {
   const reasons: GateReason[] = [];
-  if (config.schemaVersion !== 5) reasons.push(reason('gate_unconfigured'));
+  if (!fromVersion5(config)) reasons.push(reason('gate_unconfigured'));
   const { contract, verify } = input;
   if (contract.head === null || contract.head.schemaVersion !== 2)
     reasons.push(reason('contract_unknown', { record: contract.digest }));

@@ -170,3 +170,10 @@ test('the gate never takes a tree or an image from the caller', async (t) => {
   assert.equal(answer.status, 'written');
   assert.notEqual(answer.status === 'written' && answer.record.accepted.tree, 'e'.repeat(40));
 });
+
+test('a base configuration of version 6 writes an acceptance as version 5 does; version 4 stays unconfigured', async (t) => {
+  const { write } = await world(t);
+  refusedWith(await write({}, configOf({ version: 4 })), 'gate_unconfigured');
+  const six = await write({}, configOf({ version: 6 }));
+  assert.equal(six.status, 'written');
+});

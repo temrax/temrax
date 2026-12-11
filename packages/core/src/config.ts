@@ -1,3 +1,4 @@
+import { fromVersion5 } from '@temrax/schema/config';
 import {
   ConfigRefusal,
   parseConfig,
@@ -22,6 +23,10 @@ import { readConfigSource, validateConfigSource, type ConfigSource } from './con
 export {
   ConfigRefusal,
   contractRefDefault,
+  fromVersion3,
+  fromVersion4,
+  fromVersion5,
+  fromVersion6,
   evidenceDefaults,
   executionDefaults,
   mergeGovernanceDefaults,
@@ -39,6 +44,8 @@ export type {
   EffectiveConfigV3,
   EffectiveConfigV4,
   EffectiveConfigV5,
+  EffectiveConfigV6,
+  EffectiveConfigFromV5,
   EvidenceSettings,
   ExecutionSettings,
   FamilyMode,
@@ -151,17 +158,17 @@ export const teamPreset = Object.freeze({
 
 /** The operation section of version 5; versions 1 to 4 run as `single-user`. */
 export function operationSettings(config: EffectiveConfig): OperationSettings {
-  return config.schemaVersion === 5 ? config.operation : operationDefaults;
+  return fromVersion5(config) ? config.operation : operationDefaults;
 }
 
 /** The review section of version 5; versions 1 to 4 get the defaults. */
 export function reviewSettings(config: EffectiveConfig): ReviewSettings {
-  return config.schemaVersion === 5 ? config.review : reviewDefaults;
+  return fromVersion5(config) ? config.review : reviewDefaults;
 }
 
 /** The merge governance section of version 5; versions 1 to 4 get the defaults. */
 export function mergeGovernanceSettings(config: EffectiveConfig): MergeGovernanceSettings {
-  return config.schemaVersion === 5 ? config.mergeGovernance : mergeGovernanceDefaults;
+  return fromVersion5(config) ? config.mergeGovernance : mergeGovernanceDefaults;
 }
 
 /** Pure layer seam. Project and override text must be supplied by a trusted launcher. */
@@ -190,7 +197,8 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
       execution: { slots: { ...executionDefaults.slots }, resources: [] },
     });
   if (version >= 4) merged = mergeObjects(merged, { evidence: structuredClone(evidenceDefaults) });
-  if (version === 5) {
+  // Version 6 keeps every section of version 5 and adds only the project's data release.
+  if (version >= 5) {
     merged = mergeObjects(merged, {
       evidence: { git: { contractRef: contractRefDefault } },
       operation: { ...operationDefaults },
@@ -199,7 +207,7 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
     });
     // The team preset sets every effect level to `required` (REQ-TEAM-001, -006); the project may
     // state them again, but never `observing`, which the reader refuses in team mode.
-    if (project?.schemaVersion === 5 && project.operation?.mode === 'team')
+    if (project !== undefined && fromVersion5(project) && project.operation?.mode === 'team')
       merged = mergeObjects(merged, structuredClone(teamPreset));
   }
   if (project) merged = mergeObjects(merged, { ...project });

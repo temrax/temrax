@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 6,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -37,6 +37,14 @@
     "readProfile": {
       "denyPaths": ["/srv/toy-keys"],
       "allowedTools": ["read", "search"]
-    }
+    },
+    "providerData": [
+      {
+        "provider": "toy",
+        "operations": ["review"],
+        "sides": ["base", "candidate"],
+        "attachments": false
+      }
+    ]
   }
 }

@@ -1,0 +1,717 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Configuration layer, version 6",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 6
+    },
+    "router": {
+      "$ref": "#/$defs/router"
+    },
+    "models": {
+      "$ref": "#/$defs/models"
+    },
+    "credentials": {
+      "$ref": "#/$defs/credentials"
+    },
+    "security": {
+      "$ref": "#/$defs/security"
+    },
+    "delivery": {
+      "$ref": "#/$defs/delivery"
+    },
+    "operation": {
+      "$ref": "#/$defs/operation"
+    },
+    "evidence": {
+      "$ref": "#/$defs/evidence"
+    },
+    "review": {
+      "$ref": "#/$defs/review"
+    },
+    "mergeGovernance": {
+      "$ref": "#/$defs/mergeGovernance"
+    },
+    "observation": {
+      "$ref": "#/$defs/observation"
+    },
+    "execution": {
+      "$ref": "#/$defs/execution"
+    },
+    "evaluation": {
+      "$ref": "#/$defs/evaluation"
+    },
+    "pricing": {
+      "$ref": "#/$defs/pricing"
+    }
+  },
+  "required": ["schemaVersion"],
+  "additionalProperties": false,
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "^[\\s\\S]{1,256}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "credentialName": {
+      "type": "string",
+      "pattern": "^TEMRAX_[A-Z][A-Z0-9_]{0,119}$"
+    },
+    "effectLevel": {
+      "enum": ["observing", "required"]
+    },
+    "assignment": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": ["role", "profiles"],
+      "additionalProperties": false
+    },
+    "router": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "enum": ["api-first", "subscription-only"]
+        },
+        "assignments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assignment"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "maxBudgetUsd": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "effectLevel": {
+          "$ref": "#/$defs/effectLevel"
+        },
+        "readConfinement": {
+          "enum": ["strict", "non-strict"]
+        },
+        "qualificationMaxAgeDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "provider": {
+          "$ref": "#/$defs/identifier"
+        },
+        "family": {
+          "$ref": "#/$defs/identifier"
+        },
+        "model": {
+          "$ref": "#/$defs/text"
+        },
+        "effort": {
+          "$ref": "#/$defs/identifier"
+        },
+        "credentialName": {
+          "$ref": "#/$defs/credentialName"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": ["id", "provider", "family", "model", "effort"],
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/model"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "credential": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/credentialName"
+        }
+      },
+      "required": ["provider", "name"],
+      "additionalProperties": false
+    },
+    "credentials": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credential"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "readProfile": {
+      "type": "object",
+      "properties": {
+        "denyPaths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "allowedTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "security": {
+      "type": "object",
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "secretPatterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "readProfile": {
+          "$ref": "#/$defs/readProfile"
+        },
+        "providerData": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/providerRelease"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "stage": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "$ref": "#/$defs/identifier"
+        },
+        "stage": {
+          "enum": ["built", "accepted", "observing", "required", "suspended"]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "evidence": {
+          "$ref": "#/$defs/text"
+        },
+        "decision": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": ["component", "stage", "date", "evidence", "decision"],
+      "additionalProperties": false
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stage"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^(?=.{6,255}$)(?!.*\\.lock(?:/|$))refs/(?!(?:heads|tags|remotes|notes)/)(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/){0,15}[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+    },
+    "verifySettings": {
+      "type": "object",
+      "properties": {
+        "unknown": {
+          "enum": ["broad", "block"]
+        },
+        "growthApproval": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "effectLevel": {
+          "$ref": "#/$defs/effectLevel"
+        },
+        "stateDir": {
+          "$ref": "#/$defs/stateDir"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "gitSettings": {
+      "type": "object",
+      "properties": {
+        "approvalRef": {
+          "$ref": "#/$defs/ref"
+        },
+        "markerRef": {
+          "$ref": "#/$defs/ref"
+        },
+        "contractRef": {
+          "$ref": "#/$defs/ref"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "collectionSettings": {
+      "type": "object",
+      "properties": {
+        "recommendAfter": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "storeSettings": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "enum": ["local", "ci-artifact"]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "stackSettings": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/identifier"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "enum": ["build", "format", "lint", "typecheck"]
+          },
+          "minItems": 0,
+          "maxItems": 4
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "verify": {
+          "$ref": "#/$defs/verifySettings"
+        },
+        "git": {
+          "$ref": "#/$defs/gitSettings"
+        },
+        "collection": {
+          "$ref": "#/$defs/collectionSettings"
+        },
+        "store": {
+          "$ref": "#/$defs/storeSettings"
+        },
+        "stack": {
+          "$ref": "#/$defs/stackSettings"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "familyMode": {
+          "enum": ["cross-family", "single-family"]
+        },
+        "familyPolicy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/familyPolicy"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requiredReview"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "shortCheck": {
+          "type": "boolean"
+        },
+        "fixLevels": {
+          "type": "array",
+          "items": {
+            "enum": ["blocker", "major", "minor"]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        },
+        "second": {
+          "$ref": "#/$defs/secondReview"
+        },
+        "acceptNonStrict": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "mergeGovernance": {
+      "type": "object",
+      "properties": {
+        "approvers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "gate": {
+          "$ref": "#/$defs/effectSetting"
+        },
+        "verdict": {
+          "$ref": "#/$defs/effectSetting"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+    },
+    "observation": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "enum": ["file", "git-ref"]
+        },
+        "namespace": {
+          "$ref": "#/$defs/namespace"
+        },
+        "freeText": {
+          "type": "boolean"
+        },
+        "paths": {
+          "enum": ["shorten", "pseudonymize"]
+        },
+        "predicate": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "milliseconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "slotCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "stateDir": {
+      "type": "string",
+      "pattern": "^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$)(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+    },
+    "slots": {
+      "type": "object",
+      "properties": {
+        "load": {
+          "$ref": "#/$defs/slotCount"
+        },
+        "lanes": {
+          "$ref": "#/$defs/slotCount"
+        },
+        "exclusive": {
+          "type": "boolean"
+        },
+        "acquisitionDeadlineMs": {
+          "$ref": "#/$defs/milliseconds"
+        },
+        "runtimeLimitMs": {
+          "$ref": "#/$defs/milliseconds"
+        },
+        "reportIntervalMs": {
+          "$ref": "#/$defs/milliseconds"
+        },
+        "cancelWaitMs": {
+          "$ref": "#/$defs/milliseconds"
+        },
+        "stateDir": {
+          "$ref": "#/$defs/stateDir"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "noneResource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "provider": {
+          "const": "none"
+        }
+      },
+      "required": ["name", "provider"],
+      "additionalProperties": false
+    },
+    "postgresDockerResource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "provider": {
+          "const": "postgres-docker"
+        },
+        "container": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,127}$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$"
+        }
+      },
+      "required": ["name", "provider", "container", "port", "image"],
+      "additionalProperties": false
+    },
+    "resource": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/noneResource"
+        },
+        {
+          "$ref": "#/$defs/postgresDockerResource"
+        }
+      ]
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "slots": {
+          "$ref": "#/$defs/slots"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "evaluation": false,
+    "pricing": false,
+    "account": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+    },
+    "pathPrefix": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": ["single-user", "team"]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "familyPolicy": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "policy": {
+          "enum": ["other-family", "other-model", "any"]
+        }
+      },
+      "required": ["role", "policy"],
+      "additionalProperties": false
+    },
+    "requiredReview": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "const": "repository"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/pathPrefix"
+              },
+              "minItems": 1,
+              "maxItems": 1024
+            }
+          ]
+        }
+      },
+      "required": ["role", "paths"],
+      "additionalProperties": false
+    },
+    "secondReview": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "effectSetting": {
+      "type": "object",
+      "properties": {
+        "effectLevel": {
+          "$ref": "#/$defs/effectLevel"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "providerRelease": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "enum": ["review", "qa", "role"]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        },
+        "sides": {
+          "type": "array",
+          "items": {
+            "enum": ["base", "candidate"]
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "attachments": {
+          "type": "boolean"
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": ["provider", "operations", "sides", "attachments"],
+      "additionalProperties": false
+    }
+  }
+}

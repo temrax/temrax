@@ -562,3 +562,8 @@ test('the approval store is published whole: another message or a record of anot
     'record_unreadable',
   );
 });
+
+test('a configuration of version 6 publishes the refs of version 5; version 4 publishes nothing', () => {
+  assert.deepEqual(publishedRefs(configOf({ version: 6 })), publishedRefs(configOf()));
+  assert.throws(() => publishedRefs(configOf({ version: 4 })));
+});
