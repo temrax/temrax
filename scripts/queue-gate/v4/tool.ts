@@ -20,6 +20,8 @@ export const QUEUE_COMMAND_PATH = 'packages/cli/src/gate-queue-run.ts';
 export const PIN_REF = 'refs/queue-gate/pin';
 export const INSTALL_TIMEOUT_MS = 5 * 60_000;
 export const GATE_TIMEOUT_MS = 10 * 60_000;
+/** V runs the obligations, the tests included: the job's own limit is the bound that matters. */
+export const VERIFY_TIMEOUT_MS = 25 * 60_000;
 
 export type ToolStep = 'fetch' | 'executables' | 'folders' | 'checkout' | 'install';
 
@@ -301,10 +303,11 @@ export function runGate(
   token: string,
   env: (name: string) => string | undefined,
   sources: ToolSources,
+  stage: GateStageOneB | null = null,
 ): GateRun {
   const answer = sources.run(
     tool.executables.node,
-    queueRunArguments(tool, target, enforcing, places.out),
+    queueRunArguments(tool, target, enforcing, places.out, stage),
     {
       cwd: places.cwd,
       env: { ...pick(env, ['PATH', 'HOME']), GH_TOKEN: token },
@@ -320,12 +323,10 @@ export function runGate(
   };
 }
 
-/** What P or V left: the exit, and the answer line the tool wrote to its standard output. */
+/** What P or V left: the exit; the files it wrote are read from its output folder. */
 export interface ToolRun {
   /** The exit status; null when a signal or the time limit ended it. */
   readonly exit: number | null;
-  /** The last line of standard output, the tool's answer line; null when there is none. */
-  readonly line: string | null;
 }
 
 /**
@@ -339,13 +340,12 @@ export function runTool(
   token: string | null,
   env: (name: string) => string | undefined,
   sources: ToolSources,
+  timeoutMs: number = GATE_TIMEOUT_MS,
 ): ToolRun {
   const answer = sources.run(tool.executables.node, args, {
     cwd,
     env: { ...pick(env, ['PATH', 'HOME']), ...(token === null ? {} : { GH_TOKEN: token }) },
-    timeoutMs: GATE_TIMEOUT_MS,
+    timeoutMs,
   });
-  const lines = answer.stdout.toString('utf8').trim().split('\n');
-  const last = lines.at(-1);
-  return { exit: answer.status, line: last === undefined || last === '' ? null : last };
+  return { exit: answer.status };
 }

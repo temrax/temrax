@@ -28,6 +28,7 @@
 // to the pinned gate only: no Git process and no install sees it.
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   accessSync,
   appendFileSync,
@@ -56,9 +57,17 @@ import {
   type SubjectReason,
 } from './subject.ts';
 import {
+  INSTALL_TIMEOUT_MS,
+  pick,
   prepareTool,
+  queuePlanArguments,
   runGate,
+  runTool,
+  VERIFY_TIMEOUT_MS,
+  verifyRunArguments,
   type GateRun,
+  type GateStageOneB,
+  type QueueRunTarget,
   type Pin,
   type ProcessAnswer,
   type Tool,
@@ -350,6 +359,8 @@ export interface WrapperSources extends ToolSources {
   readonly node: string;
   /** Writes a text file. */
   writeFile(path: string, text: string): void;
+  /** Sets one output of the running step (`GITHUB_OUTPUT`), which the job hands on. */
+  output(name: string, value: string): void;
 }
 
 export interface WrapperRun {
@@ -358,10 +369,28 @@ export interface WrapperRun {
   readonly exitCode: 0 | 1;
 }
 
-/** Runs the wrapper over its sources; any error makes the run red. */
-export async function execute(sources: WrapperSources): Promise<WrapperRun> {
-  const header = `## queue-gate wrapper ${VERSION}`;
+/** The job a launch runs: G without an argument, P with `plan`, V with `verify`. */
+export type Job = 'gate' | 'plan' | 'verify';
+
+/** The job the launch's arguments name; anything else fails the wrapper. */
+export function jobOf(args: readonly string[]): Job | null {
+  if (args.length === 0) return 'gate';
+  if (args.length === 1 && (args[0] === 'plan' || args[0] === 'verify')) return args[0];
+  return null;
+}
+
+/** Runs one job of the wrapper over its sources; any error makes the run red. */
+export async function execute(
+  sources: WrapperSources,
+  job: Job | null = 'gate',
+): Promise<WrapperRun> {
+  const header = `## queue-gate wrapper ${VERSION}${job === 'gate' ? '' : `, job ${job ?? 'unknown'}`}`;
   try {
+    if (job === null) throw new Error('the launch names no job of the wrapper');
+    if (job !== 'gate') {
+      const ran = await (job === 'plan' ? planJob(sources) : verifyJob(sources));
+      return { lines: [header, ...ran.lines], outcome: null, exitCode: 0 };
+    }
     const { lines, outcome } = await judge(sources);
     return { lines: [header, ...lines], outcome, exitCode: outcome.red ? 1 : 0 };
   } catch (error) {
@@ -386,10 +415,45 @@ export function placesOf(runnerTemp: string) {
     wrapper: posix.join(artifact, 'wrapper.json'),
     tool: posix.join(runnerTemp, 'queue-gate-tool'),
     cwd: posix.join(runnerTemp, 'queue-gate-cwd'),
+    /** P's output, uploaded as `temrax-plan-<attempt>`; V downloads it to the same place. */
+    plan: posix.join(runnerTemp, 'queue-gate-plan'),
+    /** V's checkout of Q, made by the workflow without user or system Git configuration. */
+    checkout: posix.join(runnerTemp, 'queue-gate-q'),
+    /** V's output, uploaded as `temrax-verify-<attempt>`. */
+    verify: posix.join(runnerTemp, 'queue-gate-verify'),
+    /** G's history, uploaded as `temrax-history-<attempt>`. */
+    history: posix.join(runnerTemp, 'queue-gate-history'),
   };
 }
 
-async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
+const DIGEST = /^[0-9a-f]{64}$/u;
+
+/**
+ * G's stage 1b options (row M7.6c): the digest of P's manifest, as P's job output hands it over, and
+ * the history folder. Without a digest P planned nothing, and G runs without them: verify missing.
+ */
+export function stageOf1b(
+  sources: WrapperSources,
+  run: RunEnvironment,
+  pin: Pin,
+  history: string,
+): GateStageOneB | null {
+  const planDigest = sources.env('QUEUE_GATE_PLAN_DIGEST');
+  if (planDigest === undefined || !DIGEST.test(planDigest)) return null;
+  return {
+    workflowRef: run.workflowRef,
+    workflowSha: run.workflowSha,
+    pin,
+    planDigest,
+    historyOut: history,
+  };
+}
+
+/**
+ * The run as every job reads it (row M7.6c): the environment's commits, the checkout of S, the
+ * event, the wrapper whole at S and the stage at S, and the Git reads over S, X and the base.
+ */
+export function readRun(sources: WrapperSources) {
   const required = (name: string): string => {
     const value = sources.env(name);
     if (value === undefined || value === '') throw new Error(`${name} is not set`);
@@ -461,6 +525,178 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
       sources.git(['merge-base', '--is-ancestor', older, newer]).status === 0,
     mainTip: gitText(['rev-parse', 'refs/remotes/origin/main^{commit}']),
   };
+  return {
+    required,
+    blob,
+    entry,
+    tagCommit,
+    rulesOfMain,
+    run,
+    event,
+    role,
+    atSource,
+    ownStage,
+    subjectGit,
+  };
+}
+
+export type RunRead = ReturnType<typeof readRun>;
+
+/**
+ * The pin whose tool judges the group commit: the pin at S, or the preceding pin when the group
+ * returns main to the state before B's pin (the recovery class). P, V and G take the same one, so
+ * the plan, the run and the judgement name one pin.
+ */
+export function pinOfRun(
+  sources: WrapperSources,
+  read: RunRead,
+): { judge: Judge; pin: Pin | null } {
+  const group = mergeGroupOf(read.event);
+  const judgeAnswer = judgeOf(group.baseSha, read.run.sha, {
+    firstParent: (commit) => read.subjectGit.parents(commit)[0] ?? null,
+    blob: read.entry,
+    readModule: sources.readModule,
+  });
+  const pinRecord =
+    judgeAnswer.kind === 'preceding'
+      ? read.blob(judgeAnswer.preceding.state, PIN_PATH)
+      : read.atSource(PIN_PATH);
+  return { judge: judgeAnswer, pin: knownPin(pinRecord, read.tagCommit) };
+}
+
+/** The group commit of a merge group run and the run that plans, runs and judges it. */
+export function targetOf(sources: WrapperSources, read: RunRead): QueueRunTarget {
+  const group = mergeGroupOf(read.event);
+  return {
+    remote: `${sources.env('GITHUB_SERVER_URL') || 'https://github.com'}/${read.run.repository}`,
+    repository: read.run.repository,
+    base: group.baseSha,
+    group: group.headSha,
+    runId: read.required('GITHUB_RUN_ID'),
+    attempt: read.required('GITHUB_RUN_ATTEMPT'),
+  };
+}
+
+/** What job P or V reports: its summary lines. Neither turns the run red; G decides. */
+export interface JobRun {
+  readonly lines: readonly string[];
+}
+
+/** The pinned tool for P or V, or the line that says why there is none. */
+function toolOf(
+  sources: WrapperSources,
+  read: RunRead,
+  places: ReturnType<typeof placesOf>,
+): { tool: Extract<Tool, { kind: 'ready' }>; pin: Pin } | string {
+  const { pin } = pinOfRun(sources, read);
+  if (pin === null) return '- pin: pin_unknown';
+  const tool = prepareTool(pin, places, sources.node, sources.env, sources);
+  if (tool.kind === 'unsupported') return `- pin ${pin.tag}: pin_unsupported`;
+  if (tool.kind === 'unavailable') return `- pin ${pin.tag}: tool_unavailable (${tool.step})`;
+  return { tool, pin };
+}
+
+/**
+ * Job P (row M7.6c), trusted: plans the group commit with the pinned tool, which resolves the pull
+ * request, its head and the contract from Q and B itself (row M7.6e), and writes P's folder for the
+ * plan artifact. Its outputs: `planned`, and `manifest`, the digest of the manifest's bytes, by
+ * which G takes P's plan. Without a plan both say so, V ends at its first step, and G judges verify
+ * missing.
+ */
+export async function planJob(sources: WrapperSources): Promise<JobRun> {
+  const read = readRun(sources);
+  if (read.run.eventName !== 'merge_group') throw new Error('P runs only in a merge group run');
+  const places = placesOf(read.required('RUNNER_TEMP'));
+  const target = targetOf(sources, read);
+  const lines = [`- job P; group commit ${target.group}; base ${target.base}`];
+  let manifest = '';
+  const chosen = toolOf(sources, read, places);
+  if (typeof chosen === 'string') lines.push(chosen);
+  else {
+    const { tool, pin } = chosen;
+    const ran = runTool(
+      tool,
+      queuePlanArguments(
+        tool,
+        target,
+        { workflowRef: read.run.workflowRef, workflowSha: read.run.workflowSha, pin },
+        places.plan,
+      ),
+      places.cwd,
+      read.required('GITHUB_TOKEN'),
+      sources.env,
+      sources,
+    );
+    const bytes =
+      ran.exit === 0 ? sources.readFile(posix.join(places.plan, 'manifest.json')) : null;
+    if (bytes !== null) manifest = createHash('sha256').update(bytes).digest('hex');
+    lines.push(
+      `- pin ${pin.tag} at ${pin.commit}; P exit ${ran.exit ?? 'none'}; planned: ${manifest === '' ? 'no' : `yes, manifest ${manifest}`}`,
+    );
+  }
+  sources.output('planned', manifest === '' ? 'false' : 'true');
+  sources.output('manifest', manifest);
+  return { lines };
+}
+
+/**
+ * Job V (row M7.6c), untrusted from its first candidate step on: in the checkout of Q the workflow
+ * made without user or system Git configuration, it installs Q's dependencies and runs exactly P's
+ * obligations with the pinned tool, which writes V's folder for the verify artifact. The tool is
+ * prepared before any candidate code runs; no token reaches the install or the run.
+ */
+export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
+  const read = readRun(sources);
+  if (read.run.eventName !== 'merge_group') throw new Error('V runs only in a merge group run');
+  const places = placesOf(read.required('RUNNER_TEMP'));
+  const target = targetOf(sources, read);
+  const lines = [`- job V; group commit ${target.group}; base ${target.base}`];
+  const chosen = toolOf(sources, read, places);
+  if (typeof chosen === 'string') return { lines: [...lines, chosen] };
+  const { tool, pin } = chosen;
+  const installed = sources.run(tool.executables.pnpm, ['install', '--frozen-lockfile'], {
+    cwd: places.checkout,
+    env: {
+      ...pick(sources.env, ['PATH', 'HOME']),
+      CI: 'true',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+    timeoutMs: INSTALL_TIMEOUT_MS,
+  });
+  if (installed.status !== 0)
+    return { lines: [...lines, `- pin ${pin.tag}; the install of Q failed: V did not run`] };
+  const ran = runTool(
+    tool,
+    verifyRunArguments(
+      tool,
+      { checkout: places.checkout, plan: places.plan, attempt: target.attempt },
+      places.verify,
+    ),
+    places.cwd,
+    null,
+    sources.env,
+    sources,
+    VERIFY_TIMEOUT_MS,
+  );
+  lines.push(`- pin ${pin.tag} at ${pin.commit}; V exit ${ran.exit ?? 'none'}`);
+  return { lines };
+}
+
+async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
+  const read = readRun(sources);
+  const {
+    required,
+    blob,
+    tagCommit,
+    rulesOfMain,
+    run,
+    event,
+    role,
+    atSource,
+    ownStage,
+    subjectGit,
+  } = read;
   const mode = run.eventName === 'merge_group' ? 'queue' : 'pull_request';
   const readSubject = (rules: RulesRead): SubjectReason[] => {
     if (run.eventName === 'merge_group')
@@ -513,16 +749,9 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     if (!sources.makeNewFolder(places.artifact))
       throw new Error("the wrapper's output folder exists before the run");
     const group = mergeGroupOf(event);
-    judgeAnswer = judgeOf(group.baseSha, run.sha, {
-      firstParent: (commit) => subjectGit.parents(commit)[0] ?? null,
-      blob: entry,
-      readModule: sources.readModule,
-    });
-    const pinRecord =
-      judgeAnswer.kind === 'preceding'
-        ? blob(judgeAnswer.preceding.state, PIN_PATH)
-        : atSource(PIN_PATH);
-    const pin = knownPin(pinRecord, tagCommit);
+    const chosen = pinOfRun(sources, read);
+    judgeAnswer = chosen.judge;
+    const { pin } = chosen;
     if (pin === null) pins.push('pin_unknown');
     else {
       tool = prepareTool(pin, places, sources.node, sources.env, sources);
@@ -531,19 +760,13 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
       else {
         gateRun = runGate(
           tool,
-          {
-            remote: `${sources.env('GITHUB_SERVER_URL') || 'https://github.com'}/${run.repository}`,
-            repository: run.repository,
-            base: group.baseSha,
-            group: group.headSha,
-            runId: required('GITHUB_RUN_ID'),
-            attempt: required('GITHUB_RUN_ATTEMPT'),
-          },
+          targetOf(sources, read),
           ENFORCING,
           places,
           required('GITHUB_TOKEN'),
           sources.env,
           sources,
+          stageOf1b(sources, run, pin, places.history),
         );
         gate = { kind: 'ran', exit: gateRun.exit, decided: gateRun.decision !== null };
         report = gateRun.report === null ? null : (utf8(gateRun.report) ?? null);
@@ -681,6 +904,11 @@ function liveSources(token: string | undefined): WrapperSources {
       }
     },
     writeFile: (path, text) => writeFileSync(path, text),
+    output: (name, value) => {
+      const file = process.env.GITHUB_OUTPUT;
+      if (file === undefined || file === '') throw new Error('GITHUB_OUTPUT is not set');
+      appendFileSync(file, `${name}=${value}\n`);
+    },
     readModule,
     node: process.execPath,
     api: async (path) => {
@@ -703,7 +931,8 @@ function liveSources(token: string | undefined): WrapperSources {
 async function main(): Promise<void> {
   // Before anything starts: the job token leaves the environment that every child inherits (Git,
   // the module reader's parser, the install); only the REST reads and the pinned gate get it.
-  const run = await execute(liveSources(takeToken(process.env)));
+  const job = process.argv.slice(2);
+  const run = await execute(liveSources(takeToken(process.env)), jobOf(job));
   const text = `${run.lines.join('\n')}\n`;
   process.stdout.write(text);
   process.stdout.write(`${JSON.stringify({ wrapper: VERSION, outcome: run.outcome })}\n`);

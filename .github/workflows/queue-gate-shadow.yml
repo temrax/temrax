@@ -85,6 +85,12 @@
           "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
         },
         {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
           "if": "${{ steps.planned.outputs.run == 'true' }}",
           "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
         },
