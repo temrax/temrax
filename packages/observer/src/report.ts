@@ -27,7 +27,8 @@ import type {
   DeliveryAnalysis,
   SharedPart,
 } from './analysis.ts';
-import { analysisEvents, OPERATION_SOURCE } from './analysis.ts';
+import { analysisEvents } from './analysis.ts';
+import { OPERATION_SOURCE } from './operation.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';

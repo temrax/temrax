@@ -72,12 +72,14 @@ appends the event and reports it. Only the collector writes the journal.
 
 The `observe-emit` adapter reads format `1` (the default for `--format-version`). Its input is the
 operation's arguments in a fixed order, with a UTC occurrence time (`--at`, defaulting to the
-sampled time). The caller may give a run identifier with `--run`. The adapter uses only this
-record and the supplied observation context. It has no clock, environment, file or repository
-lookup. The event ID hashes the adapter name, kind, occurrence time, attribution and payload.
-Replaying an operation with the same `--at` and identifiers keeps the same ID across hosts and
-collection times. Use distinct run or span identifiers for concurrent work. To close a span,
-repeat its attribution, phase, span and wait reason with `--edge end`.
+sampled time). The caller may give a run identifier with `--run`. The CLI supplies the assignment
+roles from the effective project configuration alongside the observation context. The adapter
+has no clock, environment, file or repository lookup. The event ID hashes the adapter name,
+kind, occurrence time, attribution and payload. Both the hash and `occurredAt` use UTC with
+three fractional digits and any further significant digits through nanoseconds. Replaying
+`08:00:00Z` as `08:00:00.000Z` on the same date thus records a single occurrence. Use distinct
+run or span identifiers for concurrent work. To close a span, repeat its attribution, phase,
+span and wait reason with `--edge end`.
 
 | `--kind`       | Fields in addition to the common options                                                                                                                                                                                                                                     |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -86,6 +88,17 @@ repeat its attribution, phase, span and wait reason with `--edge end`.
 | `delivery_cut` | `--delivery` and exactly one of `--cut <id>` and `--no-spec`. Only the latter records `no_spec`.                                                                                                                                                                             |
 | `spec_run`     | `--cut` and `--edge start` or `--edge end`. Use the same run ID at both ends.                                                                                                                                                                                                |
 | `time_span`    | `--delivery` or `--cut` or both, `--role`, `--phase`, `--span` and `--edge start` or `--edge end`. Give the same span ID at both ends. A `--wait-reason` (`owner`, `review`, `ci`, `slot`, `host`, `capacity` or `unknown`) marks waiting. Otherwise the span measures work. |
+
+Both span options use closed, case-sensitive lists.
+
+- `--phase` accepts `delivery`, `review`, `qa`, `verification`, `gate`, `owner`, `ci`, `queue`,
+  `planning`, `spec`, `define`, `ship`, `claim`, `build`, `visual_acceptance` and `merge`.
+- `--role` accepts `owner`, `approver`, `architect`, `author`, `implementer`, `reviewer`, `qa`
+  and the exact `role` values in `router.assignments` that fit the event schema's key pattern.
+
+The emitter and the collector both check these lists for `observe-emit` spans. A misspelling
+in a command or an inbox record produces an `invalid_record` gap. It cannot add a phase or
+role to the totals. Other adapters retain their own vocabularies.
 
 Only these five kinds enter through this command. It accepts no note, prompt, answer, session
 or arbitrary event JSON. The existing event reader checks the projected version 1 event.

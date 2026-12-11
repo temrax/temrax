@@ -308,14 +308,18 @@ function observeRequest(
 
 // The configuration of the repository (or `--config-dir`): its observation section in version 2,
 // the documented defaults in version 1. The file is only read, never changed.
-async function observeSettings(request: {
-  readonly configDir: string;
-}): Promise<ObservationSettings> {
+async function observeSettings(request: { readonly configDir: string }): Promise<{
+  readonly settings: ObservationSettings;
+  readonly assignmentRoles: readonly string[];
+}> {
   try {
     const config = await loadConfig({
       source: { kind: 'installation', directory: request.configDir },
     });
-    return observationSettings(config);
+    return {
+      settings: observationSettings(config),
+      assignmentRoles: config.router.assignments.map((assignment) => assignment.role),
+    };
   } catch (error) {
     if (error instanceof ConfigRefusal)
       throw new CliRefusal(
@@ -821,10 +825,10 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     const options = parseOptions(argv, { ...TARGET_OPTIONS, ...OPERATION_OPTIONS });
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
-    const event = operationEvent(options, stream, observedAt);
-    if (event.kind === 'gap') warn(event.payload.reason);
     const base = observeBase(host, options);
-    const settings = await observeSettings(base);
+    const { settings, assignmentRoles } = await observeSettings(base);
+    const event = operationEvent(options, stream, observedAt, assignmentRoles);
+    if (event.kind === 'gap') warn(event.payload.reason);
     const prefix = observationNamespace(settings).variablePrefix;
     const { path: root } = folderOption(host, options, '--root', `${prefix}ROOT`, base.repository);
     const state = rootState(host.platform, root);
@@ -857,7 +861,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options);
-  const settings = await observeSettings(base);
+  const { settings, assignmentRoles } = await observeSettings(base);
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -954,6 +958,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
+    assignmentRoles,
     stream: request.stream,
     destination,
   });

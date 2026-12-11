@@ -30,6 +30,7 @@ import {
   type Judgement,
 } from './predicates.ts';
 import { comparableContent } from './event-content.ts';
+import { OPERATION_SOURCE } from './operation.ts';
 import { isText, readList } from './read-list.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
@@ -201,7 +202,6 @@ type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
 const ROUTER = 'router-result';
 // The router job record's probe calls: valued as attempts are, beside the job's own attempts.
 const JOB_RECORD = 'router-job-record';
-export const OPERATION_SOURCE = 'observe-emit';
 /** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */

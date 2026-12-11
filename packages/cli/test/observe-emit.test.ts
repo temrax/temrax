@@ -66,8 +66,8 @@ function setup(t: TestContext) {
     assert.deepEqual(stdout, []);
   };
   const destination = fileDestination(streamLayout(root, settings, stream));
-  const drain = async () => {
-    const result = await collect({ root, settings, stream, destination });
+  const drain = async (assignmentRoles: readonly string[] = []) => {
+    const result = await collect({ root, settings, stream, destination, assignmentRoles });
     assert.equal(result.status, 'collected');
     const journal = await readJournal(destination);
     assert.deepEqual([journal.invalid, journal.outOfChain], [0, 0]);
@@ -134,6 +134,98 @@ for (const { kind, args, invalid, context, payload } of examples) {
     });
   });
 }
+
+const span = examples.find((example) => example.kind === 'time_span')!;
+
+for (const [field, listed, typo] of [
+  ['role', 'architect', 'architekt'],
+  ['phase', 'planning', 'reveiw'],
+] as const) {
+  test(`a misspelt ${field} is refused both at emit and in a recorded inbox line`, async (t) => {
+    const { emit, drain, report, inbox, stderr } = setup(t);
+    const args = ['--kind', span.kind, ...span.args.split(' ')];
+    await emit(args.map((arg) => (arg === listed ? typo : arg)));
+    assert.deepEqual(stderr, ['observe emit: invalid_record\n']);
+    const [gap] = await drain();
+    assert.equal(gap!.kind, 'gap');
+    assert.deepEqual(gap!.payload, { dimension: 'source', reason: 'invalid_record', records: 1 });
+    assert.ok(!JSON.stringify(gap).includes(typo));
+
+    // An older writer could put either spelling in a schema-valid inbox line.
+    await emit(args);
+    const path = join(inbox, readdirSync(inbox)[0]!);
+    const line = readFileSync(path, 'utf8').replace(`"${listed}"`, `"${typo}"`);
+    assert.equal(parseObserverEvent(line).kind, 'time_span');
+    writeFileSync(path, line);
+    const refused = await drain();
+    assert.deepEqual(
+      refused.map((event) => event.kind),
+      ['gap', 'gap'],
+    );
+    assert.deepEqual(refused[1]!.payload, gap!.payload);
+    assert.ok(!JSON.stringify(refused).includes(typo));
+    const result = await report();
+    assert.deepEqual(result.deliveries[0]!.coverage.operations, []);
+    assert.equal(result.deliveries[0]!.time.openSpans, 0);
+    assert.deepEqual(result.spec.cuts[0]!.secondsByRole, {});
+
+    // The rejected line never claimed the valid event's ID.
+    await emit(args);
+    const valid = (await drain())[2]!;
+    assert.equal(valid.kind, 'time_span');
+    assert.deepEqual(valid.context, span.context);
+    assert.deepEqual(valid.payload, span.payload);
+  });
+}
+
+test('an additional role must be in the project assignments at emission and collection', async (t) => {
+  const { emit, drain, config, stderr } = setup(t);
+  const role = 'design-review';
+  const args = ['--kind', span.kind, ...span.args.replace('architect', role).split(' ')];
+  await emit(args);
+  assert.deepEqual(stderr, ['observe emit: invalid_record\n']);
+  assert.equal((await drain())[0]!.kind, 'gap');
+  writeFileSync(
+    config,
+    JSON.stringify({
+      schemaVersion: 6,
+      observation: settings,
+      router: { assignments: [{ role, profiles: ['example'] }] },
+      models: [{ id: 'example', provider: 'toy', family: 'toy', model: 'toy', effort: 'high' }],
+    }),
+  );
+  await emit(args);
+  assert.equal((await drain())[1]!.kind, 'gap');
+  await emit(args);
+  const recorded = (await drain([role]))[2]!;
+  assert.equal(recorded.kind, 'time_span');
+  assert.equal(recorded.context.role, role);
+  assert.equal(stderr.length, 1);
+});
+
+test('equivalent UTC spellings count one intervention, preserving finer instants and calendar checks', async (t) => {
+  const { emit, drain, report, inbox, stderr } = setup(t);
+  const args = ['--kind', 'intervention', ...examples[0]!.args.split(' '), '--at'];
+  for (const at of ['2030-03-02T08:00:00Z', recordedAt, '2030-03-02T08:00:00.000000000Z'])
+    await emit([...args, at]);
+  const events = readdirSync(inbox).map((file) =>
+    parseObserverEvent(readFileSync(join(inbox, file), 'utf8')),
+  );
+  assert.equal(events.length, 3);
+  assert.equal(new Set(events.map((event) => event.eventId)).size, 1);
+  assert.ok(events.every((event) => event.occurredAt === recordedAt));
+  assert.equal((await drain()).length, 1);
+  assert.deepEqual((await report()).deliveries[0]!.interventions, {
+    state: 'recorded',
+    byClass: { correction: 2 },
+  });
+  for (const suffix of ['1234', '123400', '123400001'])
+    await emit([...args, `2030-03-02T08:00:00.${suffix}Z`]);
+  assert.equal((await drain()).length, 3);
+  await emit([...args, '2030-02-30T08:00:00Z']);
+  assert.deepEqual(stderr, ['observe emit: invalid_record\n']);
+  assert.equal((await drain())[3]!.kind, 'gap');
+});
 
 test('the report joins operation edges to a cut, counts once and distinguishes no SPEC from unknown', async (t) => {
   const { emit, drain, report, stderr } = setup(t);

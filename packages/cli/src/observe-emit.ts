@@ -6,6 +6,7 @@ import type {
   TelemetryRecord,
   VersionedTelemetrySource,
 } from '@temrax/core/observation';
+import { isOperationSpan, OPERATION_SOURCE as adapter } from '@temrax/observer';
 import {
   parseObserverEvent,
   type ObservationStream,
@@ -57,7 +58,7 @@ function readOperation(record: TelemetryRecord): Operation {
 
 // The event reader checks the identifiers, classes, timestamps, edge and wait reason. Here
 // we also require the attribution of each operation and reject fields of another kind.
-function payloadOf(kind: string, args: Operation) {
+function payloadOf(kind: string, args: Operation, assignmentRoles: readonly string[]) {
   const { delivery, cut, edge, span, phase } = args;
   const only = (...names: string[]) => {
     if (Object.keys(args).some((name) => !names.includes(name))) throw new TelemetryRecordRefusal();
@@ -81,7 +82,8 @@ function payloadOf(kind: string, args: Operation) {
       return { cut, edge };
     case 'time_span': {
       only('delivery', 'cut', 'role', 'span', 'phase', 'edge', 'wait-reason');
-      if ((!delivery && !cut) || !args.role) throw new TelemetryRecordRefusal();
+      if ((!delivery && !cut) || !isOperationSpan(args.role, phase, assignmentRoles))
+        throw new TelemetryRecordRefusal();
       const waitReason = args['wait-reason'] ?? null;
       return { span, edge, phase, activity: waitReason === null ? 'work' : 'wait', waitReason };
     }
@@ -90,24 +92,39 @@ function payloadOf(kind: string, args: Operation) {
   }
 }
 
-const adapter = 'observe-emit';
 const adapterVersion = 1;
 
-function decode(record: TelemetryRecord, version: string, telemetry: TelemetryContext): string[] {
+// Keep the host clock's millisecond spelling and any finer precision supplied by the caller.
+// Leave the calendar fields intact for the schema reader, including impossible dates.
+function canonicalTime(at: string): string {
+  return at.replace(
+    /(:\d{2})(?:\.(\d{1,9}))?Z$/u,
+    (_, seconds: string, fraction = '') =>
+      `${seconds}.${fraction.replace(/0+$/u, '').padEnd(3, '0')}Z`,
+  );
+}
+
+function decode(
+  record: TelemetryRecord,
+  version: string,
+  telemetry: TelemetryContext,
+  assignmentRoles: readonly string[],
+): string[] {
   const { formatVersion, at, kind, run, ...args } = readOperation(record);
   if (version !== '1' || formatVersion !== version || !kind || !at)
     throw new TelemetryRecordRefusal();
   const context = { delivery: args.delivery, cut: args.cut, run, role: args.role };
-  const payload = payloadOf(kind, args);
+  const payload = payloadOf(kind, args, assignmentRoles);
+  const occurredAt = canonicalTime(at);
   const eventId = createHash('sha256')
-    .update(JSON.stringify([adapter, kind, at, context, payload]))
+    .update(JSON.stringify([adapter, kind, occurredAt, context, payload]))
     .digest('hex');
   return [
     JSON.stringify({
       schemaVersion: 1,
       kind,
       eventId,
-      occurredAt: at,
+      occurredAt,
       observedAt: telemetry.observedAt,
       stream: telemetry.stream,
       source: { adapter, adapterVersion, formatVersion },
@@ -117,23 +134,26 @@ function decode(record: TelemetryRecord, version: string, telemetry: TelemetryCo
   ];
 }
 
-const operationSource: VersionedTelemetrySource = Object.freeze({
-  adapter,
-  adapterVersion,
-  reading: 'versioned',
-  formatVersions: Object.freeze(['1']),
-  observeVersion(record: TelemetryRecord) {
-    const { formatVersion } = readOperation(record);
-    // A gap may carry a version token, never arbitrary text supplied as the version.
-    return formatVersion && /^[0-9]{1,16}$/u.test(formatVersion) ? formatVersion : null;
-  },
-  decode,
-});
+function operationSource(assignmentRoles: readonly string[]): VersionedTelemetrySource {
+  return {
+    adapter,
+    adapterVersion,
+    reading: 'versioned',
+    formatVersions: Object.freeze(['1']),
+    observeVersion(record: TelemetryRecord) {
+      const { formatVersion } = readOperation(record);
+      // A gap may carry a version token, never arbitrary text supplied as the version.
+      return formatVersion && /^[0-9]{1,16}$/u.test(formatVersion) ? formatVersion : null;
+    },
+    decode: (record, version, context) => decode(record, version, context, assignmentRoles),
+  };
+}
 
 export function operationEvent(
   options: ParsedOptions,
   stream: ObservationStream,
   observedAt: string,
+  assignmentRoles: readonly string[],
 ): ObserverEvent {
   const args = Object.fromEntries(fields.map((name) => [name, options.value(`--${name}`)]));
   const operation = {
@@ -143,8 +163,9 @@ export function operationEvent(
     'no-spec': options.flag('--no-spec') ? 'true' : undefined,
   };
   const record = { bytes: new TextEncoder().encode(JSON.stringify(operation)) };
+  const source = operationSource(assignmentRoles);
   const read = (context: TelemetryContext['context']) =>
-    readTelemetryRecord(operationSource, record, { stream, observedAt, context })[0]!;
+    readTelemetryRecord(source, record, { stream, observedAt, context })[0]!;
   let line: string;
   try {
     line = read({ delivery: args.delivery, cut: args.cut, role: args.role, run: args.run });
@@ -154,7 +175,13 @@ export function operationEvent(
     if (!(error instanceof TypeError)) throw error;
     line = read({});
   }
-  return parseObserverEvent(line);
+  const event = parseObserverEvent(line);
+  // The reader copies the caller's attribution onto gaps. The rejected role may itself be text.
+  if (event.kind === 'gap' && event.context.role !== undefined) {
+    const { delivery, cut, run } = event.context;
+    return { ...event, context: { delivery, cut, run } };
+  }
+  return event;
 }
 
 // The inbox has additional privacy checks. If one refuses the event, no part of the
