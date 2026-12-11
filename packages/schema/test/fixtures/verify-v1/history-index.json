@@ -13,12 +13,14 @@
         {
           "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
           "record": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-          "dispatch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          "dispatch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "cases": 12
         },
         {
           "step": "b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c",
           "record": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-          "dispatch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          "dispatch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "cases": 4
         }
       ],
       "run": { "id": "4711", "attempt": 1 }
@@ -33,7 +35,8 @@
         {
           "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
           "record": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "dispatch": "1111111111111111111111111111111111111111111111111111111111111111"
+          "dispatch": "1111111111111111111111111111111111111111111111111111111111111111",
+          "cases": 0
         }
       ],
       "run": { "id": "4712", "attempt": 2 }

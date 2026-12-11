@@ -816,8 +816,9 @@ the chosen invocation avoids, and it departs from REQ-TEAM-005: a requirement ch
 green run with record, base plan and every receipt stored and complete, and a plan approval names up
 to two basis scaffolds, `initial` and `previous` ([verify contracts](verify-contracts.md)). So the
 run keeps its history **by package and scaffold digest**: per kept green run the scaffold, the base
-plan, the green record and every step record with the dispatch its receipt names. It is the record
-`history-index`, which also holds the record tips the writing run read. It is not "the base's
+plan, the green record and every step record with the dispatch its receipt names and, for a test
+step, the cases its receipt shows. It is the record `history-index`, which also holds the record
+tips the writing run read. It is not "the base's
 artifact" and not "the nearest ancestor", either of which can be another package's run.
 
 **The basis by package** (the architect's decision of 2026-12-11). A server scaffold binds the group
@@ -845,8 +846,11 @@ architect's growth word once. No other gap needs a new word.
 
 **Growth before the start** (REQ-VERIFY-016), split as the code splits it:
 
-- **P** chooses the donor and the basis and carries the donor's history (its manifest and every
-  file) in its plan artifact. P's answer names the donor and the case.
+- **P** chooses the donor and the basis and carries the basis in its plan artifact, never the
+  donor's whole history: an index of the chosen entries only, with each entry's scaffold and base
+  plan (`found`, `foreign`); an index without entries (`first`); nothing (`missing`, `expired`,
+  which decide alike). The cases travel in the index, so at most five records travel whatever the
+  plans' size, within the 64 records of P's manifest. P's answer names the donor and the case.
 - **V** takes the same basis from what P carried; its server approval names it (`initial` and
   `previous` the chosen entries, or the scaffold itself with none). Its verify run checks growth
   before the first obligation on the listed cases and after the run for runners without a list mode

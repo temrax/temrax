@@ -8,10 +8,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CiCaseInventory, CiHistoryRun, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
+import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
 import type { BasePlan, ContractHead, PlanApprovalV2 } from '@temrax/schema/verify';
-import { parseVerifyRecord } from '@temrax/schema/verify';
+import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   canonicalJson,
   chooseBasis,
@@ -22,7 +22,7 @@ import {
   localEvidenceStore,
   planScaffold,
   recordDigest,
-  readHistory,
+  readCarriedBasis,
   resolveCommit,
   serverApproval,
   storeApproval,
@@ -117,34 +117,28 @@ export async function verifyQueueRun(
   const confirmation = record(plan.confirmation, 'plan-approval');
   if (confirmation.schemaVersion !== 2)
     throw new CliRefusal('plan_unreadable', 'the confirmation is no version-2 approval');
-  // The history P carried: the donor's manifest among the records and the files it names, read
-  // exactly; none means the run has no donor. V chooses the basis from it as P and G do.
+  // The basis P carried: the one history index among its records and the records its entries
+  // name, read exactly; none means a missing basis. V chooses the basis from it as P did.
   let history: History | null = null;
-  const encoder = new TextEncoder();
-  for (const text of records.values()) {
-    let manifest: CiHistoryRun;
+  const indexes = [...records].filter(([, text]) => {
     try {
-      manifest = parseCiRecord(text, 'ci-history-run');
-    } catch {
-      continue;
-    }
-    if (history !== null)
-      throw new CliRefusal('plan_unreadable', 'the plan carries more than one history');
-    const files = new Map<string, Uint8Array>();
-    for (const digest of manifest.records) {
-      const file = records.get(digest);
-      if (file === undefined)
-        throw new CliRefusal('plan_unreadable', 'the plan does not carry the history it names');
-      files.set(digest, encoder.encode(file));
-    }
-    try {
-      history = readHistory(text, files);
+      parseVerifyRecord(text, 'history-index');
+      return true;
     } catch (error) {
-      if (error instanceof HistoryRefusal)
-        throw new CliRefusal('plan_unreadable', 'the plan carries a history that does not read');
+      if (error instanceof VerifyRecordRefusal) return false;
       throw error;
     }
-  }
+  });
+  if (indexes.length > 1)
+    throw new CliRefusal('plan_unreadable', 'the plan carries more than one history index');
+  if (indexes.length === 1)
+    try {
+      history = readCarriedBasis(indexes[0]![0], records);
+    } catch (error) {
+      if (error instanceof HistoryRefusal)
+        throw new CliRefusal('plan_unreadable', 'the plan carries a basis that does not read');
+      throw error;
+    }
   const basis = chooseBasis(history, plan.binding.package, plan.plannedAt);
   const target: GitRepository = { repository: input.repository, git: input.git };
   const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {

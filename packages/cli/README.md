@@ -351,7 +351,8 @@ writes `--out`, which must not exist: `manifest.json` (`ci-verify-plan`) and the
 carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmation, the number of
 obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
 reason, and nothing is written. With `--gh` P finds the donor of the run's history (row M7.6b),
-carries its history in the plan and names the donor and the growth case in `history`; without it
+carries the growth basis in the plan (the chosen entries of the donor's index with their scaffolds
+and base plans) and names the donor and the growth case in `history`; without it
 the run has no donor and every growth basis is `missing`. G's `gate queue-run` takes
 `--history-out` with the other stage 1b options and writes the run's history artifact there.
 

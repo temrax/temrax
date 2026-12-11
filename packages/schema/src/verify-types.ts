@@ -311,6 +311,11 @@ export interface HistoryStep {
   readonly record: string;
   /** SHA-256 of the dispatch the step record's receipt names. */
   readonly dispatch: string;
+  /**
+   * The cases a test step's run showed (its receipt's total), which the growth check compares; `null`
+   * for a step of another class.
+   */
+  readonly cases: number | null;
 }
 /**
  * One green run the queue run keeps as a growth basis (stage 1b, row M7.6b), keyed by package and

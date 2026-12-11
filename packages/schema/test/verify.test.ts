@@ -961,6 +961,12 @@ test('stage 1b, row M7.6b: history index fields keep their forms', () => {
     ['a run in the local run ID form', (x) => (x.entries[0].run = 'd'.repeat(32)), false],
     ['a green record digest too short', (x) => (x.entries[0].green = 'a'.repeat(63)), false],
     ['an entry without steps', (x) => (x.entries[0].steps = []), false],
+    ['a step without its cases field', (x) => delete x.entries[0].steps[0].cases, false],
+    ['a fractional case count', (x) => (x.entries[0].steps[0].cases = 1.5), false],
+    ['a negative case count', (x) => (x.entries[0].steps[0].cases = -1), false],
+    ['a case count as text', (x) => (x.entries[0].steps[0].cases = '12'), false],
+    ['no cases for a step', (x) => (x.entries[0].steps[0].cases = null), true],
+    ['zero cases', (x) => (x.entries[0].steps[0].cases = 0), true],
     ['a repository of another form', (x) => (x.repository = 'toy-owner'), false],
   ];
   for (const [label, change, valid] of twins) {

@@ -102,6 +102,8 @@ export type VerifyRunAdmission =
       readonly manifest: CiVerifyRun;
       readonly green: GreenRecord;
       readonly steps: readonly StepRecord[];
+      /** The record files of exactly the artifact admitted, by digest. */
+      readonly files: ReadonlyMap<string, Uint8Array>;
     }
   /** The artifact is bound, but V wrote no green record: a step failed or did not run. */
   | { readonly status: 'failed'; readonly manifest: CiVerifyRun }
@@ -243,7 +245,7 @@ export function admitVerifyRun(
         refuse('receipt_unbound');
       steps.push(step);
     }
-    return { status: 'admitted', manifest, green, steps };
+    return { status: 'admitted', manifest, green, steps, files: content.files };
   } catch (error) {
     if (error instanceof Refused) return { status: 'refused', code: error.code };
     throw error;
@@ -265,6 +267,8 @@ export type VerifyRunJudgement =
       /** The scaffold G derived from V's inventory, and the base plan it binds. */
       readonly scaffold: PlanScaffold;
       readonly basePlan: BasePlan;
+      /** The record files of the admitted artifact, the one of this attempt, by digest. */
+      readonly files: ReadonlyMap<string, Uint8Array>;
     }
   | { readonly status: 'failed' }
   | {
@@ -409,6 +413,7 @@ export function judgeVerifyRun(
     serverApproval: approval,
     scaffold,
     basePlan,
+    files: admission.files,
   };
 }
 

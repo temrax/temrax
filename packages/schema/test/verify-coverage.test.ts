@@ -522,8 +522,16 @@ const bounds: Bound[] = [
           step,
           record: digests(1, 100000 + i)[0],
           dispatch: digests(1, 200000 + i)[0],
+          cases: null,
         }))),
     ),
+  },
+  {
+    kind: 'history-index',
+    path: 'entries[].steps[].cases',
+    min: 0,
+    max: B,
+    at: edit('history-index', (r, n) => (r.entries[0].steps[0].cases = n)),
   },
   {
     kind: 'history-index',

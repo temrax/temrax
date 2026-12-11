@@ -511,6 +511,14 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   const planned2 = world.line();
   assert.equal(planned2.path, 'correspondence');
   assert.deepEqual(planned2.history, { donor: '4711', case: 'found' });
+  // P carries the basis only: the index of the chosen entry with its scaffold and base plan, never
+  // a green record, step record or dispatch of the donor (review round 1: the plan's 64 records).
+  const carriedKinds = readdirSync(join(plan2Folder, 'evidence'))
+    .map((name) => JSON.parse(readFileSync(join(plan2Folder, 'evidence', name), 'utf8')).kind)
+    .sort();
+  assert.equal(carriedKinds.filter((kind) => kind === 'history-index').length, 1);
+  for (const kind of ['green-record', 'step-record', 'dispatch', 'ci-history-run'])
+    assert.ok(!carriedKinds.includes(kind), kind);
   cloneAt(world, checkout2, group2);
   assert.equal(
     await run(vRun(checkout2, plan2Folder, v2Out), world.host),

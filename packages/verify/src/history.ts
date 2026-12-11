@@ -39,9 +39,12 @@ export class HistoryRefusal extends Error {
   }
 }
 
-/** A history read exactly: its manifest, its index, and every record of every entry by digest. */
+/**
+ * A history read exactly: its manifest, its index, and every record of every entry by digest. The
+ * basis P carries in its plan has no manifest of its own (`readCarriedBasis`).
+ */
 export interface History {
-  readonly manifest: CiHistoryRun;
+  readonly manifest: CiHistoryRun | null;
   readonly index: HistoryIndex;
   /** The record files of the artifact by digest, as their exact texts. */
   readonly texts: ReadonlyMap<string, string>;
@@ -84,13 +87,34 @@ export function readHistory(manifestText: string, files: ReadonlyMap<string, Uin
       throw new HistoryRefusal('evidence_unbound');
     }
   }
+  return readEntries(manifest, manifest.index, texts, true);
+}
+
+/**
+ * Reads the index under `indexDigest` and the records its entries name from `available`, exactly.
+ * Every entry: its scaffold binds its base plan, and each listed step shows cases exactly when the
+ * base plan makes it a test step (what the growth check compares). `whole` (a donor's artifact)
+ * reads every record besides: the green record names the entry's scaffold, base plan, finish time
+ * and steps; the scaffold binds what the green record binds; every step record is fresh and passed,
+ * of the green record's run and of the class the base plan gives its step, its receipt names the
+ * entry's dispatch, a dispatch of that step in that run, and a test step's receipt shows the cases
+ * the entry names. The basis P carries holds only the index, the scaffolds and the base plans.
+ */
+function readEntries(
+  manifest: CiHistoryRun | null,
+  indexDigest: string,
+  available: ReadonlyMap<string, string>,
+  whole: boolean,
+): History {
+  const texts = new Map<string, string>();
   const read = <K extends VerifyRecordKind>(
     digest: string,
     kind: K,
     code: HistoryRefusal['code'],
   ): VerifyRecords[K] => {
-    const text = texts.get(digest);
+    const text = available.get(digest);
     if (text === undefined) throw new HistoryRefusal(code);
+    texts.set(digest, text);
     try {
       return parseVerifyRecord(text, kind);
     } catch (error) {
@@ -98,8 +122,9 @@ export function readHistory(manifestText: string, files: ReadonlyMap<string, Uin
       throw error;
     }
   };
-  const index = read(manifest.index, 'history-index', 'index_unreadable');
-  if (index.repository !== manifest.repository) throw new HistoryRefusal('index_unreadable');
+  const index = read(indexDigest, 'history-index', 'index_unreadable');
+  if (manifest !== null && index.repository !== manifest.repository)
+    throw new HistoryRefusal('index_unreadable');
   const scaffolds = new Map<string, PlanScaffold>();
   const plans = new Map<string, BasePlan>();
   const greens = new Map<string, GreenRecord>();
@@ -110,6 +135,13 @@ export function readHistory(manifestText: string, files: ReadonlyMap<string, Uin
     };
     const scaffold = read(entry.scaffold, 'plan-scaffold', 'entry_unbound');
     const plan = read(entry.basePlan, 'base-plan', 'entry_unbound');
+    unbound(scaffold.binding.basePlan === entry.basePlan);
+    const classes = new Map(plan.steps.map((step) => [step.id, step.class]));
+    const isTest = (step: string) => classes.get(step) === 'test';
+    unbound(entry.steps.every((listed) => (listed.cases !== null) === isTest(listed.step)));
+    scaffolds.set(entry.scaffold, scaffold);
+    plans.set(entry.basePlan, plan);
+    if (!whole) continue;
     const green = read(entry.green, 'green-record', 'entry_unbound');
     unbound(green.scaffold === entry.scaffold && green.finishedAt === entry.finishedAt);
     unbound(green.binding.basePlan === entry.basePlan);
@@ -134,15 +166,61 @@ export function readHistory(manifestText: string, files: ReadonlyMap<string, Uin
           record.receipt.dispatch === listed.dispatch &&
           record.run === green.run,
       );
+      // Of the class the base plan gives the step, and a test step shows the cases the entry names:
+      // what the growth check compares (review round 1: never a failure later, when it is used).
+      unbound(
+        record.origin === 'fresh' &&
+          record.class === classes.get(listed.step) &&
+          (isTest(listed.step)
+            ? record.receipt.cases !== null && record.receipt.cases.total === listed.cases
+            : listed.cases === null),
+      );
       const dispatch: Dispatch = read(listed.dispatch, 'dispatch', 'entry_unbound');
       unbound(dispatch.step === listed.step && dispatch.run === green.run);
       steps.set(listed.record, record);
     }
-    scaffolds.set(entry.scaffold, scaffold);
-    plans.set(entry.basePlan, plan);
     greens.set(entry.green, green);
   }
   return { manifest, index, texts, scaffolds, plans, greens, steps };
+}
+
+/**
+ * Reads the basis P carried in its plan (`carriedBasis`): the index under `index`, and the scaffold
+ * and base plan of each entry, from P's records by digest, exactly. P read the rest of each entry
+ * from the donor, as G does again on its own.
+ */
+export function readCarriedBasis(index: string, records: ReadonlyMap<string, string>): History {
+  return readEntries(null, index, records, false);
+}
+
+/**
+ * The basis P carries in its plan, so that V chooses exactly P's basis with `chooseBasis` and
+ * compares growth against it: an index of the chosen entries only (`found`, `foreign`), an index
+ * without entries (`first`), or nothing (`missing`, `expired`, which decide alike); with each
+ * entry's scaffold and base plan. Its cases travel in the index, so at most five records travel
+ * whatever the plans' size, never the donor's whole history.
+ */
+export function carriedBasis(
+  history: History | null,
+  basis: ServerBasis,
+): { readonly index: string; readonly texts: ReadonlyMap<string, string> } | null {
+  if (history === null || basis.case === 'missing' || basis.case === 'expired') return null;
+  const chosen = new Set([basis.initial, basis.previous]);
+  const entries = history.index.entries.filter((entry) => chosen.has(entry.scaffold));
+  const index: HistoryIndex = {
+    schemaVersion: 1,
+    kind: 'history-index',
+    repository: history.index.repository,
+    entries,
+    recordTips: [],
+  };
+  const texts = new Map<string, string>();
+  const digest = recordDigest(index);
+  texts.set(digest, canonicalText(index));
+  for (const entry of entries)
+    for (const named of [entry.scaffold, entry.basePlan])
+      texts.set(named, history.texts.get(named)!);
+  return { index: digest, texts };
 }
 
 /** The server's growth basis for one run, chosen from the donor's history by package. */
@@ -216,22 +294,15 @@ export function growthHistory(history: History | null, basis: ServerBasis): Grow
     runs: digests.map((digest) => {
       const entry = entries.find((candidate) => candidate.scaffold === digest)!;
       const plan = history!.plans.get(entry.basePlan)!;
-      return { plan, cases: entryCases(history!, entry, plan) };
+      return { plan, cases: entryCases(entry) };
     }),
   };
 }
 
-/** The cases each test step of an entry's green run showed, from its step records' receipts. */
-function entryCases(history: History, entry: HistoryEntry, plan: BasePlan): RunCases {
-  const tests = new Set(plan.steps.filter((step) => step.class === 'test').map((step) => step.id));
+/** The cases each test step of an entry's green run showed, as the index names them. */
+function entryCases(entry: HistoryEntry): RunCases {
   const cases = new Map<string, number>();
-  for (const listed of entry.steps) {
-    if (!tests.has(listed.step)) continue;
-    const record = history.steps.get(listed.record)!;
-    if (record.origin !== 'fresh' || record.receipt.cases === null)
-      throw new HistoryRefusal('entry_unbound');
-    cases.set(listed.step, record.receipt.cases.total);
-  }
+  for (const listed of entry.steps) if (listed.cases !== null) cases.set(listed.step, listed.cases);
   return cases;
 }
 
@@ -284,26 +355,37 @@ export function nextHistory(
     const scaffoldText = canonicalText(own.scaffold);
     const scaffold = recordDigest(own.scaffold);
     const planText = canonicalText(own.basePlan);
+    const classes = new Map(own.basePlan.steps.map((step) => [step.id, step.class]));
     const steps = own.green.steps.map((listed) => {
       const record = own.steps.find((candidate) => candidate.step === listed.step)!;
-      if (record.origin !== 'fresh') throw new HistoryRefusal('entry_unbound');
-      return { step: listed.step, record: listed.record, dispatch: record.receipt.dispatch };
+      const test = classes.get(listed.step) === 'test';
+      if (record.origin !== 'fresh' || record.class !== classes.get(listed.step)) return null;
+      if (test && record.receipt.cases === null) return null;
+      return {
+        step: listed.step,
+        record: listed.record,
+        dispatch: record.receipt.dispatch,
+        cases: test ? record.receipt.cases!.total : null,
+      };
     });
-    if (!entries.some((entry) => entry.scaffold === scaffold)) {
+    // Only a run the reader takes back is kept: every step fresh, of its plan class, and every test
+    // step with its count. Any other would make the next run's donor unreadable for every package.
+    const readable = steps.every((step) => step !== null);
+    if (readable && !entries.some((entry) => entry.scaffold === scaffold)) {
       entries.push({
         package: own.scaffold.binding.package,
         scaffold,
         basePlan: own.green.binding.basePlan,
         green: own.greenDigest,
         finishedAt: own.green.finishedAt,
-        steps,
+        steps: steps as NonNullable<(typeof steps)[number]>[],
         run: own.run,
       });
       texts.set(scaffold, scaffoldText);
       texts.set(own.green.binding.basePlan, planText);
       for (const digest of [
         own.greenDigest,
-        ...steps.flatMap((step) => [step.record, step.dispatch]),
+        ...steps.flatMap((step) => [step!.record, step!.dispatch]),
       ])
         carry(digest, own.texts.get(digest));
     }

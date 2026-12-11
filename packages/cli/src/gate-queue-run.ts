@@ -13,7 +13,6 @@ import {
   collectPlanArtifacts,
   collectVerifyArtifacts,
   ghCommand,
-  type CollectedArtifact,
 } from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
@@ -283,7 +282,6 @@ function serverVerify(
     try {
       const plans = await collectPlanArtifacts(api, target);
       const artifacts = await collectVerifyArtifacts(api, target);
-      kept.artifacts = artifacts;
       kept.judgement = judgeServerVerify(context, verify.planDigest, plans, artifacts, {
         history: kept.history,
         threshold,
@@ -299,7 +297,6 @@ function serverVerify(
 /** What G's stage 1b part keeps between its seams and the history it writes at the end. */
 interface Stage1b {
   history: History | null;
-  artifacts: readonly CollectedArtifact[];
   judgement: VerifyRunJudgement | null;
 }
 
@@ -321,10 +318,15 @@ function writeHistory(
   const judged = kept.judgement;
   let own: OwnEntry | null = null;
   if (judged !== null && judged.status === 'verified') {
-    const files = kept.artifacts.find((artifact) => artifact.content !== 'unreadable');
+    // The files of exactly the artifact G admitted (this attempt's), never another listed one; the
+    // records the entry names were read from them exactly, and a file nobody reads is left out.
     const texts = new Map<string, string>();
-    if (files !== undefined && files.content !== 'unreadable')
-      for (const [digest, bytes] of files.content.files) texts.set(digest, exactUtf8.decode(bytes));
+    for (const [digest, bytes] of judged.files)
+      try {
+        texts.set(digest, exactUtf8.decode(bytes));
+      } catch {
+        continue;
+      }
     own = {
       scaffold: judged.scaffold,
       basePlan: judged.basePlan,
@@ -591,7 +593,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
     const home = join(folder, 'home');
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
     const queue = githubQueue({ repository: run.name, runner });
-    const kept: Stage1b = { history: null, artifacts: [], judgement: null };
+    const kept: Stage1b = { history: null, judgement: null };
     const answer = await judgeQueueRun({
       git,
       repository: run.name,

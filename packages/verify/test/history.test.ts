@@ -5,16 +5,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  canonicalText,
+  carriedBasis,
   checkStoreTips,
   chooseBasis,
   growthHistory,
   HistoryRefusal,
   historyRetentionDays,
   nextHistory,
+  readCarriedBasis,
   readHistory,
+  recordDigest,
   type History,
 } from '../src/index.ts';
-import { builtEntry, historyArtifact, REPOSITORY } from './support/history.ts';
+import { BASE, builtEntry, historyArtifact, REPOSITORY } from './support/history.ts';
 import { toyRepository } from './support/world.ts';
 
 const NOW = '2026-12-11T10:00:00Z';
@@ -241,4 +245,153 @@ test('checkStoreTips: a tip that only grew holds; a rewritten tip or a dropped e
     ref: 'refs/temrax/verdicts',
     reason: 'not_descendant',
   });
+});
+
+/** The history artifact of `built` with one entry's index steps changed by `change`. */
+function withSteps(
+  built: ReturnType<typeof builtEntry>,
+  change: (
+    steps: History['index']['entries'][number]['steps'],
+  ) => History['index']['entries'][number]['steps'],
+) {
+  return historyArtifact([
+    { ...built, entry: { ...built.entry, steps: change(built.entry.steps) } },
+  ]);
+}
+
+test('readHistory: each step names its cases exactly as its record shows them; a test step without a count is 0', () => {
+  const built = builtEntry({ head: head('1'), finishedAt: daysBefore(1), cases: 5 });
+  const history = read(historyArtifact([built]));
+  const testStep = built.entry.steps.find((step) => step.cases !== null)!;
+  const other = built.entry.steps.find((step) => step.cases === null)!;
+  assert.equal(testStep.cases, 5);
+  // Another count than the record's, no count for a test step, a count for a step of another class.
+  const at = (step: string, cases: number | null) =>
+    withSteps(built, (steps) => steps.map((one) => (one.step === step ? { ...one, cases } : one)));
+  assert.throws(() => read(at(testStep.step, 6)), refused('entry_unbound'));
+  assert.throws(() => read(at(testStep.step, null)), refused('entry_unbound'));
+  assert.throws(() => read(at(other.step, 0)), refused('entry_unbound'));
+  // Their twin reads (above). Review round 1: a base-plan test step recorded as static, without a
+  // count, refuses the whole history when it is read (the run then has no donor), whatever the
+  // index names, and never fails later when the growth history is built.
+  const uncounted = builtEntry({ head: head('2'), finishedAt: daysBefore(1), uncounted: true });
+  assert.throws(() => read(historyArtifact([uncounted])), refused('entry_unbound'));
+  assert.throws(
+    () =>
+      read(
+        withSteps(uncounted, (steps) =>
+          steps.map((one) => (one.cases === null ? one : { ...one, cases: null })),
+        ),
+      ),
+    refused('entry_unbound'),
+  );
+  assert.equal(history.index.entries.length, 1);
+});
+
+test('carriedBasis: P carries only the chosen entries, their scaffolds and base plans; V reads the same basis', () => {
+  const oldest = builtEntry({ head: head('1'), finishedAt: daysBefore(30), cases: 2 });
+  const middle = builtEntry({ head: head('2'), finishedAt: daysBefore(20), cases: 3 });
+  const newest = builtEntry({ head: head('3'), finishedAt: daysBefore(10), cases: 4 });
+  const another = builtEntry({ pack: 'TOY-2', head: head('4'), finishedAt: daysBefore(5) });
+  const history = read(historyArtifact([oldest, middle, newest, another]));
+  const basis = chooseBasis(history, 'TOY-1', NOW);
+  const carried = carriedBasis(history, basis)!;
+  // The index of the two chosen entries and their scaffolds and base plan (shared): four records,
+  // whatever the plans' size; no green record, step record or dispatch travels.
+  assert.equal(carried.texts.size, 4);
+  for (const digest of [oldest.entry.scaffold, newest.entry.scaffold, oldest.entry.basePlan])
+    assert.ok(carried.texts.has(digest));
+  for (const digest of [oldest.entry.green, ...oldest.entry.steps.map((step) => step.record)])
+    assert.ok(!carried.texts.has(digest));
+  const read1 = readCarriedBasis(carried.index, carried.texts);
+  assert.deepEqual(
+    read1.index.entries.map((entry) => entry.scaffold),
+    [oldest.entry.scaffold, newest.entry.scaffold].sort(),
+  );
+  // V's choice and growth history equal P's (and G's, which reads the donor whole).
+  assert.deepEqual(chooseBasis(read1, 'TOY-1', NOW), basis);
+  assert.deepEqual(growthHistory(read1, basis), growthHistory(history, basis));
+  // Among P's other records the basis reads the same; a scaffold missing does not read.
+  const amongOthers = new Map([...carried.texts, ['f'.repeat(64), '{}']]);
+  assert.deepEqual(chooseBasis(readCarriedBasis(carried.index, amongOthers), 'TOY-1', NOW), basis);
+  const lacking = new Map(carried.texts);
+  lacking.delete(newest.entry.scaffold);
+  assert.throws(() => readCarriedBasis(carried.index, lacking), refused('entry_unbound'));
+  // first: an index without entries, so V chooses first too; missing and expired: nothing.
+  const firstOnly = read(historyArtifact([another]));
+  const first = carriedBasis(firstOnly, chooseBasis(firstOnly, 'TOY-1', NOW))!;
+  assert.equal(first.texts.size, 1);
+  assert.equal(chooseBasis(readCarriedBasis(first.index, first.texts), 'TOY-1', NOW).case, 'first');
+  assert.equal(carriedBasis(null, chooseBasis(null, 'TOY-1', NOW)), null);
+  const old = read(
+    historyArtifact([
+      builtEntry({ head: head('5'), finishedAt: daysBefore(historyRetentionDays + 1) }),
+    ]),
+  );
+  assert.equal(carriedBasis(old, chooseBasis(old, 'TOY-1', NOW)), null);
+  // foreign: the chosen entry travels with its scaffold, and V decides foreign as P did.
+  const filed = builtEntry({
+    pack: 'TOY-2',
+    head: head('6'),
+    finishedAt: daysBefore(2),
+    filedAs: 'TOY-1',
+  });
+  const foreign = read(historyArtifact([filed]));
+  const foreignBasis = chooseBasis(foreign, 'TOY-1', NOW);
+  assert.equal(foreignBasis.case, 'foreign');
+  const carriedForeign = carriedBasis(foreign, foreignBasis)!;
+  assert.deepEqual(
+    chooseBasis(readCarriedBasis(carriedForeign.index, carriedForeign.texts), 'TOY-1', NOW),
+    foreignBasis,
+  );
+});
+
+test('nextHistory keeps only an own run the reader takes back; its history reads again', () => {
+  const kept = builtEntry({ head: head('1'), finishedAt: daysBefore(10) });
+  const donor = read(historyArtifact([kept]));
+  const ownOf = (built: ReturnType<typeof builtEntry>) => ({
+    scaffold: built.scaffold,
+    basePlan: donor.plans.get(kept.entry.basePlan)!,
+    green: JSON.parse(built.texts.get(built.entry.green)!),
+    greenDigest: built.entry.green,
+    steps: built.entry.steps.map((step) => JSON.parse(built.texts.get(step.record)!)),
+    texts: built.texts,
+    run: { id: '4800', attempt: 1 },
+  });
+  const input = { repository: REPOSITORY, recordTips: [], now: NOW };
+  // A test step recorded as static, without a count: kept out, the donor's entry stays.
+  const uncounted = builtEntry({ head: head('3'), finishedAt: daysBefore(0), uncounted: true });
+  const left = nextHistory(donor, ownOf(uncounted), input);
+  assert.deepEqual(
+    left.index.entries.map((entry) => entry.scaffold),
+    [kept.entry.scaffold],
+  );
+  // Its twin, counted, is kept; both next histories read back, with the cases of the index.
+  const counted = builtEntry({ head: head('4'), finishedAt: daysBefore(0), cases: 7 });
+  const taken = nextHistory(donor, ownOf(counted), input);
+  assert.equal(taken.index.entries.length, 2);
+  for (const next of [left, taken]) {
+    const texts = new Map(next.texts);
+    texts.set(recordDigest(next.index), canonicalText(next.index));
+    const manifest = {
+      schemaVersion: 1,
+      kind: 'ci-history-run',
+      repository: REPOSITORY,
+      run: { id: '4800', attempt: 1 },
+      workflow: {
+        ref: 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+        sha: BASE,
+      },
+      subject: { base: BASE, group: 'e'.repeat(40) },
+      index: recordDigest(next.index),
+      records: [...texts.keys()].sort(),
+    };
+    const files = new Map(
+      [...texts].map(([digest, text]) => [digest, new TextEncoder().encode(text)]),
+    );
+    const again = readHistory(JSON.stringify(manifest), files);
+    assert.equal(again.index.entries.length, next.index.entries.length);
+  }
+  const own = taken.index.entries.find((entry) => entry.scaffold === counted.entry.scaffold)!;
+  assert.ok(own.steps.some((step) => step.cases === 7));
 });

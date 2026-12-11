@@ -42,9 +42,15 @@
       "properties": {
         "step": { "$ref": "#/$defs/digest" },
         "record": { "$ref": "#/$defs/digest" },
-        "dispatch": { "$ref": "#/$defs/digest" }
+        "dispatch": { "$ref": "#/$defs/digest" },
+        "cases": {
+          "anyOf": [
+            { "type": "null" },
+            { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          ]
+        }
       },
-      "required": ["step", "record", "dispatch"],
+      "required": ["step", "record", "dispatch", "cases"],
       "additionalProperties": false
     },
     "entry": {

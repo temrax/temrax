@@ -59,6 +59,8 @@ export function builtEntry(input: {
   readonly inventoryCases?: number;
   /** The package the entry is filed under, if not the scaffold's own (the case `foreign`). */
   readonly filedAs?: string;
+  /** Test steps recorded as static, without a report or a count (review round 1). */
+  readonly uncounted?: boolean;
 }): BuiltEntry {
   const pack = input.pack ?? 'TOY-1';
   const cases = input.cases ?? 3;
@@ -110,7 +112,7 @@ export function builtEntry(input: {
         kind: 'step-record',
         run,
         step: step.id,
-        class: step.class,
+        class: test && input.uncounted === true ? 'static' : step.class,
         attempt: 1,
         outcome: 'passed',
         origin: 'fresh',
@@ -118,13 +120,21 @@ export function builtEntry(input: {
           dispatch: keep(dispatch),
           endedAt: input.finishedAt,
           exit: 0,
-          report: test ? '2'.repeat(64) : null,
-          cases: test ? { total: cases, passed: cases, failed: 0, skipped: 0 } : null,
+          report: test && input.uncounted !== true ? '2'.repeat(64) : null,
+          cases:
+            test && input.uncounted !== true
+              ? { total: cases, passed: cases, failed: 0, skipped: 0 }
+              : null,
           outputs: null,
         },
         original: null,
       };
-      return { step: step.id, record: keep(record), dispatch: recordDigest(dispatch) };
+      return {
+        step: step.id,
+        record: keep(record),
+        dispatch: recordDigest(dispatch),
+        cases: test ? (input.uncounted === true ? 0 : cases) : null,
+      };
     });
   const green: GreenRecord = {
     schemaVersion: 1,

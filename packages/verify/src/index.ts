@@ -269,6 +269,8 @@ export {
   HistoryRefusal,
   nextHistory,
   readHistory,
+  readCarriedBasis,
+  carriedBasis,
   type GrowthHistory,
   type History,
   type OwnEntry,

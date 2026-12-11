@@ -31,6 +31,7 @@ import {
   planBinding,
   planServerRun,
   readHistory,
+  carriedBasis,
   readPublishedApprovals,
   recordDigest,
   resolveCommit,
@@ -288,13 +289,11 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const texts = new Map(
       carried.map((record) => [recordDigest(record as never), canonicalText(record as never)]),
     );
-    if (history !== null && donor.outcome === 'donor') {
-      const manifestDigest = createHash('sha256')
-        .update(donor.content.manifest, 'utf8')
-        .digest('hex');
-      texts.set(manifestDigest, donor.content.manifest);
-      for (const [digest, text] of history.texts) texts.set(digest, text);
-    }
+    // The basis, never the donor's whole history: the chosen entries (at most two) and their
+    // records, an index without entries for `first`, nothing for `missing` and `expired`.
+    const carriedHistory = carriedBasis(history, basis);
+    if (carriedHistory !== null)
+      for (const [digest, text] of carriedHistory.texts) texts.set(digest, text);
     const manifest: CiVerifyPlan = {
       schemaVersion: 1,
       kind: 'ci-verify-plan',

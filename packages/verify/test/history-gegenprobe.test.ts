@@ -94,6 +94,13 @@ interface Parts {
   readonly cases: Map<string, number>;
 }
 
+/** The index's cases of a listed step: a test step's receipt total (none without a count), else null. */
+const casesOf = (record: StepRecord, test: boolean): number | null =>
+  !test
+    ? null
+    : record.origin === 'fresh' && record.receipt !== null
+      ? (record.receipt.cases?.total ?? null)
+      : null;
 const byStep = <T extends { readonly step: string }>(a: T, b: T) =>
   a.step < b.step ? -1 : a.step > b.step ? 1 : 0;
 
@@ -199,6 +206,9 @@ function entryParts(pack: string, seed: number, finishedAt: string, tweaks: Twea
         step: step.id,
         record: digestOf(stepRecords[index]!),
         dispatch: digestOf(dispatches[index]!),
+        // Added with the index field `cases`: a test step's receipt total, null for a step of
+        // another class.
+        cases: casesOf(stepRecords[index]!, step.class === 'test'),
       }))
       .sort(byStep),
     run: { id: String(70_000 + seed), attempt: 1 },

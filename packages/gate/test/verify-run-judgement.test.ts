@@ -369,23 +369,23 @@ test('server verify: P’s artifact is the one whose manifest P’s job output n
   const v2 = artifactFor(setup, setup.world.inventory);
   const manifest2 = JSON.parse((v2.content as { manifest: string }).manifest);
   manifest2.run = rerun.run;
-  assert.equal(
-    judgeServerVerify(
-      rerun,
-      digest,
-      [artifact],
-      [
-        {
-          name: verifyArtifactName(2),
-          content: {
-            ...(v2.content as { files: ReadonlyMap<string, Uint8Array> }),
-            manifest: JSON.stringify(manifest2),
-          },
-        },
-      ],
-    ).status,
-    'verified',
-  );
+  const current = {
+    name: verifyArtifactName(2),
+    content: {
+      ...(v2.content as { files: ReadonlyMap<string, Uint8Array> }),
+      manifest: JSON.stringify(manifest2),
+    },
+  };
+  assert.equal(judgeServerVerify(rerun, digest, [artifact], [current]).status, 'verified');
+  // Review round 1: the earlier attempt's artifact, readable and listed first (a V that failed),
+  // never supplies the files of the judgement; they are the admitted artifact's, this attempt's,
+  // which G's history writer keeps.
+  const earlier = artifactFor(setup, setup.world.inventory, { green: false });
+  const judged = judgeServerVerify(rerun, digest, [artifact], [earlier, current]);
+  assert.equal(judged.status, 'verified');
+  assert.equal(judged.status === 'verified' && judged.files, current.content.files);
+  const earlierFiles = (earlier.content as { files: ReadonlyMap<string, Uint8Array> }).files;
+  assert.notDeepEqual([...earlierFiles.keys()].sort(), [...current.content.files.keys()].sort());
 });
 
 test('server verify: only a verified judgement gives the gate a verify input', async (t) => {
