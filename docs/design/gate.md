@@ -370,8 +370,12 @@ preliminary judgement names the stage in its answer and works under each of the 
 path reads it before it judges: under `required` plain `temrax gate` refuses
 `queue_gate_selected` and names `--preliminary`; it judges nothing, reports nothing and merges or
 enqueues nothing. Under `observing` and `absent` it is unchanged. `temrax gate accept` does not read
-it: the acceptance stays the owner's terminal step. The queue gate's wrapper keeps its own reader of
-the same record (it imports only its own folder); G's queue run does not read the stage.
+it: the acceptance stays the owner's terminal step. The way back from `required` is the rule pull
+request that lowers the record to `observing`, never to another stage: any other stage refuses
+both forms. **Two readers of the record:** `queueGateStage` here, and the queue gate's wrapper's own
+`stageOf` (`scripts/queue-gate/v<n>/would-run.ts`), which the wrapper keeps because it imports only
+its own folder. A change of the record's meaning changes both. G's queue run does not read the
+stage.
 
 ## Trust boundaries
 
