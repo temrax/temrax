@@ -46,21 +46,28 @@ cache reads and writes included; `output` includes reasoning; `cachedInput`, `ca
 
 ## `routerResultSource`
 
-Adapter `router-result`, version 1, format version `1`: the router's `result.json`, read with
+Adapter `router-result`, version 2, format version `1`: the router's `result.json`, read with
 `parseResult` of `@temrax/schema` (result schema version 1). Bound 1 MiB.
 
-| Event            | From                                                                                                                                                            |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `review_outcome` | operation, status; for a finished review the verdict line (`approve`, `request_changes`) and finding counts, otherwise `null`; `result` is the record's SHA-256 |
-| `usage`          | per attempt with usage: provider from the channel, model, billing, `input` and `output` totals, the three parts `null`                                          |
-| `cost`           | per attempt and known amount: `api_equivalent` with the attempt's price catalogue, `amount_paid` without one                                                    |
-| `gap`            | per attempt without usage `usage`/`missing_usage`; per attempt without any amount `cost`/`missing_price` when it has no catalogue, else `cost`/`missing_cost`   |
+| Event            | From                                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `review_outcome` | operation, status; for a finished review the verdict line (`approve`, `request_changes`) and finding counts, otherwise `null`; `result` is the record's SHA-256                                                                                               |
+| `usage`          | per attempt with usage: provider from the channel, model, billing, `input` and `output` totals, the three parts `null`                                                                                                                                        |
+| `cost`           | per attempt and known amount: `api_equivalent` with the attempt's price catalogue, `amount_paid` without one                                                                                                                                                  |
+| `gap`            | per attempt without usage `usage`/`missing_usage`; per attempt without any amount `cost`/`missing_price` when it has no catalogue, else `cost`/`missing_cost`; per attempt with an API equivalent but no amount paid `cost`/`missing_cost`, at the same place |
 
 Providers: `openai-agents-api` and `codex-cli` are `openai`, `claude-cli` is `anthropic`. Billing is
 set only where result version 1 fixes it: `openai-agents-api` is `api`, `codex-cli` and every attempt
 of a `subscription-only` request `subscription`; a `claude-cli` attempt of an `api-first` request is
 `null`, because the billing a switch or the caller's own provider chose is not recorded. The job id,
-the binding, omissions, the cause and the effort are not carried. A result without `schemaVersion`
+the binding, omissions, the cause and the effort are not carried.
+
+The amount paid of a subscription call is unknown: it may be included in the plan or billed as
+extra usage, and nothing in the result says which. Version 2 reads a recorded amount paid of 0 as
+unknown wherever the billing is not `api` (a subscription, or a `claude-cli` attempt of unknown
+billing), for results written before and after the router recorded it as `null`; a 0 under `api`
+billing stays 0. Version 1 published such a 0 as an `amount_paid` cost and gave no gap for an amount
+paid missing beside a known API equivalent. A result without `schemaVersion`
 (another router's format) is an unknown-version gap.
 
 ## `routerProbeGateSource`

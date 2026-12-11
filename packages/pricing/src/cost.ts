@@ -216,14 +216,16 @@ export interface AttemptCost {
   // the API price; `no-cache`: the entry has no cache group and every input token is priced at
   // the input rate.
   readonly apiEquivalentMethod: 'exact' | 'upper' | 'no-cache' | null;
-  // What was charged for this attempt: nothing per call on a subscription; under API billing the
-  // exact amount, or null when only a range is known.
+  // What was charged for this attempt: under API billing the exact amount, or null when only a
+  // range is known. On a subscription it is unknown (null): a call may be included in the plan or
+  // billed as extra usage, and nothing tells which.
   readonly amountPaidUsd: number | null;
   readonly note: CostNote | null;
 }
 
 // Cost of one attempt: the API-equivalent amount and the amount paid, side by side. Unknown is
-// null, never 0: a model without a catalog entry has neither amount.
+// null, never 0: a model without a catalog entry has neither amount, and a subscription attempt
+// has no known amount paid.
 export function attemptCost(
   usage: Usage | null | undefined,
   entry: PriceEntry | null,
@@ -242,7 +244,7 @@ export function attemptCost(
   const unknown = (note: CostNote): AttemptCost => ({
     apiEquivalentUsd: null,
     apiEquivalentMethod: null,
-    amountPaidUsd: subscription ? 0 : null,
+    amountPaidUsd: null,
     note,
   });
   if (turnCost(usage, entry) === null) return unknown('USAGE_MISSING');
@@ -268,7 +270,7 @@ export function attemptCost(
     return {
       apiEquivalentUsd: nearest.estimate.uncachedEquivalentUsd,
       apiEquivalentMethod: 'no-cache',
-      amountPaidUsd: subscription ? 0 : null,
+      amountPaidUsd: null,
       note: null,
     };
   // A write count without its split into tiers may hold writes of either tier.
@@ -276,7 +278,7 @@ export function attemptCost(
     return {
       apiEquivalentUsd: nearest.estimate.exactUsd,
       apiEquivalentMethod: 'exact',
-      amountPaidUsd: subscription ? 0 : nearest.estimate.exactUsd,
+      amountPaidUsd: subscription ? null : nearest.estimate.exactUsd,
       note: null,
     };
   // The top of the range prices every token of unknown kind at the highest rate it may have.
@@ -284,7 +286,7 @@ export function attemptCost(
   return {
     apiEquivalentUsd: estimate!.maxUsd,
     apiEquivalentMethod: 'upper',
-    amountPaidUsd: subscription ? 0 : null,
+    amountPaidUsd: null,
     note: null,
   };
 }
