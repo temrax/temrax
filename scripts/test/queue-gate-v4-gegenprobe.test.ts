@@ -126,7 +126,7 @@ const RULES = [
   'gate-always',
   'gate-needs-plan-and-verify',
   'verify-needs-plan',
-  // 2. P and V read contents and actions, G also pull requests; nothing writes.
+  // 2. P reads contents and actions, G also pull requests, V has no permission; nothing writes.
   'job-permissions',
   // 3. No secret, cache or environment; every action pinned by commit; no persisted credentials.
   'no-secrets',
@@ -137,12 +137,18 @@ const RULES = [
   // 4. The job token only in the launcher steps of P and G (each job starts the launcher once).
   'one-launcher-per-job',
   'token-only-in-plan-and-gate-launchers',
-  // 5. V's first step decides; every later step names its answer; Q checked out without Git config.
+  // 5. V's first step decides; every later step names its answer; V uses no checkout action and
+  // fetches S with plain Git; Q is checked out without Git configuration and with attributes that
+  // change no byte, written before the checkout.
   'verify-first-step-decides',
   'verify-steps-conditioned',
+  'verify-no-checkout-action',
+  'verify-fetches-own-commit-without-token',
   'verify-group-checkout-without-git-configuration',
-  // 6. G takes the digest only from P's job output.
+  'verify-group-checkout-attributes-before-checkout',
+  // 6. G takes the digest only from P's job output; V takes P's plan by the name P's output gives.
   'digest-from-plan-output',
+  'plan-artifact-from-plan-output',
 ] as const;
 type Rule = (typeof RULES)[number];
 
@@ -212,7 +218,7 @@ const LAUNCHER_OF: Readonly<Record<string, string>> = {
 const ANY_LAUNCHER = /\bscripts\/queue-gate\/v[0-9]+\/main\.ts\b/u;
 const PERMISSIONS: Readonly<Record<string, JsonObject>> = {
   plan: { contents: 'read', actions: 'read' },
-  verify: { contents: 'read', actions: 'read' },
+  verify: {},
   gate: { contents: 'read', actions: 'read', 'pull-requests': 'read' },
 };
 const PINNED_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/u;
@@ -225,8 +231,14 @@ const PLANNED_OUTPUT = /\bneeds\s*\.\s*plan\s*\.\s*outputs\s*\.\s*planned\b/u;
 const VERIFY_OUTPUTS =
   /\bneeds\s*\.\s*verify\s*\.\s*outputs\b|\bneeds\s*\[\s*'verify'\s*\]|\btoJSON\(\s*needs\b/iu;
 const GROUP_COMMIT = /\$\{?GITHUB_SHA\b|\bgithub\s*\.\s*sha\b/u;
-const OWN_COMMIT_REF = '${{ github.workflow_sha }}';
+const GROUP_CHECKOUT_NAME = 'Check out the group commit';
+const OWN_COMMIT_FETCH_NAME = "Fetch the workflow's own commit without a token";
+/** Unset for every path, so no conversion, re-encoding or filter changes a byte of Q. */
+const BYTE_KEEPING_ATTRIBUTES = '* -text !eol -working-tree-encoding -filter -ident';
+const CREDENTIAL_WORDS = /token|extraheader|authorization|credential|insteadof|askpass/iu;
 const PLAN_MANIFEST_OUTPUT = '${{ needs.plan.outputs.manifest }}';
+const PLAN_ARTIFACT_OUTPUT = '${{ needs.plan.outputs.artifact }}';
+const DOWNLOAD_ACTION = /^actions\/download-artifact(?:@|$)/iu;
 
 const sameEntries = (actual: JsonObject, expected: JsonObject) =>
   Object.keys(actual).sort().join(',') === Object.keys(expected).sort().join(',') &&
@@ -253,12 +265,65 @@ function readsPlanned(step: JsonObject): boolean {
     );
 }
 
-/** A step of V that checks the group commit out: by Git in a run, or by the checkout action. */
+/**
+ * The commands of a step's `run` when every one must succeed before the next starts (joined by
+ * `&&` alone), or null when a failure could be passed over (`;`, `||`) or there is no `run`.
+ */
+function chainedCommandsOf(step: JsonObject): string[] | null {
+  if (typeof step.run !== 'string' || /;|\|\|/u.test(step.run)) return null;
+  return step.run.split('&&').map((command) => command.trim());
+}
+
+/** A step of V that checks the group commit out: by its name, or by Git checking out GITHUB_SHA. */
 const checksOutGroupCommit = (step: JsonObject) =>
-  (typeof step.run === 'string' && /\bcheckout\b/u.test(step.run) && GROUP_COMMIT.test(step.run)) ||
-  (typeof step.uses === 'string' &&
-    CHECKOUT_ACTION.test(step.uses) &&
-    squeeze(String(objectOf(step.with).ref ?? '')) !== OWN_COMMIT_REF);
+  (typeof step.name === 'string' && step.name.startsWith(GROUP_CHECKOUT_NAME)) ||
+  (typeof step.run === 'string' && /\bcheckout\b/u.test(step.run) && GROUP_COMMIT.test(step.run));
+
+/**
+ * Whether the group checkout writes the byte-keeping attributes into the info folder of the
+ * repository it creates, before any command that checks a commit out there.
+ */
+function writesAttributesBeforeCheckout(step: JsonObject): boolean {
+  const commands = chainedCommandsOf(step);
+  if (commands === null) return false;
+  const created = commands
+    .map((command) => /^git init(?: --quiet)? "([^"]+)"$/u.exec(command)?.[1])
+    .find((folder) => folder !== undefined);
+  if (created === undefined) return false;
+  const written = commands.findIndex((command) => {
+    const write = /^printf '([^']*)' > "([^"]+)"$/u.exec(command);
+    return (
+      write !== null &&
+      write[1]!.replace(/\\n$/u, '') === BYTE_KEEPING_ATTRIBUTES &&
+      write[2] === `${created}/.git/info/attributes`
+    );
+  });
+  const checkedOut = commands.findIndex((command) => /\bgit\b.*\bcheckout\b/u.test(command));
+  return written >= 0 && checkedOut >= 0 && written < checkedOut;
+}
+
+/**
+ * Whether V fetches S with plain Git and no token in its one step of that name, before the
+ * launcher: a repository in the workspace, `origin` the public repository, the workflow's commit
+ * fetched and checked out detached, and nothing that hands Git a credential.
+ */
+function fetchesOwnCommitWithoutToken(steps: readonly JsonObject[], launcher: number): boolean {
+  const named = steps.flatMap((step, index) =>
+    step.name === OWN_COMMIT_FETCH_NAME ? [index] : [],
+  );
+  if (named.length !== 1) return false;
+  const step = steps[named[0]!]!;
+  const commands = chainedCommandsOf(step);
+  if (commands === null || step.uses !== undefined || CREDENTIAL_WORDS.test(String(step.run)))
+    return false;
+  if (launcher >= 0 && named[0]! > launcher) return false;
+  const at = (pattern: RegExp) => commands.findIndex((command) => pattern.test(command));
+  const created = at(/^git init(?: --quiet)?(?: \.)?$/u);
+  const remote = at(/^git remote add origin "\$GITHUB_SERVER_URL\/\$GITHUB_REPOSITORY"$/u);
+  const fetched = at(/^git fetch\b[^"]* origin "\$GITHUB_WORKFLOW_SHA"$/u);
+  const checkedOut = at(/^git checkout\b[^"]* --detach FETCH_HEAD$/u);
+  return created >= 0 && created < remote && remote < fetched && fetched < checkedOut;
+}
 
 /** The violated trust rules of a workflow, each as `<rule> at <place>`. */
 function trustViolations(workflow: unknown): string[] {
@@ -360,19 +425,28 @@ function trustViolations(workflow: unknown): string[] {
     if (!(conjunctsOf(step.if)?.some((part) => answers.includes(part)) ?? false))
       violate('verify-steps-conditioned', `jobs.verify.steps[${index}].if`);
   });
+  verifySteps.forEach((step, index) => {
+    if (typeof step.uses === 'string' && CHECKOUT_ACTION.test(step.uses))
+      violate('verify-no-checkout-action', `jobs.verify.steps[${index}]`);
+  });
+  if (!fetchesOwnCommitWithoutToken(verifySteps, launcherAt.verify!))
+    violate('verify-fetches-own-commit-without-token', 'jobs.verify.steps');
   const groupCheckouts = verifySteps.flatMap((step, index) =>
     checksOutGroupCommit(step) ? [index] : [],
   );
   if (groupCheckouts.length === 0)
     violate('verify-group-checkout-without-git-configuration', 'jobs.verify.steps');
   for (const index of groupCheckouts) {
+    const step = verifySteps[index]!;
     const env = {
       ...stringEntriesOf(root.env),
       ...stringEntriesOf(job('verify').env),
-      ...stringEntriesOf(verifySteps[index]!.env),
+      ...stringEntriesOf(step.env),
     };
     if (env.GIT_CONFIG_NOSYSTEM !== '1' || env.GIT_CONFIG_GLOBAL !== '/dev/null')
       violate('verify-group-checkout-without-git-configuration', `jobs.verify.steps[${index}]`);
+    if (!writesAttributesBeforeCheckout(step))
+      violate('verify-group-checkout-attributes-before-checkout', `jobs.verify.steps[${index}]`);
   }
 
   // Rule 6.
@@ -390,6 +464,22 @@ function trustViolations(workflow: unknown): string[] {
   );
   if (!handed || mentions(job('gate'), VERIFY_OUTPUTS))
     violate('digest-from-plan-output', 'jobs.gate');
+  const planArtifact = objectOf(job('plan').outputs).artifact;
+  if (
+    typeof planId !== 'string' ||
+    typeof planArtifact !== 'string' ||
+    squeeze(planArtifact) !== '${{ steps.' + planId + '.outputs.artifact }}'
+  )
+    violate('plan-artifact-from-plan-output', 'jobs.plan.outputs.artifact');
+  const downloads = verifySteps.flatMap((step, index) =>
+    typeof step.uses === 'string' && DOWNLOAD_ACTION.test(step.uses) ? [index] : [],
+  );
+  if (downloads.length === 0) violate('plan-artifact-from-plan-output', 'jobs.verify.steps');
+  for (const index of downloads) {
+    const name = objectOf(verifySteps[index]!.with).name;
+    if (typeof name !== 'string' || squeeze(name) !== PLAN_ARTIFACT_OUTPUT)
+      violate('plan-artifact-from-plan-output', `jobs.verify.steps[${index}]`);
+  }
 
   return found;
 }
@@ -427,9 +517,23 @@ const groupCheckoutIn = (workflow: Workflow) =>
   stepIn(
     workflow,
     'verify',
-    (step) => typeof step.run === 'string' && step.run.includes('checkout'),
+    (step) => typeof step.name === 'string' && step.name.startsWith(GROUP_CHECKOUT_NAME),
   );
+const ownCommitFetchIn = (workflow: Workflow) =>
+  stepIn(workflow, 'verify', (step) => step.name === OWN_COMMIT_FETCH_NAME);
 const TOKEN_EXPRESSION = '${{ github.token }}';
+
+/** Replaces the one occurrence of `from` in a step's `run` (split and join: no `$` patterns). */
+const rewriteRun = (step: JsonObject, from: string, to: string) => {
+  const parts = String(step.run).split(from);
+  if (parts.length !== 2) throw new Error(`the run holds ${from} ${parts.length - 1} times`);
+  step.run = parts.join(to);
+};
+/** Rewrites a step's `run` command by command. */
+const rewriteCommands = (step: JsonObject, change: (commands: string[]) => string[]) => {
+  step.run = change(String(step.run).split(' && ')).join(' && ');
+};
+const isAttributesWrite = (command: string) => command.startsWith('printf ');
 
 interface Mutation {
   readonly name: string;
@@ -476,6 +580,12 @@ const MUTATIONS: readonly Mutation[] = [
     rule: 'job-permissions',
     at: 'jobs.verify.permissions',
     mutate: (w) => void (objectOf(jobIn(w, 'verify').permissions).actions = 'write'),
+  },
+  {
+    name: 'contents read on V',
+    rule: 'job-permissions',
+    at: 'jobs.verify.permissions',
+    mutate: (w) => void (objectOf(jobIn(w, 'verify').permissions).contents = 'read'),
   },
   {
     name: 'pull-requests write on G',
@@ -591,11 +701,11 @@ const MUTATIONS: readonly Mutation[] = [
       void (objectOf(usingIn(w, 'gate', 'actions/checkout@').with)['persist-credentials'] = true),
   },
   {
-    name: 'persist-credentials left out on the checkout of V',
+    name: 'persist-credentials left out on the checkout of P',
     rule: 'checkout-no-credentials',
-    at: 'jobs.verify.steps[',
+    at: 'jobs.plan.steps[',
     mutate: (w) =>
-      void delete objectOf(usingIn(w, 'verify', 'actions/checkout@').with)['persist-credentials'],
+      void delete objectOf(usingIn(w, 'plan', 'actions/checkout@').with)['persist-credentials'],
   },
   {
     name: 'a second launcher step in V',
@@ -650,11 +760,91 @@ const MUTATIONS: readonly Mutation[] = [
     mutate: (w) => void (objectOf(groupCheckoutIn(w).env).GIT_CONFIG_NOSYSTEM = '0'),
   },
   {
-    name: 'the checkout action of V at the group commit',
-    rule: 'verify-group-checkout-without-git-configuration',
+    name: 'the group checkout of V without the attributes line',
+    rule: 'verify-group-checkout-attributes-before-checkout',
     at: 'jobs.verify.steps[',
     mutate: (w) =>
-      void (objectOf(usingIn(w, 'verify', 'actions/checkout@').with).ref = '${{ github.sha }}'),
+      rewriteCommands(groupCheckoutIn(w), (commands) =>
+        commands.filter((command) => !isAttributesWrite(command) && !command.startsWith('mkdir ')),
+      ),
+  },
+  {
+    name: 'the group checkout of V writes the attributes after the checkout',
+    rule: 'verify-group-checkout-attributes-before-checkout',
+    at: 'jobs.verify.steps[',
+    mutate: (w) =>
+      rewriteCommands(groupCheckoutIn(w), (commands) => {
+        const write = commands.find(isAttributesWrite)!;
+        const rest = commands.filter((command) => command !== write);
+        const checkout = rest.findIndex((command) => / checkout /u.test(command));
+        return [...rest.slice(0, checkout + 1), write, ...rest.slice(checkout + 1)];
+      }),
+  },
+  {
+    name: 'the group checkout of V unsets only text',
+    rule: 'verify-group-checkout-attributes-before-checkout',
+    at: 'jobs.verify.steps[',
+    mutate: (w) => rewriteRun(groupCheckoutIn(w), BYTE_KEEPING_ATTRIBUTES, '* -text'),
+  },
+  {
+    name: 'a checkout action in V for the workflow commit',
+    rule: 'verify-no-checkout-action',
+    at: 'jobs.verify.steps[1]',
+    mutate: (w) =>
+      void stepsIn(w, 'verify').splice(1, 0, {
+        if: launcherIn(w, 'verify').if,
+        uses: usingIn(w, 'plan', 'actions/checkout@').uses,
+        with: {
+          ref: '${{ github.workflow_sha }}',
+          'fetch-depth': 0,
+          'persist-credentials': false,
+        },
+      }),
+  },
+  {
+    name: 'the own-commit fetch of V hands Git an authorization header',
+    rule: 'verify-fetches-own-commit-without-token',
+    at: 'jobs.verify.steps',
+    mutate: (w) =>
+      rewriteRun(
+        ownCommitFetchIn(w),
+        'git fetch --quiet',
+        'git -c http.extraheader="AUTHORIZATION: basic $CREDENTIAL" fetch --quiet',
+      ),
+  },
+  {
+    name: 'V fetches its own commit from another remote',
+    rule: 'verify-fetches-own-commit-without-token',
+    at: 'jobs.verify.steps',
+    mutate: (w) =>
+      rewriteRun(
+        ownCommitFetchIn(w),
+        '"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"',
+        '"https://mirror.example/r"',
+      ),
+  },
+  {
+    name: 'the own-commit fetch removed from V',
+    rule: 'verify-fetches-own-commit-without-token',
+    at: 'jobs.verify.steps',
+    mutate: (w) => {
+      const steps = stepsIn(w, 'verify');
+      steps.splice(steps.indexOf(ownCommitFetchIn(w)), 1);
+    },
+  },
+  {
+    name: 'V downloads the plan by the run attempt',
+    rule: 'plan-artifact-from-plan-output',
+    at: 'jobs.verify.steps[',
+    mutate: (w) =>
+      void (objectOf(usingIn(w, 'verify', 'actions/download-artifact@').with).name =
+        'temrax-plan-${{ github.run_attempt }}'),
+  },
+  {
+    name: 'P names no artifact among its outputs',
+    rule: 'plan-artifact-from-plan-output',
+    at: 'jobs.plan.outputs.artifact',
+    mutate: (w) => void delete objectOf(jobIn(w, 'plan').outputs).artifact,
   },
   {
     name: 'G reads the digest from V',
@@ -1088,17 +1278,47 @@ test('run: G passes --plan-digest for 64 lowercase hex characters; the twins of 
   }
 });
 
+/** The outputs P sets, in their order. */
 async function planOutputs(options: WorldOptions) {
-  const world = runWorld({ environment: PLAN_ENVIRONMENT, ...options });
+  const world = runWorld({
+    ...options,
+    environment: { ...PLAN_ENVIRONMENT, ...options.environment },
+  });
   const { trace } = await runJob(world, 'plan');
-  return { outputs: Object.fromEntries(world.outputs), trace };
+  return { outputs: world.outputs, started: world.started, trace };
 }
 
-test('run: P outputs planned true and the sha256 of the manifest bytes when its tool exits 0 and wrote manifest.json; the twins output planned false and an empty manifest', async () => {
+/** The name P's upload gives its plan at an attempt, as the workflow writes it. */
+function planArtifactAt(attempt: string): string {
+  const upload = objectOf(usingIn(REAL_WORKFLOW, 'plan', 'actions/upload-artifact@').with).name;
+  const parts = String(upload).split('${{ github.run_attempt }}');
+  if (parts.length !== 2) throw new Error('the upload of P names its plan without the attempt');
+  return parts.join(attempt);
+}
+
+test('run: P outputs the artifact name of its attempt first, then planned true and the sha256 of the manifest bytes when its tool exits 0 and wrote manifest.json; the twins output planned false and an empty manifest', async () => {
+  assert.equal(planArtifactAt('1'), 'temrax-plan-1');
   const planned = await planOutputs({ planExit: 0, manifest: MANIFEST });
-  assert.deepEqual(planned.outputs, { planned: 'true', manifest: sha256(MANIFEST) }, planned.trace);
+  assert.deepEqual(
+    planned.outputs,
+    [
+      ['artifact', planArtifactAt('1')],
+      ['planned', 'true'],
+      ['manifest', sha256(MANIFEST)],
+    ],
+    planned.trace,
+  );
   // The digest is of the bytes, not of a text read of them.
   assert.notEqual(sha256(MANIFEST), sha256(Buffer.from(MANIFEST.toString('utf8').trim())));
+
+  // The twin of the attempt: a later attempt of P names its own upload.
+  const later = await planOutputs({
+    planExit: 0,
+    manifest: MANIFEST,
+    environment: { GITHUB_RUN_ATTEMPT: '3' },
+  });
+  assert.deepEqual(later.outputs[0], ['artifact', planArtifactAt('3')], later.trace);
+  assert.equal(planArtifactAt('3'), 'temrax-plan-3');
 
   const twins: [string, WorldOptions][] = [
     ['exit 0 without manifest.json', { planExit: 0, manifest: null }],
@@ -1108,7 +1328,15 @@ test('run: P outputs planned true and the sha256 of the manifest bytes when its 
   ];
   for (const [name, options] of twins) {
     const twin = await planOutputs(options);
-    assert.deepEqual(twin.outputs, { planned: 'false', manifest: '' }, `${name}\n${twin.trace}`);
+    assert.deepEqual(
+      twin.outputs,
+      [
+        ['artifact', planArtifactAt('1')],
+        ['planned', 'false'],
+        ['manifest', ''],
+      ],
+      `${name}\n${twin.trace}`,
+    );
   }
 
   // A failure of the wrapper itself (no job token for P) hands on no plan either: an output it did
