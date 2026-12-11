@@ -130,6 +130,7 @@ export {
   VIEW_FORMAT,
   viewItems,
   ViewRefusal,
+  rulesDigest,
 } from './view/view.ts';
 export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
 export { bindRequest, carriesRawDiff } from './view/request.ts';

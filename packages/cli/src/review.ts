@@ -16,6 +16,7 @@ import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
+import { rulesDigest } from '@temrax/router';
 import {
   assignReview,
   domainAnswer,
@@ -50,7 +51,13 @@ import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
-import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
+import {
+  bindJobRequest,
+  codexJobSettings,
+  jobSecurity,
+  readJobView,
+  runBoundJob,
+} from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -285,6 +292,8 @@ async function validityOf(
           },
           config,
           deadline,
+          // The record's view was built under the release of the provider that reviewed.
+          record.profile.used.provider,
         );
   if ('cause' in own) return { cause: own.cause } as const;
   try {
@@ -716,7 +725,23 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
 
   const profiles = jobProfiles(assigned.eligible);
   const prompt = scopedPrompt(request.prompt, scopeBlock(target.role, plan, review.rounds));
-  const bound = bindJobRequest(head, read, {
+  // The job sends what its provider may receive: where that provider's release narrows the global
+  // rules (a side, or exclusions of its own), the view is read again under it.
+  const provider = profiles[0]?.provider ?? null;
+  const jobRead =
+    rulesDigest(jobSecurity(config, provider)) === rulesDigest(config.security)
+      ? read
+      : await readJobView(
+          host,
+          places,
+          { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+          config,
+          Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
+          provider,
+        );
+  if ('cause' in jobRead)
+    return out(EXIT.jobBlocked, { status: 'job_blocked', cause: jobRead.cause, round: plan.round });
+  const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
     required: assigned.required,
