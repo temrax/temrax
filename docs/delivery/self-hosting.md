@@ -251,14 +251,17 @@ command. This host variable is the stop-gap for the project switch REQ-OBS-019 n
 moves into the configuration with its next version. The collection after a landing posts for what
 has landed since the last post, so a sleeping host loses nothing and no process waits for a merge:
 
-- The first collection with the switch on only starts the marks; deliveries merged before it get no
-  line.
-- For each later merge on `main` whose delivery the report holds, the collection writes the mark
-  first, one file per pull request in the host's tool-state folder of the repository (on Windows
-  below the local application data folder, `Temrax\measurement-line\<repository key>`), created
-  exclusively. An existing mark means posted or tried: nothing is posted again.
+- Only the host that submitted a pull request posts its line: the launcher records an enqueued
+  pull request with the switch on as submitted from this host, in the host's tool-state folder of the
+  repository (on Windows below the local application data folder,
+  `Temrax\measurement-line\<repository key>`), never inside the observation root or the repository
+  and never through a link. A pull request submitted with the switch off, or from another host, gets
+  no line from this host.
+- For each merge on `main` that this host submitted and whose delivery the report holds, the
+  collection writes the mark first, one file per pull request, created exclusively. An existing mark
+  means posted or tried: nothing is posted again.
 - It then reads the pull request's comments; a comment that already holds the fixed marker
-  `<!-- temrax-measurement-line v1 -->` (another host, a lost mark) is never posted again.
+  `<!-- temrax-measurement-line v1 -->` (a lost mark) is never posted again.
 - Only then it posts the marker and the line. A failed post leaves the mark with a gap note and is
   never retried: a missing line is allowed, a second one is not.
 - The posted body is checked against an allow-list before it is posted: the marker and one line of

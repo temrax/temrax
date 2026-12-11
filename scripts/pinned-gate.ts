@@ -29,7 +29,7 @@ import {
   realDirectory,
   resolveCommit,
   StarterRefusal,
-  afterResult,
+  afterSubmit,
   type Pin,
 } from './pinned-review.ts';
 import { readModule } from './queue-gate/v3/module.ts';
@@ -996,7 +996,11 @@ function main(args: readonly string[]): number {
     ownFiles(),
   );
   // After the launcher's own result: the collection starts detached and changes nothing here.
-  return afterResult(exit, { repository: input.repository, tool: input.tool });
+  return afterSubmit(exit, {
+    repository: input.repository,
+    tool: input.tool,
+    pullRequest: Number(input.number),
+  });
 }
 
 if (import.meta.main) {

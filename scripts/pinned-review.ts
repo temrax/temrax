@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -1172,7 +1173,12 @@ export const hostTriggerSeams: TriggerSeams = {
     child.on('error', () => {});
     child.unref();
   },
-  warn: (text) => process.stderr.write(`${text}\n`),
+  warn(text) {
+    // A closed reader of standard error raises its error later, as an event: it is caught here
+    // and dropped, so the tool's exit never depends on it.
+    if (process.stderr.listenerCount('error') === 0) process.stderr.on('error', () => {});
+    process.stderr.write(`${text}\n`, () => {});
+  },
 };
 
 /**
@@ -1210,23 +1216,84 @@ export function afterResult<T>(
   return result;
 }
 
+/**
+ * After the launcher's result: a pull request it enqueued (exit 0) while the host switches the line
+ * on is recorded as submitted from this host, so this host alone posts its line later; then the
+ * trigger. Nothing here changes the result.
+ */
+export function afterSubmit(
+  result: number,
+  input: { readonly repository: string; readonly tool: string; readonly pullRequest: number },
+  seams: TriggerSeams = hostTriggerSeams,
+): number {
+  try {
+    const host = observationHost(input.repository, seams.environment);
+    if (result === 0 && host.root !== null && host.lineSwitch) {
+      const marks = marksFolder(input.repository, host.root, seams.environment);
+      if (marks !== null) recordSubmitted(marks, input.pullRequest);
+    }
+  } catch {
+    // The record is the observer's; the launcher's result stays its own.
+  }
+  return afterResult(result, input, seams);
+}
+
 // --- The collection and the measurement line (the detached part) --------------------------------
+
+/** The identifiers a measurement line may hold, as the observer, the predicates and the pricing write them. */
+export const LINE_IDENTIFIERS = Object.freeze({
+  amountStates: ['known', 'partial', 'unknown'],
+  methods: ['exact', 'interval', 'upper', 'none'],
+  predicateReasons: [
+    'merge_unknown',
+    'verification_missing',
+    'verification_order_unknown',
+    'verification_not_green',
+    'review_missing',
+    'review_order_unknown',
+    'review_not_approved',
+    'pinned_approval_missing',
+  ],
+  valuationGaps: [
+    'model_not_in_catalog',
+    'provider_mismatch',
+    'missing_usage',
+    'invalid_usage',
+    'missing_rate',
+    'invalid_amount',
+  ],
+  gapDimensions: ['usage', 'cost', 'time', 'attribution', 'source'],
+  gapReasons: [
+    'unknown_format_version',
+    'invalid_record',
+    'missing_usage',
+    'missing_cost',
+    'missing_price',
+    'missing_time',
+    'missing_source',
+    'missing_cut',
+  ],
+} as const);
+
+const anyOf = (values: readonly string[]) => `(?:${values.join('|')})`;
 
 /** A posted body, checked before it is posted: the marker and one line of figures and states only. */
 export function isMeasurementBody(text: string): boolean {
+  const ids = LINE_IDENTIFIERS;
   const id = '[A-Za-z0-9][A-Za-z0-9._-]{0,63}';
-  const name = '[a-z][a-z0-9_]{0,63}';
-  const gaps = `(?:none|${name} \\d+(?:, ${name} \\d+)*)`;
+  const valuationGap = anyOf(ids.valuationGaps);
+  const gaps = `(?:none|${valuationGap} \\d+(?:, ${valuationGap} \\d+)*)`;
   const money =
     '(?:≤ \\d+\\.\\d{2} USD|\\d+\\.\\d{2,9} USD|\\d+\\.\\d{2}–\\d+\\.\\d{2} USD|unknown)';
-  const amount = `${money} \\((?:known|partial|unknown), [a-z_]+, valued \\d+, gaps ${gaps}\\)`;
-  const gapEvents = `${name}/${name} \\d+(?:, ${name}/${name} \\d+)*`;
+  const amount = `${money} \\(${anyOf(ids.amountStates)}, ${anyOf(ids.methods)}, valued \\d+, gaps ${gaps}\\)`;
+  const gapEvent = `${anyOf(ids.gapDimensions)}/${anyOf(ids.gapReasons)} \\d+`;
+  const reason = anyOf(ids.predicateReasons);
   const line =
-    `Observer: ${id} (?:checked|not_checked)(?: \\(${name}(?:, ${name})*\\))?` +
+    `Observer: ${id} (?:checked|not_checked)(?: \\(${reason}(?:, ${reason})*\\))?` +
     ` · cost ${amount}` +
     ` · review (?:${amount}|unknown)` +
     ` · time (?:\\d+ s|unknown, open \\d+)` +
-    ` · coverage (?:complete|incomplete)(?: \\(gap events ${gapEvents}\\))?` +
+    ` · coverage (?:complete|incomplete)(?: \\(gap events ${gapEvent}(?:, ${gapEvent})*\\))?` +
     ` · report \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z`;
   return new RegExp(`^${MEASUREMENT_MARKER}\\n${line}$`, 'u').test(text);
 }
@@ -1240,9 +1307,8 @@ export interface LandedDelivery {
 
 /** How the posting reaches the system; the tests replace it. */
 export interface PostSeams {
-  /** The folder of the marks; created when missing. */
+  /** The folder of the marks, checked by `marksFolder`. */
   readonly marks: string;
-  readonly now: () => string;
   /** The deliveries merged on the main line, newest first. */
   landed(): readonly LandedDelivery[];
   /** The delivery's measurement line from the report, or `null` when the report holds none. */
@@ -1254,7 +1320,6 @@ export interface PostSeams {
 }
 
 export type PostOutcome =
-  | 'started'
   | 'posted'
   | 'marked'
   | 'already_posted'
@@ -1265,26 +1330,29 @@ export type PostOutcome =
   | 'post_failed';
 
 /**
- * Posts the measurement line of each delivery merged since the marks began, once. The mark, a file
- * per pull request created exclusively, is written before the post: a mark means posted or tried,
- * so a failed post leaves a gap and never a second comment. A comment that already holds the marker
- * (another host, a lost mark) is never posted again. The first run with the switch on only starts
- * the marks; deliveries merged before it get no line.
+ * The launcher's record that this host submitted a pull request while the switch was on: only that
+ * host ever posts its line, so two hosts never race for one comment. Created once; nothing of it
+ * reaches the launcher's result.
  */
-export function postLandedLines(seams: PostSeams): ReadonlyMap<number, PostOutcome> {
-  const outcomes = new Map<number, PostOutcome>();
-  mkdirSync(seams.marks, { recursive: true });
-  const since = join(seams.marks, 'since');
+export function recordSubmitted(marks: string, pullRequest: number): void {
+  mkdirSync(marks, { recursive: true });
   try {
-    writeFileSync(since, `${seams.now()}\n`, { flag: 'wx' });
-    outcomes.set(0, 'started');
-    return outcomes;
+    writeFileSync(join(marks, `${pullRequest}.submitted`), 'submitted\n', { flag: 'wx' });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
-  const start = readFileSync(since, 'utf8').trim();
+}
+
+/**
+ * Posts the measurement line of each landed delivery this host submitted, once. The mark, a file
+ * per pull request created exclusively, is written before the post: a mark means posted or tried,
+ * so a failed post leaves a gap and never a second comment. A comment that already holds the marker
+ * (a lost mark) is never posted again. A pull request this host did not submit is never posted to.
+ */
+export function postLandedLines(seams: PostSeams): ReadonlyMap<number, PostOutcome> {
+  const outcomes = new Map<number, PostOutcome>();
   for (const landed of seams.landed()) {
-    if (!(landed.mergedAt > start)) continue;
+    if (!existsSync(join(seams.marks, `${landed.pullRequest}.submitted`))) continue;
     const mark = join(seams.marks, `${landed.pullRequest}.mark`);
     if (existsSync(mark)) {
       outcomes.set(landed.pullRequest, 'already_posted');
@@ -1328,16 +1396,58 @@ export function postLandedLines(seams: PostSeams): ReadonlyMap<number, PostOutco
 
 // The folder of this host's marks for one repository: tool state, never in the observation store.
 // On Windows the local application data folder the host names; without it there are no marks, so
-// nothing is posted.
-function marksFolder(repository: string): string | null {
-  const local = process.env['LOCALAPPDATA'];
-  if (process.platform === 'win32' && (local === undefined || !isAbsolute(local))) return null;
+// nothing is posted. The folder is refused when it lies inside the observation root or the
+// repository, or when its real place is not where it is named (a link on the way).
+export function marksFolder(
+  repository: string,
+  root: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const local = environment['LOCALAPPDATA'];
+  const state = environment.XDG_STATE_HOME;
   const base =
-    process.platform === 'win32'
-      ? join(local!, 'Temrax')
-      : join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'temrax');
+    platform === 'win32'
+      ? local !== undefined && isAbsolute(local)
+        ? join(local, 'Temrax')
+        : null
+      : state !== undefined && isAbsolute(state)
+        ? join(state, 'temrax')
+        : join(homedir(), '.local', 'state', 'temrax');
+  if (base === null) return null;
   const key = createHash('sha256').update(realpathSync.native(repository)).digest('hex');
-  return join(base, 'measurement-line', key.slice(0, 32));
+  const folder = resolve(base, 'measurement-line', key.slice(0, 32));
+  for (const outer of [root, repository]) {
+    const inside = relative(resolve(outer), folder);
+    if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) return null;
+  }
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (realpathSync.native(folder) !== folder) return null;
+  } catch {
+    return null;
+  }
+  return folder;
+}
+
+/**
+ * The report `observe` names, read only at its own form of name (`.temrax/<namespace>/operational/
+ * reports/<UTC time>.json`), as a regular file whose real place is where it is named: no traversal,
+ * no link. `null` for anything else.
+ */
+export function reportFile(root: string, namespace: string, named: unknown): string | null {
+  const form = new RegExp(
+    `^\\.temrax/${namespace}/operational/reports/\\d{8}T\\d{6,15}Z\\.json$`,
+    'u',
+  );
+  if (typeof named !== 'string' || !form.test(named)) return null;
+  const path = resolve(root, ...named.split('/'));
+  try {
+    if (!lstatSync(path).isFile() || realpathSync.native(path) !== path) return null;
+  } catch {
+    return null;
+  }
+  return path;
 }
 
 const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][0-9]{0,8})\)$/u;
@@ -1371,18 +1481,20 @@ export async function collect(args: readonly string[]): Promise<number> {
   );
   if (!host.lineSwitch) return 0;
   const output = (observed.stdout ?? '').trim().split('\n').at(-1) ?? '';
-  let reportPath: string;
+  let named: unknown;
   try {
-    reportPath = join(host.root, JSON.parse(output).reportJson);
+    named = JSON.parse(output).reportJson;
   } catch {
     return 0;
   }
+  const reportPath = reportFile(host.root, host.namespace, named);
+  if (reportPath === null) return 0;
   const observer = await import(
     pathToFileURL(join(tool, 'packages', 'observer', 'src', 'index.ts')).href
   );
   if (typeof observer.measurementLine !== 'function') return 0;
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
-  const marks = marksFolder(repository);
+  const marks = marksFolder(repository, host.root);
   if (marks === null) return 0;
   const git = spawnSync(
     'git',
@@ -1400,7 +1512,6 @@ export async function collect(args: readonly string[]): Promise<number> {
   );
   postLandedLines({
     marks,
-    now: () => new Date().toISOString(),
     landed: () =>
       (git.stdout ?? '').split('\n').flatMap((text) => {
         const match = MERGE_LINE.exec(text);

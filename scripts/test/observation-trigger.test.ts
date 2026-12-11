@@ -3,7 +3,7 @@
 // requirement alone: the tool's result is its own, whatever the observer does; a delivery's line is
 // posted at most once; nothing is posted with the switch off.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -11,16 +11,23 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { measurementLine } from '../../packages/observer/src/index.ts';
 import {
   afterResult,
+  afterSubmit,
+  hostTriggerSeams,
   isMeasurementBody,
+  LINE_IDENTIFIERS,
+  marksFolder,
+  recordSubmitted,
+  reportFile,
   MEASUREMENT_MARKER,
   observationHost,
   postLandedLines,
@@ -149,7 +156,7 @@ test('the starter and the launcher call the trigger after their own result, neve
   );
   assert.match(
     launcher,
-    /const exit = launch\([\s\S]*?\);\s*\/\/[^\n]*\n\s*return afterResult\(exit, \{ repository: input\.repository, tool: input\.tool \}\);/u,
+    /const exit = launch\([\s\S]*?\);\s*\/\/[^\n]*\n\s*return afterSubmit\(exit, \{\s*repository: input\.repository,\s*tool: input\.tool,\s*pullRequest: Number\(input\.number\),?\s*\}\);/u,
   );
 });
 
@@ -264,11 +271,9 @@ function postSeams(
   marks: string,
   landed: readonly LandedDelivery[],
   platform: Platform,
-  now = '2030-01-01T00:00:00.000Z',
 ): PostSeams {
   return {
     marks,
-    now: () => now,
     landed: () => landed,
     lineOf: (delivery) => measurementLine(report, delivery),
     comments: (pullRequest) =>
@@ -283,7 +288,7 @@ function postSeams(
 }
 
 // The oracle of the posting, from the requirement: per pull request at most one comment ever, and
-// none for a delivery merged before the marks began.
+// none for a pull request this host did not submit.
 function countPosts(platform: Platform): Map<number, number> {
   const counts = new Map<number, number>();
   for (const { pullRequest } of platform.posts)
@@ -291,40 +296,51 @@ function countPosts(platform: Platform): Map<number, number> {
   return counts;
 }
 
-const landed = (pullRequest: number, delivery: string, mergedAt: string): LandedDelivery => ({
+const landed = (pullRequest: number, delivery: string): LandedDelivery => ({
   pullRequest,
   delivery,
-  mergedAt,
+  mergedAt: '2030-01-02T00:00:00.000Z',
 });
 
-test('a landed delivery gets its line once; the first run only starts the marks', (t) => {
+test('a landed delivery this host submitted gets its line once; one it did not submit gets none', (t) => {
   const marks = join(folder(t), 'marks');
   const platform: Platform = { comments: new Map(), posts: [] };
-  const older = landed(10, 'TOY.1', '2029-12-31T00:00:00.000Z');
-  // First run: the marks begin; nothing merged before is posted.
-  assert.deepEqual([...postLandedLines(postSeams(marks, [older], platform))], [[0, 'started']]);
-  assert.equal(platform.posts.length, 0);
-  const newer = landed(11, 'TOY.1', '2030-01-02T00:00:00.000Z');
-  const outcomes = postLandedLines(postSeams(marks, [newer, older], platform));
+  recordSubmitted(marks, 11);
+  recordSubmitted(marks, 11);
+  const outcomes = postLandedLines(
+    postSeams(marks, [landed(11, 'TOY.1'), landed(10, 'TOY.1')], platform),
+  );
   assert.equal(outcomes.get(11), 'posted');
   assert.equal(outcomes.has(10), false);
-  assert.equal(platform.posts[0]!.body.startsWith(`${MEASUREMENT_MARKER}\nObserver: TOY.1 `), true);
+  assert.ok(platform.posts[0]!.body.startsWith(`${MEASUREMENT_MARKER}\nObserver: TOY.1 `));
   // Twin: the mark is there, so a second run posts nothing.
-  assert.equal(postLandedLines(postSeams(marks, [newer], platform)).get(11), 'already_posted');
+  assert.equal(
+    postLandedLines(postSeams(marks, [landed(11, 'TOY.1')], platform)).get(11),
+    'already_posted',
+  );
   assert.deepEqual([...countPosts(platform)], [[11, 1]]);
+});
+
+test('two hosts: only the host that submitted posts, so one comment is written', (t) => {
+  const submitting = join(folder(t), 'marks-a');
+  const other = join(folder(t), 'marks-b');
+  const platform: Platform = { comments: new Map(), posts: [] };
+  recordSubmitted(submitting, 21);
+  postLandedLines(postSeams(other, [landed(21, 'TOY.1')], platform));
+  postLandedLines(postSeams(submitting, [landed(21, 'TOY.1')], platform));
+  postLandedLines(postSeams(other, [landed(21, 'TOY.1')], platform));
+  assert.deepEqual([...countPosts(platform)], [[21, 1]]);
 });
 
 test('a marker comment without a mark is never posted again; a mark is written', (t) => {
   const marks = join(folder(t), 'marks');
   const platform: Platform = {
-    comments: new Map([[12, [`${MEASUREMENT_MARKER}\nObserver: TOY.1 from another host`]]]),
+    comments: new Map([[12, [`${MEASUREMENT_MARKER}\nObserver: TOY.1 from before`]]]),
     posts: [],
   };
-  postLandedLines(postSeams(marks, [], platform));
+  recordSubmitted(marks, 12);
   assert.equal(
-    postLandedLines(
-      postSeams(marks, [landed(12, 'TOY.1', '2030-01-02T00:00:00.000Z')], platform),
-    ).get(12),
+    postLandedLines(postSeams(marks, [landed(12, 'TOY.1')], platform)).get(12),
     'found_on_platform',
   );
   assert.equal(platform.posts.length, 0);
@@ -334,35 +350,178 @@ test('a marker comment without a mark is never posted again; a mark is written',
 test('a failed post leaves the mark and a gap note, and is never tried again', (t) => {
   const marks = join(folder(t), 'marks');
   const platform: Platform = { comments: new Map(), posts: [], failPost: true };
-  postLandedLines(postSeams(marks, [], platform));
-  const delivery = landed(13, 'TOY.1', '2030-01-02T00:00:00.000Z');
-  assert.equal(postLandedLines(postSeams(marks, [delivery], platform)).get(13), 'post_failed');
+  recordSubmitted(marks, 13);
+  assert.equal(
+    postLandedLines(postSeams(marks, [landed(13, 'TOY.1')], platform)).get(13),
+    'post_failed',
+  );
   assert.match(readFileSync(join(marks, '13.mark'), 'utf8'), /^gap: post_failed/u);
   platform.failPost = false;
-  assert.equal(postLandedLines(postSeams(marks, [delivery], platform)).get(13), 'already_posted');
+  assert.equal(
+    postLandedLines(postSeams(marks, [landed(13, 'TOY.1')], platform)).get(13),
+    'already_posted',
+  );
   assert.equal(platform.posts.length, 0);
   // Unreadable comments: a mark with a gap note and no post either.
-  const other = landed(14, 'TOY.1', '2030-01-02T00:00:00.000Z');
+  recordSubmitted(marks, 14);
   platform.unreadable = true;
-  assert.equal(postLandedLines(postSeams(marks, [other], platform)).get(14), 'comments_unreadable');
+  assert.equal(
+    postLandedLines(postSeams(marks, [landed(14, 'TOY.1')], platform)).get(14),
+    'comments_unreadable',
+  );
   assert.equal(platform.posts.length, 0);
 });
 
 test('a delivery the report does not hold, or a body off the allow-list, is not marked and not posted', (t) => {
   const marks = join(folder(t), 'marks');
   const platform: Platform = { comments: new Map(), posts: [] };
-  postLandedLines(postSeams(marks, [], platform));
+  recordSubmitted(marks, 15);
+  recordSubmitted(marks, 16);
   assert.equal(
-    postLandedLines(
-      postSeams(marks, [landed(15, 'TOY.9', '2030-01-02T00:00:00.000Z')], platform),
-    ).get(15),
+    postLandedLines(postSeams(marks, [landed(15, 'TOY.9')], platform)).get(15),
     'not_in_report',
   );
   const seams = {
-    ...postSeams(marks, [landed(16, 'TOY.1', '2030-01-02T00:00:00.000Z')], platform),
+    ...postSeams(marks, [landed(16, 'TOY.1')], platform),
     lineOf: () => 'Observer: TOY.1 checked and a free text',
   };
   assert.equal(postLandedLines(seams).get(16), 'body_refused');
   assert.equal(existsSync(join(marks, '15.mark')) || existsSync(join(marks, '16.mark')), false);
   assert.equal(platform.posts.length, 0);
+});
+
+test('the launcher records its submit only with the switch on and an enqueue; the result stays its own', (t) => {
+  const { root, repo } = repository(t);
+  const state = join(folder(t), 'state');
+  const environment = (line: string) =>
+    process.platform === 'win32'
+      ? {
+          TEMRAX_OBS_OBSERVATION_ROOT: root,
+          TEMRAX_OBS_OBSERVATION_MEASUREMENT_LINE: line,
+          ['LOCALAPPDATA']: state,
+        }
+      : {
+          TEMRAX_OBS_OBSERVATION_ROOT: root,
+          TEMRAX_OBS_OBSERVATION_MEASUREMENT_LINE: line,
+          XDG_STATE_HOME: state,
+        };
+  const seams = (line: string): TriggerSeams => ({
+    environment: environment(line),
+    start() {},
+    warn() {},
+  });
+  const input = { repository: repo, tool: join(root, 'tool'), pullRequest: 31 };
+  assert.equal(afterSubmit(2, input, seams('on')), 2);
+  assert.equal(afterSubmit(0, input, seams('off')), 0);
+  const marks = marksFolder(repo, root, environment('on'))!;
+  assert.equal(existsSync(join(marks, '31.submitted')), false);
+  assert.equal(afterSubmit(0, input, seams('on')), 0);
+  assert.equal(existsSync(join(marks, '31.submitted')), true);
+});
+
+test('the marks folder is never inside the observation root or the repository, and never a link', (t) => {
+  const { root, repo } = repository(t);
+  const named = (base: string) =>
+    process.platform === 'win32' ? { ['LOCALAPPDATA']: base } : { XDG_STATE_HOME: base };
+  const outside = join(folder(t), 'state');
+  assert.ok(marksFolder(repo, root, named(outside)));
+  assert.equal(marksFolder(repo, root, named(join(root, 'inside'))), null);
+  assert.equal(marksFolder(repo, join(root, 'store'), named(join(repo, 'state'))), null);
+  // A link on the way: the named folder is a junction to another place.
+  const target = join(folder(t), 'elsewhere');
+  mkdirSync(target);
+  const link = join(folder(t), 'linked');
+  symlinkSync(target, link, 'junction');
+  assert.equal(marksFolder(repo, root, named(link)), null);
+});
+
+test('the report is read only at its own form of name, as a regular file in the namespace', (t) => {
+  const { root } = repository(t);
+  const reports = join(root, '.temrax', 'observation', 'operational', 'reports');
+  mkdirSync(reports, { recursive: true });
+  writeFileSync(join(reports, '20300102T030405123Z.json'), '{}');
+  const good = '.temrax/observation/operational/reports/20300102T030405123Z.json';
+  assert.equal(reportFile(root, 'observation', good), join(reports, '20300102T030405123Z.json'));
+  for (const named of [
+    '../outside/20300102T030405123Z.json',
+    '.temrax/observation/operational/reports/../../../../x.json',
+    '.temrax/other/operational/reports/20300102T030405123Z.json',
+    '/abs/.temrax/observation/operational/reports/20300102T030405123Z.json',
+    '.temrax/observation/operational/reports/20300102T030405123Z.md',
+    7,
+  ])
+    assert.equal(reportFile(root, 'observation', named), null, String(named));
+  // A folder of that name, and a missing file, are no report.
+  mkdirSync(join(reports, '20300103T000000000Z.json'));
+  assert.equal(
+    reportFile(
+      root,
+      'observation',
+      '.temrax/observation/operational/reports/20300103T000000000Z.json',
+    ),
+    null,
+  );
+  assert.equal(
+    reportFile(
+      root,
+      'observation',
+      '.temrax/observation/operational/reports/20300104T000000000Z.json',
+    ),
+    null,
+  );
+});
+
+test('the allow-list names exactly the product identifiers', () => {
+  const unionOf = (file: string, type: string) => {
+    const text = readFileSync(new URL(`../../packages/${file}`, import.meta.url), 'utf8');
+    const block = new RegExp(`export type ${type} =([^;]+);`, 'u').exec(text)![1]!;
+    return [...block.matchAll(/'([a-z_]+)'/gu)].map((match) => match[1]!).sort();
+  };
+  assert.deepEqual(
+    [...LINE_IDENTIFIERS.predicateReasons].sort(),
+    unionOf('observer/src/predicates.ts', 'PredicateReason'),
+  );
+  assert.deepEqual(
+    [...LINE_IDENTIFIERS.valuationGaps].sort(),
+    unionOf('pricing/src/valuation.ts', 'ValuationGap'),
+  );
+  assert.deepEqual(
+    [...LINE_IDENTIFIERS.gapReasons].sort(),
+    unionOf('schema/src/observer-event-types.ts', 'GapReason'),
+  );
+  // Twins: a reason or gap name that is no product identifier is refused.
+  const line = measurementLine(report, 'TOY.1')!;
+  for (const body of [
+    line.replace('pinned_approval_missing', 'session_abc'),
+    line.replace('cost/missing_cost', 'cost/home_user'),
+    line.replace('(known, upper,', '(known, guessed,'),
+  ])
+    assert.ok(!isMeasurementBody(`${MEASUREMENT_MARKER}\n${body}`), body);
+});
+
+// Runs a script whose standard error the parent closes at once; the script writes after a pause.
+function runWithClosedStderr(script: string): Promise<number | null> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [script], { stdio: ['ignore', 'ignore', 'pipe'] });
+    child.stderr!.destroy();
+    child.on('exit', (code) => done(code));
+  });
+}
+
+test('claim 7: a closed standard error never changes the tool result', async (t) => {
+  const { root, repo } = repository(t);
+  const script = join(folder(t), 'closed-stderr.ts');
+  const body = (warn: string) =>
+    [
+      `import { afterResult, hostTriggerSeams } from ${JSON.stringify(pathToFileURL(STARTER).href)};`,
+      'await new Promise((resolve) => setTimeout(resolve, 300));',
+      `const seams = { ...hostTriggerSeams, ${warn} environment: { TEMRAX_OBS_OBSERVATION_ROOT: ${JSON.stringify(root)} }, start() {} };`,
+      `process.exitCode = afterResult(3, { repository: ${JSON.stringify(repo)}, tool: ${JSON.stringify(root)} }, seams);`,
+      // The tool writes a little more afterwards, as the starter's exit path may.
+      'for (let index = 0; index < 50; index++) process.stderr.write("x".repeat(1024));',
+    ].join('\n');
+  writeFileSync(script, body(''));
+  assert.equal(await runWithClosedStderr(script), oracle(3));
+  // Twin: the same script with an open standard error.
+  assert.equal(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status, oracle(3));
 });
