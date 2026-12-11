@@ -228,57 +228,58 @@ router bound to the delivery approves with no blocker and no major finding. The 
 predicate also asks for a green verification run with a valid gate, which no source records yet,
 so it would count no delivery of Temrax as checked.
 
-**The measurement line of a pull request.** Every pull request carries the measurement line of the
-template. The manual procedure below is replaced once M2.O4 lands: the measured operations then start
-the collection themselves (REQ-OBS-016) and the landing posts the delivery's line where a project
-switches it on (REQ-OBS-019). The procedure stays valid until then. Its observer part comes from `temrax observe` of the tool clone of the current pin, run
-after the merge (a delivery exists only once its merge is on `main` with the package ID as the
-first word of its subject) and before the package's worktree is removed (client sessions are
-placed only in current worktrees). A pin before the change that reads the delivery from the merge
-subject still joins merges to rows of the frozen [package list](packages.md), so it counts every
-later merge as unregistered until the pin is raised. The pattern covers the IDs of the form
-`M7.4d`, `M7.R` and `CI-10`:
+**The collection starts itself (REQ-OBS-016).** The measured operations start it: the review
+starter (`scripts/pinned-review.ts`) and the launcher (`scripts/pinned-gate.ts`), after their own
+result. Each reads the observation namespace of the main checkout's configuration and, when the host
+names an observation root in `TEMRAX_OBS_<NAMESPACE>_ROOT` (here `TEMRAX_OBS_OBSERVATION_ROOT`),
+starts the collection detached: `observe` of the pinned tool clone for the main checkout into that
+root. It prints one staleness line on standard error (the stream's last collection and its pending
+inbox records); standard output stays the tool's one line. Neither tool waits for the collection,
+and its exit, output line and records are the same with a healthy, an absent or a broken observer
+(claim 7; `scripts/test/observation-trigger.test.ts`). With no root named on the host nothing starts
+and nothing is written anywhere. The other sources come from the host's variables of the same prefix
+(`CLAUDE_PROJECTS`, `CODEX_HOMES`, `PROJECT_FOLDERS`, `ROUTER_RESULTS`, `ROUTER_JOB_RECORDS`,
+`VERIFY_RESULTS`; see the `observe` section of the CLI's README), which `observe` reads from the pin
+that carries them on: the trigger itself passes only the repository and the root, so an older pin
+collects into the named root with its defaults.
+
+**The measurement line of a pull request (REQ-OBS-019).** No pull request carries a measurement line
+written by hand any more. When the host switches it on with
+`TEMRAX_OBS_<NAMESPACE>_MEASUREMENT_LINE=on` (any other value is off, and off is the default), the
+detached collection posts each landed delivery's line once, as one comment through the checked
+command. This host variable is the stop-gap for the project switch REQ-OBS-019 names; the switch
+moves into the configuration with its next version. The collection after a landing posts for what
+has landed since the last post, so a sleeping host loses nothing and no process waits for a merge:
+
+- Only the host that submitted a pull request posts its line: the launcher records an enqueued
+  pull request with the switch on as submitted from this host, in the host's tool-state folder of the
+  repository (on Windows below the local application data folder,
+  `Temrax\measurement-line\<repository key>`), never inside the observation root or the repository
+  and never through a link. A pull request submitted with the switch off, or from another host, gets
+  no line from this host.
+- For each merge on `main` that this host submitted and whose delivery the report holds, the
+  collection writes the mark first, one file per pull request, created exclusively. An existing mark
+  means posted or tried: nothing is posted again.
+- It then reads the pull request's comments; a comment that already holds the fixed marker
+  `<!-- temrax-measurement-line v1 -->` (a lost mark) is never posted again.
+- Only then it posts the marker and the line. A failed post leaves the mark with a gap note and is
+  never retried: a missing line is allowed, a second one is not.
+- The posted body is checked against an allow-list before it is posted: the marker and one line of
+  the delivery's state and reasons, cost and review cost with state, method, valued count and
+  gaps, the work-window time, the coverage and the report time; figures, states and identifiers
+  only (claim 20), never free text, a path or model output.
+
+The line itself is the observer's `measurementLine` of the delivery's row of the report:
 
 ```text
-node <pinned clone>/packages/cli/src/main.ts observe --repository <main checkout, pulled>
-     --root <observation folder outside every checkout>
-     --delivery-pattern '^(?:M[0-9]+\.[0-9A-Z]+[a-z]?|[A-Z]+[0-9]*[a-z]?(?:-[A-Z0-9]+[a-z]?)*)$'
-     --router-results <folder of pinned review results> [--router-results <folder> ...]
-     --expect claude-transcript|codex-rollout --expect router-result
+Observer: <delivery> <state> (<reasons>) · cost <amount> (<state>, <method>, valued <n>, gaps <gaps | none>) ·
+review <amount> (...) | unknown · time <seconds> s | unknown, open <n> · coverage complete | incomplete
+(gap events ...) · report <UTC time>
 ```
 
-Without `--config-dir` it reads `temrax.config.json` of the main checkout, so the observation
-settings above apply. Every run uses the same root: the journal is append-only, so sessions of a
-worktree removed later stay in it. A work window stays open while the package's worktree still holds
-the delivered line, and closes when the worktree moves to another line (a checkout or a reset); to
-record the time, the worktree is switched off the line, for example detached at the merged `main`,
-before the run. Only folders with results of pinned reviews are given: the
-observer cannot tell a pinned review from a replay or another router run of the same commit pair,
-since `result.json` names no pin, and such a run would count for the delivery its candidate belongs
-to.
-
-The line is taken from the delivery's row of the report (`reports/<UTC time>.md`, and the same
-fields in `deliveries` of the `.json` beside it):
-
-| Part     | Report field                   | Written as                                                                                                                                           |
-| -------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| state    | `state`, `reasons`             | `checked`, or `not_checked` with its reasons                                                                                                         |
-| cost     | `cost`                         | amount, state, method, valued usages, valuation gaps; an upper bound in API-equivalent USD that includes usage billed to a subscription              |
-| review   | `costByPart.review`            | amount and valued router attempts: one attempt per pinned round, two in a round where the router switched channels (`switches` in its `result.json`) |
-| time     | `time.secondsByPhase.delivery` | seconds of closed work windows, or `unknown` with the number of open spans while a window is open                                                    |
-| coverage | `coverage`                     | `complete` or `incomplete`, missing sources and gap events                                                                                           |
-
-A gap is written as the gap and never as zero: `unknown` stays `unknown`. The template's rounds and
-review cost come from the review part. Written by hand remain the size; start to merge, ready for review to merge and owner waiting (no source records the claim,
-the ready time or an owner's wait, and interventions are `unknown`); findings per severity, counted
-from `answer.md` (the report gives no findings per round); and the CI duration (no source reads
-GitHub yet). The observer part is one line below the template's line:
-
-```text
-Observer: <delivery> <state> · cost <amount> (<state>, <method>, valued <n>, gaps <gaps | none>) ·
-review <amount> over <n> attempts · time <seconds | unknown, open <n>> · coverage <coverage> ·
-report <UTC time>
-```
+A gap is written as the gap and never as zero: `unknown` stays `unknown`. The template's other
+measurement fields (size, start to merge, ready to merge, owner waiting, rounds, findings, review
+cost, CI) stay written at submit, from what is known then.
 
 ## Slots in own use
 
