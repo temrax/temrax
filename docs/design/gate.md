@@ -265,8 +265,10 @@ written, and the composition refuses `decision_unrecordable`. The gate stays clo
 - `verification`: `{ evidence, journal, adapter, checkers }`, the sources of verify's `recheck`, or
   `null` without a green record, as in the merge queue run; a green record without them refuses
   `verify_refused` (detail `recheck_unavailable`);
-- `viewOf({ base, head })`: the router's view of a pair built under today's release rules,
-  `{ sha256, paths }` with the released paths on either side.
+- `viewOf({ base, head, provider, operation }, config)` returns the router's view of the recorded
+  pair under the [provider release](config-v6-provider-data.md) in the subject's base configuration,
+  `{ sha256, paths }` with the released paths on either side. A missing release for that provider
+  and operation makes the view unavailable (`view_refused`, hence `validity_unknown`).
 
 It reads, in this order:
 
@@ -285,8 +287,10 @@ It reads, in this order:
 6. The verdicts (`readVerdicts`) and role results (`readRoleResults`) of the pull request, and every
    acceptance of the repository.
 7. For each record, `verdictValidity` against the subject's base and head with the view of the
-   record's own pair (one view per pair) and the changes from its base and head to the subject's;
-   a view that cannot be built or a Git read that fails gives `{ status: 'unknown' }`. Its standing
+   record's own pair and the changes from its base and head to the subject's. The cache lasts one
+   judgement and separates pairs by the provider actually used and the operation. Changed view
+   rules give `view_changed`. Base movement is checked against the bound view's paths. A view
+   that cannot be built or a Git read that fails gives `{ status: 'unknown' }`. The standing comes
    from `readProfileStanding`.
 8. The images at the merge commit of every surface of the authorized contract head.
 

@@ -66,11 +66,22 @@ of the provider that gave it. `temrax doctor --probe-profiles`
 applies the same predicate before a probe when `--config-dir` names a configuration: a provider
 the release does not name for `review` gets no probe (`blocked`, with the refusal code).
 
-### Interim until M1.S1d: the gate compares under the global rules
+### Checking stored records at the gate and in review (M1.S1d)
 
-The gate builds the view of a record's pair under the global rules (`viewOf(base, head)` names no
-provider). A verdict from a provider whose release narrows the view (a side left out, or an
-exclusion of its own) is bound to a view with another hash, so the gate reads it as `view_changed`:
-stale, never wrongly current. A release with both sides and no exclusions of its own is not
-affected. M1.S1d makes the gate build each record's view under the release of the provider that
-gave it.
+The local, preliminary and queue gates and `review` rebuild each stored record's own pair under
+the release in the current base configuration. The candidate and the old base supply Git objects
+only. The provider is `profile.used.provider`, including after a switch. A verdict requires
+`review` and a role result requires its recorded operation. Without that release there is no
+authorized view to compare. Even a matching global hash cannot establish validity. The view read
+fails with `view_refused`, so the gate reports `validity_unknown` and review cannot plan a round.
+
+The hash includes the view rules. A change to the released sides or provider exclusions gives
+`view_changed` even if the same files remain visible. With an unchanged head and view, only base
+changes touching a released path on either side give `base_moved_in_view`. Review checks an
+existing record before applying the global movement check for a new round. The gate still checks
+omitted mandatory content separately.
+
+Within one judgement the base configuration is fixed and has at most one release per provider.
+The gate keys cached views and failures by the recorded base and head, provider and operation.
+These identify the applicable rules and permission for that judgement. A new judgement starts
+with an empty cache.

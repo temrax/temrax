@@ -243,7 +243,7 @@ async function gateInput(
       adapter,
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
     },
-    viewOf: pairViews(host, places, delivery.repository, configuration),
+    viewOf: pairViews(host, places, delivery.repository),
   };
   return { input, tree };
 }
@@ -473,7 +473,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     contract: delivery.digest,
     green: null,
     verification: null,
-    viewOf: pairViews(host, places, repository, configuration),
+    viewOf: pairViews(host, places, repository),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
     pathsOutsideScope(
