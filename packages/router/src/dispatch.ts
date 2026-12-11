@@ -74,7 +74,10 @@ export interface ProbeFailure {
 // Contract of the answer: only a literal `true` passes. A failed probe answers with a
 // `ProbeFailure`, or with bare `false` when it has no classifiable report (no adapter, no profile,
 // no credential, no report). A thrown error is no answer: dispatch records it as a probe exception
-// and treats it as no classifiable report. Every answer but `true` stops the job `probe_failed`.
+// and treats it as no classifiable report. Every answer but `true` blocks the probed channel: under
+// effective `api-first`, a classified `credit_exhausted` or `spending_limit` of an API-billed
+// channel goes to the switch rule (`decide`, no model fallback); every other answer stops the job
+// `probe_failed`.
 //
 // The request names the selected adapter by its registry identity (provider and billing, beside its
 // id), the active model profile, and the credential dispatch holds for that profile under API
@@ -155,8 +158,9 @@ export interface DispatchResult {
   // The outcome of the last attempt, or null when the job stopped between attempts.
   readonly outcome: Outcome | null;
   // Why the job stopped between attempts: `aborted`, `deadline`, `budget`, `restore_failed`, a
-  // CLI start the profile probe did not allow (`probe_failed`) or a checkout that could not be
-  // written (`checkout_failed`).
+  // CLI start the profile probe did not allow (`probe_failed`), a checkout that could not be
+  // written (`checkout_failed`), or a writing job whose next adapter after a switch or fallback
+  // lacks a confirmed end (`route_unsupported`).
   readonly cause:
     | 'aborted'
     | 'deadline'
@@ -165,6 +169,7 @@ export interface DispatchResult {
     | 'probe_failed'
     | 'checkout_failed'
     | 'end_unconfirmed'
+    | 'route_unsupported'
     | null;
   readonly text: string | null;
   // Every profile probe of the job that threw, in order.
@@ -353,26 +358,34 @@ export async function dispatch(
   // The probe gate: no CLI adapter starts in a job before its profile probe passed. A missing
   // probe, a failed one (classified or not) and an exception all block the start; an exception is
   // recorded. Only a literal `true` passes. A pass is remembered per provider, billing and
-  // profile: another profile of the same adapter is probed with its own model and effort.
-  const probeAllows = async (adapter: ProviderAdapter, profile: ModelProfile): Promise<boolean> => {
+  // profile: another profile of the same adapter is probed with its own model and effort. A failed
+  // probe answers its classified outcome, or null without a classifiable report (bare `false`, any
+  // other answer, an exception, no probe).
+  const probeGate = async (
+    adapter: ProviderAdapter,
+    profile: ModelProfile,
+  ): Promise<
+    { readonly passed: true } | { readonly passed: false; readonly outcome: Outcome | null }
+  > => {
     const key = JSON.stringify([adapter.provider, adapter.billing, profile.id]);
-    if (probed.has(key)) return true;
-    let passed = false;
+    if (probed.has(key)) return { passed: true };
+    let answer: unknown = false;
     try {
-      passed =
-        context.cli !== undefined &&
-        (await context.cli.probe({
-          adapter: adapter.id,
-          provider: adapter.provider,
-          billing: adapter.billing,
-          profile,
-          credential: adapter.billing === 'api' ? (keys.get(profile.id) ?? null) : null,
-          profiles: readProfile,
-          signal: request.signal,
-          deadline: request.deadline,
-        })) === true;
+      answer =
+        context.cli === undefined
+          ? false
+          : await context.cli.probe({
+              adapter: adapter.id,
+              provider: adapter.provider,
+              billing: adapter.billing,
+              profile,
+              credential: adapter.billing === 'api' ? (keys.get(profile.id) ?? null) : null,
+              profiles: readProfile,
+              signal: request.signal,
+              deadline: request.deadline,
+            });
     } catch (error) {
-      passed = false;
+      answer = false;
       const message =
         error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`;
       probeExceptions.push({
@@ -382,8 +395,11 @@ export async function dispatch(
         message: redact(message).slice(0, PROBE_MESSAGE_LIMIT),
       });
     }
-    if (passed) probed.add(key);
-    return passed;
+    if (answer === true) {
+      probed.add(key);
+      return { passed: true };
+    }
+    return { passed: false, outcome: classifiedOutcome(answer) };
   };
 
   if (request.guard) {
@@ -412,6 +428,70 @@ export async function dispatch(
   let billing: Billing = start;
   let spent = false;
   let spentUsd = 0;
+
+  // The step after a decided switch or fallback, the same at the probe and after an attempt: a halt
+  // keeps the partial state (no restore, nothing further); a writing job whose next adapter lacks a
+  // confirmed end stops with its attempts, costs and chain; a spent budget that forbids the next API
+  // attempt stops before the restore; then the workspace is restored and the chain records the step.
+  // It answers the stopped result, or null when the job goes on.
+  const advance = async (
+    action: 'switch_billing' | 'fallback_model',
+    outcome: Outcome,
+    profile: ModelProfile,
+  ): Promise<DispatchResult | null> => {
+    if (request.signal?.aborted) return stopped('aborted');
+    if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    const nextAdapter =
+      action === 'switch_billing'
+        ? find(profile.provider, 'subscription')
+        : find(profiles[index + 1]!.provider, spent ? 'subscription' : start);
+    if (
+      operation === 'qa' &&
+      (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)
+    )
+      return stopped('route_unsupported');
+    // The same billing the switch or fallback below sets.
+    const nextBilling: Billing = action === 'switch_billing' || spent ? 'subscription' : start;
+    if (nextBilling === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
+      return stopped('budget');
+    if (request.guard) {
+      let restored = true;
+      try {
+        await request.guard.restore();
+      } catch {
+        restored = false;
+      }
+      // A halt during the restore keeps its own cause, whether the restore failed or not, and the
+      // step is not taken.
+      if (request.signal?.aborted) return stopped('aborted');
+      if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+      if (!restored) return stopped('restore_failed');
+    }
+    const from = { profile: profile.id, billing };
+    if (action === 'switch_billing') {
+      billing = 'subscription';
+      if (outcome === 'credit_exhausted' || outcome === 'spending_limit') spent = true;
+      switches.push({
+        kind: 'billing',
+        reason: outcome,
+        from,
+        to: { profile: profile.id, billing },
+      });
+    } else {
+      index += 1;
+      // Exhausted credit and a reached spending limit hold for the whole account: after a switch
+      // for them the fallback profile stays on the subscription instead of calling the API again.
+      billing = spent ? 'subscription' : start;
+      switches.push({
+        kind: 'model',
+        reason: outcome,
+        from,
+        to: { profile: profiles[index]!.id, billing },
+      });
+    }
+    return null;
+  };
+
   for (;;) {
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
@@ -435,11 +515,30 @@ export async function dispatch(
     }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
-      const allowed = await probeAllows(adapter, profile);
+      const gate = await probeGate(adapter, profile);
       // The job's controls first: a halt during the gate, pass or fail, is the halt's own cause.
       if (request.signal?.aborted) return stopped('aborted');
       if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
-      if (!allowed) return stopped('probe_failed');
+      if (!gate.passed) {
+        // Only a clean money rejection of the probe may switch, and only to the subscription; no
+        // model fallback follows a failed probe. Everything else blocks the channel and the job.
+        const action =
+          gate.outcome === 'credit_exhausted' || gate.outcome === 'spending_limit'
+            ? decide({
+                operation,
+                route,
+                billing,
+                outcome: gate.outcome,
+                switchReasons: adapter.switchReasons?.[operation] ?? [],
+                subscriptionAvailable: find(profile.provider, 'subscription') !== null,
+                fallbackAvailable: false,
+              })
+            : 'stop';
+        if (action !== 'switch_billing') return stopped('probe_failed');
+        const halted = await advance(action, gate.outcome!, profile);
+        if (halted !== null) return halted;
+        continue;
+      }
       try {
         checkout = await openCheckout(bound.view, context.cli!.checkoutRoot);
       } catch {
@@ -543,51 +642,17 @@ export async function dispatch(
       };
     if (action === 'stop') return stopped(null);
     // A halt during the attempt keeps the partial state: no restore, no further attempt.
-    if (request.signal?.aborted) return stopped('aborted');
-    if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
-    const nextAdapter =
-      action === 'switch_billing'
-        ? find(profile.provider, 'subscription')
-        : find(profiles[index + 1]!.provider, spent ? 'subscription' : start);
-    if (
-      operation === 'qa' &&
-      (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)
-    )
-      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
-    // A spent budget that forbids the next API attempt is a halt as well: it stops before the
-    // restore, so the partial state stays.
-    // The same billing the switch or fallback below sets.
-    const nextBilling: Billing = action === 'switch_billing' || spent ? 'subscription' : start;
-    if (nextBilling === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
-      return stopped('budget');
-    if (request.guard) {
-      try {
-        await request.guard.restore();
-      } catch {
-        return stopped('restore_failed');
-      }
-    }
-    const from = { profile: profile.id, billing };
-    if (action === 'switch_billing') {
-      billing = 'subscription';
-      if (outcome === 'credit_exhausted' || outcome === 'spending_limit') spent = true;
-      switches.push({
-        kind: 'billing',
-        reason: outcome,
-        from,
-        to: { profile: profile.id, billing },
-      });
-    } else {
-      index += 1;
-      // Exhausted credit and a reached spending limit hold for the whole account: after a switch
-      // for them the fallback profile stays on the subscription instead of calling the API again.
-      billing = spent ? 'subscription' : start;
-      switches.push({
-        kind: 'model',
-        reason: outcome,
-        from,
-        to: { profile: profiles[index]!.id, billing },
-      });
-    }
+    const halted = await advance(action, outcome, profile);
+    if (halted !== null) return halted;
   }
+}
+
+// The outcome class of a probe's classified failure; null for any other answer (bare `false`, an
+// unknown class, anything else), which is no classifiable report.
+function classifiedOutcome(answer: unknown): Outcome | null {
+  if (answer === null || typeof answer !== 'object') return null;
+  const failure = answer as Partial<ProbeFailure>;
+  return failure.passed === false && OUTCOMES.includes(failure.outcome as Outcome)
+    ? (failure.outcome as Outcome)
+    : null;
 }

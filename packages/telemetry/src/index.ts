@@ -8,7 +8,12 @@ export { codexRolloutSource } from './codex-rollout.ts';
 export { readTelemetryRecord } from './read.ts';
 export { readRecordFile } from './record-file.ts';
 export { TelemetryRecordRefusal } from './record.ts';
-export { jobRecordIdentity, routerJobRecordSource } from './router-job-record.ts';
+export {
+  attemptBillingsOf,
+  jobRecordIdentity,
+  routerJobRecordSource,
+} from './router-job-record.ts';
 export { routerProbeGateSource } from './router-probe-gate.ts';
-export { routerResultSource } from './router-result.ts';
+export { routerResultSource, routerResultSourceFor } from './router-result.ts';
+export type { AttemptBilling } from './router-result.ts';
 export { verifyResultSource } from './verify-result.ts';

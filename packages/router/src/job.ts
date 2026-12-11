@@ -10,7 +10,7 @@ import type { FileWorkspaceGuard, QaWrite } from './qa.ts';
 import { RouterRefusal } from './refusal.ts';
 import { dispatchedResult, refusedResult } from './result.ts';
 import type { Binding, ResultHead } from './result.ts';
-import type { ModelProfile, Operation, Outcome, Route } from './types.ts';
+import type { Billing, ModelProfile, Operation, Outcome, Route } from './types.ts';
 import type { BoundRequest } from './view/request.ts';
 
 export interface JobRequest {
@@ -53,6 +53,18 @@ export interface JobResult {
   // the request, the chain a caller checks the used profile with. result.json version 1 has no place
   // for them; empty when no attempt ran.
   readonly switches: readonly Switch[];
+  // Per attempt, in order, its profile, channel and billing: result.json version 1 records neither
+  // the channel's billing nor a switch, so the caller keeps them in the job record.
+  readonly attempts?: readonly JobAttempt[];
+  // The router's own message when it refused the job before any call (a missing key names the key
+  // and that the job does not switch to the subscription); null otherwise. No secret is in it.
+  readonly message?: string | null;
+}
+
+export interface JobAttempt {
+  readonly profile: string;
+  readonly channel: string;
+  readonly billing: Billing;
 }
 
 // Halts keep the partial state of a writing job; every other failed end restores it.
@@ -76,12 +88,14 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   const { binding } = request;
   const limits = checkLimits(request.limits);
   const clock = context.clock ?? Date.now;
-  const refused = (cause: string): JobResult => ({
+  const refused = (cause: string, message: string | null = null): JobResult => ({
     result: refusedResult(head, binding, cause),
     text: null,
     workspace: request.operation === 'qa' ? 'unchanged' : null,
     probeExceptions: [],
     switches: [],
+    attempts: [],
+    message,
   });
 
   if (typeof request.prompt !== 'string') return refused('invalid_request');
@@ -129,7 +143,7 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
       context,
     );
   } catch (error) {
-    if (error instanceof RouterRefusal) return refused(error.code);
+    if (error instanceof RouterRefusal) return refused(error.code, error.message);
     throw error;
   }
 
@@ -200,5 +214,11 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     workspace,
     probeExceptions: dispatched.probeExceptions,
     switches: dispatched.switches,
+    attempts: dispatched.attempts.map(({ profile, channel, billing }) => ({
+      profile,
+      channel,
+      billing,
+    })),
+    message: null,
   };
 }
