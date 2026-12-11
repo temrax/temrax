@@ -29,6 +29,7 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
+import { comparableContent } from './event-content.ts';
 import { isText, readList } from './read-list.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
@@ -217,7 +218,8 @@ const EVENT_ID = /^[0-9a-f]{64}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 
 // Every entry is read with the journal reader; an event repeated with the same content (an emitter
-// that sent it twice) is read once, and an id that names different content is left out whole.
+// that sent it twice, or a source read again under another version) is read once, and an id that
+// names different content apart from the version attributes is left out whole.
 function readEvents(given: readonly string[]) {
   const lines = readList(given, isText, 'journalLines');
   const first = new Map<string, { readonly event: ObserverEvent; readonly content: string }>();
@@ -233,7 +235,7 @@ function readEvents(given: readonly string[]) {
       refused += 1;
       continue;
     }
-    const content = JSON.stringify({ ...event, observedAt: null });
+    const content = comparableContent(event);
     const earlier = first.get(event.eventId);
     if (earlier === undefined) first.set(event.eventId, { event, content });
     else if (earlier.content === content) duplicates += 1;

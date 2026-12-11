@@ -21,6 +21,7 @@ import {
   type JournalDestination,
 } from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
+import { comparableContent } from './event-content.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
 import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
@@ -45,8 +46,13 @@ export interface CollectResult {
   readonly appended: number;
   /** Inbox records the journal already held. */
   readonly duplicates: number;
-  /** Inbox records refused by the reader or the filter; each is disclosed as a `gap`. */
+  /** Inbox records refused by the reader, the filter or the journal; each is disclosed as a `gap`. */
   readonly refused: number;
+  /**
+   * Of the refused records, those whose id the journal or this run already holds with other
+   * content apart from the observation time and the version attributes: the older reading is kept.
+   */
+  readonly olderReadingKept: number;
   /** Inbox files left for a collector that knows their newer version. */
   readonly pending: number;
   /** Journal lines excluded on read. */
@@ -80,14 +86,13 @@ export function openDestination(
 const temporaryPattern = /^\.\d{16}-\d{1,10}-\d{6,}-[0-9a-f]{16}\.json\.tmp$/u;
 const temporaryAge = 60 * 60 * 1000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
-// The same source record observed twice differs only in the time it was observed.
-const comparable = (event: ObserverEvent) => JSON.stringify({ ...event, observedAt: null });
 
 interface InboxRead {
   readonly events: ObserverEvent[];
   readonly consumed: string[];
   duplicates: number;
   refused: number;
+  olderReadingKept: number;
   pending: number;
 }
 
@@ -101,6 +106,11 @@ function recordText(bytes: Uint8Array): string | null {
   }
 }
 
+const fileGap = (name: string, bytes: Uint8Array) =>
+  pseudonym('inbox-gap', `${name}\n${sha256(bytes)}`);
+const conflictGap = (event: ObserverEvent) =>
+  pseudonym('inbox-conflict', `${event.eventId}\n${sha256(comparableContent(event))}`);
+
 function readInbox(
   folder: string,
   options: CollectOptions,
@@ -108,28 +118,47 @@ function readInbox(
   observedAt: string,
 ): InboxRead {
   const { settings, stream } = options;
-  const known = new Map(
-    journal.entries.map((entry) => [entry.event.eventId, comparable(entry.event)]),
+  // A journal entry matches a reading in the form it was stored in, which the filter wrote once,
+  // as it writes every inbox record once; or in the form the current settings keep of it, so that
+  // free text switched off since it was written does not make the same reading differ. The filter
+  // is not applied twice to the stored form alone: a second pass may rewrite an identifier again.
+  const forms = (event: ObserverEvent): readonly string[] => {
+    const stored = comparableContent(event);
+    const kept = filterStored(event, settings);
+    return kept.status === 'kept' ? [stored, comparableContent(kept.event)] : [stored];
+  };
+  const known = new Map<string, readonly string[]>(
+    journal.entries.map((entry) => [entry.event.eventId, forms(entry.event)]),
   );
-  const read: InboxRead = { events: [], consumed: [], duplicates: 0, refused: 0, pending: 0 };
+  const read: InboxRead = {
+    events: [],
+    consumed: [],
+    duplicates: 0,
+    refused: 0,
+    olderReadingKept: 0,
+    pending: 0,
+  };
   // False when the journal or this batch holds the same event identity with other content.
   const add = (event: ObserverEvent): boolean => {
     const prior = known.get(event.eventId);
+    const content = comparableContent(event);
     if (prior === undefined) {
       read.events.push(event);
-      known.set(event.eventId, comparable(event));
-    } else if (prior === comparable(event)) read.duplicates++;
+      known.set(event.eventId, [content]);
+    } else if (prior.includes(content)) read.duplicates++;
     else return false;
     return true;
   };
-  // Each refused record is disclosed once as a gap whose identity comes from its file.
-  const disclose = (name: string, bytes: Uint8Array, reason: GapReason): void => {
+  // Each refused record is disclosed once as a gap. A record refused by the reader or the filter
+  // takes the gap's identity from its file; one refused because its id names other content takes
+  // it from the event id and the compared content, since every run writes its inbox files anew.
+  const disclose = (identity: string, reason: GapReason): void => {
     read.refused++;
     const gap = filterEvent(
       {
         schemaVersion: 1,
         kind: 'gap',
-        eventId: pseudonym('inbox-gap', `${name}\n${sha256(bytes)}`),
+        eventId: identity,
         occurredAt: null,
         observedAt,
         stream,
@@ -152,7 +181,7 @@ function readInbox(
     const bytes = stat.isFile() && stat.size <= lineByteLimit + 1 ? readFileSync(path) : null;
     const text = bytes === null ? null : recordText(bytes);
     if (bytes === null || text === null) {
-      disclose(name, bytes ?? new Uint8Array(), 'invalid_record');
+      disclose(fileGap(name, bytes ?? new Uint8Array()), 'invalid_record');
       read.consumed.push(path);
       continue;
     }
@@ -163,10 +192,10 @@ function readInbox(
       if (!(error instanceof ObserverEventRefusal)) throw error;
       if (error.code === 'unsupported_version') {
         // A newer emitter's record stays for a collector that knows its version.
-        disclose(name, bytes, 'unknown_format_version');
+        disclose(fileGap(name, bytes), 'unknown_format_version');
         read.pending++;
       } else {
-        disclose(name, bytes, 'invalid_record');
+        disclose(fileGap(name, bytes), 'invalid_record');
         read.consumed.push(path);
       }
       continue;
@@ -174,11 +203,14 @@ function readInbox(
     const filtered = filterStored(event, settings);
     read.consumed.push(path);
     if (filtered.status !== 'kept' || filtered.event.stream !== stream) {
-      disclose(name, bytes, 'invalid_record');
+      disclose(fileGap(name, bytes), 'invalid_record');
       continue;
     }
     // The same event identity with other content: the first record stands.
-    if (!add(filtered.event)) disclose(name, bytes, 'invalid_record');
+    if (!add(filtered.event)) {
+      read.olderReadingKept++;
+      disclose(conflictGap(filtered.event), 'invalid_record');
+    }
   }
   return read;
 }
@@ -197,6 +229,7 @@ const empty = {
   appended: 0,
   duplicates: 0,
   refused: 0,
+  olderReadingKept: 0,
   pending: 0,
   invalidLines: 0,
   torn: false,
@@ -259,6 +292,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         appended: lines.length,
         duplicates: inbox.duplicates,
         refused: inbox.refused,
+        olderReadingKept: inbox.olderReadingKept,
         pending: inbox.pending,
         invalidLines,
         torn,
