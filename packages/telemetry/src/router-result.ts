@@ -105,21 +105,14 @@ function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attem
         priceCatalog: null,
       }),
     );
-  // Neither amount: one gap for the attempt's cost. Only the amount paid: one gap for it beside
-  // the API equivalent, so an unknown charge is never read as none.
-  if (attempt.apiEquivalentCostUsd === null && amountPaid === null)
+  // An unknown amount paid is one gap for the attempt's cost, with or without an API equivalent
+  // beside it, so an unknown charge is never read as none. Its place is the attempt's cost place,
+  // which the observer reads to find the attempt's events.
+  if (amountPaid === null)
     lines.push(
       gapLine(frame, `${place}-cost`, {
         dimension: 'cost',
         reason: attempt.priceCatalog === null ? 'missing_price' : 'missing_cost',
-        records: 1,
-      }),
-    );
-  else if (amountPaid === null)
-    lines.push(
-      gapLine(frame, `${place}-amount-paid`, {
-        dimension: 'cost',
-        reason: 'missing_cost',
         records: 1,
       }),
     );

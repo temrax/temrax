@@ -301,10 +301,16 @@ test('A3-2: an unknown amount paid beside a known API equivalent is a gap; both 
     apiEquivalent(0.0123),
     paidGap,
   ]);
-  // The gap has a place of its own: its id differs from the attempt's cost gap and from its costs.
-  const ids = eventsOf(read(completed('codex-cli', 'api-first', 0.0123, null))).map(
-    (event) => event.eventId,
+  // The gap stands at the attempt's cost place, which the observer reads to find the attempt's
+  // events; its id differs from the attempt's costs.
+  const result = completed('codex-cli', 'api-first', 0.0123, null);
+  const events = eventsOf(read(result));
+  const digest = sha256(JSON.stringify(result));
+  assert.equal(
+    events.find((event) => event.kind === 'gap')!.eventId,
+    sha256(['router-result', digest, 'gap', 'attempt-0-cost'].join('\n')),
   );
+  const ids = events.map((event) => event.eventId);
   assert.equal(new Set(ids).size, ids.length);
   // Twin: an API attempt with both amounts gives two costs and no gap.
   assert.deepEqual(costLines(completed('openai-agents-api', 'api-first', 0.0123, 0.0123)), [

@@ -139,7 +139,7 @@ export function routerResult(
               event(
                 'gap',
                 { dimension: 'cost', reason: 'missing_cost', records: 1 },
-                options('gap', `attempt-${index}-amount-paid`),
+                options('gap', `attempt-${index}-cost`),
               ),
             ]
           : [

@@ -991,3 +991,66 @@ test('A3-6: a subscription review shows its API equivalent and a declared gap fo
   assert.deepEqual(api.deliveries[0]!.coverage.gapEvents, {});
   assert.ok(!api.gaps.some((gap) => gap.key === 'cost/missing_cost'));
 });
+
+test('the scan of router attempts passes an attempt whose only readable cost line is its paid gap', () => {
+  // Attempt 0 ran on a subscription; its usage and API-equivalent lines were refused by the event
+  // schema, so only its paid gap remains. Attempt 1 is an API review with a recorded amount:
+  // 1,000 input × 2 + 100 output × 10 = 3,000 micro-USD, taken plus half a micro-USD.
+  const costOf = (paidGapPlace: string) => {
+    const events = routerResult(
+      `scan-${paidGapPlace}`,
+      {
+        operation: 'review',
+        status: 'finished',
+        verdict: 'approve',
+        findings: { blocker: 0, major: 0, minor: 0 },
+      },
+      [
+        {
+          model: 'invented-reviewer',
+          input: 1000,
+          output: 100,
+          recordedUsd: 0.003,
+          billing: 'subscription',
+          paidUsd: null,
+        },
+        { model: 'invented-reviewer', input: 1000, output: 100, recordedUsd: 0.003 },
+      ],
+      { delivery: 'TOY.1', role: 'review-of-toy' },
+    );
+    const [outcome, , , paidGap, ...rest] = events;
+    // The refused lines leave nothing the scan reads; the paid gap stands at the given place.
+    const moved = event(
+      'gap',
+      paidGap!.payload as { dimension: 'cost'; reason: 'missing_cost'; records: 1 },
+      {
+        adapter: 'router-result',
+        context: paidGap!.context,
+        eventId: sha256(
+          [
+            'router-result',
+            (outcome!.payload as { result: string }).result,
+            'gap',
+            paidGapPlace,
+          ].join('\n'),
+        ),
+      },
+    );
+    const lines = journal([outcome!, moved, ...rest]);
+    const analysis = analyze({
+      journalLines: lines,
+      attribution: { attributed: [] },
+      deliveries,
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog,
+      expectedSources: ['router-result'],
+    });
+    return analysis.deliveries.find((item) => item.delivery === 'TOY.1')!.cost.maxNano;
+  };
+  // At the attempt's cost place, where the adapter writes it, the scan reaches attempt 1 and takes
+  // its recorded amount.
+  assert.equal(costOf('attempt-0-cost'), 3_000_500n);
+  // Twin: at a place the scan does not read, the scan stops at attempt 0 and attempt 1 is bounded
+  // by its usage instead.
+  assert.notEqual(costOf('attempt-0-amount-paid'), 3_000_500n);
+});
