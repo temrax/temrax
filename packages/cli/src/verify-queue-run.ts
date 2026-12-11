@@ -19,6 +19,7 @@ import {
   environmentProfileDigest,
   growthHistory,
   HistoryRefusal,
+  installCarriedChain,
   localEvidenceStore,
   planScaffold,
   recordDigest,
@@ -31,6 +32,7 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
+import { mergeGovernanceSettings } from '@temrax/core/config';
 import type { Host } from './host.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
@@ -63,6 +65,45 @@ export type RunVerify = (
 
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * The contract chain P carried, made the contract store of V's checkout (row M7.6f): the checkout
+ * holds the group commit and no record, and `planCandidate`'s `checkContract` resolves the bound
+ * head's chain in the store the base's configuration names. A version-1 head needs no store. Any
+ * chain that does not stand in for the store refuses `plan_unreadable` before anything runs.
+ */
+async function installChain(
+  target: GitRepository,
+  plan: CiVerifyPlan,
+  records: ReadonlyMap<string, string>,
+  contract: ContractHead,
+): Promise<void> {
+  if (contract.schemaVersion !== 2) return;
+  const configuration = await readBase(target, plan.subject.base);
+  const ref = configuration.settings.git.contractRef;
+  if (ref === undefined)
+    throw new CliRefusal('plan_unreadable', 'the base configuration names no contract store');
+  const heads: ContractHead[] = [];
+  for (const text of records.values()) {
+    try {
+      heads.push(parseVerifyRecord(text, 'contract-head'));
+    } catch (error) {
+      if (!(error instanceof VerifyRecordRefusal)) throw error;
+    }
+  }
+  const { approvers } = mergeGovernanceSettings(configuration.config);
+  const installed = await installCarriedChain(
+    { ...target, ref },
+    heads,
+    plan.binding.contract,
+    approvers,
+  );
+  if (installed.outcome === 'refused')
+    throw new CliRefusal(
+      'plan_unreadable',
+      `the plan's contract chain does not stand in for the store: ${installed.reason}`,
+    );
+}
 
 /** P's manifest and the records its artifact carries, each under the digest of its bytes. */
 function readPlan(folder: string): { plan: CiVerifyPlan; records: Map<string, string> } {
@@ -150,6 +191,7 @@ export async function verifyQueueRun(
       'checkout_mismatch',
       'the checkout is not the group commit the plan names',
     );
+  await installChain(target, plan, records, contract);
 
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)

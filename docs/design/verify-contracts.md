@@ -247,6 +247,21 @@ record refusal codes and order (at most 64 KiB). Fields, all required: `schemaVe
 blocked obligation and at least one case; `failed` has a failed obligation. No free text, path or
 raw identifier. Telemetry turns a refused or unknown-version result into a gap, never a zero.
 
+## The contract store in job V (row M7.6f)
+
+`checkContract` takes a version-2 head only as its package's authorized contract in the contract store
+the base's configuration names ([the contract head note](config-v5-contract-head-v2.md)). Job V of
+the merge queue run plans in a checkout that holds the group commit and no record, so that store is
+not there. `installCarriedChain` makes it a throwaway store of V's checkout from the chain the
+trusted planner P carried in its plan: the carried heads of the bound head's package must be that
+package's authorized chain under the base's approvers with the bound head as the latest revision
+(`chain_missing`, `chain_unauthorized` otherwise); a store without a tip gets them in revision order
+through `storeContract`, a store with a tip is not written; and the store must read back exactly the
+carried chain through `authorizedContract` (`chain_mismatch` otherwise). V refuses each of these as
+`plan_unreadable` before it runs anything, and `checkContract` then runs unchanged on the store. It is
+never pushed. The queue gate note says why the chain comes from P
+([queue gate](queue-gate.md), "The contract chain travels with the plan").
+
 ## Threat model
 
 External boundary, read exactly: configuration files of every version, every record of these
