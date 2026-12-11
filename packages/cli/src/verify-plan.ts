@@ -14,7 +14,7 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import type { CheckKind } from '@temrax/stack-node';
+import { checkSteps, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
@@ -302,7 +302,11 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
         : planned.reason === 'uncovered'
           ? 'uncovered'
           : 'selection_unknown';
-    throw new PlanStopped(stop, { unknown: planned.unknown, tests: planned.tests });
+    throw new PlanStopped(stop, {
+      unknown: planned.unknown,
+      tests: planned.tests,
+      ...(stop === 'adapter_refused' ? checkCause(reader.repository, configuration) : {}),
+    });
   }
   const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
   return {
@@ -317,6 +321,26 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     facts,
     checks,
   };
+}
+
+/**
+ * Why the `node` adapter cannot plan its fixed steps, for the operator (the protocol answers only
+ * `unavailable`): its `checkSteps` reason and target, read from the files as the adapter reads them.
+ * Nothing for another adapter or when the fixed steps plan (the refusal lies elsewhere).
+ */
+function checkCause(
+  root: string,
+  configuration: BaseConfiguration,
+): { readonly checks?: { readonly reason: string; readonly target: string | null } } {
+  if (configuration.settings.stack.adapter !== 'node') return {};
+  const answer = checkSteps({
+    root,
+    required: [...(configuration.settings.stack.checks ?? [])],
+    workspaces: projectWorkspaces(root),
+  });
+  return answer.outcome === 'refused'
+    ? { checks: { reason: answer.reason, target: answer.target } }
+    : {};
 }
 
 /**

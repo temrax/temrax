@@ -342,7 +342,12 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     });
   } catch (error) {
     if (error instanceof PlanStopped)
-      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: error.stop });
+      return line(EXIT.domainBlocked, {
+        outcome: 'unplanned',
+        reason: error.stop,
+        // Why the stack adapter could not plan its fixed steps, when it names that (row M7.6n).
+        ...(error.detail['checks'] === undefined ? {} : { checks: error.detail['checks'] }),
+      });
     if (error instanceof VerifyRefusal)
       return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: error.code });
     throw error;

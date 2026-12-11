@@ -27,21 +27,30 @@ import {
 import { stepDraftIsCanonical } from '@temrax/schema/verify';
 import {
   checkSteps,
+  launcherIdentity,
   nodeStack,
+  projectLockfile,
+  projectTools,
   readBuildConfiguration,
   serveStackRequest,
   type CheckKind,
   type CheckSteps,
   type WorkspaceFolders,
 } from '@temrax/stack-node';
+import { lockfileOf } from './support/lockfile.ts';
 
 const tree = 'c'.repeat(40);
 const noWorkspaces: WorkspaceFolders = { outcome: 'found', folders: [] };
 
+/**
+ * An invented project; its `pnpm-lock.yaml` declares the stand-in packages it holds (row M7.6n),
+ * unless the files name their own.
+ */
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-stack-checks-')));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  for (const [path, text] of Object.entries(files)) {
+  const all = 'pnpm-lock.yaml' in files ? files : { ...files, 'pnpm-lock.yaml': lockfileOf(files) };
+  for (const [path, text] of Object.entries(all)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
@@ -71,7 +80,8 @@ function shape(answer: CheckSteps) {
   for (const step of answer.steps) {
     assert.equal(stepDraftIsCanonical(step), true);
     assert.equal(step.fixed, true);
-    assert.equal(step.command.tool, 'node');
+    // The tool by its identity, never a launcher path (row M7.6n).
+    assert.match(step.command.tool, /^pkg-[0-9a-f]{48}$/u);
     assert.equal(step.command.cwd, '.');
   }
   return answer.steps.map((step) => [step.label, step.class, step.command.args, step.outputs]);
@@ -82,6 +92,19 @@ function last(answer: CheckSteps) {
   assert.ok(Array.isArray(shaped), JSON.stringify(shaped));
   return shaped.at(-1);
 }
+/** The step tool of `tool` as `importer` declares it in the project's lockfile. */
+function toolOf(
+  root: string,
+  importer: string,
+  tool: { readonly package: string; readonly bin: string } = projectTools.compiler,
+): string {
+  const lockfile = projectLockfile(root);
+  assert.equal(lockfile.outcome, 'read');
+  if (lockfile.outcome !== 'read') return '';
+  const read = launcherIdentity(lockfile.lockfile, importer, tool);
+  assert.equal(read.outcome, 'found');
+  return read.outcome === 'found' ? read.tool : '';
+}
 const refusal = (reason: string, target: string | null = null, gap: string | null = null) => ({
   outcome: 'refused',
   reason,
@@ -89,7 +112,6 @@ const refusal = (reason: string, target: string | null = null, gap: string | nul
   gap,
 });
 const typecheckArgs = (config: string) => [
-  'node_modules/typescript/bin/tsc',
   '--noEmit',
   '--incremental',
   'false',
@@ -101,7 +123,6 @@ const typecheckArgs = (config: string) => [
   config,
 ];
 const buildArgs = (config: string) => [
-  'node_modules/typescript/bin/tsc',
   '--incremental',
   'false',
   '--composite',
@@ -604,8 +625,13 @@ test('format and lint: only when required, with fixed arguments and the project 
   // Installed tools and configuration files select nothing: the trusted configuration does.
   assert.deepEqual(shape(steps(root, [])), []);
   assert.deepEqual(shape(steps(root, ['format', 'lint'])), [
-    ['format', 'static', ['node_modules/prettier/bin/prettier.cjs', '--check', '.'], []],
-    ['lint', 'static', ['node_modules/eslint/bin/eslint.js', '--max-warnings', '0', '.'], []],
+    ['format', 'static', ['--check', '.'], []],
+    ['lint', 'static', ['--max-warnings', '0', '.'], []],
+  ]);
+  const found = steps(root, ['format', 'lint']);
+  assert.deepEqual(found.outcome === 'found' && found.steps.map((step) => step.command.tool), [
+    toolOf(root, '.', projectTools.format),
+    toolOf(root, '.', projectTools.lint),
   ]);
 });
 
@@ -657,14 +683,16 @@ test('a workspace runs its own compiler where it has one, else the hoisted one o
   });
   assert.equal(answer.outcome, 'found');
   assert.deepEqual(
-    answer.outcome === 'found' && answer.steps.map((step) => [step.label, step.command.args[0]]),
+    answer.outcome === 'found' && answer.steps.map((step) => [step.label, step.command.tool]),
     [
-      ['typecheck-packages-a', 'packages/a/node_modules/typescript/bin/tsc'],
-      ['typecheck-packages-b', 'node_modules/typescript/bin/tsc'],
-      ['build-packages-a', 'packages/a/node_modules/typescript/bin/tsc'],
-      ['build-packages-b', 'node_modules/typescript/bin/tsc'],
+      ['typecheck-packages-a', toolOf(root, 'packages/a')],
+      ['typecheck-packages-b', toolOf(root, '.')],
+      ['build-packages-a', toolOf(root, 'packages/a')],
+      ['build-packages-b', toolOf(root, '.')],
     ],
   );
+  // The workspace's own compiler and the root's are two tools, even of one version.
+  assert.notEqual(toolOf(root, 'packages/a'), toolOf(root, '.'));
   // A workspace that resolves no compiler at all has none, even when the root has one somewhere
   // the workspace's resolver does not reach.
   const apart = project(t, {
@@ -736,7 +764,7 @@ test('the installed compiler writes a build step only below its declared outputs
   const build = answer.steps.find((step) => step.class === 'build')!;
   assert.deepEqual(build.outputs, ['packages/a/dist/']);
   const before = new Set(readdirSync(root, { recursive: true }).map(String));
-  const result = spawnSync(process.execPath, [launcher, ...build.command.args.slice(1)], {
+  const result = spawnSync(process.execPath, [launcher, ...build.command.args], {
     cwd: root,
     encoding: 'utf8',
   });
@@ -778,7 +806,7 @@ test('the installed compilers write nothing outside the outputs when an input li
     if (answer.outcome !== 'found') continue;
     const build = answer.steps.find((step) => step.class === 'build')!;
     const before = readdirSync(root, { recursive: true }).map(String).sort();
-    const result = spawnSync(process.execPath, [launcher, ...build.command.args.slice(1)], {
+    const result = spawnSync(process.execPath, [launcher, ...build.command.args], {
       cwd: root,
       encoding: 'utf8',
     });

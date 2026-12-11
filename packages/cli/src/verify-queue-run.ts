@@ -255,6 +255,8 @@ export async function verifyQueueRun(
           // Where the run stopped and why its admission or execution refused, for the job's log.
           stopped: answer['stopped'] ?? null,
           admission: answer['admission'] ?? null,
+          // How the plan's project tools bound to the launchers installed here (row M7.6n).
+          launchers: answer['launchers'] ?? null,
         },
       });
     }

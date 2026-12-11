@@ -15,16 +15,25 @@ import {
   type StackRequest,
 } from '@temrax/schema/stack-protocol';
 import { stepDraftIsCanonical, stepIdentity } from '@temrax/schema/verify';
-import { isInside, nodeStack, serveStackRequest, type StackRunner } from '@temrax/stack-node';
+import {
+  bindLaunchers,
+  isInside,
+  nodeStack,
+  serveStackRequest,
+  type StackRunner,
+} from '@temrax/stack-node';
+import { lockfileOf } from './support/lockfile.ts';
 
 const tree = 'a'.repeat(40);
 /** A project without a workspace declaration. */
 const noWorkspaces = () => ({ outcome: 'found', folders: [] }) as const;
 
+/** An invented project; its `pnpm-lock.yaml` declares the stand-in packages it holds (row M7.6n). */
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-stack-node-')));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  for (const [path, text] of Object.entries(files)) {
+  const all = 'pnpm-lock.yaml' in files ? files : { ...files, 'pnpm-lock.yaml': lockfileOf(files) };
+  for (const [path, text] of Object.entries(all)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
@@ -120,7 +129,6 @@ test('describe names the adapter, its runners and the fixed steps with the proje
         'typecheck',
         'static',
         [
-          'node_modules/typescript/bin/tsc',
           '--noEmit',
           '--incremental',
           'false',
@@ -136,7 +144,8 @@ test('describe names the adapter, its runners and the fixed steps with the proje
     ],
   );
   for (const step of answer.output.fixed) {
-    assert.equal(step.command.tool, 'node');
+    // The compiler by its identity in the lockfile, never a launcher path (row M7.6n).
+    assert.match(step.command.tool, /^pkg-[0-9a-f]{48}$/u);
     assert.equal(stepDraftIsCanonical(step), true);
   }
 });
@@ -152,7 +161,16 @@ test('a type-checked project without its own compiler is unavailable, never unch
   assert.deepEqual(answer.outcome === 'answered' && answer.output.fixed, []);
 });
 
-test('a launcher that is really outside the checkout, or no file, gives no step', (t) => {
+/** The step tool of the type check `describe` plans for `root`. */
+function typecheckTool(root: string): string {
+  const answer = ask(root, toyRunner([]), 'describe', {});
+  assert.equal(answer.outcome, 'answered');
+  return answer.outcome === 'answered' ? answer.output.fixed[0]!.command.tool : '';
+}
+
+test('planning names the compiler without its launcher; a launcher really outside, or no file, never binds', (t) => {
+  // Since row M7.6n the plan names the compiler by its identity, so where its launcher lies is the
+  // run's question: the run binds only a regular file really inside the checkout.
   const outside = project(t, { tsc: '' });
   const root = project(t, {
     'package.json': '{}',
@@ -165,35 +183,40 @@ test('a launcher that is really outside the checkout, or no file, gives no step'
     t.skip('no links on this host');
     return;
   }
-  assert.deepEqual(ask(root, toyRunner([]), 'describe', {}), {
-    outcome: 'refused',
-    reason: 'unavailable',
-  });
+  const tool = typecheckTool(root);
+  assert.deepEqual(
+    bindLaunchers(root, [tool]).map((binding) => binding.outcome),
+    ['unreadable'],
+  );
   const folder = project(t, {
     'package.json': '{}',
     'tsconfig.json': '{}',
     'node_modules/typescript/package.json': compiler['node_modules/typescript/package.json'],
     'node_modules/typescript/bin/tsc/inside': '',
   });
-  assert.deepEqual(ask(folder, toyRunner([]), 'describe', {}), {
-    outcome: 'refused',
-    reason: 'unavailable',
-  });
+  assert.deepEqual(
+    bindLaunchers(folder, [typecheckTool(folder)]).map((binding) => binding.outcome),
+    ['unreadable'],
+  );
 });
 
-test('a compiler that resolves outside the checkout gives no step', (t) => {
+test('a compiler that resolves outside the checkout never binds', (t) => {
   const outside = project(t, compiler);
-  const root = project(t, { 'package.json': '{}', 'tsconfig.json': '{}' });
+  const root = project(t, {
+    'package.json': '{}',
+    'tsconfig.json': '{}',
+    'pnpm-lock.yaml': lockfileOf(compiler),
+  });
   try {
     symlinkSync(join(outside, 'node_modules'), join(root, 'node_modules'), 'junction');
   } catch {
     t.skip('no links on this host');
     return;
   }
-  assert.deepEqual(ask(root, toyRunner([]), 'describe', {}), {
-    outcome: 'refused',
-    reason: 'unavailable',
-  });
+  assert.deepEqual(
+    bindLaunchers(root, [typecheckTool(root)]).map((binding) => binding.outcome),
+    ['unreadable'],
+  );
 });
 
 test('layout classes every path once and leaves unknown names unmapped', (t) => {

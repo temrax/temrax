@@ -5,7 +5,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseCiRecord } from '@temrax/schema/ci';
@@ -19,10 +27,9 @@ import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { APPROVE, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
-/** The stop P answers for a check whose launcher only node_modules holds (row M7.6n lifts it). */
-const LIMIT_REASON = 'adapter_refused';
 const WORKFLOW_REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
 
 /**
@@ -578,18 +585,14 @@ function commitOnto(world: VerifyWorld, parent: string, files: Record<string, st
   ]);
 }
 
-test('known limit: a base whose checks need a launcher from node_modules plans nothing in P, so verify stays missing', async (t) => {
+test('P plans a base whose checks need project tools without node_modules; without a lockfile it names why', async (t) => {
   const world = verifyWorld(t);
   const head = git(world, 'rev-parse', 'HEAD');
   const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
   assert.equal(await run(confirm, world.host), EXIT.passed);
-  // The twin: a base without such checks plans (the confirmed base, the correspondence path).
-  const { group } = groupCommit(world, head);
-  const planned = join(world.root, 'plan-without-checks');
-  assert.equal(await run(planLine(world, head, group, planned), world.host), EXIT.passed);
-  assert.equal(world.line().outcome, 'planned');
-  // The base moves on: its configuration asks for the type check, whose compiler launcher the
-  // adapter finds only in node_modules. P installs nothing, so its read-only tree holds none.
+  // The base moves on: its configuration asks for the type check. P installs nothing, so its
+  // read-only tree holds no node_modules; since row M7.6n the compiler is named by its identity in
+  // the lockfile, read as data.
   const withChecks = {
     'temrax.config.json': JSON.stringify({
       schemaVersion: 4,
@@ -600,46 +603,180 @@ test('known limit: a base whose checks need a launcher from node_modules plans n
   };
   const planOn = async (files: Record<string, string>, name: string) => {
     const moved = commitOnto(world, world.base, files);
-    const tree = git(world, 'merge-tree', '--write-tree', moved, head).split('\n')[0]!;
-    const movedGroup = git(
-      world,
-      '-c',
-      'user.name=Toy Queue',
-      '-c',
-      'user.email=queue@example.invalid',
-      'commit-tree',
-      tree,
-      '-p',
-      moved,
-      '-m',
-      'Toy group on the moved base',
-    );
+    const { group } = groupCommitOn(world, moved, head);
     const out = join(world.root, name);
-    const line = planLine(world, head, movedGroup, out);
+    const line = planLine(world, head, group, out);
     line[line.indexOf('--base') + 1] = moved;
     assert.equal(await run(line, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
     return { answer: world.line(), out };
   };
-  const limited = await planOn(withChecks, 'plan-with-checks');
-  assert.equal(limited.answer.outcome, 'unplanned');
-  assert.equal(limited.answer.reason, LIMIT_REASON, JSON.stringify(limited.answer));
-  // Nothing is written, so V does not run and G finds no plan: verify stays missing.
-  assert.equal(existsSync(limited.out), false);
-  // Its twin: the same base with the compiler's launcher in the tree itself gets past the adapter;
+  // Without a lockfile the compiler's identity is unknown, never an empty plan: P names the check
+  // the adapter could not plan and why, writes nothing, and verify stays missing.
+  const unknown = await planOn(withChecks, 'plan-without-lockfile');
+  assert.equal(unknown.answer.outcome, 'unplanned');
+  assert.equal(unknown.answer.reason, 'adapter_refused', JSON.stringify(unknown.answer));
+  assert.deepEqual(unknown.answer.checks, { reason: 'launcher_unknown', target: 'pnpm-lock.yaml' });
+  assert.equal(existsSync(unknown.out), false);
+  // Its twin: the same base with its lockfile gets past the adapter, still without node_modules;
   // P then stops on the moved configuration, as any transfer does.
-  const launcher = await planOn(
-    {
-      ...withChecks,
-      'node_modules/typescript/package.json': JSON.stringify({
-        name: 'typescript',
-        version: '5.0.0',
-        bin: { tsc: './bin/tsc' },
-      }),
-      'node_modules/typescript/bin/tsc': '#!/usr/bin/env node\n',
-    },
-    'plan-with-launcher',
+  const named = await planOn(
+    { ...withChecks, 'pnpm-lock.yaml': lockfileOf({ ...compilerStandIn('7.0.2', null) }) },
+    'plan-with-lockfile',
   );
-  assert.equal(launcher.answer.reason, 'configuration_changed', JSON.stringify(launcher.answer));
+  assert.equal(named.answer.reason, 'configuration_changed', JSON.stringify(named.answer));
+  assert.equal(named.answer.checks, undefined);
+});
+
+/**
+ * A stand-in of the TypeScript compiler as an install writes it: its manifest at `version` and a
+ * `tsc` launcher that, when Node runs it, writes `mark` (when given) and exits 0.
+ */
+function compilerStandIn(version: string, mark: string | null): Record<string, string> {
+  return {
+    'node_modules/typescript/package.json': JSON.stringify({
+      name: 'typescript',
+      version,
+      bin: { tsc: './bin/tsc' },
+    }),
+    'node_modules/typescript/bin/tsc':
+      mark === null ? '' : `require('node:fs').writeFileSync(${JSON.stringify(mark)}, 'ran');\n`,
+  };
+}
+
+test('P names the compiler by identity and runs nothing; V binds the installed one and runs it, or names why not', async (t) => {
+  const marks = (world: VerifyWorld) => join(world.root, 'marks');
+  // The base requires the type check; the candidate holds a TypeScript configuration, its lockfile,
+  // and an install hook and a pnpm hook that would each leave a mark if anything ran them.
+  const lockfile = lockfileOf(compilerStandIn('7.0.2', null));
+  const world = verifyWorld(
+    t,
+    { schemaVersion: 4, evidence: { stack: { adapter: 'node', checks: ['typecheck'] } } },
+    {
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'node --test "test/*.test.mjs"',
+          postinstall: "node -e \"require('node:fs').writeFileSync('post', '')\"",
+        },
+      }),
+      'test/a.test.mjs':
+        "import test from 'node:test';\ntest('adds', () => {});\ntest('keeps', () => {});\n",
+      '.gitignore': '.temrax/\nnode_modules/\n',
+      'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true } }),
+      'src/a.ts': 'export const a = 1;\n',
+      'pnpm-lock.yaml': lockfile,
+      '.pnpmfile.cjs':
+        "require('node:fs').writeFileSync('pnpmfile-ran', '');\nmodule.exports = {};\n",
+    },
+  );
+  mkdirSync(marks(world));
+  const head = git(world, 'rev-parse', 'HEAD');
+  const { group } = groupCommit(world, head);
+  git(world, 'update-ref', 'refs/heads/toy-group', group);
+  // The architect confirms on a host whose checkout has no node_modules either; without a donor
+  // the growth basis is missing, so the confirmation carries the growth word (row M7.6b).
+  const confirm = [
+    'verify',
+    'confirm',
+    ...world.shared(),
+    '--head',
+    head,
+    ...APPROVE,
+    '--growth-approved',
+  ];
+  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
+  const planFolder = join(world.root, 'plan');
+  assert.equal(
+    await run(planLine(world, head, group, planFolder), world.host),
+    EXIT.passed,
+    JSON.stringify(world.line()),
+  );
+  assert.equal(world.line().path, 'correspondence');
+  // P's base plan names the type check's compiler by identity, never a launcher path.
+  const plan = parseCiRecord(
+    readFileSync(join(planFolder, 'manifest.json'), 'utf8'),
+    'ci-verify-plan',
+  );
+  const basePlan = parseVerifyRecord(
+    readFileSync(join(planFolder, 'evidence', plan.binding.basePlan), 'utf8'),
+    'base-plan',
+  );
+  const typecheck = basePlan.steps.find((step) => step.label === 'typecheck')!;
+  assert.match(typecheck.command.tool, /^pkg-[0-9a-f]{48}$/u);
+  assert.ok(!typecheck.command.args.some((arg) => arg.includes('node_modules')));
+  // P stays clean: no hook of the group commit ran, nothing was installed, no mark anywhere.
+  for (const folder of [world.repository, world.root, planFolder])
+    for (const mark of ['post', 'pnpmfile-ran'])
+      assert.equal(existsSync(join(folder, mark)), false, join(folder, mark));
+  assert.deepEqual(readdirSync(marks(world)), []);
+
+  // V installs (here: writes the stand-in and pnpm's record of it) and runs.
+  const vRun = (checkout: string, out: string) => [
+    'verify',
+    'queue-run',
+    '--repository',
+    checkout,
+    '--plan',
+    planFolder,
+    '--out',
+    out,
+    '--attempt',
+    '1',
+    '--git',
+    gitPath(),
+  ];
+  const installed = (name: string, files: Record<string, string>) => {
+    const checkout = join(world.root, name);
+    cloneAt(world, checkout, group);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(checkout, path, '..'), { recursive: true });
+      writeFileSync(join(checkout, path), text);
+    }
+    return checkout;
+  };
+  const ran = join(marks(world), 'tsc-ran');
+  const good = installed('v', {
+    ...compilerStandIn('7.0.2', ran),
+    'node_modules/.pnpm/lock.yaml': lockfile,
+  });
+  assert.equal(
+    await run(vRun(good, join(world.root, 'v-out')), world.host),
+    EXIT.passed,
+    JSON.stringify(world.line()),
+  );
+  // The bound launcher ran: the step's own command, with the project's Node.
+  assert.equal(readFileSync(ran, 'utf8'), 'ran');
+  // Twins: another installed version, another recorded integrity, no launcher installed. Each
+  // leaves the type check unbound: V fails and names why, and nothing ran.
+  const other = lockfileOf(compilerStandIn('7.0.2', null)).replace(/sha512-[^}]+/u, 'sha512-AAAA');
+  for (const [name, files, outcome] of [
+    [
+      'v-version',
+      { ...compilerStandIn('7.0.1', ran), 'node_modules/.pnpm/lock.yaml': lockfile },
+      'version_mismatch',
+    ],
+    [
+      'v-integrity',
+      { ...compilerStandIn('7.0.2', ran), 'node_modules/.pnpm/lock.yaml': other },
+      'integrity_mismatch',
+    ],
+    ['v-missing', { 'node_modules/.pnpm/lock.yaml': lockfile }, 'missing'],
+  ] as const) {
+    rmSync(ran, { force: true });
+    const checkout = installed(name, files);
+    assert.equal(
+      await run(vRun(checkout, join(world.root, `${name}-out`)), world.host),
+      EXIT.domainBlocked,
+      JSON.stringify(world.line()),
+    );
+    const answer = world.line();
+    assert.equal(answer.outcome, 'failed', name);
+    assert.deepEqual(
+      answer.run.launchers.map((entry: { outcome: string }) => entry.outcome),
+      [outcome],
+      JSON.stringify(answer),
+    );
+    assert.equal(existsSync(ran), false, name);
+  }
 });
 
 test('no donor and no growth word: V stops before its first obligation, as G would decide', async (t) => {

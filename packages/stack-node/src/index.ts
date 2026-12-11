@@ -33,6 +33,22 @@ export { findProjectCompiler, isInside } from './compiler.ts';
 export type { ProjectCompiler } from './compiler.ts';
 export { listingPath, reportOf, reportPath, testStep } from './steps.ts';
 export { checkKinds, checkSteps, isCheckKind } from './checks.ts';
+export {
+  baseVersion,
+  bindLaunchers,
+  launcherIdentity,
+  launcherTool,
+  projectLockfile,
+  projectTools,
+} from './launchers.ts';
+export type {
+  IdentityRead,
+  LauncherBinding,
+  LauncherIdentity,
+  LauncherOutcome,
+} from './launchers.ts';
+export { readLockfile } from './lockfile.ts';
+export type { Lockfile, LockfileGap, LockfileRead } from './lockfile.ts';
 export type {
   CheckInput,
   CheckKind,
