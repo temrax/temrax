@@ -49,6 +49,9 @@ const refusal = (value: unknown) => {
 test('a valid record is read exactly; one without a result (doctor) is read too', () => {
   assert.deepEqual(parseRouterJobRecord(text(RECORD)), RECORD);
   assert.equal(parseRouterJobRecord(text({ ...RECORD, result: null })).result, null);
+  // The deny lists name one role per path: two credential files repeat a role.
+  const repeated = { leftOut: ['key-file', 'credential', 'credential'], missing: [] };
+  assert.deepEqual(parseRouterJobRecord(text({ ...RECORD, deny: repeated })).deny, repeated);
 });
 
 test('the reserved attempts and switch chain are read when present, in the form the verdict keeps', () => {

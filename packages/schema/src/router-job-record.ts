@@ -126,8 +126,9 @@ const unique = (values: readonly unknown[]) => new Set(values).size === values.l
 
 // Rules the JSON Schema cannot state: a probe passed exactly when no check failed, and a pass has
 // no outcome class; a call names the provider and the model it was priced for; a remembered
-// qualification made no call and has no class or diagnostic; lists hold each value once; a canary
-// has no more refusals than attempts; a qualification time is a real UTC time.
+// qualification made no call and has no class or diagnostic; a probe's lists hold each value once
+// (the deny lists name one role per path, so a role may repeat); a canary has no more refusals than
+// attempts; a qualification time is a real UTC time.
 function checkSemantics(record: RouterJobRecord): void {
   for (const probe of record.probes) {
     invalidUnless(probe.passed === (probe.failed.length === 0));
@@ -143,7 +144,6 @@ function checkSemantics(record: RouterJobRecord): void {
       invalidUnless(unique(probe.trace.otherTools) && unique(probe.trace.unaudited));
     }
   }
-  invalidUnless(unique(record.deny.leftOut) && unique(record.deny.missing));
 }
 
 /** Reads one router job record exactly; version 1 and anything else invalid refuse. */
