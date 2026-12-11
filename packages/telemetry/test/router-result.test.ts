@@ -1,5 +1,6 @@
 // The router-result source against its recorded example: claim 8 at the telemetry boundary and
-// claim 13 (an unknown version or a model without usage is a gap, never zero).
+// claim 13 (an unknown version, a model without usage or an unknown amount paid is a gap, never
+// zero).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -30,24 +31,24 @@ const gap = (dimension: string, reason: string, formatVersion: string | null = '
   formatVersion,
 });
 
-test('the recorded example gives its outcome, a usage gap for the attempt without usage, and the usage and cost of the completed attempt', () => {
+test('the recorded example gives its outcome, a usage gap for the attempt without usage, and the usage, API equivalent and amount-paid gap of the completed attempt', () => {
   const text = fixtureText(name);
   const events = eventsOf(read(text));
   assert.deepEqual(
     events.map((event) => event.kind),
-    ['review_outcome', 'gap', 'gap', 'usage', 'cost'],
+    ['review_outcome', 'gap', 'gap', 'usage', 'cost', 'gap'],
   );
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'router-result',
-      adapterVersion: 1,
+      adapterVersion: 2,
       formatVersion: '1',
     });
     assert.deepEqual(event.context, { ...telemetry.context, client: 'router' });
     assert.equal(event.occurredAt, null);
     assert.equal(event.stream, 'operational');
   }
-  const [outcome, usageGap, costGap, usage, cost] = events.map((event) => event.payload);
+  const [outcome, usageGap, costGap, usage, cost, paidGap] = events.map((event) => event.payload);
   assert.deepEqual(outcome, {
     operation: 'review',
     status: 'finished',
@@ -68,6 +69,8 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
     amountUsd: 0.0123,
     priceCatalog: 'example-catalog-1',
   });
+  // The Codex CLI attempt's recorded paid 0 is unknown: a gap, not a charge of nothing.
+  assert.deepEqual(paidGap, { dimension: 'cost', reason: 'missing_cost', records: 1 });
 });
 
 test('claim 8: the valid twin is read, an invalid twin and an unknown version are gaps', () => {
@@ -245,10 +248,11 @@ test('a model name or catalog the event schema refuses turns only its own line i
   result.attempts[1].model = 'example/model';
   result.attempts[1].priceCatalog = 'example catalog';
   const lines = read(result);
-  assert.deepEqual(kindsOf(lines), ['review_outcome', 'gap', 'gap', 'gap', 'gap']);
+  assert.deepEqual(kindsOf(lines), ['review_outcome', 'gap', 'gap', 'gap', 'gap', 'gap']);
   assert.deepEqual(gapsOf(lines).slice(2), [
     gap('source', 'invalid_record'),
     gap('source', 'invalid_record'),
+    gap('cost', 'missing_cost'),
   ]);
 });
 
@@ -263,4 +267,103 @@ test('the same record keeps its event ids; another record gets others', () => {
     (event) => event.eventId,
   );
   assert.ok(other.every((id) => !first.includes(id)));
+});
+
+// The completed attempt of the recorded example on the given channel, route and amounts.
+function completed(
+  channel: string,
+  route: string,
+  apiEquivalent: number | null,
+  paid: number | null,
+) {
+  const result = fixtureObject(name);
+  result.route = route;
+  result.attempts = [result.attempts[1]];
+  result.attempts[0].channel = channel;
+  result.attempts[0].apiEquivalentCostUsd = apiEquivalent;
+  result.attempts[0].amountPaidUsd = paid;
+  return result;
+}
+const costLines = (result: object) =>
+  eventsOf(read(result))
+    .filter((event) => event.kind === 'cost' || event.kind === 'gap')
+    .map((event) => ({ kind: event.kind, ...event.payload }));
+const apiEquivalent = (amountUsd: number) => ({
+  kind: 'cost',
+  basis: 'api_equivalent',
+  amountUsd,
+  priceCatalog: 'example-catalog-1',
+});
+const paidGap = { kind: 'gap', dimension: 'cost', reason: 'missing_cost', records: 1 };
+
+test('A3-2: an unknown amount paid beside a known API equivalent is a gap; both known are two costs', () => {
+  assert.deepEqual(costLines(completed('codex-cli', 'api-first', 0.0123, null)), [
+    apiEquivalent(0.0123),
+    paidGap,
+  ]);
+  // The gap stands at the attempt's cost place, which the observer reads to find the attempt's
+  // events; its id differs from the attempt's costs.
+  const result = completed('codex-cli', 'api-first', 0.0123, null);
+  const events = eventsOf(read(result));
+  const digest = sha256(JSON.stringify(result));
+  assert.equal(
+    events.find((event) => event.kind === 'gap')!.eventId,
+    sha256(['router-result', digest, 'gap', 'attempt-0-cost'].join('\n')),
+  );
+  const ids = events.map((event) => event.eventId);
+  assert.equal(new Set(ids).size, ids.length);
+  // Twin: an API attempt with both amounts gives two costs and no gap.
+  assert.deepEqual(costLines(completed('openai-agents-api', 'api-first', 0.0123, 0.0123)), [
+    apiEquivalent(0.0123),
+    { kind: 'cost', basis: 'amount_paid', amountUsd: 0.0123, priceCatalog: null },
+  ]);
+  // Under API billing a range without an exact charge is an unknown amount paid as well.
+  assert.deepEqual(costLines(completed('openai-agents-api', 'api-first', 0.0123, null)), [
+    apiEquivalent(0.0123),
+    paidGap,
+  ]);
+});
+
+test('A3-3: a recorded paid 0 is unknown wherever the billing is not api; under api billing it stays 0', () => {
+  // The recorded example: a Codex CLI attempt (subscription) with paid 0 is read as unknown.
+  const recorded = eventsOf(read(fixtureText(name)));
+  assert.ok(
+    !recorded.some((event) => event.kind === 'cost' && event.payload.basis === 'amount_paid'),
+  );
+  // Every subscription attempt: the Codex CLI on either route, the Claude CLI of a
+  // subscription-only request.
+  for (const [channel, route] of [
+    ['codex-cli', 'api-first'],
+    ['codex-cli', 'subscription-only'],
+    ['claude-cli', 'subscription-only'],
+  ] as const)
+    assert.deepEqual(costLines(completed(channel, route, 0.0123, 0)), [
+      apiEquivalent(0.0123),
+      paidGap,
+    ]);
+  // A Claude CLI attempt of an api-first request has unknown billing: its paid 0 is unknown too.
+  assert.deepEqual(costLines(completed('claude-cli', 'api-first', 0.0123, 0)), [
+    apiEquivalent(0.0123),
+    paidGap,
+  ]);
+  // Twin: a known charge on that attempt is kept.
+  assert.deepEqual(costLines(completed('claude-cli', 'api-first', 0.0123, 0.0123)), [
+    apiEquivalent(0.0123),
+    { kind: 'cost', basis: 'amount_paid', amountUsd: 0.0123, priceCatalog: null },
+  ]);
+  // Twin: an API attempt with zero usage, priced 0.00, keeps both amounts at 0.
+  const zero = completed('openai-agents-api', 'api-first', 0, 0);
+  zero.attempts[0].usage = { inputTokens: 0, outputTokens: 0 };
+  assert.deepEqual(costLines(zero), [
+    apiEquivalent(0),
+    { kind: 'cost', basis: 'amount_paid', amountUsd: 0, priceCatalog: null },
+  ]);
+});
+
+test('A3-4: a model without a price has neither amount and one gap, on either billing', () => {
+  for (const channel of ['codex-cli', 'openai-agents-api']) {
+    const unpriced = completed(channel, 'api-first', null, null);
+    unpriced.attempts[0].priceCatalog = null;
+    assert.deepEqual(costLines(unpriced), [{ ...paidGap, reason: 'missing_price' }]);
+  }
 });

@@ -697,3 +697,43 @@ test('dispatch: an attempt without usage counts what its adapter spent, not zero
   const [, priced] = await remainders(report('unavailable', { usage: USAGE, spentUsd: 0.1 }));
   near(priced, 0.7, 'priced usage');
 });
+
+test('dispatch: a subscription attempt with usage leaves the job budget as it was; its amount paid is unknown (A3-5)', async () => {
+  // The fallback's API attempt sees what is left of 1 USD after the primary's two attempts. USAGE
+  // costs 0.30 USD at the invented rates (2 and 10 USD per million tokens).
+  const remainder = async (api: AttemptReport, subscription: AttemptReport) => {
+    const seen: number[] = [];
+    const { registry } = scripted({
+      openaiApi: [
+        () => api,
+        (request) => {
+          seen.push(request.spend!.remainingUsd);
+          return report('limit_exceeded', { budgetReached: true });
+        },
+      ],
+      openaiSubscription: [() => subscription],
+    });
+    const { result } = await runJob(
+      job({
+        operation: 'review',
+        profiles: [openaiPrimary, openaiFallback],
+        limits: { ...LIMITS, budgetUsd: { job: 1 } },
+      }),
+      context(registry),
+    );
+    return { seen, result };
+  };
+  // The subscription attempt used USAGE: its API equivalent is 0.30, its amount paid unknown, and
+  // the budget is untouched.
+  const used = await remainder(report('unavailable'), report('unavailable', { usage: USAGE }));
+  near(used.seen[0], 1, 'subscription with usage');
+  assert.deepEqual(
+    [used.result.attempts[1]!.apiEquivalentCostUsd, used.result.attempts[1]!.amountPaidUsd],
+    [0.3, null],
+  );
+  // Twin: the same usage on the API attempt is counted, at its API equivalent (the invented entry
+  // has no cache group, so its exact charge is not known).
+  const counted = await remainder(report('unavailable', { usage: USAGE }), report('unavailable'));
+  near(counted.seen[0], 0.7, 'API attempt with usage');
+  assert.equal(counted.result.attempts[0]!.apiEquivalentCostUsd, 0.3);
+});

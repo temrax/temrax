@@ -120,8 +120,9 @@ test('observe journals the project and writes its report below the namespace onl
       JSON.stringify(expected),
     );
   // One probe gate (the approval's Codex CLI attempt); the approval's Agents API attempt has no
-  // usage and no cost; the result of another format is one gap of the result source only; the
-  // result awaiting its binding is not journaled.
+  // usage and no cost; the Codex CLI attempt's amount paid is unknown on the subscription; the
+  // result of another format is one gap of the result source only; the result awaiting its binding
+  // is not journaled.
   const router = (key: string, records: number) => ({
     id: 'source_gap',
     adapter: 'router-result',
@@ -132,7 +133,7 @@ test('observe journals the project and writes its report below the namespace onl
     report.gaps.filter((gap) => gap.adapter !== undefined && gap.adapter.startsWith('router-')),
     [
       router('usage/missing_usage', 1),
-      router('cost/missing_cost', 1),
+      router('cost/missing_cost', 2),
       { id: 'probe_gate_cost', adapter: 'router-probe-gate', key: 'cost/missing_cost', records: 1 },
       router('source/unknown_format_version', 1),
     ],

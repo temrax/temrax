@@ -30,7 +30,7 @@ import {
   type DeliveryFacts,
   type ObservationReport,
 } from '../src/index.ts';
-import { event, journal, sha256, tokens } from './support/events.ts';
+import { event, journal, routerResult, sha256, tokens } from './support/events.ts';
 
 // The same invented rates as the analysis tests, in USD per million tokens.
 const catalog = checkCatalog({
@@ -922,4 +922,135 @@ test('a list whose own keys hide an index and add another member is refused, wha
     ownKeys: (array) => [...Reflect.ownKeys(array).filter((key) => key !== '1'), '0'],
   });
   assert.throws(() => buildReport({ ...base, journalLines: doubled }), TypeError);
+});
+
+test('A3-6: a subscription review shows its API equivalent and a declared gap for what was paid', () => {
+  // One approving review of TOY.1 whose attempt ran on the given billing. Its usage, 1,000 input ×
+  // 2 + 100 output × 10 = 3,000 micro-USD, is the recorded API equivalent; the delivery takes it
+  // plus half a micro-USD as its upper amount.
+  const reportFor = (billing: 'api' | 'subscription', paidUsd: number | null) => {
+    const events = routerResult(
+      `a3-${billing}`,
+      {
+        operation: 'review',
+        status: 'finished',
+        verdict: 'approve',
+        findings: { blocker: 0, major: 0, minor: 0 },
+      },
+      [
+        {
+          model: 'invented-reviewer',
+          input: 1000,
+          output: 100,
+          recordedUsd: 0.003,
+          billing,
+          paidUsd,
+        },
+      ],
+      { delivery: 'TOY.1', role: 'review-of-toy' },
+    );
+    const analysis = analyze({
+      journalLines: journal(events),
+      attribution: { attributed: [] },
+      deliveries,
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog,
+      expectedSources: ['router-result'],
+    });
+    return buildReport({
+      analysis,
+      journalLines: journal(events),
+      stream: 'operational',
+      otherStreamEntries: 0,
+      observedAt: '2026-02-01T00:00:02.000Z',
+      run: null,
+    });
+  };
+  const subscription = reportFor('subscription', null);
+  const [one] = subscription.deliveries;
+  assert.deepEqual([one!.delivery, one!.state], ['TOY.1', 'checked']);
+  assert.equal(one!.cost.maxUsd, '0.003000500');
+  assert.deepEqual(one!.coverage.gapEvents, { 'cost/missing_cost': 1 });
+  assert.deepEqual(subscription.figures.costPerCheckedDelivery.coverage.gapEvents, {
+    'cost/missing_cost': 1,
+  });
+  assert.equal(subscription.figures.costPerCheckedDelivery.state, 'partial');
+  assert.ok(
+    subscription.gaps.some(
+      (gap) =>
+        gap.id === 'source_gap' &&
+        gap.adapter === 'router-result' &&
+        gap.key === 'cost/missing_cost' &&
+        gap.records === 1,
+    ),
+  );
+  // Twin: the same review on API billing with its amount paid known has the same amount and no
+  // gap.
+  const api = reportFor('api', 0.003);
+  assert.equal(api.deliveries[0]!.cost.maxUsd, '0.003000500');
+  assert.deepEqual(api.deliveries[0]!.coverage.gapEvents, {});
+  assert.ok(!api.gaps.some((gap) => gap.key === 'cost/missing_cost'));
+});
+
+test('the scan of router attempts passes an attempt whose only readable cost line is its paid gap', () => {
+  // Attempt 0 ran on a subscription; its usage and API-equivalent lines were refused by the event
+  // schema, so only its paid gap remains. Attempt 1 is an API review with a recorded amount:
+  // 1,000 input × 2 + 100 output × 10 = 3,000 micro-USD, taken plus half a micro-USD.
+  const costOf = (paidGapPlace: string) => {
+    const events = routerResult(
+      `scan-${paidGapPlace}`,
+      {
+        operation: 'review',
+        status: 'finished',
+        verdict: 'approve',
+        findings: { blocker: 0, major: 0, minor: 0 },
+      },
+      [
+        {
+          model: 'invented-reviewer',
+          input: 1000,
+          output: 100,
+          recordedUsd: 0.003,
+          billing: 'subscription',
+          paidUsd: null,
+        },
+        { model: 'invented-reviewer', input: 1000, output: 100, recordedUsd: 0.003 },
+      ],
+      { delivery: 'TOY.1', role: 'review-of-toy' },
+    );
+    const [outcome, , , paidGap, ...rest] = events;
+    // The refused lines leave nothing the scan reads; the paid gap stands at the given place.
+    const moved = event(
+      'gap',
+      paidGap!.payload as { dimension: 'cost'; reason: 'missing_cost'; records: 1 },
+      {
+        adapter: 'router-result',
+        context: paidGap!.context,
+        eventId: sha256(
+          [
+            'router-result',
+            (outcome!.payload as { result: string }).result,
+            'gap',
+            paidGapPlace,
+          ].join('\n'),
+        ),
+      },
+    );
+    const lines = journal([outcome!, moved, ...rest]);
+    const analysis = analyze({
+      journalLines: lines,
+      attribution: { attributed: [] },
+      deliveries,
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog,
+      expectedSources: ['router-result'],
+    });
+    return analysis.deliveries.find((item) => item.delivery === 'TOY.1')!.cost.maxNano;
+  };
+  // At the attempt's cost place, where the adapter writes it, the scan reaches attempt 1 and takes
+  // its recorded amount.
+  assert.equal(costOf('attempt-0-cost'), 3_000_500n);
+  // Twin: at a place the scan does not read, the scan stops at attempt 0 and attempt 1 is bounded
+  // by its usage instead.
+  assert.notEqual(costOf('attempt-0-amount-paid'), 3_000_500n);
 });
