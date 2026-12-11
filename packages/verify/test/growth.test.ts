@@ -5,12 +5,14 @@ import test from 'node:test';
 import {
   countCases,
   grewPast,
+  growthBeforeStart,
   growthOf,
   inventoryCounts,
   planBinding,
   planScaffold,
   recordDigest,
   storeApproval,
+  type GrowthHistory,
 } from '../src/index.ts';
 import { approvalOf } from './support/approved.ts';
 import {
@@ -221,4 +223,86 @@ test('a basis the store does not hold is a missing inventory, one of another pac
   // The twin: the basis is the plan's own initial scaffold.
   const own = await world.approveCounted(answer);
   assert.equal((await world.verify(answer, own.digest, passing())).result.verdict, 'passed');
+});
+
+test('the server history in place of the store: V stops before its first obligation on every growth G blocks', async (t) => {
+  // Row M7.6b: on the server the basis comes from the queue run's history, chosen by package. Each
+  // growth case runs V's verification with that history and puts G's decision beside it: the same
+  // function on the same basis and scaffold, so V stops exactly where G blocks. The approval names
+  // a basis the store does not hold: were the history not used, every case would be a missing
+  // inventory.
+  const world = await verificationWorld(t, { verify: { growthApproval: 20 } });
+  const plan = world.world.plan;
+  const found = async (cases: Record<string, number>): Promise<GrowthHistory> => {
+    const basis = await world.approveCounted(inventoryAnswer(plan, cases));
+    return {
+      basis: {
+        outcome: 'found',
+        scaffolds: [{ digest: basis.scaffoldDigest, scaffold: basis.scaffold }],
+      },
+      runs: [],
+    };
+  };
+  const missing: GrowthHistory = { basis: { outcome: 'missing', digests: [] }, runs: [null] };
+  const cases: readonly [string, () => Promise<GrowthHistory>, Record<string, number>, string][] = [
+    ['zero to positive', () => found({ beta: 0 }), { beta: 1 }, 'growth_unapproved'],
+    [
+      'above the threshold',
+      () => found({ alpha: 5, beta: 5 }),
+      { alpha: 7, beta: 5 },
+      'growth_unapproved',
+    ],
+    [
+      'exactly at the threshold',
+      () => found({ alpha: 5, beta: 5 }),
+      { alpha: 6, beta: 6 },
+      'passed',
+    ],
+    ['no growth', () => found({ alpha: 5, beta: 5 }), { alpha: 5, beta: 5 }, 'passed'],
+    ['a missing basis (no donor, or expired)', async () => missing, {}, 'inventory_missing'],
+  ];
+  for (const [label, history, current, expected] of cases) {
+    const basis = await history();
+    const answer = inventoryAnswer(plan, current);
+    for (const decision of ['within', 'approved'] as const) {
+      const growth =
+        decision === 'within'
+          ? { initial: 'f'.repeat(64), previous: null, decision, approver: null }
+          : { initial: 'f'.repeat(64), previous: null, decision, approver: architect };
+      const approval = await world.approveCounted(answer, { growth });
+      const before = started(world);
+      const verification = await world.verify(
+        answer,
+        approval.digest,
+        passing(),
+        undefined,
+        undefined,
+        undefined,
+        basis,
+      );
+      // G's decision on the same basis and the same server scaffold.
+      const g = growthBeforeStart(
+        approvalOf(approval.scaffold, { growth }),
+        approval.scaffold,
+        basis.basis,
+        20,
+      );
+      const outcome = decision === 'approved' ? 'passed' : expected;
+      assert.equal(
+        g.outcome === 'passed' ? 'passed' : g.reason,
+        outcome,
+        `G, ${label}, ${decision}`,
+      );
+      if (outcome === 'passed') {
+        assert.equal(verification.result.verdict, 'passed', `V, ${label}, ${decision}`);
+        assert.ok(started(world) > before, `V started, ${label}, ${decision}`);
+      } else {
+        assert.equal(verification.result.verdict, 'blocked', `V, ${label}`);
+        assert.equal(verification.result.reason, outcome, `V, ${label}`);
+        assert.equal(verification.stopped, 'growth', `V, ${label}`);
+        assert.equal(verification.green, null);
+        assert.equal(started(world), before, `nothing started, ${label}`);
+      }
+    }
+  }
 });

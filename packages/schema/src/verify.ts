@@ -10,6 +10,7 @@ import dispatchV1 from '../verify-dispatch-v1.schema.json' with { type: 'json' }
 import stepRecordV1 from '../verify-step-record-v1.schema.json' with { type: 'json' };
 import greenRecordV1 from '../verify-green-record-v1.schema.json' with { type: 'json' };
 import markerV1 from '../verify-marker-v1.schema.json' with { type: 'json' };
+import historyIndexV1 from '../verify-history-index-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
 import {
@@ -18,6 +19,7 @@ import {
   type ContractHead,
   type ContractHeadV2,
   type GreenRecord,
+  type HistoryIndex,
   type Marker,
   type PathScope,
   type PlanApproval,
@@ -56,6 +58,7 @@ const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
   ['step-record', new Map([[1, compileResultSchema(stepRecordV1)]])],
   ['green-record', new Map([[1, compileResultSchema(greenRecordV1)]])],
   ['marker', new Map([[1, compileResultSchema(markerV1)]])],
+  ['history-index', new Map([[1, compileResultSchema(historyIndexV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
 export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...schemas.keys()]);
@@ -250,6 +253,28 @@ function checkGreenRecord(green: GreenRecord): void {
   invalidUnless(unique(green.steps.map((entry) => entry.record)));
 }
 
+function checkHistoryIndex(index: HistoryIndex): void {
+  // Entries are keyed by package, then scaffold digest, compared as a pair; a scaffold is kept once.
+  invalidUnless(
+    index.entries.every((entry, at) => {
+      if (at === 0) return true;
+      const previous = index.entries[at - 1]!;
+      return (
+        previous.package < entry.package ||
+        (previous.package === entry.package && previous.scaffold < entry.scaffold)
+      );
+    }),
+  );
+  invalidUnless(unique(index.entries.map((entry) => entry.scaffold)));
+  for (const entry of index.entries) {
+    invalidUnless(sortedUnique(entry.steps.map((step) => step.step)));
+    invalidUnless(unique(entry.steps.map((step) => step.record)));
+    invalidUnless(unique(entry.steps.map((step) => step.dispatch)));
+    invalidUnless(Number.isSafeInteger(Number(entry.run.id)));
+  }
+  invalidUnless(sortedUnique(index.recordTips.map((tip) => tip.ref)));
+}
+
 function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
   switch (record.kind) {
     case 'base-plan':
@@ -271,6 +296,8 @@ function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
         : [record.original.head, record.original.tree, record.original.base];
     case 'marker':
       return [record.lastGreen, record.running?.candidate].filter((id) => typeof id === 'string');
+    case 'history-index':
+      return record.recordTips.flatMap((tip) => (tip.commit === null ? [] : [tip.commit]));
     default:
       return [];
   }
@@ -288,6 +315,8 @@ function timestamps(record: VerifyRecords[VerifyRecordKind]): string[] {
       return [record.finishedAt];
     case 'marker':
       return [record.updatedAt, ...(record.running === null ? [] : [record.running.since])];
+    case 'history-index':
+      return record.entries.map((entry) => entry.finishedAt);
     default:
       return [];
   }
@@ -308,6 +337,7 @@ const semantics: { readonly [K in VerifyRecordKind]?: (record: VerifyRecords[K])
   'plan-approval': checkApproval,
   'step-record': checkStepRecord,
   'green-record': checkGreenRecord,
+  'history-index': checkHistoryIndex,
 };
 
 function checkSemantics<K extends VerifyRecordKind>(record: VerifyRecords[K]): void {

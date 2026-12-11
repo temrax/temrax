@@ -30,9 +30,18 @@ export {
   type WorkflowVariables,
 } from './template.ts';
 export {
+  collectHistoryArtifacts,
   collectPlanArtifacts,
   collectVerifyArtifacts,
+  historyArtifactPrefix,
   planArtifactPrefix,
   verifyArtifactPrefix,
   type CollectedArtifact,
 } from './run-artifacts.ts';
+export {
+  chooseDonor,
+  ownWorkflowUrl,
+  historyArtifactName,
+  type DonorChoice,
+  type DonorRule,
+} from './history-donor.ts';

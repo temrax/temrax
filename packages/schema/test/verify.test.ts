@@ -51,6 +51,7 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
     'step-record',
     'green-record',
     'marker',
+    'history-index',
   ]);
   for (const kind of verifyRecordKinds) {
     const text = json(read(kind));
@@ -829,6 +830,149 @@ test('dispatch, green record and marker keep their bounds and uniqueness', () =>
     const text = variant(kind, change);
     if (valid) accepted(text, kind, `${kind} ${change}`);
     else refused(text, kind, 'invalid_document', `${kind} ${change}`);
+  }
+});
+
+test('stage 1b, row M7.6b: the history index reads only in its rules; each refusal beside its twin', () => {
+  const sha256 = 'a'.repeat(64);
+  const swap = (left: Json, right: Json, keys: readonly string[]) => {
+    for (const key of keys) [left[key], right[key]] = [right[key], left[key]];
+  };
+  // Each row: the refused change, then its twin, the nearest change that keeps the rule.
+  const pairs: [string, (index: Json) => void, (index: Json) => void][] = [
+    [
+      'entries by package: a smaller package after a larger one',
+      (x) => (x.entries[1].package = 'M9.0'),
+      (x) => (x.entries[1].package = 'M9.10'),
+    ],
+    [
+      'entries of one package by scaffold: a larger scaffold first',
+      (x) => {
+        x.entries[1].package = 'M9.1';
+        x.entries.reverse();
+      },
+      (x) => (x.entries[1].package = 'M9.1'),
+    ],
+    [
+      'entries as a pair: the package decides before the scaffold',
+      (x) => swap(x.entries[0], x.entries[1], ['package']),
+      (x) => swap(x.entries[0], x.entries[1], ['scaffold']),
+    ],
+    [
+      'an entry twice',
+      (x) => (x.entries[1] = structuredClone(x.entries[0])),
+      (x) => (x.entries = [x.entries[0]]),
+    ],
+    [
+      'one scaffold under two packages',
+      (x) => (x.entries[1].scaffold = x.entries[0].scaffold),
+      (x) => (x.entries[1].scaffold = x.entries[0].scaffold.slice(0, -1) + '6'),
+    ],
+    [
+      'steps of an entry unsorted',
+      (x) => x.entries[0].steps.reverse(),
+      (x) => swap(x.entries[0].steps[0], x.entries[0].steps[1], ['record', 'dispatch']),
+    ],
+    [
+      'a step twice in an entry',
+      (x) => (x.entries[0].steps[1].step = x.entries[0].steps[0].step),
+      (x) => (x.entries[0].steps[1].step = digest('f')),
+    ],
+    [
+      'a step record twice in an entry',
+      (x) => (x.entries[0].steps[1].record = x.entries[0].steps[0].record),
+      (x) => (x.entries[1].steps[0].record = x.entries[0].steps[0].record),
+    ],
+    [
+      'a dispatch twice in an entry',
+      (x) => (x.entries[0].steps[1].dispatch = x.entries[0].steps[0].dispatch),
+      (x) => (x.entries[1].steps[0].dispatch = x.entries[0].steps[0].dispatch),
+    ],
+    [
+      'a run ID beyond 2^53 - 1',
+      (x) => (x.entries[1].run.id = '9007199254740993'),
+      (x) => (x.entries[1].run.id = '9007199254740991'),
+    ],
+    [
+      'record tips unsorted',
+      (x) => x.recordTips.reverse(),
+      (x) => swap(x.recordTips[0], x.recordTips[1], ['commit']),
+    ],
+    [
+      'a record tip twice',
+      (x) => (x.recordTips[1].ref = x.recordTips[0].ref),
+      (x) => (x.recordTips[1].ref = 'refs/temrax/approvals-2'),
+    ],
+    [
+      'tip commits of two object formats',
+      (x) => (x.recordTips[1].commit = sha256),
+      (x) => (x.recordTips[0].commit = x.recordTips[1].commit = sha256),
+    ],
+    [
+      'a finish time that is not in the calendar',
+      (x) => (x.entries[1].finishedAt = '2026-02-30T00:00:00Z'),
+      (x) => (x.entries[1].finishedAt = '2028-02-29T23:59:59.123456789Z'),
+    ],
+  ];
+  accepted(json(read('history-index')), 'history-index', 'the example');
+  for (const [label, refusal, twin] of pairs) {
+    refused(variant('history-index', refusal), 'history-index', 'invalid_document', label);
+    accepted(variant('history-index', twin), 'history-index', 'twin of ' + label);
+  }
+  accepted(
+    variant('history-index', (x) => Object.assign(x, { entries: [], recordTips: [] })),
+    'history-index',
+    'an empty history',
+  );
+});
+
+test('stage 1b, row M7.6b: history index fields keep their forms', () => {
+  const twins: [string, (index: Json) => void, boolean][] = [
+    ['a tip of three segments', (x) => (x.recordTips[1].ref = 'refs/x.y/z_1'), true],
+    ['the shortest tip ref', (x) => (x.recordTips[1].ref = 'refs/x'), true],
+    ['a branch tip', (x) => (x.recordTips[1].ref = 'refs/heads/main'), false],
+    ['a tag tip', (x) => (x.recordTips[1].ref = 'refs/tags/v1'), false],
+    ['a remote tip', (x) => (x.recordTips[1].ref = 'refs/remotes/origin/main'), false],
+    ['a notes tip', (x) => (x.recordTips[1].ref = 'refs/notes/commits'), false],
+    ['a lock file tip', (x) => (x.recordTips[1].ref = 'refs/temrax/marker.lock'), false],
+    ['a tip outside refs', (x) => (x.recordTips[1].ref = 'temrax/marker'), false],
+    ['a tip with an empty segment', (x) => (x.recordTips[1].ref = 'refs/temrax//marker'), false],
+    ['a tip in upper case', (x) => (x.recordTips[1].ref = 'refs/temrax/Marker'), false],
+    ['the bare refs folder', (x) => (x.recordTips[1].ref = 'refs/'), false],
+    ['one tip commit of 64 hex digits', (x) => (x.recordTips[0].commit = 'a'.repeat(64)), true],
+    ['a short tip commit', (x) => (x.recordTips[0].commit = 'c'.repeat(39)), false],
+    ['a tip commit in upper case', (x) => (x.recordTips[0].commit = 'C'.repeat(40)), false],
+    ['a run ID with a leading zero', (x) => (x.entries[0].run.id = '04711'), false],
+    ['a run ID as a number', (x) => (x.entries[0].run.id = 4711), false],
+    ['a run ID of 17 digits', (x) => (x.entries[0].run.id = '1'.repeat(17)), false],
+    ['attempt zero', (x) => (x.entries[0].run.attempt = 0), false],
+    ['attempt 1000', (x) => (x.entries[0].run.attempt = 1000), true],
+    [
+      'a finish time with an offset',
+      (x) => (x.entries[0].finishedAt = '2026-12-04T09:33:00+01:00'),
+      false,
+    ],
+    [
+      'a finish time at a leap second',
+      (x) => (x.entries[0].finishedAt = '2026-12-31T23:59:60Z'),
+      false,
+    ],
+    ['a package with a space', (x) => (x.entries[0].package = 'M9 1'), false],
+    ['a run in the local run ID form', (x) => (x.entries[0].run = 'd'.repeat(32)), false],
+    ['a green record digest too short', (x) => (x.entries[0].green = 'a'.repeat(63)), false],
+    ['an entry without steps', (x) => (x.entries[0].steps = []), false],
+    ['a step without its cases field', (x) => delete x.entries[0].steps[0].cases, false],
+    ['a fractional case count', (x) => (x.entries[0].steps[0].cases = 1.5), false],
+    ['a negative case count', (x) => (x.entries[0].steps[0].cases = -1), false],
+    ['a case count as text', (x) => (x.entries[0].steps[0].cases = '12'), false],
+    ['no cases for a step', (x) => (x.entries[0].steps[0].cases = null), true],
+    ['zero cases', (x) => (x.entries[0].steps[0].cases = 0), true],
+    ['a repository of another form', (x) => (x.repository = 'toy-owner'), false],
+  ];
+  for (const [label, change, valid] of twins) {
+    const text = variant('history-index', change);
+    if (valid) accepted(text, 'history-index', label);
+    else refused(text, 'history-index', 'invalid_document', label);
   }
 });
 

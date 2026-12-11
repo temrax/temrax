@@ -54,6 +54,7 @@ import {
   type RunCases,
 } from './growth.ts';
 import { resolveCommit, treeOf } from './git.ts';
+import type { GrowthHistory } from './history.ts';
 import { checkGreenRecord, readGreenRecord } from './green-record.ts';
 import { JournalRefusal } from './journal.ts';
 import { baseConfiguration } from './provenance.ts';
@@ -71,6 +72,11 @@ export interface VerificationInput {
   readonly execution: Omit<ExecutionInput, 'admission' | 'obligations'> & {
     readonly obligations: readonly Obligation[];
   };
+  /**
+   * The growth basis and its green runs from the merge queue run's history (stage 1b, row M7.6b),
+   * in place of the approval store and the journal, which on the server hold no earlier run.
+   */
+  readonly history?: GrowthHistory;
 }
 /** Where the run stopped when it did not reach a verdict of its own. */
 export type VerificationStage =
@@ -363,7 +369,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     growth = growthBeforeStart(
       approval,
       scaffold,
-      await growthBasis(admit.store, approval),
+      input.history?.basis ?? (await growthBasis(admit.store, approval)),
       threshold,
     );
     if (growth.outcome === 'blocked') return block('growth', growth.reason, true);
@@ -394,7 +400,9 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   // Growth after the run, before any green result, for steps without a list mode.
   try {
     const basis: (BasisRun | null)[] = [];
-    if (count.notListable.length > 0 && approval.growth.decision === 'within')
+    if (count.notListable.length > 0 && approval.growth.decision === 'within' && input.history)
+      basis.push(...input.history.runs);
+    else if (count.notListable.length > 0 && approval.growth.decision === 'within')
       for (const digest of new Set(
         [approval.growth.initial, approval.growth.previous].filter(
           (entry): entry is string => entry !== null,

@@ -140,9 +140,11 @@ in P before V and in G after it (row M7.6a, below).
   transfer condition that does not hold is
   `confirmation_stale` with it, before any case is counted; a moved rule is
   `configuration_changed`.
-- `serverApproval(confirmed, scaffold, { head, plannedAt })`: the approval V runs under, derived
-  and never stored by a person: a version-2 approval of the server scaffold with the confirmation's
-  mode, approver, decisions and growth decision, approved at `plannedAt`. Its subject is the
+- `serverApproval(confirmed, scaffold, { head, plannedAt, basis })`: the approval V runs under,
+  derived and never stored by a person: a version-2 approval of the server scaffold with the
+  confirmation's mode, approver, decisions and growth decision, approved at `plannedAt`. Its growth
+  basis is `basis`, the server's (row M7.6b): the chosen entries, or the scaffold itself with none.
+  The confirmation's named `initial` and `previous` are host scaffolds and are not used. Its subject is the
   server's: the base and tree of the server's binding and the pull request head `head`, since a
   version-2 approval's binding names its subject's base and tree. A confirmation for another head
   is then stale in the correspondence test (`head`). A growth basis
@@ -260,3 +262,35 @@ Evidence: claim 8 pairs per kind and field, version 1 to 3 schema hashes and unc
 every configuration on the host, stub adapter and runner, a second review of the schema and loader
 files, and a counter-test against an oracle written from the requirements, records and contract
 texts alone.
+
+**The queue run's history** (`@temrax/verify`, row M7.6b; [queue gate](queue-gate.md), "History,
+retention and evidence import"). The record `history-index`, version 1, holds the repository, the kept
+green runs by package and scaffold digest, and the record tips the writing run read. Each entry names
+its package, scaffold, base plan, green record, the green record's finish time, every step with its
+step record, the dispatch the record's receipt names and its cases (a test step's receipt total,
+`null` for a step of another class), sorted by step, and the queue run (run ID and attempt) that
+wrote it. Entries are strictly ascending by package, then scaffold digest, each
+scaffold once; tips strictly ascending by ref, all commits of one object ID length; at most 8192
+entries, so a full index stays within the 8 MiB of a verify record.
+
+- `readHistory(manifest, files)` reads a donor's artifact exactly: the `ci-history-run` manifest,
+  every file under the digest of its bytes and named by it, the index, and every entry bound to its
+  records (the green record names the entry's scaffold, base plan and finish time and its steps; the
+  scaffold binds what the green record binds; each step record is fresh and passed, of the green
+  record's verify run and of the class the base plan gives its step, names the entry's dispatch, a
+  dispatch of that step in that run, and for a test step shows the cases the entry names). Anything
+  else refuses the whole history (`HistoryRefusal`) when it is read, and the run has no donor.
+- `carriedBasis(history, basis)` and `readCarriedBasis(index, records)`: the basis P carries in its
+  plan (an index of the chosen entries, with their scaffolds and base plans; an empty index for
+  `first`; nothing for `missing` and `expired`), and V's exact reading of it, from which V chooses
+  the same basis and the same growth history.
+- `chooseBasis(history, package, plannedAt)`: the cases of the queue gate's table, by package; the
+  retention is 90 days before `plannedAt`.
+- `growthHistory(history, basis)`: the basis scaffolds and their green runs' cases (as the index
+  names them), which the verification takes in place of the approval store and the journal:
+  `first` gives no basis, `missing` and `expired` a missing basis, `foreign` the foreign basis.
+- `nextHistory(donor, own, { repository, recordTips, now })`: the next index and its files. This
+  run's own green run is kept only when the reader takes it back (every step fresh and of its plan
+  class, every test step with its count).
+- `checkStoreTips(git, recorded, current)`: `grown`, or `rewritten` with the ref and `tip_removed`,
+  `not_descendant` or `entry_dropped`.
