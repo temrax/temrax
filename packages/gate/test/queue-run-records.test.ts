@@ -123,3 +123,24 @@ test('moving tips are judged again, at most three times; a fetch that saw the re
   assert.equal(remoteMoved.judgements, 2);
   assert.notEqual(remoteMoved.decision, null);
 });
+
+test('stage 1b: a store tip that did not only grow since the donor read it voids the run; grown tips judge on', async (t) => {
+  const world = await queueWorld(t);
+  await bothReviews(world);
+  const seen: string[][] = [];
+  const rewritten = await world.run({
+    storeTips: async (tips) => {
+      seen.push(tips.map((tip) => tip.ref));
+      return { outcome: 'rewritten', ref: 'refs/temrax/verdicts', reason: 'not_descendant' };
+    },
+  });
+  // The check sees the tips the judgement fetched and checked.
+  assert.ok(seen.length === 1 && seen[0]!.includes('refs/temrax/verdicts'), JSON.stringify(seen));
+  assert.equal(rewritten.outcome, 'void');
+  assert.deepEqual(codes(rewritten), ['records_rewritten']);
+  assert.equal(rewritten.decision, null);
+  // Its twin: tips that only grew judge on as without the check.
+  const grown = await world.run({ storeTips: async () => ({ outcome: 'grown' }) });
+  assert.deepEqual(codes(grown), []);
+  assert.notEqual(grown.decision, null);
+});

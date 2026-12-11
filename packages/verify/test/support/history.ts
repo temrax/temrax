@@ -55,6 +55,8 @@ export function builtEntry(input: {
   readonly head: string;
   readonly finishedAt: string;
   readonly cases?: number;
+  /** The cases per group the scaffold's inventory counts, if not `cases`. */
+  readonly inventoryCases?: number;
   /** The package the entry is filed under, if not the scaffold's own (the case `foreign`). */
   readonly filedAs?: string;
 }): BuiltEntry {
@@ -74,7 +76,7 @@ export function builtEntry(input: {
     basePlan: plan,
     inventory: toyInventory(
       plan.groups.map((group) => group.group),
-      cases,
+      input.inventoryCases ?? cases,
     ),
   });
   const texts = new Map<string, string>();

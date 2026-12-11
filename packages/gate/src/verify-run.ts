@@ -26,13 +26,18 @@ import {
 } from '@temrax/schema/verify';
 import {
   canonicalJson,
+  chooseBasis,
   correspondence,
+  growthAfterRun,
+  growthBeforeStart,
+  growthHistory,
   planScaffold,
   recordDigest,
   serverApproval,
   transferConfirmation,
   VerifyRefusal,
   type Confirmed,
+  type History,
 } from '@temrax/verify';
 import type { VerifyInput } from './types.ts';
 
@@ -257,6 +262,9 @@ export type VerifyRunJudgement =
       readonly steps: readonly StepRecord[];
       /** The server approval G derived and V ran under. */
       readonly serverApproval: PlanApprovalV2;
+      /** The scaffold G derived from V's inventory, and the base plan it binds. */
+      readonly scaffold: PlanScaffold;
+      readonly basePlan: BasePlan;
     }
   | { readonly status: 'failed' }
   | {
@@ -266,7 +274,21 @@ export type VerifyRunJudgement =
   | {
       readonly status: 'confirmation_stale';
       readonly detail: string;
+    }
+  /** V's artifact is bound, but G's own growth check does not pass: G's decision is binding. */
+  | {
+      readonly status: 'growth_blocked';
+      readonly reason: 'inventory_missing' | 'growth_unapproved';
     };
+
+/**
+ * What G judges growth with (stage 1b, row M7.6b): the history of its own donor (`null` without
+ * one) and the growth threshold of the base's configuration.
+ */
+export interface ServerGrowth {
+  readonly history: History | null;
+  readonly threshold: number;
+}
 
 /** A record P's artifact carries, read by its exact reader; `plan_unreadable` otherwise. */
 function planRecord<K extends 'base-plan' | 'plan-approval' | 'plan-scaffold'>(
@@ -297,6 +319,7 @@ export function judgeVerifyRun(
   plan: CiVerifyPlan,
   records: PlanRecords,
   artifacts: readonly RunArtifact[],
+  growth: ServerGrowth,
 ): VerifyRunJudgement {
   let basePlan: BasePlan;
   let confirmation: PlanApprovalV2;
@@ -316,6 +339,9 @@ export function judgeVerifyRun(
     throw error;
   }
   const binding: PlanBinding = plan.binding;
+  // The growth basis by package, from G's own donor: P chose it from the same history, so another
+  // basis in V's approval is `artifact_plan_mismatch`.
+  const basis = chooseBasis(growth.history, binding.package, plan.plannedAt);
   let derived: { scaffold: PlanScaffold; approval: PlanApprovalV2 } | null = null;
   const expected: ExpectedPlan = {
     basePlan: binding.basePlan,
@@ -331,6 +357,7 @@ export function judgeVerifyRun(
         const approval = serverApproval(confirmation, scaffold, {
           head: context.subject.head,
           plannedAt: plan.plannedAt,
+          basis,
         });
         derived = { scaffold, approval };
         return { scaffold: recordDigest(scaffold), serverApproval: recordDigest(approval) };
@@ -358,12 +385,30 @@ export function judgeVerifyRun(
         detail: answer.outcome === 'configuration_changed' ? answer.outcome : answer.condition,
       };
   }
+  // G's own growth check, the binding one (V is untrusted, residual H-9): before the start on the
+  // inventory V reported, then after the run on the cases V's step records show, for every test
+  // step V ran, against the basis from G's own donor.
+  const grown = growthHistory(growth.history, basis);
+  const before = growthBeforeStart(approval, scaffold, grown.basis, growth.threshold);
+  if (before.outcome === 'blocked') return { status: 'growth_blocked', reason: before.reason };
+  const ranTests = admission.steps
+    .filter((step) => step.class === 'test' && step.receipt !== null)
+    .map((step) => step.step);
+  const cases = new Map(
+    admission.steps
+      .filter((step) => step.receipt !== null && step.receipt.cases !== null)
+      .map((step) => [step.step, step.receipt!.cases!.total]),
+  );
+  const after = growthAfterRun(approval, basePlan, ranTests, cases, grown.runs, growth.threshold);
+  if (after.outcome === 'blocked') return { status: 'growth_blocked', reason: after.reason };
   return {
     status: 'verified',
     digest: admission.manifest.green!,
     green: admission.green,
     steps: admission.steps,
     serverApproval: approval,
+    scaffold,
+    basePlan,
   };
 }
 
@@ -382,6 +427,7 @@ export function judgeServerVerify(
   planDigest: string,
   plans: readonly RunArtifact[],
   artifacts: readonly RunArtifact[],
+  growth: ServerGrowth,
 ): VerifyRunJudgement {
   const refused = (code: 'plan_missing' | 'plan_unreadable' | 'plan_foreign') =>
     ({ status: 'refused', code }) as const;
@@ -420,7 +466,7 @@ export function judgeServerVerify(
     !same(plan.pin, context.pin)
   )
     return refused('plan_foreign');
-  return judgeVerifyRun(context, plan, records, artifacts);
+  return judgeVerifyRun(context, plan, records, artifacts, growth);
 }
 
 /**

@@ -92,6 +92,7 @@ export {
   type PlanRecords,
   type RunArtifact,
   type RunContext,
+  type ServerGrowth,
   type VerifyRunAdmission,
   type VerifyRunJudgement,
   type VerifyRunRefusalCode,

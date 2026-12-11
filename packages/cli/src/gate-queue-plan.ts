@@ -8,17 +8,28 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  actionsApi,
+  chooseDonor,
+  ghCommand,
+  type ActionsApi,
+  type DonorChoice,
+} from '@temrax/ci-github-actions';
+import { CiRefusal } from '@temrax/core/ci';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   canonicalJson,
   canonicalText,
+  chooseBasis,
   chooseConfirmation,
   environmentProfileDigest,
+  HistoryRefusal,
   isAncestor,
   planBinding,
   planServerRun,
+  readHistory,
   readPublishedApprovals,
   recordDigest,
   resolveCommit,
@@ -26,6 +37,7 @@ import {
   VerifyRefusal,
   writeReadOnlyTree,
   type GitRepository,
+  type History,
   type StoredConfirmation,
   type ToolCommand,
 } from '@temrax/verify';
@@ -63,6 +75,9 @@ export const GATE_QUEUE_PLAN_OPTIONS = {
   '--out': 'value',
   '--git': 'value',
   '--node': 'value',
+  // Stage 1b, row M7.6b: the GitHub CLI the donor of the run's history is found with. Without it
+  // the run has no donor, and every growth basis is `missing`.
+  '--gh': 'value',
 } as const;
 
 const COMMIT = /^[0-9a-f]{40}$/u;
@@ -71,6 +86,27 @@ const commitValue = (value: string, name: string) => {
     throw new CliRefusal('invalid_option', `option ${name} takes a full commit ID`);
   return value;
 };
+
+/**
+ * The donor of this run's history, through the run's own listing (`chooseDonor` of the CI
+ * adapter). B's first parent comes from Git; a platform call that refuses means no donor.
+ */
+export async function historyDonor(
+  api: ActionsApi,
+  repository: string,
+  target: GitRepository,
+  base: string,
+  workflow: { readonly ref: string; readonly sha: string },
+): Promise<DonorChoice> {
+  const baseParent = await resolveCommit(target, `${base}^1`);
+  if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
+  try {
+    return await chooseDonor(api, { repository, base, baseParent, workflow });
+  } catch (error) {
+    if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
+    throw error;
+  }
+}
 
 /** `temrax gate queue-plan [options]`. */
 export async function gateQueuePlan(argv: readonly string[], host: Host): Promise<ExitCode> {
@@ -138,6 +174,9 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       'a variable of the step environment is given twice',
     );
   const profile: Profile = { environment, tools };
+  const ghOption = options.value('--gh');
+  const gh = ghOption === undefined ? null : hostPath(host, ghOption, '--gh');
+  const plannedAt = (host.now ?? (() => new Date()))().toISOString();
   const profileDigest = environmentProfileDigest(environment, tools);
   const places = verifyPlaces(placesOf(host.home).state);
   for (const folder of [places.root, places.jobs]) mkdirSync(folder, { recursive: true });
@@ -212,6 +251,27 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
         ...(decided.outcome === 'confirmation_stale' ? { condition: decided.reason } : {}),
       });
 
+    // The history: the donor's index, chosen by the run's own listing, read exactly; V takes the
+    // growth basis from the same records, and G chooses the donor again on its own.
+    const donor =
+      gh === null
+        ? ({ outcome: 'none', reason: 'no_run' } as const)
+        : await historyDonor(
+            actionsApi(repository, host.github?.(gh) ?? ghCommand({ program: gh })),
+            repository,
+            target,
+            base,
+            context.workflow,
+          );
+    let history: History | null = null;
+    if (donor.outcome === 'donor')
+      try {
+        history = readHistory(donor.content.manifest, donor.content.files);
+      } catch (error) {
+        if (!(error instanceof HistoryRefusal)) throw error;
+      }
+    const basis = chooseBasis(history, binding.package, plannedAt);
+
     // P's artifact: the manifest and the records V needs.
     const carried = [
       planned.basePlan,
@@ -223,6 +283,13 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const texts = new Map(
       carried.map((record) => [recordDigest(record as never), canonicalText(record as never)]),
     );
+    if (history !== null && donor.outcome === 'donor') {
+      const manifestDigest = createHash('sha256')
+        .update(donor.content.manifest, 'utf8')
+        .digest('hex');
+      texts.set(manifestDigest, donor.content.manifest);
+      for (const [digest, text] of history.texts) texts.set(digest, text);
+    }
     const manifest: CiVerifyPlan = {
       schemaVersion: 1,
       kind: 'ci-verify-plan',
@@ -231,7 +298,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       workflow: context.workflow,
       subject: { base, head, group, tree, pullRequest },
       pin: context.pin,
-      plannedAt: (host.now ?? (() => new Date()))().toISOString(),
+      plannedAt,
       binding,
       confirmation: chosen.digest,
       path: decided.path,
@@ -259,6 +326,15 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       path: decided.path,
       confirmation: chosen.digest,
       obligations: decided.obligations.length,
+      history: {
+        donor: donor.outcome === 'donor' && history !== null ? donor.run.id : null,
+        ...(donor.outcome === 'none'
+          ? { reason: donor.reason }
+          : history === null
+            ? { reason: 'history_unreadable' }
+            : {}),
+        case: basis.case,
+      },
     });
   } catch (error) {
     if (error instanceof PlanStopped)

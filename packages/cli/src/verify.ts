@@ -40,6 +40,7 @@ import {
   type ToolCommand,
   type PredictedMerge,
   type Verification,
+  type GrowthHistory,
   baseConfiguration,
   mergeTree,
   storedConfirmations,
@@ -170,6 +171,8 @@ interface VerifyRequest {
   readonly assigned: string | null;
   /** The pull request head a confirmation names; `null` for other operations. */
   readonly head: string | null;
+  /** The growth history of the merge queue run (job V, row M7.6b); absent everywhere else. */
+  readonly history?: GrowthHistory;
 }
 
 function matching(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
@@ -502,6 +505,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             approval: request.approval,
             assigned: null,
             head: null,
+            history: request.history,
           },
           null,
         );
@@ -838,6 +842,7 @@ async function verifyOperation(
         // No grant: the installation has no protected grant configuration, so nothing is reused.
         reuse: { grant: null, resume: null },
       },
+      ...(request.history === undefined ? {} : { history: request.history }),
     });
   }
 }
