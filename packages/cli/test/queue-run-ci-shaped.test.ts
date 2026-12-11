@@ -95,6 +95,12 @@ async function ciWorld(t: TestContext) {
   );
   git(world.repository, 'update-ref', `refs/pull/${PULL}/head`, head);
   const { one, two } = heads();
+  // Another package in the store: P carries none of it.
+  const elsewhere = parseVerifyRecord(
+    JSON.stringify({ ...one, package: 'EXAMPLE.2' }),
+    'contract-head',
+  ) as ContractHeadV2;
+  await storeContract({ ...records, ref: CONTRACTS }, elsewhere, ['Owner-One']);
   await storeContract({ ...records, ref: CONTRACTS }, one, ['Owner-One']);
   const bound = await storeContract({ ...records, ref: CONTRACTS }, two, ['Owner-One']);
   const contractFile = world.file('contract-two.json', JSON.stringify(two));
@@ -196,6 +202,7 @@ async function ciWorld(t: TestContext) {
     group,
     one,
     two,
+    elsewhere,
     bound,
     contractFile,
     planFolder,
@@ -233,6 +240,7 @@ test('the CI-shaped world: P carries the chain, V on a checkout with Q alone run
   assert.ok(manifest.records.includes(recordDigest(w.one)));
   assert.ok(manifest.records.includes(recordDigest(w.two)));
   assert.equal(manifest.binding.contract, w.bound);
+  assert.ok(!manifest.records.includes(recordDigest(w.elsewhere)), 'no other package travels');
   // V's checkout holds no record at all.
   const fresh = w.checkout('v');
   assert.equal(git(fresh, 'for-each-ref', 'refs/temrax/'), '');

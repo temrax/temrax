@@ -819,7 +819,7 @@ the trusted job, as the confirmation does:
   no other record of the store. The bound head was carried before; its predecessors are new. No
   record kind and no schema change: the manifest names records by digest, within its 64.
 - **V writes the chain before it plans.** V takes from the plan's records every version-2 contract
-  head of the bound head's package. The bound head must be among them, and they must form the
+  head of the bound head's package, one per digest (a head given twice is one record). The bound head must be among them, and they must form the
   package's authorized chain under the base's approvers with the bound head as its latest
   revision; otherwise V refuses `plan_unreadable` before it runs anything. When the contract store
   the base's configuration names is absent from V's checkout, V writes the chain into it in
