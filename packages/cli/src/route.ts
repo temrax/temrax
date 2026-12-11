@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { posix, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
-import { ROUTES, routerLimits, writeResultFile } from '@temrax/router';
+import { readPersonalHost, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
 import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { JobRecordProbe, RouterJobRecord } from '@temrax/schema/router-job-record';
+import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
 import type { DenyEvidence } from './job-run.ts';
@@ -314,6 +315,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       bound,
       callerProvider: request.callerProvider,
       configDir: request.configDir,
+      personalHost: readPersonalHost(personalHostPlace(host)),
     },
   );
   const resultText = writeResultFile(request.resultFile, result);

@@ -2,6 +2,7 @@ import { posix } from 'node:path';
 import {
   claudeCliProvider,
   codexCliProvider,
+  coversSubscription,
   nativeLauncher,
   responsesApiProvider,
   wslLauncher,
@@ -10,6 +11,7 @@ import type {
   CodexConfinement,
   Launcher,
   ModelProfile,
+  PersonalHostAllowance,
   ProviderAdapter,
   Transport,
   PathControls,
@@ -43,6 +45,9 @@ export interface AdapterInput {
   readonly maxBudgetUsd: number;
   // The read confinement of the Codex CLI, stated by every caller.
   readonly codexConfinement: CodexConfinement;
+  // The host's allowance, read once by the command: a subscription adapter is registered only for
+  // a provider it covers.
+  readonly personalHost: PersonalHostAllowance | null;
 }
 
 export interface Adapters {
@@ -121,7 +126,10 @@ export function linuxEnvironment(codexHome: string): Record<string, string> {
 }
 
 // The adapters of the providers the job's profiles name. A CLI whose path is not given is not
-// registered, so a job that needs it is refused before any call (`route_unsupported`).
+// registered, so a job that needs it is refused before any call (`route_unsupported`). A
+// subscription adapter whose provider the host's allowance does not cover is not registered either:
+// under `api-first` it is not available, and `subscription-only` is refused
+// (`subscription_not_personal`).
 export function jobAdapters(input: AdapterInput): Adapters {
   const providers = new Set(input.profiles.map((profile) => profile.provider));
   const adapters: ProviderAdapter[] = [];
@@ -135,7 +143,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
   if (providers.has('openai')) {
     adapters.push(responsesApiProvider({ transport: input.transport }));
     const { codex, launcher, wsl } = input.settings;
-    if (codex !== undefined) {
+    if (codex !== undefined && coversSubscription(input.personalHost, 'openai')) {
       if (launcher === 'wsl' && wsl === undefined)
         throw new Error('the wsl launcher needs its settings');
       const binding = launcher === 'wsl' ? wslLauncher(wsl!) : nativeBinding();
@@ -145,19 +153,24 @@ export function jobAdapters(input: AdapterInput): Adapters {
         launch: binding.launch,
         modelEvidence: binding.modelEvidence,
         confinement: input.codexConfinement,
+        personalHost: input.personalHost,
       });
       adapters.push(adapter);
       launchers.set(adapter, binding);
     }
   }
   if (providers.has('anthropic') && input.settings.claude !== undefined) {
-    for (const billing of ['api', 'subscription'] as const) {
+    const billings = coversSubscription(input.personalHost, 'anthropic')
+      ? (['api', 'subscription'] as const)
+      : (['api'] as const);
+    for (const billing of billings) {
       const adapter = claudeCliProvider({
         billing,
         executable: input.settings.claude,
         environment: input.environment,
         launch: nativeBinding().launch,
         maxBudgetUsd: input.maxBudgetUsd,
+        personalHost: input.personalHost,
       });
       adapters.push(adapter);
       launchers.set(adapter, nativeBinding());

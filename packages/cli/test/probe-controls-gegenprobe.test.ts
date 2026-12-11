@@ -38,6 +38,7 @@ import {
 import type { PartsSource, QualificationParts } from '../src/qualification.ts';
 import { memoryObjects } from '../../router/test/support/objects.ts';
 import { config as routerConfig } from '../../router/test/support/fixtures.ts';
+import { personalHost } from '../../router/test/support/personal-host.ts';
 import { removeAll } from './support/world.ts';
 
 type Point = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
@@ -279,6 +280,7 @@ async function runRow(t: test.TestContext, row: Row) {
       credentials: { read: () => undefined },
       config: { ...resolveConfig({}), credentials: routerConfig.credentials },
       cli: { checkoutRoot: checkouts, probe },
+      personalHost: personalHost(),
       ...(dispatchClock === undefined ? {} : { clock: dispatchClock }),
     },
   );
