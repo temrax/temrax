@@ -172,6 +172,7 @@
           "packages/schema/gate-acceptance-v1.schema.json",
           "packages/schema/gate-decision-v1.schema.json",
           "packages/schema/observer-event-v1.schema.json",
+          "packages/schema/observer-event-v2.schema.json",
           "packages/schema/package.json",
           "packages/schema/result-v1.schema.json",
           "packages/schema/review-role-result-v1.schema.json",
