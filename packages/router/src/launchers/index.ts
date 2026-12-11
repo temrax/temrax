@@ -1,6 +1,11 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isPathText } from '@temrax/core';
-import { nativeExecution, wslExecution, wslRequest } from '@temrax/supervisor/execution';
+import {
+  nativeExecution,
+  UnconfirmedEnd,
+  wslExecution,
+  wslRequest,
+} from '@temrax/supervisor/execution';
 import type { WslOptions } from '@temrax/supervisor/execution';
 import type { ProcessCommand, ProcessLauncher } from '../providers/process.ts';
 import type { ModelEvidence } from '../providers/codex-cli.ts';
@@ -110,7 +115,14 @@ export function nativeLauncher(options: {
   };
   return registerLauncher(binding);
 }
-export function wslLauncher(options: WslOptions & { readonly codexHome: string }): Launcher {
+export function wslLauncher(
+  options: WslOptions & {
+    readonly codexHome: string;
+    // Internal seam for tests: the request that reads the session records.
+    readonly request?: typeof wslRequest;
+  },
+): Launcher {
+  const request = options.request ?? wslRequest;
   if (
     !isPathText(options.codexHome) ||
     !posix.isAbsolute(options.codexHome) ||
@@ -132,8 +144,10 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
       checkPathControls(controls);
       if (!THREAD.test(thread)) return null;
       // The controls' signal cancels the request; the wait ends with them at once.
+      // An end the transport could not confirm stops the job (claim 9); an error the bridge
+      // answered, or any other failure of the lookup, is no evidence.
       const records = await withinPathControls(controls, (signal) =>
-        wslRequest(
+        request(
           options,
           {
             operation: 'records',
@@ -141,7 +155,10 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
             suffix: thread + '.jsonl',
           },
           signal,
-        ).catch(() => null),
+        ).catch((error: unknown) => {
+          if (error instanceof UnconfirmedEnd) throw error;
+          return null;
+        }),
       );
       checkPathControls(controls);
       return Array.isArray(records) && records.every((value) => typeof value === 'string')

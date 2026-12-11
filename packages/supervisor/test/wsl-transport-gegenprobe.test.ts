@@ -1,14 +1,16 @@
 // Counter-test of the end paths of one WSL request: a hand-written table, written from the rule's text
 // before the transport's branches were read. The rule:
 //
-//   - an answered request settles with its answer; an answer that is an error, a child that fails or
-//     ends without an answer, settles as an unconfirmed end;
+//   - an answered request settles with its answer; an answered error whose child then closed without
+//     a forced end settles as that error (the request's own end is confirmed, it has no result); a
+//     child that fails, or ends without an answer, settles as an unconfirmed end;
 //   - an abort or the request's own limit sends one cancel; when the child has not ended within the
 //     grace period it is ended once, and the request settles as an unconfirmed end (a forced end proves
 //     nothing about the bridge's own process);
 //   - when the child's pipes do not close after the forced end either, they are released and the child
 //     is let go, so that no handle keeps the process alive; the request settles as an unconfirmed end;
-//   - nothing is sent or ended after the request has settled, and every timer is cleared in every path.
+//   - nothing is sent or ended after the request has settled; every timer is cleared and no listener
+//     of the request stays on the child or its pipes, in every path.
 //
 // A fake child stands in for `wsl.exe`: no process starts.
 import assert from 'node:assert/strict';
@@ -17,7 +19,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { UnconfirmedEnd } from '../src/execution.ts';
-import { wslTransport } from '../src/wsl.ts';
+import { WslAnswerError, wslTransport } from '../src/wsl.ts';
 import type { WslChild } from '../src/wsl.ts';
 
 const TIMING = { limitMs: 60_000, graceMs: 40, releaseMs: 40 };
@@ -97,7 +99,7 @@ interface Row {
   // What happens around the request, in order, after it is sent.
   readonly script: (f: Fake, abort: () => void) => Promise<void>;
   readonly expected: {
-    readonly settles: 'answer' | 'unconfirmed';
+    readonly settles: 'answer' | 'answered-error' | 'unconfirmed';
     readonly cancels: number;
     readonly kills: number;
     readonly released: boolean;
@@ -120,7 +122,7 @@ const ROWS: readonly Row[] = [
     name: 'answered with an error',
     onKill: 'never',
     script: async (f) => answer(f, { error: 'bridge-failed' }, 1),
-    expected: { settles: 'unconfirmed', cancels: 0, kills: 0, released: false },
+    expected: { settles: 'answered-error', cancels: 0, kills: 0, released: false },
   },
   {
     name: 'aborted, the bridge confirms its stop within the grace period',
@@ -130,7 +132,7 @@ const ROWS: readonly Row[] = [
       await delay(5);
       answer(f, { error: 'bridge-failed' }, 1);
     },
-    expected: { settles: 'unconfirmed', cancels: 1, kills: 0, released: false },
+    expected: { settles: 'answered-error', cancels: 1, kills: 0, released: false },
   },
   {
     name: 'aborted, the bridge answers its result within the grace period',
@@ -205,6 +207,21 @@ const ROWS: readonly Row[] = [
     script: async (f) => f.close(0),
     expected: { settles: 'unconfirmed', cancels: 0, kills: 0, released: false },
   },
+  {
+    name: 'answered with an error, then error output',
+    onKill: 'never',
+    script: async (f) => {
+      f.stderr.write('invented error output');
+      answer(f, { error: 'bridge-failed' }, 1);
+    },
+    expected: { settles: 'unconfirmed', cancels: 0, kills: 0, released: false },
+  },
+  {
+    name: 'answered with a result, then a non-zero exit',
+    onKill: 'never',
+    script: async (f) => answer(f, { result: ['record'] }, 1),
+    expected: { settles: 'unconfirmed', cancels: 0, kills: 0, released: false },
+  },
 ];
 
 for (const row of ROWS)
@@ -222,6 +239,8 @@ for (const row of ROWS)
     const settled = request.then(
       (value) => ({ settles: 'answer' as const, value }),
       (error: unknown) => {
+        if (error instanceof WslAnswerError)
+          return { settles: 'answered-error' as const, value: null };
         assert.ok(error instanceof UnconfirmedEnd, String(error));
         return { settles: 'unconfirmed' as const, value: null };
       },
@@ -242,4 +261,15 @@ for (const row of ROWS)
     );
     // Every timer of the request is cleared: the active timers return to their baseline.
     assert.equal(timers(), before);
+    // No listener of the request stays on the child or its pipes; at most one error sink each.
+    const child = f.child as unknown as EventEmitter;
+    assert.deepEqual(
+      {
+        close: child.listenerCount('close'),
+        data: f.stdout.listenerCount('data') + f.stderr.listenerCount('data'),
+        childErrors: child.listenerCount('error') <= 1,
+        stdinErrors: f.stdin.listenerCount('error') <= 1,
+      },
+      { close: 0, data: 0, childErrors: true, stdinErrors: true },
+    );
   });

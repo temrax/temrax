@@ -24,10 +24,14 @@ export async function readRecords(
   files: RecordFiles = FILES,
 ): Promise<string[]> {
   const records: string[] = [];
+  // The cancel is checked after every read, so that no read follows it and no answer is given.
   const walk = async (folder: string): Promise<void> => {
     signal.throwIfAborted();
-    if (!(await files.lstat(folder)).isDirectory()) throw new Error('invalid-record-directory');
-    for (const bytes of await files.readdir(folder, { encoding: 'buffer' })) {
+    const stats = await files.lstat(folder);
+    signal.throwIfAborted();
+    if (!stats.isDirectory()) throw new Error('invalid-record-directory');
+    const names = await files.readdir(folder, { encoding: 'buffer' });
+    for (const bytes of names) {
       signal.throwIfAborted();
       const name = decodeNativePath(bytes);
       const path = join(folder, name),
@@ -35,10 +39,14 @@ export async function readRecords(
       signal.throwIfAborted();
       if (entry.isSymbolicLink()) throw new Error('linked-record');
       if (entry.isDirectory()) await walk(path);
-      else if (entry.isFile() && name.endsWith(suffix))
-        records.push(decodeNativePath(await files.readFile(path, { signal })));
+      else if (entry.isFile() && name.endsWith(suffix)) {
+        const bytes = await files.readFile(path, { signal });
+        signal.throwIfAborted();
+        records.push(decodeNativePath(bytes));
+      }
     }
   };
   await walk(directory);
+  signal.throwIfAborted();
   return records;
 }

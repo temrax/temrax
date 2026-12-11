@@ -81,6 +81,50 @@ test('a cancel before the walk reads nothing; its twin without a cancel gives bo
   ]);
 });
 
+// Reads that wait for the test to let them go: a cancel arrives while one of them is pending.
+function held(at: 'lstat' | 'readdir') {
+  const calls: string[] = [];
+  let entered: () => void = () => undefined,
+    go: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (go = resolve));
+  const files: RecordFiles = {
+    lstat: async (path) => {
+      calls.push('lstat');
+      if (at === 'lstat') (entered(), await gate);
+      return lstat(path);
+    },
+    readdir: async (path, options) => {
+      calls.push('readdir');
+      if (at === 'readdir') (entered(), await gate);
+      return readdir(path, options);
+    },
+    readFile: (path, options) => (calls.push('readFile'), readFile(path, options)),
+  };
+  return { files, calls, pending, go: () => go() };
+}
+
+for (const at of ['lstat', 'readdir'] as const)
+  test(`a cancel while the folder's ${at} is pending: no further read, and the walk fails; its twin reads on`, async (t) => {
+    const empty = mkdtempSync(join(tmpdir(), 'temrax-wsl-records-empty-'));
+    t.after(() => rmSync(empty, { recursive: true, force: true }));
+    const controller = new AbortController();
+    const cancelled = held(at);
+    const walk = readRecords(empty, SUFFIX, controller.signal, cancelled.files);
+    await cancelled.pending;
+    controller.abort();
+    cancelled.go();
+    await assert.rejects(walk, { name: 'AbortError' });
+    assert.deepEqual(cancelled.calls, at === 'lstat' ? ['lstat'] : ['lstat', 'readdir']);
+    // Twin: the same empty folder without a cancel reads on and gives no records.
+    const twin = held(at);
+    const done = readRecords(empty, SUFFIX, new AbortController().signal, twin.files);
+    await twin.pending;
+    twin.go();
+    assert.deepEqual(await done, []);
+    assert.deepEqual(twin.calls, ['lstat', 'readdir']);
+  });
+
 test('a linked entry fails the walk; a folder that is none fails it too', async (t) => {
   const root = folder(t);
   const signal = new AbortController().signal;

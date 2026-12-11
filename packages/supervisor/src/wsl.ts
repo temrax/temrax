@@ -30,9 +30,26 @@ export interface WslChild {
   readonly stderr: Readable;
   on(event: 'error', listener: (error: Error) => void): unknown;
   on(event: 'close', listener: (code: number | null) => void): unknown;
+  removeListener(event: 'error', listener: (error: Error) => void): unknown;
+  removeListener(event: 'close', listener: (code: number | null) => void): unknown;
   kill(): boolean;
   unref(): void;
 }
+
+/**
+ * The bridge answered an error and its child then closed its pipes without a forced end: the
+ * request's own end is confirmed, and it has no result. What the error means for a process the
+ * bridge ran is the caller's to say (`run` reads it as an unconfirmed end).
+ */
+export class WslAnswerError extends Error {
+  constructor() {
+    super('wsl-answer-error');
+    this.name = 'WslAnswerError';
+  }
+}
+
+// An error after the request has settled has nothing left to change; it must not go unheard.
+const ignore = (): void => undefined;
 
 /**
  * One request over a started child. An abort or the request's own limit sends a cancel; when the
@@ -65,6 +82,14 @@ export function wslTransport(
       clearTimeout(grace);
       clearTimeout(release);
       signal?.removeEventListener('abort', cancel);
+      // No listener of the request stays on the child or its pipes; errors go to a sink.
+      child.stdout.removeListener('data', onData);
+      child.stderr.removeListener('data', onStderr);
+      child.stdin.removeListener('error', onFailure);
+      child.removeListener('error', onFailure);
+      child.removeListener('close', onClose);
+      child.stdin.on('error', ignore);
+      child.on('error', ignore);
       settle();
     };
     const forceEnd = () => {
@@ -84,16 +109,13 @@ export function wslTransport(
         child.stdin.write(frame({ id, type: 'cancel' }));
       grace = setTimeout(forceEnd, timing.graceMs);
     };
-    child.stdin.on('error', () => {
+    function onFailure(): void {
       failed = true;
-    });
-    child.on('error', () => {
+    }
+    function onStderr(): void {
       failed = true;
-    });
-    child.stderr.on('data', () => {
-      failed = true;
-    });
-    child.stdout.on('data', (bytes: Buffer) => {
+    }
+    function onData(bytes: Buffer): void {
       try {
         for (const value of frames.push(bytes)) {
           const item = value as Record<string, unknown>;
@@ -106,21 +128,27 @@ export function wslTransport(
         failed = true;
         cancel();
       }
-    });
-    limit = setTimeout(cancel, timing.limitMs);
-    signal?.addEventListener('abort', cancel, { once: true });
-    child.on('close', (code) =>
+    }
+    function onClose(code: number | null): void {
       finish(() => {
         try {
           frames.end();
         } catch {
           failed = true;
         }
-        if (forced || failed || code !== 0 || !terminal || terminal.error)
-          reject(new UnconfirmedEnd());
+        if (forced || failed || !terminal) reject(new UnconfirmedEnd());
+        else if (terminal.error) reject(new WslAnswerError());
+        else if (code !== 0) reject(new UnconfirmedEnd());
         else resolve(terminal.result);
-      }),
-    );
+      });
+    }
+    child.stdin.on('error', onFailure);
+    child.on('error', onFailure);
+    child.stderr.on('data', onStderr);
+    child.stdout.on('data', onData);
+    limit = setTimeout(cancel, timing.limitMs);
+    signal?.addEventListener('abort', cancel, { once: true });
+    child.on('close', onClose);
     child.stdin.write(requestBytes);
     if (signal?.aborted) cancel();
   });
@@ -175,11 +203,14 @@ export function wslExecution(
       return refused(command);
     busy = true;
     try {
+      // An error the bridge answered for a run leaves that run's own end unproven.
       const result = await wslRequest(
         options,
         { operation: 'run', command: { ...command, signal: undefined } },
         command.signal,
-      );
+      ).catch((error: unknown) => {
+        throw error instanceof WslAnswerError ? new UnconfirmedEnd() : error;
+      });
       return decodeWslResult(result, options.slot);
     } finally {
       busy = false;
