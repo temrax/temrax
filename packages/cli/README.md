@@ -365,9 +365,10 @@ the run has no donor and every growth basis is `missing`. With `--remote` in pla
 repository of its own, and resolves the pull request, H and the contract chosen for H with G's own
 steps; the contract head comes from the published contract store. A step that fails exits 1 with
 `unplanned` and G's reason (`entry_stale`, `contract_unchosen` and the others, or
-`contract_unstored`, `contract_unreadable`), and the line names the pull request and head once
-they are resolved. The three subject options come all three or not at all; given with `--remote`
-they must agree with what P resolved, else `subject_mismatch` names both. G's `gate queue-run` takes
+`contract_unstored`, `contract_unreadable`), and the line names the pull request and head from the
+moment P read Q's entry current. The three subject options come all three or not at all; given
+with `--remote` they must agree with what P resolved, else `subject_mismatch` names both. Every
+option form is checked before anything is read. G's `gate queue-run` takes
 `--history-out` with the other stage 1b options and writes the run's history artifact there.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of

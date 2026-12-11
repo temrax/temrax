@@ -354,6 +354,11 @@ test('no choice for H refuses contract_unchosen; a choice whose contract the sto
   const unstored = s.world.line();
   assert.equal(unstored.reason, 'contract_unstored', JSON.stringify(unstored));
   assert.deepEqual(unstored.detail, { contract: absent });
+  // Both refusals came after the entry: the line names its pull request and head.
+  for (const answer of [unchosen, unstored]) {
+    assert.equal(answer.pullRequest, PULL);
+    assert.equal(answer.head, s.head);
+  }
 });
 
 test('the option forms: exactly one of --repository and --remote; --remote needs --gh; all three subject options or none', async (t) => {
@@ -375,6 +380,26 @@ test('the option forms: exactly one of --repository and --remote; --remote needs
     .args(s.out())
     .filter((_, index, all) => all[index] !== '--gh' && all[index - 1] !== '--gh');
   assert.equal(await refused(withoutGh), 'invalid_option');
+  // The option forms come before any read: without --gh an unreadable contract file is not read.
+  const missingFile = join(s.world.root, 'no-such-contract.json');
+  const subjectOptions = [
+    '--pull-request',
+    String(PULL),
+    '--head',
+    s.head,
+    '--contract',
+    missingFile,
+  ];
+  assert.equal(
+    await refused(
+      s
+        .args(s.out(), subjectOptions)
+        .filter((_, index, all) => all[index] !== '--gh' && all[index - 1] !== '--gh'),
+    ),
+    'invalid_option',
+  );
+  // The twin: with --gh the same file is read and refused.
+  assert.equal(await refused(s.args(s.out(), subjectOptions)), 'contract_unreadable');
   // With --remote the subject options come all three or not at all.
   assert.equal(await refused(s.args(s.out(), ['--head', s.head])), 'missing_option');
   // The twin: the full --remote form is no refusal of an option; here no choice is published.

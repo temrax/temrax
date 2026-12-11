@@ -331,7 +331,12 @@ export interface QueueSubject {
 
 export type QueueSubjectAnswer =
   | { readonly outcome: 'resolved'; readonly subject: QueueSubject }
-  | { readonly outcome: 'refused'; readonly reason: QueueRunReason };
+  | {
+      readonly outcome: 'refused';
+      readonly reason: QueueRunReason;
+      /** The pull request and head of Q's entry when the entry was read current, else null. */
+      readonly entry: { readonly pullRequest: number; readonly head: string } | null;
+    };
 
 /** The seams of a queue run that resolving its subject needs, as G has them. */
 export type QueueSubjectInput = Pick<
@@ -384,7 +389,11 @@ export async function queueSubjectWith(
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
   }
-  return { outcome: 'refused', reason: reasons[0]! };
+  const entry =
+    state.pullRequest === null || state.head === null
+      ? null
+      : { pullRequest: state.pullRequest, head: state.head };
+  return { outcome: 'refused', reason: reasons[0]!, entry };
 }
 
 /** The run's state as the steps fill it; P fills the subject part only. */

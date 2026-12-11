@@ -148,6 +148,36 @@ test('Q on another parent, an unknown Q, a tree that is not the merge and a miss
   );
 });
 
+test('a refusal names the pull request and head of the entry once P read it current, else none', async (t) => {
+  const world = await queueWorld(t);
+  // Before the entry: Q on another parent.
+  const merge = world.repository.mergeOf(world.base, world.head);
+  const early = await resolveQueueSubject(world.input({ group: merge }));
+  assert.equal(early.outcome, 'refused');
+  assert.equal(early.outcome === 'refused' && early.entry, null);
+  // An entry that is not current names nothing either.
+  const stale = await resolveQueueSubject(
+    world.input({ entry: async () => ({ outcome: 'stale', reason: 'entry_missing' }) }),
+  );
+  assert.equal(stale.outcome === 'refused' && stale.entry, null);
+  // After the entry: a tree that is not the merge, and records that do not arrive.
+  for (const seams of [
+    { mergeTree: async () => ({ conflict: true }) },
+    {
+      fetchRecords: async () => {
+        throw new QueueRunSeamRefusal('listing_unreadable');
+      },
+    },
+  ] as Partial<QueueRunInput>[]) {
+    const late = await resolveQueueSubject(world.input(seams));
+    assert.equal(late.outcome, 'refused');
+    assert.deepEqual(late.outcome === 'refused' && late.entry, {
+      pullRequest: PULL,
+      head: world.head,
+    });
+  }
+});
+
 test('a base configuration that cannot be read refuses P as G', async (t) => {
   const world = await queueWorld(t);
   const broken = world.repository.commitOn(world.base, { 'temrax.config.json': '{' }, 'Broken');
@@ -227,6 +257,7 @@ test('two different contracts chosen for H refuse contract_ambiguous; the same o
   assert.deepEqual(ambiguous, {
     outcome: 'refused',
     reason: { code: 'contract_ambiguous', detail: { choices: [world.contract, other].sort() } },
+    entry: { pullRequest: PULL, head: world.head },
   });
   const twice = await queueSubjectWith(input, reads([world.contract, world.contract]));
   assert.equal(twice.outcome, 'resolved');
