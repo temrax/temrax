@@ -346,10 +346,12 @@ export async function installCarriedChain(
   const boundHead = heads.find((head) => recordDigest(head) === bound);
   if (boundHead === undefined || boundHead.schemaVersion !== 2)
     return { outcome: 'refused', reason: 'chain_missing' };
-  const chain: ContractRevision[] = [];
+  // Records travel by digest: a head given twice is one record, not a second head of its revision.
+  const byDigest = new Map<string, ContractHeadV2>();
   for (const head of heads)
     if (head.schemaVersion === 2 && head.package === boundHead.package)
-      chain.push({ head, digest: recordDigest(head) });
+      byDigest.set(recordDigest(head), head);
+  const chain: ContractRevision[] = [...byDigest].map(([digest, head]) => ({ head, digest }));
   const carried = resolveChain(chain, boundHead.package, approvers);
   if (carried.outcome !== 'authorized' || carried.latest.digest !== bound)
     return { outcome: 'refused', reason: 'chain_unauthorized' };
