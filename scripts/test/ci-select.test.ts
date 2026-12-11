@@ -464,7 +464,8 @@ test('real tree: the settings and delivery table run the preflight and the whole
   );
   assert.deepEqual(selection.linuxTests, [
     'packages/router/test/own-view.test.ts',
-    // Named in parts, so that this file does not read as a reader of that test.
+    // Named in parts, so that this file does not read as a reader of those tests.
+    `${['scripts/test/config-version-oracle', 'test'].join('.')}.ts`,
     `${['scripts/test/queue-gate-v3', 'test'].join('.')}.ts`,
   ]);
 });
@@ -483,6 +484,8 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'scripts/test/self-hosting.test.ts': 'lists the package folders, which it names',
   'scripts/test/queue-gate-v4-gegenprobe.test.ts':
     'lists scripts/queue-gate/v4/, the wrapper it checks, which it names',
+  'scripts/test/config-version-guard.test.ts':
+    'lists scripts/ and .githooks/, the tools it guards, which it names, and its temporary tree',
 };
 
 test('guard: every test of the tree that runs the hooks or gitleaks is a gitleaks test, and none is a package test', () => {

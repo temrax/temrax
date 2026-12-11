@@ -239,6 +239,14 @@ test('contract_store_unconfigured: a base before version 5, whatever the working
   assert.equal((await write(w, head())).revision, 1);
 });
 
+test('a version-6 base names the contract store as version 5 does: it stores a head; the twin before version 5 refuses', async (t) => {
+  const v6 = JSON.parse(versionFive());
+  const w = world(t, `${JSON.stringify({ ...v6, schemaVersion: 6 }, null, 2)}\n`);
+  assert.equal((await write(w, head())).revision, 1);
+  const before = world(t, versionFour());
+  await refused(before, head(), 'contract_store_unconfigured');
+});
+
 test('head_unreadable: a missing file or a folder; the twin is a file', async (t) => {
   const w = world(t);
   const before = w.tip();

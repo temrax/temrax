@@ -192,6 +192,8 @@ const SCHEMA_VERSIONS: readonly unknown[] = [
   '5',
   4,
   6,
+  7,
+  1000,
   5.5,
   50,
   -5,

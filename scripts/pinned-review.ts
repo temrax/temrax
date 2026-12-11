@@ -519,6 +519,15 @@ export function slotStage(config: unknown): SlotStage {
  * needs configuration version 5 (`review_unconfigured`) and a pin after `pin-7`
  * (`pin_without_review`): a base that names the review path never falls back to route.
  */
+/**
+ * Whether a configuration version names the review settings: version 5 or later, the rule of the
+ * product's `fromVersion5`. No upper bound: a version the pin cannot read is refused by the pin's own
+ * reader.
+ */
+export function reviewConfigured(schemaVersion: unknown): boolean {
+  return typeof schemaVersion === 'number' && Number.isInteger(schemaVersion) && schemaVersion >= 5;
+}
+
 export function choosePath(config: unknown, pin: Pin): Decision {
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const review = Array.isArray(records)
@@ -529,10 +538,10 @@ export function choosePath(config: unknown, pin: Pin): Decision {
   const inputs = { reviewStage, schemaVersion, pin: pin.tag };
   if (reviewStage === null || !REVIEW_IN_USE.includes(reviewStage))
     return { path: 'route', ...inputs };
-  if (schemaVersion !== 5)
+  if (!reviewConfigured(schemaVersion))
     throw new StarterRefusal(
       'review_unconfigured',
-      'the stage plan at the base names the review path; its configuration is not version 5',
+      'the stage plan at the base names the review path; its configuration is older than version 5',
     );
   if (Number(pin.tag.slice('pin-'.length)) <= LAST_ROUTE_ONLY_PIN)
     throw new StarterRefusal('pin_without_review', `the tool of ${pin.tag} has no review path`);

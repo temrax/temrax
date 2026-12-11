@@ -927,7 +927,7 @@ const starterLines = (stdout: string) =>
     .filter((text) => text.startsWith('{"starter"'))
     .map((text) => JSON.parse(text) as Record<string, unknown>);
 
-test('decision: only a review record in use moves the path, and only with version 5 and a pin after pin-7', () => {
+test('decision: only a review record in use moves the path, and only with version 5 or later and a pin after pin-7', () => {
   const pin = (tag: string) => ({ tag, commit: 'a'.repeat(40) });
   const decide = (text: string, tag: string) => {
     try {
@@ -953,6 +953,13 @@ test('decision: only a review record in use moves the path, and only with versio
       'review_unconfigured',
       stage,
     );
+    // Version 5 or later: version 6 and a later version take the review path as version 5 does;
+    // a missing version is refused as version 4 is.
+    assert.equal(decide(configV5({ review: stage, schemaVersion: 6 }), 'pin-8'), 'review', stage);
+    assert.equal(decide(configV5({ review: stage, schemaVersion: 7 }), 'pin-13'), 'review', stage);
+    const unversioned = JSON.parse(configV5({ review: stage }));
+    delete unversioned.schemaVersion;
+    assert.equal(decide(JSON.stringify(unversioned), 'pin-8'), 'review_unconfigured', stage);
   }
   // The last review record decides.
   const lowered = JSON.parse(configV5({ review: 'observing' }));
