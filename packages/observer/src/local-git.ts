@@ -27,10 +27,14 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'commits-off-main',
   'worktrees',
   'tree-files',
+  'record-store',
+  'record-blob',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 export const refName = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
+// The local record stores of governance (`refs/temrax/decisions` and its siblings).
+const storeRef = /^refs\/temrax\/[a-z]+(?:-[a-z]+)*$/u;
 
 function environment(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
@@ -159,4 +163,19 @@ export function worktrees(repository: string): Promise<string> {
 export function treeFiles(repository: string, commit: string): Promise<string> {
   checked(fullId.test(commit));
   return run(repository, 'tree-files', ['ls-tree', '-r', '-z', '--full-tree', commit]);
+}
+
+/**
+ * The entries of a local record store's tip tree (mode, type, object id, name), one per line; an
+ * absent store is a read failure the caller treats as no records.
+ */
+export function recordStore(repository: string, ref: string): Promise<string> {
+  checked(storeRef.test(ref));
+  return run(repository, 'record-store', ['ls-tree', '--full-tree', ref, '--']);
+}
+
+/** The bytes of one blob of a record store, as UTF-8 text. */
+export function recordBlob(repository: string, blob: string): Promise<string> {
+  checked(fullId.test(blob));
+  return run(repository, 'record-blob', ['cat-file', 'blob', blob]);
 }
