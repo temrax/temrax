@@ -566,6 +566,8 @@ interface JobRecordFile {
 // Router job records below the given roots, by exact file name; a link or a file the record reader
 // refuses is counted as refused, as for results.
 function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobRecordFile[] {
+  // Without the option the source is not asked for, and the report names no count for it.
+  if (request.routerJobRecords.length === 0) return [];
   const counts = tally(collected, routerJobRecordSource.adapter);
   const files: JobRecordFile[] = [];
   for (const root of request.routerJobRecords) {

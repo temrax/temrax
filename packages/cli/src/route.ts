@@ -252,7 +252,14 @@ export function writeJobRecordOf(
   },
   readConfinement: ReadConfinement,
 ): { readonly file: string | null; readonly record: RouterJobRecord } {
-  const record = jobRecord({ result: resultDigest(resultText), readConfinement, ...job });
+  // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
+  const record = jobRecord({
+    result: resultDigest(resultText),
+    readConfinement,
+    probes: job.probes,
+    probeExceptions: job.probeExceptions,
+    deny: job.deny,
+  });
   const file = jobRecordPath(resultFile, named);
   return { file: writeJobRecord(file, record) ? file : null, record };
 }

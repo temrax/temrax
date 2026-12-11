@@ -87,6 +87,8 @@ async function route(
   const answer = existsSync(answerFile) ? readFileSync(answerFile, 'utf8') : null;
   rmSync(resultFile);
   rmSync(answerFile, { force: true });
+  // The job record beside the result is the job's too: the next run writes its own.
+  rmSync(join(world.root, 'job-record.json'), { force: true });
   const calls = stub.calls().slice(before);
   // Model calls carry `--model`; `--version` and `auth status` do not.
   const model = calls.filter((call) => call.args.includes('--model'));

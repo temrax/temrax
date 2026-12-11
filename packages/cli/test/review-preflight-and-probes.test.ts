@@ -302,7 +302,7 @@ test(
 );
 
 test(
-  'review run --probe-record never replaces a file that appears at its path during the job: the result stays, the record store is unchanged',
+  'review run --probe-record never replaces a file that appears at its path during the job: the record is not written, and the result, the verdict and the exit stay as they are (claim 7)',
   compiledToyOptions(),
   async (t) => {
     for (const contested of [true, false]) {
@@ -329,11 +329,12 @@ test(
       // The result of the job is written in either case, before the record.
       assert.equal(parseResult(readFileSync(result, 'utf8')).status, 'finished');
       if (contested) {
-        assert.equal(exit, EXIT.failed);
-        assert.equal(pull.lastLine().exit, EXIT.failed);
+        // The job record is observation: a record that cannot be written leaves the job as it is.
+        assert.equal(exit, EXIT.passed);
+        assert.equal(pull.lastLine().exit, EXIT.passed);
+        assert.equal(pull.lastLine().probeRecord, null);
         assert.equal(readFileSync(file, 'utf8'), 'another writer\n');
-        assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
-        assert.equal(existsSync(join(pull.bare, 'refs', 'temrax', 'reports')), false);
+        assert.equal(stored(pull, 'refs/temrax/verdicts', 'verdict').length, 1);
       } else {
         assert.equal(exit, EXIT.passed);
         assert.equal(readFileSync(other, 'utf8'), 'another writer\n');
