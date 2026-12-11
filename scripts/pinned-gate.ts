@@ -1388,9 +1388,11 @@ function main(args: readonly string[]): number {
     ownFiles(),
   );
   const said = written as Record<string, unknown> | null;
-  const judged = said?.queueGate === 'required' ? said.preliminary : said?.gate;
   const enqueued =
-    said !== null && said.launcher === 'submitted' && judged !== null && judged !== undefined;
+    said !== null &&
+    (said.queueGate === 'required'
+      ? said.launcher === 'submitted' && said.preliminary !== null
+      : said.launcher === 'submitted' && said.gate !== null);
   // After the launcher's own result: the collection starts detached and changes nothing here.
   return afterSubmit(exit, {
     repository: input.repository,
