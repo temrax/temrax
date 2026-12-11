@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import {
+  checkGrafts,
   checkPaths,
   checkoutArguments,
   childEnvironment,
@@ -11,6 +11,7 @@ import {
   createScratchFolder,
   gitArguments,
   localPlan,
+  removeScratchFolder,
   runSelection,
   testArguments,
   testPassed,
@@ -131,17 +132,34 @@ test('a private path stops the scan before any candidate is read', () => {
   ]);
 });
 
-test('Git reads the index and committed objects without a filesystem monitor or replacement refs', () => {
-  for (const command of [
-    ['status', '--porcelain', '-z'],
-    ['cat-file', '--batch'],
-  ])
+test('Git disables the filesystem monitor, replacement objects and optional locks', () => {
+  for (const command of [checkoutArguments('a'.repeat(40)).status, ['cat-file', '--batch']])
     assert.deepEqual(gitArguments(command), [
       '-c',
       'core.fsmonitor=false',
       '--no-replace-objects',
+      '--no-optional-locks',
       ...command,
     ]);
+});
+
+test('the clean check includes untracked files even when status settings hide them', () => {
+  assert.deepEqual(checkoutArguments('a'.repeat(40)).status, [
+    'status',
+    '--porcelain',
+    '-z',
+    '--untracked-files=all',
+  ]);
+});
+
+test('Git resolves the grafts path for the worktree and only its absence permits selection', () => {
+  assert.deepEqual(checkoutArguments('a'.repeat(40)).graftsPath, [
+    'rev-parse',
+    '--git-path',
+    'info/grafts',
+  ]);
+  assert.throws(() => checkGrafts(true), /grafts/);
+  assert.doesNotThrow(() => checkGrafts(false));
 });
 
 test('the diff starts at the merge base with the remote main ref and names both sides of a rename', () => {
@@ -248,8 +266,23 @@ test('the complete batch is required before selection, even for a file no test r
 
 test('scratch space is created directly in the session temporary directory', (t) => {
   const folder = createScratchFolder();
-  t.after(() => rmdirSync(folder));
+  t.after(() => removeScratchFolder(folder));
   assert.equal(dirname(resolve(folder)), resolve(tmpdir()));
+});
+
+test('scratch cleanup requests retries and reports the folder if removal still fails', (t) => {
+  const busy = new Error('busy');
+  const remove = t.mock.fn(() => {
+    throw busy;
+  });
+  assert.throws(() => removeScratchFolder('leftover', remove), {
+    message: /could not remove scratch folder leftover/,
+    cause: busy,
+  });
+  assert.deepEqual(remove.mock.calls[0]?.arguments, [
+    'leftover',
+    { recursive: true, force: true, maxRetries: 5, retryDelay: 200 },
+  ]);
 });
 
 test('in-process tests can read the worktree and scratch folder and write only in scratch', () => {

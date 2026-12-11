@@ -1,6 +1,6 @@
 // A local preview of the merge group's Linux files. CI does not use this host policy.
 import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
@@ -83,6 +83,7 @@ export function localPlan(changes: readonly string[], tree: RepositoryTree): Loc
 /** Resolve the head once so both Git commands use the same commit. */
 export function checkoutArguments(head: string) {
   return {
+    graftsPath: ['rev-parse', '--git-path', 'info/grafts'],
     mergeBase: ['merge-base', 'refs/remotes/origin/main', head],
     changesFrom: (mergeBase: string) => [
       'diff',
@@ -94,7 +95,12 @@ export function checkoutArguments(head: string) {
       '--',
     ],
     tracked: ['ls-files', '-v', '--stage', '-z'],
+    status: ['status', '--porcelain', '-z', '--untracked-files=all'],
   };
+}
+
+export function checkGrafts(present: boolean): void {
+  if (present) throw new Error('info/grafts can change the merge base');
 }
 
 interface TrackedFile {
@@ -144,7 +150,7 @@ export function committedTree(entries: readonly TrackedFile[], batch: Buffer): R
 }
 
 export function gitArguments(args: readonly string[]): string[] {
-  return ['-c', 'core.fsmonitor=false', '--no-replace-objects', ...args];
+  return ['-c', 'core.fsmonitor=false', '--no-replace-objects', '--no-optional-locks', ...args];
 }
 
 function gitBytes(env: NodeJS.ProcessEnv, args: readonly string[], input?: string): Buffer {
@@ -174,12 +180,13 @@ function checkout(env: NodeJS.ProcessEnv) {
     throw new Error('run at the worktree root');
   const head = git(env, 'rev-parse', 'HEAD').trim();
   const args = checkoutArguments(head);
+  const graftsPath = git(env, ...args.graftsPath).trimEnd();
+  checkGrafts(lstatSync(graftsPath, { throwIfNoEntry: false }) !== undefined);
   const base = git(env, ...args.mergeBase).trim();
   const entries = trackedFiles(git(env, ...args.tracked));
   checkPaths(entries.map(({ path }) => path));
   checkPaths(git(env, 'ls-files', '--others', '-z', '--', 'scripts', '.githooks').split('\0'));
-  if (git(env, 'status', '--porcelain', '-z') !== '')
-    throw new Error('local selection needs a clean worktree');
+  if (git(env, ...args.status) !== '') throw new Error('local selection needs a clean worktree');
   const changes = git(env, ...args.changesFrom(base))
     .split('\0')
     .filter(Boolean);
@@ -262,6 +269,14 @@ export function createScratchFolder(): string {
   return mkdtempSync(join(tmpdir(), 'local-selection-'));
 }
 
+export function removeScratchFolder(folder: string, remove = rmSync): void {
+  try {
+    remove(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (cause) {
+    throw new Error(`could not remove scratch folder ${folder}`, { cause });
+  }
+}
+
 function main(): void {
   const start = performance.now();
   const temporary = createScratchFolder();
@@ -274,7 +289,7 @@ function main(): void {
     );
     if (failed > 0) process.exitCode = 1;
   } finally {
-    rmSync(temporary, { recursive: true, force: true });
+    removeScratchFolder(temporary);
   }
 }
 
