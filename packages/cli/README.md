@@ -731,16 +731,27 @@ command, are later work.
 ## `temrax observe`
 
 ```text
-temrax observe --repository <dir> [--root <dir>] [--config-dir <dir>]
+temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--stream operational|evaluation] [--main <ref>] [--delivery-pattern <pattern>]
-               [--claude-projects <dir>] [--codex-sessions <dir>]
-               [--router-results <dir>]... [--verify-results <dir>]... [--expect <adapter>]...
+               [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
+               [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
+               [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
 ```
 
 `observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
 package. It reads this host's telemetry of one repository and the repository's own Git records,
-appends them to the journal of one stream and writes that stream's report. `--router-results`,
-`--verify-results` and `--expect` are list options and may be given more than once; every other option once.
+appends them to the journal of one stream and writes that stream's report. `--codex-home`,
+`--project-folder`, `--router-results`, `--router-job-records`, `--verify-results` and `--expect`
+are list options and may be given more than once; every other option once.
+
+**The host names the store and the sources** (REQ-OBS-016), so a call on such a host names no
+folder: `TEMRAX_OBS_REPOSITORY` the repository, and the variables of the declared namespace's
+prefix (`TEMRAX_OBS_<NAMESPACE>_`, for example `TEMRAX_OBS_OBSERVATION_`) the rest: `ROOT`,
+`CLAUDE_PROJECTS`, and the lists `CODEX_HOMES`, `PROJECT_FOLDERS`, `ROUTER_RESULTS`,
+`ROUTER_JOB_RECORDS` and `VERIFY_RESULTS` (separated by the platform's path list separator). An
+option replaces its variable. These variables lie in the observation prefix, which verification
+keeps out of its evidence. A host that names no repository and a call without `--repository` are
+refused before anything is read or written.
 
 1. **Configuration** from `temrax.config.json` in `--config-dir`, by default in the repository
    folder; the file is read, never changed. Version 2: its `observation` section (destination,
@@ -752,15 +763,28 @@ appends them to the journal of one stream and writes that stream's report. `--ro
    names a pull request; the delivery is the subject's first word when `--delivery-pattern`
    (default: any event identifier) matches it whole, and a merge without one is counted as
    unregistered. No package list is read. Worktrees from `git worktree list`; work windows from
-   each worktree's `HEAD` reflog.
+   each worktree's `HEAD` reflog. **Decided heads:** the gate decision records of the local store
+   (`refs/temrax/decisions`, written at submit and read with the schema's exact reader under their
+   digest) bind the head of a merged pull request, and every commit off the main line it holds, to
+   that merge's delivery. A window or a review whose commit no merge's tree names (the merge queue
+   landed the head on a moved base) or that no branch holds any more (deleted after the merge)
+   binds through it; a commit two deliveries' heads hold binds to neither.
 3. **Telemetry**, read only below the declared folders, through the versioned adapters of
    `@temrax/telemetry`:
    - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`) in a
      project folder whose name is the encoded folder of a worktree of the repository (case folded
      only on Windows and macOS); the encoding is lossy, so each transcript is read only when the
      first folder it records (`cwd`) is a current worktree, and is placed there;
-   - Codex rollouts below `--codex-sessions` (default `<home>/.codex/sessions`), only those whose
-     first line (`session_meta`) records the folder of a current worktree of the repository;
+   - Codex rollouts of every Codex home `--codex-home` (or `CODEX_HOMES`) names, default
+     `<home>/.codex`: its `sessions` and its `archived_sessions` (an archived thread leaves
+     `sessions`), and of `--codex-sessions` when given; read only those whose first line
+     (`session_meta`) records the folder of the project;
+   - **the project:** a record is read when the folder it records is a current worktree (placed
+     there) or lies below a project folder `--project-folder` (or `PROJECT_FOLDERS`) names, and a
+     Claude project folder is searched when its name is a worktree's or begins with a project
+     folder's. A record of a removed worktree is stored without a place: no window binds it until a
+     decision record or a later window does, and its usage counts as unattributed, never lost. The
+     store keeps every record it once read after the client deletes it (REQ-OBS-020);
    - a recorded folder is compared as text only, by the platform's own path rules: absolute,
      normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
      backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
@@ -778,9 +802,9 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      file) is journaled without a delivery as one gap of the `verify-result` source, never as an
      outcome. The results waiting for their binding are named in the command's output line
      (`verifyResultsAwaitingBinding`).
-     Only sessions started in a current worktree are read: a session of a worktree removed before
-     the first run cannot be placed and is in neither figure. Once `observe` runs while the
-     worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
+     Without a project folder only sessions started in a current worktree are read. Once
+     `observe` has read a session, the append-only journal keeps it after its worktree is removed
+     and after the client deletes its file.
      A link (to a file or a folder), a folder that cannot be listed, and a file outside its root or
      above its bound are refused and counted (`source_refused`), never followed or read. A default folder
      that does not exist is read as nothing; a default folder that is no real folder is refused and
@@ -800,7 +824,13 @@ appends them to the journal of one stream and writes that stream's report. `--ro
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The output line: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
-`report` and `reportJson` (the two places relative to the root). Exit 0 when the collector
+`report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
+(this collection's time, the journal's last collection before it, the inbox records still pending,
+and the time of the oldest source record read but not yet stored, a result or job record waiting for
+its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
+`measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
+identifiers only, `null` for a delivery the report does not hold). Without the option no line is
+produced. Exit 0 when the collector
 collected and the report was written; 1 when the collector did not collect (busy, broken journal),
 the report then shows what the journal held; 3 for a refused command line or configuration.
 

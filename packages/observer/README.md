@@ -129,6 +129,19 @@ commit with the merge's tree, reachable from a branch that contains the commit, 
 line). A commit the main line already holds is in every later branch and binds to none; so does an
 unknown commit, one no branch contains, and one that leads to none or several deliveries.
 
+**Decided heads:** `readDecisionCommits(repository, { merges, main, read })` reads the local store of
+gate decision records (`DECISION_STORE`, `refs/temrax/decisions`): every entry of its tip tree, a
+blob named by the SHA-256 of its text, read by the exact reader the caller gives (`read`; the entry
+layer gives the schema's governance reader, so the observer imports no governance module), which
+returns the pull request and head the record names or `null`. A record whose name is not its digest
+or that the reader refuses is counted (`refused`). The head of a pull request the main line merged,
+and every commit off the main line it holds, binds to that merge's delivery; a commit two
+deliveries' heads hold binds to neither; no store binds nothing. Given as `decided`, the commits
+bind a window's stretch (`readWorkWindows`) when no merge's tree names a commit it held, and a
+reviewed commit (`readCommitDeliveries`) when no branch or tree binds it: the merge queue lands a
+head on a moved base, and a branch is deleted after its merge. Git reads the store with two more
+read-only forms (`record-store`: `ls-tree`; `record-blob`: `cat-file blob`).
+
 Every list these readers and the analysis take (sessions, merges, commits, deliveries, journal
 lines, attributed items, expected sources, process paths) is read by one reader (`readList`): a real
 array without holes whose every position passes its check.
@@ -226,6 +239,12 @@ English and uses fixed identifiers for every section, state and gap (record 0014
 display per locale is a later phase. It holds identifiers and counts only: delivery, cut, role,
 adapter and model identifiers as the journal's schema admits them; a run is named
 `run-<12 hex digits>` of a digest of its id; no path, no session pseudonym, no free text.
+
+`measurementLine(report, delivery)` gives one delivery's measurement line (REQ-OBS-019): its state
+and reasons, cost and review cost in the report's money form with state, method, valued count and
+gaps, the work-window time or `unknown, open n`, the coverage, and the report time; figures, states
+and identifiers only (claim 20), `null` for a delivery the report does not hold. A caller produces it
+only when the project asks for it; nothing is sent from here.
 
 `selectStream(journalLines, stream)` keeps the lines of one stream and counts the others: an
 evaluation run never reaches the operational report, nor the reverse (REQ-OBS-012). A refused line
