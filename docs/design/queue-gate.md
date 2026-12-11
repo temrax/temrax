@@ -808,7 +808,7 @@ queue read per group.
 
 **The contract chain travels with the plan** (row M7.6f). V's checkout holds Q's objects and
 nothing else, and V reads no records over the network: it has no token, and a second reader in an
-untrusted job would be a second path (claim 11, private record 0009, decision 1). So V's planning
+untrusted job would be a second path (claim 11, [record 0009](../architecture/adr/0009-security-and-trust-boundaries.md), decision 1). So V's planning
 finds no contract store, and `checkContract` refuses the bound head `contract_unauthorized`
 (observed in the first merge group with a confirmation). The authorization therefore comes from P,
 the trusted job, as the confirmation does:
