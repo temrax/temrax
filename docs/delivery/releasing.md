@@ -115,7 +115,10 @@ before anything is published.
 1. The milestone is accepted, and the owner decides the version.
 2. A tooling pull request runs `version <x.y.z>`, `pnpm install --lockfile-only`, and adds the
    `CHANGELOG.md` section with the four release items (guarantees, non-promises, qualified
-   environments, gaps), taken over from "Unreleased". Its merge commit on `main` is the release
+   environments, gaps), taken over from "Unreleased". In the same pull request, update the
+   [README](../../README.md) for every release. Match the maturity table to `delivery.stages`,
+   the installation instructions to the published package set and Node requirements, and the
+   support matrix to the release evidence and its gaps. The merge commit on `main` is the release
    commit.
 3. The owner tags the release commit `v<x.y.z>-rc.<n>`. `release-candidate.yml` must be green: the
    packed suite on both Node lines, the Windows install proof, the digests in its summary.
