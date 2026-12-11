@@ -77,6 +77,32 @@ export interface SpendLimit extends SpendRates {
   readonly usage?: CostRates | undefined;
 }
 
+// The closed values of a probe diagnostic: what the client's authentication check and its run
+// showed, as fixed codes only. No text, path, session id or token of the client is ever copied.
+// `errorCode` is the structured code of the client's last assistant event; `other` is any code
+// outside the list and never establishes a billing reason. `progress` says whether the stream
+// showed work of a model (`observed`), only events of the allowed kinds (`none`), or neither can be
+// told (`unknown`); `usage` classifies the usage on the result.
+export const PROBE_DIAGNOSTIC = {
+  authentication: ['matched', 'mismatch', 'not_run'],
+  run: ['not_run', 'completed', 'failed'],
+  exit: ['zero', 'nonzero', 'none'],
+  errorCode: [
+    'billing_error',
+    'server_error',
+    'rate_limit',
+    'authentication_failed',
+    'invalid_request',
+    'other',
+    'none',
+  ],
+  progress: ['none', 'observed', 'unknown'],
+  usage: ['absent', 'zero', 'positive', 'invalid', 'unknown'],
+} as const;
+export type ProbeDiagnostic = {
+  readonly [Field in keyof typeof PROBE_DIAGNOSTIC]: (typeof PROBE_DIAGNOSTIC)[Field][number];
+};
+
 // What a provider reports. `evidencedModel` is the model the provider says answered, never the
 // requested one copied over; `usage` uses the provider-neutral form of `@temrax/pricing`.
 export interface AttemptReport {
@@ -93,6 +119,13 @@ export interface AttemptReport {
   // Under a spend limit, what the attempt spent by the adapter's own account in US dollars: each
   // response priced from its reported usage, a response without usage at its worst case.
   readonly spentUsd?: number;
+  // The adapter's statement that the provider rejected the call before any inference. The profile
+  // probe hands on a `credit_exhausted` or `spending_limit` only when it is literally `true`; an
+  // adapter that makes no statement cannot have a billing reason at the probe. In memory only.
+  readonly rejectedBeforeInference?: boolean;
+  // What the client showed, in closed values only; the probe record keeps it. In memory only:
+  // never written to a result.
+  readonly diagnostic?: ProbeDiagnostic;
 }
 
 // Why a command call has no command line the profile probe can attribute: a character or token

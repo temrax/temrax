@@ -340,7 +340,8 @@ test('a canary text or path used as a tool name never reaches the probe record o
     billing: 'subscription',
     profiles,
   });
-  assert.equal(passed, false);
+  // Tools other than a command are an integrity failure: the class is invalid_response.
+  assert.deepEqual(passed, { passed: false, outcome: 'invalid_response' });
   assert.deepEqual(entries[0]!.failed, ['trace']);
   assert.deepEqual(entries[0]!.trace!.otherTools, ['other']);
   // `route` writes the record and prints the same entries in its summary line.

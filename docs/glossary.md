@@ -42,7 +42,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **review view** — The material a reviewer can read after the data release has been applied.
 - **omission** — Material withheld from the review view, accounted for in the routing record.
 - **read profile** — Defines which resources a reviewer or client can read.
-- **profile probe** — Exercises the configured profile to check its effective behavior.
+- **profile probe** — Exercises the configured profile to check its effective behavior. A failed probe with a report names its outcome class and a diagnostic in closed values; only a pass lets the client start.
 - **launcher** — Starts the selected tool with the applicable profile and execution settings.
 - **usage** — Measured consumption for a call, such as input and output tokens.
 - **model profile** — A model paired with its reasoning effort.

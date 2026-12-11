@@ -8,6 +8,7 @@ import type {
   AttemptRequest,
   Billing,
   Operation,
+  ProbeDiagnostic,
   ProviderAdapter,
 } from '../types.ts';
 import { claudeRules } from '../view/read-profile.ts';
@@ -145,8 +146,131 @@ export function classifyClaude(run: ProcessOutcome): AttemptReport {
   return report('invalid_response', { ...known, detail: 'the run failed' });
 }
 
+// What one event of a run's stream shows for the early-rejection rule: an event of an allowed
+// kind, work of a model, or an event of a kind the rule does not list.
+type EventKind = 'allowed' | 'progress' | 'unlisted';
+
+// The content of a message holds text items only: no tool use, no tool result, no reasoning.
+function textContent(message: unknown): boolean {
+  const content = field(message, 'content');
+  return (
+    content === undefined ||
+    (Array.isArray(content) && content.every((item) => field(item, 'type') === 'text'))
+  );
+}
+
+// The allow-list over the ordered stream: `system` events, the client's own synthetic assistant
+// error messages (model `<synthetic>`, a structured error code, text content only) and one final
+// `result`. Streamed text or reasoning, an assistant message of a real model, a `user` event and
+// any tool content are work of a model; every other kind, and a result that is not the one final
+// event, is unlisted.
+function eventKind(event: Event, index: number, events: readonly Event[]): EventKind {
+  switch (event.type) {
+    case 'system':
+      return 'allowed';
+    case 'result':
+      return index === events.length - 1 &&
+        events.filter((other) => other.type === 'result').length === 1
+        ? 'allowed'
+        : 'unlisted';
+    case 'stream_event':
+    case 'user':
+      return 'progress';
+    case 'assistant': {
+      const message = field(event, 'message');
+      const model = text(field(message, 'model'));
+      if ((model !== null && model !== '<synthetic>') || !textContent(message)) return 'progress';
+      return model === '<synthetic>' && typeof event.error === 'string' ? 'allowed' : 'unlisted';
+    }
+    default:
+      return 'unlisted';
+  }
+}
+
+function streamProgress(events: readonly Event[]): ProbeDiagnostic['progress'] {
+  const kinds = events.map((event, index) => eventKind(event, index, events));
+  if (kinds.includes('progress')) return 'observed';
+  return kinds.includes('unlisted') ? 'unknown' : 'none';
+}
+
+// The one value of a usage field that is no counter: the service tier's name, a direct field.
+const USAGE_LABELS: ReadonlySet<string> = new Set(['service_tier']);
+
+// Every value inside a nested object or array of a usage field; the containers themselves are none.
+function leaves(value: unknown): unknown[] {
+  return value !== null && typeof value === 'object'
+    ? Object.values(value).flatMap(leaves)
+    : [value];
+}
+
+// The usage on the result: no usage field; valid counters that are all zero, cache counters
+// included; any counter above zero; or a usage field that cannot be read: `claudeUsage` refuses it,
+// or a value in it is neither a count (a whole number of zero or more) nor, as a direct field, the
+// service tier's name. `unknown` without a result.
+export function usageForm(result: Event | undefined): ProbeDiagnostic['usage'] {
+  if (result === undefined) return 'unknown';
+  if (!Object.hasOwn(result, 'usage')) return 'absent';
+  const native = result.usage;
+  if (claudeUsage(native) === null || native === null || typeof native !== 'object')
+    return 'invalid';
+  const counters: unknown[] = [];
+  for (const [name, value] of Object.entries(native)) {
+    if (USAGE_LABELS.has(name) && typeof value === 'string') continue;
+    counters.push(...leaves(value));
+  }
+  if (counters.some((value) => count(value) === undefined)) return 'invalid';
+  return counters.some((value) => (value as number) > 0) ? 'positive' : 'zero';
+}
+
+// The statement that the provider rejected the call before any inference. True only when all of
+// these hold: the run failed on the billing code by the classifier's rule (non-zero exit, a failed
+// result, the code on the last assistant event); every event is of an allowed kind; and the usage
+// on the result is absent or zero. Anything else is false.
+export function rejectedBeforeInference(run: ProcessOutcome): boolean {
+  if (classifyClaude(run).outcome !== 'credit_exhausted') return false;
+  const events = jsonLines(run.stdout);
+  if (events === null) return false;
+  const usage = usageForm(events.findLast((event) => event.type === 'result'));
+  return streamProgress(events) === 'none' && (usage === 'absent' || usage === 'zero');
+}
+
+// The diagnostic of one attempt in closed values: the authentication check, then the run when it
+// was started. No text, path or token of the client is copied.
+export function claudeDiagnostic(
+  authentication: ProbeDiagnostic['authentication'],
+  run: ProcessOutcome | null,
+): ProbeDiagnostic {
+  if (run === null || !run.started)
+    return {
+      authentication,
+      run: 'not_run',
+      exit: 'none',
+      errorCode: 'none',
+      progress: 'unknown',
+      usage: 'unknown',
+    };
+  const events = jsonLines(run.stdout);
+  const last = events?.findLast((event) => event.type === 'assistant');
+  const code: unknown = last !== undefined && Object.hasOwn(last, 'error') ? last.error : undefined;
+  return {
+    authentication,
+    run: classifyClaude(run).outcome === 'completed' ? 'completed' : 'failed',
+    exit: run.code === 0 ? 'zero' : typeof run.code === 'number' ? 'nonzero' : 'none',
+    errorCode:
+      code === undefined
+        ? 'none'
+        : typeof code === 'string' && Object.hasOwn(ERROR_OUTCOMES, code)
+          ? (code as keyof typeof ERROR_OUTCOMES)
+          : 'other',
+    progress: events === null ? 'unknown' : streamProgress(events),
+    usage:
+      events === null ? 'unknown' : usageForm(events.findLast((event) => event.type === 'result')),
+  };
+}
+
 // The Claude CLI under one billing: API billing on the configured key, or the subscription.
 // Before any inference `auth status` must show exactly that billing; otherwise nothing runs.
+// Every report carries the early-rejection statement and the diagnostic of the attempt.
 export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`claude-cli: ${reason}`);
   if (options.billing !== 'api' && options.billing !== 'subscription') throw invalid('billing');
@@ -160,14 +284,28 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   const binding = launcherBinding(options.launch);
   if (!binding) throw invalid('launcher binding required');
   if (binding.location === 'wsl') throw invalid('native launcher required');
+  // A report that names what the client showed: no statement of an early rejection unless the run
+  // proves one, and the diagnostic in closed values.
+  const stated = (
+    reported: AttemptReport,
+    authentication: ProbeDiagnostic['authentication'],
+    run: ProcessOutcome | null = null,
+  ): AttemptReport => ({
+    ...reported,
+    rejectedBeforeInference: run !== null && rejectedBeforeInference(run),
+    diagnostic: claudeDiagnostic(authentication, run),
+  });
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
-      return report('invalid_response', { detail: 'model or effort outside the allowed form' });
+      return stated(
+        report('invalid_response', { detail: 'model or effort outside the allowed form' }),
+        'not_run',
+      );
     // The reviewer reads the fresh checkout of the bound view: reads are allowed there only, and the
     // permission mode refuses everything no rule allows.
     const checkout = request.release?.checkout;
     if (typeof checkout !== 'string' || !isAbsolute(checkout))
-      return report('invalid_response', { detail: 'no released checkout' });
+      return stated(report('invalid_response', { detail: 'no released checkout' }), 'not_run');
     const { profiles } = request.release;
     const settings = JSON.stringify({
       permissions: { ...claudeRules(profiles, checkout), defaultMode: 'dontAsk' },
@@ -176,11 +314,17 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     const baseUrl = Object.entries(base).find(([name]) => /^ANTHROPIC_BASE_URL$/iu.test(name))?.[1];
     const headers = Object.keys(base).some((name) => /^ANTHROPIC_CUSTOM_HEADERS$/iu.test(name));
     if ((baseUrl && !FIRST_PARTY.test(baseUrl)) || headers)
-      return report('authentication_failed', {
-        detail: 'a custom Anthropic endpoint or header is set; this billing route refuses it',
-      });
+      return stated(
+        report('authentication_failed', {
+          detail: 'a custom Anthropic endpoint or header is set; this billing route refuses it',
+        }),
+        'not_run',
+      );
     if ((options.billing === 'api') !== (request.credential !== null))
-      return report('authentication_failed', { detail: 'credential does not match the billing' });
+      return stated(
+        report('authentication_failed', { detail: 'credential does not match the billing' }),
+        'not_run',
+      );
     const env = childEnvironment(
       base,
       (name) => HOST_SESSION.test(name) || CACHE_DISABLE.test(name),
@@ -199,14 +343,22 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       signal: request.signal,
       deadline: request.deadline,
     });
-    if (status.aborted) return report('interrupted', { detail: 'aborted by the caller' });
-    if (status.expired) return report('limit_exceeded', { detail: 'deadline reached' });
+    if (status.aborted)
+      return stated(report('interrupted', { detail: 'aborted by the caller' }), 'not_run');
+    if (status.expired)
+      return stated(report('limit_exceeded', { detail: 'deadline reached' }), 'not_run');
     if (!status.started)
-      return report('invalid_response', { detail: 'the Claude CLI did not start' });
+      return stated(
+        report('invalid_response', { detail: 'the Claude CLI did not start' }),
+        'not_run',
+      );
     if (!authenticated(status, options.billing))
-      return report('authentication_failed', {
-        detail: `Claude authentication is not the required ${options.billing} billing; no inference started`,
-      });
+      return stated(
+        report('authentication_failed', {
+          detail: `Claude authentication is not the required ${options.billing} billing; no inference started`,
+        }),
+        'mismatch',
+      );
     const run = await options.launch({
       ...common,
       args: [
@@ -241,9 +393,13 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     // A limit set by the job's remainder is the job budget: the job stops for it.
     const jobLimit =
       request.spend !== undefined && request.spend.remainingUsd <= options.maxBudgetUsd;
-    return jobLimit && reported.outcome === 'limit_exceeded' && reported.detail === BUDGET_REACHED
-      ? { ...reported, budgetReached: true }
-      : reported;
+    return stated(
+      jobLimit && reported.outcome === 'limit_exceeded' && reported.detail === BUDGET_REACHED
+        ? { ...reported, budgetReached: true }
+        : reported,
+      'matched',
+      run,
+    );
   };
   return {
     execution: {

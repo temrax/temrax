@@ -21,6 +21,9 @@ export interface StubBehaviour {
   // A Node script the stub runs to its end during each model call (the probe and the review), with
   // these arguments, before it answers; its outcome is the script's own business.
   readonly during?: { readonly script: string; readonly args: readonly string[] };
+  // Each model call ends as a credit rejection before any inference: the client's start, its own
+  // synthetic error message with the billing code, a failed result without usage, exit 1.
+  readonly rejectCredit?: boolean;
 }
 
 export interface StubCall {
@@ -76,6 +79,16 @@ process.stdin.on('end', () => {
     process.stderr.write('key ' + key + '\n');
   }
   const session = require('node:crypto').randomUUID();
+  if (behaviour.rejectCredit) {
+    for (const event of [
+      { type: 'system', subtype: 'init', session_id: session, model },
+      { type: 'assistant', session_id: session, error: 'billing_error', message: { model: '<synthetic>', content: [{ type: 'text', text: 'any wording' }] } },
+      { type: 'result', subtype: 'success', is_error: true, session_id: session, result: 'any wording' },
+    ])
+      process.stdout.write(JSON.stringify(event) + '\n');
+    process.exitCode = 1;
+    return;
+  }
   const usage = { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   for (const event of [
     { type: 'system', subtype: 'init', session_id: session, model },

@@ -56,7 +56,8 @@ export function gitPath(): string {
 }
 
 // A checkout kept after an unconfirmed end is read-only; the test may remove it once it is done.
-function removeAll(folder: string): void {
+// Removes a test folder, also one that holds a kept read-only checkout.
+export function removeAll(folder: string): void {
   if (process.platform !== 'win32')
     for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
       if (entry.isDirectory()) chmodSync(join(entry.parentPath, entry.name), 0o700);
