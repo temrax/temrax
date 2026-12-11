@@ -101,7 +101,7 @@ test(
       'attempts',
       'switches',
     ]);
-    assert.deepEqual(record.switches, []);
+    assert.deepEqual((record as { switches?: unknown }).switches, []);
     assert.equal(record.schemaVersion, 2);
     assert.equal(record.readConfinement, 'strict');
     assert.deepEqual(
