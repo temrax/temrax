@@ -13,6 +13,7 @@ import { placesOf } from '../src/places.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { StubBehaviour } from './support/stub-cli.ts';
 import { CONFIG, gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
+import type { WorldOptions } from './support/world.ts';
 import type { World } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
@@ -43,8 +44,8 @@ function routeArgs(world: World, executable: string, extra: string[] = []): stri
   ];
 }
 
-function setup(t: test.TestContext, behaviour: StubBehaviour) {
-  const world = makeWorld(t);
+function setup(t: test.TestContext, behaviour: StubBehaviour, options: WorldOptions = {}) {
+  const world = makeWorld(t, options);
   const stub = claudeStub(join(world.root, 'claude'), behaviour);
   return { world, stub };
 }
@@ -176,7 +177,13 @@ test(
   'a read confinement override needs a version-4 configuration: on an older one nothing starts',
   compiledToyOptions(),
   async (t) => {
-    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    // A version-3 configuration: it holds no data release either.
+    const { security: _release, ...older } = CONFIG;
+    const { world, stub } = setup(
+      t,
+      { billing: 'subscription', answer: 'VERDICT: APPROVE' },
+      { config: { ...older, schemaVersion: 3 } },
+    );
     const exit = await run(
       routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
       world.host,

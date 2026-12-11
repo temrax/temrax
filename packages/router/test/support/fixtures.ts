@@ -16,6 +16,17 @@ export const ANTHROPIC_KEY_NAME = 'TEMRAX_EXAMPLE_ANTHROPIC_KEY';
 export const OPENAI_KEY = 'invented-openai-key-value-0001';
 export const ANTHROPIC_KEY = 'invented-anthropic-key-value-0002';
 
+// Every provider the tests name.
+export const RELEASED_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'google',
+  'invented',
+  'alpha',
+  'beta',
+  'stub',
+];
+
 export const config = {
   credentials: {
     names: [
@@ -27,6 +38,14 @@ export const config = {
     exclude: [] as string[],
     secretPatterns: [] as string[],
     readProfile: { denyPaths: [] as string[], allowedTools: [] as string[] },
+    // The project's data release of the tests: every invented provider, every operation, both sides
+    // and attachments, so a test sends what it always sent. Refusals have tests of their own.
+    providerData: RELEASED_PROVIDERS.map((provider) => ({
+      provider,
+      operations: ['review', 'qa', 'role'] as ('review' | 'qa' | 'role')[],
+      sides: ['base', 'candidate'] as ('base' | 'candidate')[],
+      attachments: true,
+    })),
   },
 };
 

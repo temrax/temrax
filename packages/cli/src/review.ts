@@ -16,6 +16,7 @@ import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
+import { rulesDigest } from '@temrax/router';
 import {
   assignReview,
   domainAnswer,
@@ -50,7 +51,13 @@ import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
-import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
+import {
+  bindJobRequest,
+  codexJobSettings,
+  jobSecurity,
+  readJobView,
+  runBoundJob,
+} from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -270,9 +277,13 @@ async function validityOf(
   deadline: number,
 ) {
   const { binding } = record;
-  // The view of the record's own pair, built again under today's release rules.
+  // The view of the record's own pair, built again under today's release rules of the provider that
+  // gave it; the current read is the global rules' view, so it stands in only where they are equal.
+  const provider = record.profile.used.provider;
   const own =
-    binding.base === current.pair.base && binding.head === current.pair.head
+    binding.base === current.pair.base &&
+    binding.head === current.pair.head &&
+    rulesDigest(jobSecurity(config, provider)) === rulesDigest(config.security)
       ? current.read
       : await readJobView(
           host,
@@ -285,6 +296,7 @@ async function validityOf(
           },
           config,
           deadline,
+          provider,
         );
   if ('cause' in own) return { cause: own.cause } as const;
   try {
@@ -698,25 +710,49 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   }
 
   const authors = parseAuthors(utf8File(request.authorsFile));
-  const assigned = assignReview(
-    {
-      role: target.role,
-      base: pair.base,
-      candidate: pair.head,
-      diff: read.diffSha256,
-      view: read.view,
-      scope: plan.scope,
-      authors,
-      firstReview: await firstReview(request, config),
-    },
-    config,
-  );
+  const firstReviewRecord = await firstReview(request, config);
+  const assign = (view: { readonly diffSha256: string; readonly view: ReviewView }) =>
+    assignReview(
+      {
+        role: target.role,
+        base: pair.base,
+        candidate: pair.head,
+        diff: view.diffSha256,
+        view: view.view,
+        scope: plan.scope,
+        authors,
+        firstReview: firstReviewRecord,
+      },
+      config,
+    );
+  const first = assign(read);
+  if (first.status !== 'assigned')
+    return out(EXIT.refused, { status: 'blocked', reason: first.reason });
+  // The job sends what its provider may receive: where that provider's release narrows the global
+  // rules (a side, or exclusions of its own), the view is read again under it, and the assignment
+  // is made again on it, so the assignment, the job and the verdict hold one view. Eligibility does
+  // not depend on the view; were the provider another, dispatch would refuse the view as unbound.
+  const provider = jobProfiles(first.eligible)[0]?.provider ?? null;
+  const jobRead =
+    rulesDigest(jobSecurity(config, provider)) === rulesDigest(config.security)
+      ? read
+      : await readJobView(
+          host,
+          places,
+          { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+          config,
+          Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
+          provider,
+        );
+  if ('cause' in jobRead)
+    return out(EXIT.jobBlocked, { status: 'job_blocked', cause: jobRead.cause, round: plan.round });
+  const assigned = jobRead === read ? first : assign(jobRead);
   if (assigned.status !== 'assigned')
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
   const profiles = jobProfiles(assigned.eligible);
   const prompt = scopedPrompt(request.prompt, scopeBlock(target.role, plan, review.rounds));
-  const bound = bindJobRequest(head, read, {
+  const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
     required: assigned.required,

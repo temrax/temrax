@@ -15,7 +15,7 @@ import { EXIT } from '../src/outcome.ts';
 import { codexStub } from './support/codex-stub.ts';
 import { setup } from './support/review.ts';
 import { claudeStub } from './support/stub-cli.ts';
-import { CONFIG, gitPath, makeWorld, MODEL } from './support/world.ts';
+import { CONFIG, gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import type { World } from './support/world.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
@@ -23,7 +23,7 @@ const CODEX_MODEL = 'example-gpt-large';
 
 // A repository whose reviewer is the Codex CLI on the subscription.
 const CODEX_CONFIG = {
-  schemaVersion: 4,
+  schemaVersion: 6,
   router: {
     route: 'subscription-only',
     assignments: [{ role: 'reviewer', profiles: ['codex-review'] }],
@@ -34,6 +34,7 @@ const CODEX_CONFIG = {
     { id: 'codex-review', provider: 'openai', family: 'gpt', model: CODEX_MODEL, effort: 'xhigh' },
   ],
   credentials: { names: [] },
+  security: { providerData: RELEASE },
 };
 
 // Each variable that marks a CI run, as the predicate names them.

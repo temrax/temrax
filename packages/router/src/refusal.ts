@@ -1,5 +1,9 @@
 export type RouterRefusalCode =
   | 'invalid_request'
+  // The project's data release (REQ-SEC-003) allows no send.
+  | 'provider_data_missing'
+  | 'provider_data_unreleased'
+  | 'attachments_unreleased'
   | 'route_unsupported'
   | 'fallback_provider'
   | 'provider_mismatch'

@@ -13,7 +13,9 @@ import {
   denyPathMissing,
   PathResolutionStopped,
   PROBE_MESSAGE_LIMIT,
+  providerDataOf,
   ProviderRegistry,
+  releasedSecurity,
   redactor,
   refusedResult,
   RouterRefusal,
@@ -22,6 +24,7 @@ import {
   Secret,
   underControls,
 } from '@temrax/router';
+import type { SecurityRules } from '@temrax/router';
 import type {
   Binding,
   CodexConfinement,
@@ -67,14 +70,30 @@ export type JobView =
   | { readonly view: ReviewView; readonly diffSha256: string }
   | { readonly cause: ViewCause; readonly failure: FailureReport };
 
-// Reads both commits through the supervisor and builds the view. A failure is a cause with its
-// failure in closed fields (`viewFailureOf`); nothing has been sent.
+/**
+ * The release rules a job's view is built under: the release of the job's provider (its sides and
+ * extra exclusions on top of the global rules) when the project's data release names it, else the
+ * global rules; the router refuses to send for a provider the release does not name. Without a
+ * provider, the global rules (a plan or a gate's view of a pair).
+ */
+export function jobSecurity(config: EffectiveConfig, provider: string | null): SecurityRules {
+  const release =
+    provider === null
+      ? undefined
+      : providerDataOf(config.security)?.find((entry) => entry.provider === provider);
+  return release === undefined ? config.security : releasedSecurity(config.security, release);
+}
+
+// Reads both commits through the supervisor and builds the view, under the release of the job's
+// provider when one is named. A failure is a cause with its failure in closed fields
+// (`viewFailureOf`); nothing has been sent.
 export async function readJobView(
   host: Host,
   places: Places,
   commits: JobCommits,
   config: EffectiveConfig,
   deadline: number,
+  provider: string | null = null,
 ): Promise<JobView> {
   let read;
   try {
@@ -99,7 +118,7 @@ export async function readJobView(
       objects: read.objects,
       base: commits.base,
       candidate: commits.candidate,
-      security: config.security,
+      security: jobSecurity(config, provider),
     });
     return { view, diffSha256: read.diffSha256 };
   } catch (error) {

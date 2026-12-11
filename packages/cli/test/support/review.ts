@@ -12,7 +12,7 @@ import type { Host } from '../../src/host.ts';
 import { json, message, reasoning, response } from '../../../router/test/support/openai.ts';
 import { claudeStub } from './stub-cli.ts';
 import type { Stub } from './stub-cli.ts';
-import { gitPath, KEY_NAME, makeWorld, MODEL } from './world.ts';
+import { gitPath, KEY_NAME, makeWorld, MODEL, RELEASE } from './world.ts';
 import type { World } from './world.ts';
 
 export const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
@@ -46,11 +46,12 @@ export function apiHost(world: World, answer: () => string): Host {
   };
 }
 
-// A version-5 configuration that sets up only review: router, models, credentials, review and the
-// verdict's effect level; no verify, stack, observation or procedure section.
+// A version-6 configuration that sets up only review: router, models, credentials, the data
+// release of both providers, review and the verdict's effect level; no verify, stack, observation or
+// procedure section.
 export function reviewOnly(effectLevel: 'observing' | 'required') {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     router: {
       route: 'api-first',
       assignments: [
@@ -92,6 +93,7 @@ export function reviewOnly(effectLevel: 'observing' | 'required') {
         { provider: 'openai', name: OPENAI_KEY },
       ],
     },
+    security: { providerData: RELEASE },
     review: {
       familyPolicy: [
         { role: 'code-review', policy: 'other-family' },
