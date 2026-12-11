@@ -1728,8 +1728,8 @@ query's refusal code or none.
   query's own command and operation, the exit it reports equal to the process's, and the base and
   head it names the ones asked; a refusal code is kept only from a refusal line of `verify` that repeats
   the process's exit. A missing confirmation is a reason in the line, not a stop.
-- The publication of the confirmation with the records comes with a later row. Under a required
-  queue gate a missing confirmation can stop the submit (next section).
+- The publication of the confirmation with the records comes with a later row. A missing
+  confirmation never stops the submit, under a required queue gate either (next section).
 
 ## A submit under a required queue gate (row M7.7b)
 
@@ -1745,9 +1745,9 @@ The command is the same. The base's last `queue-gate` record chooses what the la
    `verify_observing`). A missing, blocking or stale verdict, a contract or scope reason, a mixed
    rule change or a refusal stops the submit, with the answer in the line's `stop`: fix it and
    submit again.
-3. With no confirmation for the head at the base or an ancestor of it, the submit stops (`stop` of
-   step `confirmation`): the architect confirms with `temrax verify confirm`, then the submit
-   runs again.
+3. The confirmation is asked and recorded, and stops nothing: the queue run's planner decides which
+   confirmation counts. Without one, the queue run does not land; the architect confirms with
+   `temrax verify confirm` before the submit.
 4. The records are published; a refusal stops. Moved stores are read and published again, three
    runs of the records command at most, under `observing` as well.
 5. Only then the expected head is enqueued. The queue run's decision on the group commit lets it

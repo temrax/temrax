@@ -77,9 +77,9 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 // The queue path under `required` (row M7.7b; `docs/design/queue-gate.md`, "The launcher under
 // `required`"): the last `queue-gate` record of the base's stage plan chooses the path. Absent or
 // `observing` is the path above. Under `required` the judging pin must hold the preliminary
-// judgement, the pinned `temrax gate --preliminary` decides (only `evidence_pending` goes on), a
-// confirmation must exist for the head at the base or an ancestor of it, and a refused publication
-// stops: nothing is enqueued then. The plain gate never runs under `required`.
+// judgement, the pinned `temrax gate --preliminary` decides (only `evidence_pending` goes on), the
+// confirmation is recorded as on the other path, and a refused publication stops: nothing is
+// enqueued then. The plain gate never runs under `required`.
 //
 // Every pinned child runs with TEMP, TMP and TMPDIR set to a folder the launcher creates fresh for
 // the run below `.temrax/tmp/launcher` in the user's home folder and removes after it, so no
@@ -1086,10 +1086,7 @@ export function runPinnedPreliminary(
 }
 
 /** Why the launcher stopped under `required`: the step and what that step answered. */
-export type Stop = { readonly step: 'preliminary' | 'confirmation' | 'records' } & Record<
-  string,
-  unknown
->;
+export type Stop = { readonly step: 'preliminary' | 'records' } & Record<string, unknown>;
 
 /**
  * Reads the preliminary answer: `null` goes on, which only exit 0 with `evidence_pending` does in
@@ -1132,80 +1129,6 @@ export function preliminaryStop(
   return refused
     ? { step: 'preliminary', exit: answer.exit, refusal: line.refusal }
     : { step: 'preliminary', exit: answer.exit, code: 'answer_unreadable' };
-}
-
-/** Git's exit status in `directory`, with its configuration isolated; null when Git did not run. */
-function gitStatus(git: string, directory: string, args: readonly string[]): number | null {
-  const environment: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env))
-    if (!/^GIT_/iu.test(name)) environment[name] = value;
-  environment.GIT_CONFIG_NOSYSTEM = '1';
-  environment.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
-  environment.GIT_NO_REPLACE_OBJECTS = '1';
-  const result = spawnSync(git, ['-C', directory, ...args], {
-    env: environment,
-    windowsHide: true,
-  });
-  return result.error ? null : result.status;
-}
-
-/**
- * Whether the records repository's approvals store holds a confirmation of the expected head for
- * the base or an ancestor of it: a record of kind `plan-approval`, version 2, whose subject names
- * the head and such a base. It decides nothing about the transfer, which is P's: it only finds
- * whether a confirmation could be chosen. `null` when the store could not be read; a record that is
- * no JSON object is passed over (P's reader judges the store).
- */
-export function confirmationForHead(input: LauncherInput, prepared: Prepared): boolean | null {
-  const listed = gitAnswer(input.git, input.repository, [
-    'for-each-ref',
-    '--format=%(objectname)',
-    APPROVALS_REF,
-  ]);
-  if (listed === null) return null;
-  const tip = listed.toString('utf8').trim();
-  if (tip === '') return false;
-  if (!OBJECT_ID.test(tip)) return null;
-  const tree = gitAnswer(input.git, input.repository, ['ls-tree', '-z', '--full-tree', tip]);
-  if (tree === null) return null;
-  const bases = new Set<string>();
-  for (const entry of tree
-    .toString('utf8')
-    .split('\0')
-    .filter((text) => text !== '')) {
-    const match = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t/u.exec(entry);
-    if (match === null) continue;
-    const blob = gitAnswer(input.git, input.repository, ['cat-file', 'blob', match[1]!]);
-    if (blob === null) return null;
-    let record: unknown;
-    try {
-      record = JSON.parse(blob.toString('utf8'));
-    } catch {
-      continue;
-    }
-    if (!isRecord(record) || record.kind !== 'plan-approval' || record.schemaVersion !== 2)
-      continue;
-    const subject = record.subject;
-    if (
-      isRecord(subject) &&
-      subject.head === input.expectedHead &&
-      typeof subject.base === 'string' &&
-      COMMIT.test(subject.base)
-    )
-      bases.add(subject.base);
-  }
-  for (const base of bases) {
-    if (base === prepared.base) return true;
-    const status = gitStatus(input.git, input.repository, [
-      'merge-base',
-      '--is-ancestor',
-      base,
-      prepared.base,
-    ]);
-    if (status === 0) return true;
-    if (status !== 1) return null;
-  }
-  return false;
 }
 
 /** A stop under `required`: nothing is published or enqueued after it. */
@@ -1398,9 +1321,8 @@ function submitOnPath(
           );
           const stopped = preliminaryStop(preliminary, input, prepared);
           if (stopped !== null) throw new LauncherStop(stopped);
-          const asked = confirm();
-          if (asked.status !== 'confirmed' && confirmationForHead(input, prepared) === false)
-            throw new LauncherStop({ step: 'confirmation', reason: 'confirmation_missing' });
+          // The confirmation is recorded and stops nothing: which one counts is P's to decide.
+          confirm();
           const published = publish();
           if (published.status !== 'published')
             throw new LauncherStop({

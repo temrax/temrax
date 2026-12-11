@@ -74,16 +74,6 @@ function git(directory: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 
-function gitInput(directory: string, input: string, ...args: string[]): string {
-  const result = spawnSync(GIT, ['-C', directory, ...args], {
-    input,
-    env: environment(),
-    encoding: 'utf8',
-  });
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
-  return result.stdout.trim();
-}
-
 function write(root: string, path: string, content: string | Buffer): void {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), content);
@@ -196,24 +186,6 @@ function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): Wor
     }),
   };
 }
-
-/** A store commit on `ref` of the records repository holding `text` as its one record. */
-function storeCommit(w: World, ref: string, text: string): string {
-  const blob = gitInput(w.records, text, 'hash-object', '-w', '--stdin');
-  const tree = gitInput(w.records, `100644 blob ${blob}\t${'c'.repeat(64)}\n`, 'mktree');
-  const commit = git(w.records, 'commit-tree', tree, '-m', 'temrax approval');
-  git(w.records, 'update-ref', ref, commit);
-  return commit;
-}
-
-/** A confirmation record: a version-2 plan approval of `head` merged into `base`. */
-const approval = (base: string, head = HEAD, fields: Record<string, unknown> = {}) =>
-  JSON.stringify({
-    kind: 'plan-approval',
-    schemaVersion: 2,
-    subject: { base, head, tree: 'd'.repeat(40) },
-    ...fields,
-  });
 
 const PUBLISHED = [
   'refs/temrax/choices',
@@ -658,58 +630,24 @@ test('records: another refusal is not run again; required stops with it', (t) =>
   assert.deepEqual(unhooked.lines[0]?.stop, { step: 'records', code: 'hooks_inactive' });
 });
 
-test('confirmation: a confirmation for an ancestor base goes on; none at any base stops before the publication', (t) => {
-  // The query finds none for the base itself; the store holds one for the base's first parent.
-  const ancestor = world(t);
-  storeCommit(ancestor, 'refs/temrax/approvals', approval(ancestor.pinned));
-  const goes = desk(t, ancestor, { confirmation: () => unconfirmed(ancestor) });
-  assert.equal(launch(ancestor.input(), searchList(t), goes.seams, OWN), 0);
-  assert.deepEqual(children(goes), ['preliminary', 'confirmation', 'records']);
-  assert.equal(goes.lines[0]?.confirmation.status, 'missing');
-  assert.equal(enqueues(goes).length, 1);
-  // Twins: no store, one for another head, one for a base that is no ancestor, one of version 1,
-  // and one of another kind: none can be chosen, so the launcher stops.
-  const twins: [string, (w: World) => void][] = [
-    ['no store', () => undefined],
-    [
-      'another head',
-      (w) => storeCommit(w, 'refs/temrax/approvals', approval(w.base, 'c'.repeat(40))),
-    ],
-    [
-      'no ancestor',
-      (w) => {
-        const side = storeCommit(w, 'refs/temrax/side', 'side');
-        storeCommit(w, 'refs/temrax/approvals', approval(side));
-      },
-    ],
-    [
-      'version 1',
-      (w) => storeCommit(w, 'refs/temrax/approvals', approval(w.base, HEAD, { schemaVersion: 1 })),
-    ],
-    [
-      'another kind',
-      (w) => storeCommit(w, 'refs/temrax/approvals', approval(w.base, HEAD, { kind: 'verdict' })),
-    ],
-  ];
-  for (const [label, store] of twins) {
-    const w = world(t);
-    store(w);
-    const d = desk(t, w, { confirmation: () => unconfirmed(w) });
-    assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 2, label);
-    assert.deepEqual(children(d), ['preliminary', 'confirmation'], label);
-    assert.deepEqual(
-      d.lines[0]?.stop,
-      { step: 'confirmation', reason: 'confirmation_missing' },
-      label,
-    );
-    assert.deepEqual(enqueues(d), [], label);
+test('confirmation: under required the answer is recorded and stops nothing; P decides which counts', (t) => {
+  const w = world(t);
+  for (const [label, answer] of [
+    ['unconfirmed', () => unconfirmed(w)],
+    ['failed', () => ({ exit: null, line: { error: 'x' } })],
+  ] as const) {
+    const d = desk(t, w, { confirmation: answer });
+    assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 0, label);
+    assert.deepEqual(children(d), ['preliminary', 'confirmation', 'records'], label);
+    assert.equal(enqueues(d).length, 1, label);
+    assert.equal(d.lines[0]?.launcher, 'submitted', label);
+    assert.notEqual(d.lines[0]?.confirmation.status, 'confirmed', label);
   }
-  // The store holds one for the base itself, though the query (a pin without it) answered none.
-  const own = world(t, config(), { confirmation: false });
-  storeCommit(own, 'refs/temrax/approvals', approval(own.base));
-  const ownDesk = desk(t, own);
-  assert.equal(launch(own.input(), searchList(t), ownDesk.seams, OWN), 0);
-  assert.equal(ownDesk.lines[0]?.confirmation.status, 'pin_unsupported');
+  // A pin without the query: dormant, and the submit goes on.
+  const without = world(t, config(), { confirmation: false });
+  const d = desk(t, without);
+  assert.equal(launch(without.input(), searchList(t), d.seams, OWN), 0);
+  assert.equal(d.lines[0]?.confirmation.status, 'pin_unsupported');
 });
 
 test('the temporary folder: every pinned child gets the launcher folder, not the session one, and it is removed after the run', (t) => {

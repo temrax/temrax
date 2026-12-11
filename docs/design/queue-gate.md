@@ -748,15 +748,13 @@ base and builds the half of steps 1 to 3 that is not the command's
   and refusal. A refusal line of the command (no mode, its `refusal` code) gives its exit and
   code, and any other answer is `answer_unreadable`. Nothing is published and nothing is enqueued;
   the exit is 2.
-- **The confirmation** is asked as today and recorded. Under `required` the launcher stops, with a
-  `stop` of step `confirmation` and the reason `confirmation_missing`, only when no
-  confirmation exists for the head at any base P could choose: the query did not answer
-  `confirmed` for the base, and the records repository's approvals store holds no record of kind
-  `plan-approval`, version 2, whose subject names the head and the base or an ancestor of it. A
-  confirmation for an older base goes on: whether it transfers is P's to decide by its own rule
-  (record 0011, decision 7), which the launcher does not repeat. A store the launcher cannot read
-  does not stop it either; P then decides. Without any confirmation, P plans nothing, V does not
-  run, and G blocks on `verify_missing`, so the queue run could not land.
+- **The confirmation** is asked as today, at the pin, and its answer is recorded in the line. It
+  stops nothing, under `required` too: which confirmation counts, for the base or an older one that
+  transfers, is P's to decide by its own rule (record 0011, decision 7), and the launcher reads no
+  record store itself (the readers come from the pin). A missing confirmation costs one queue run
+  that does not land. A pinned query that answers whether a confirmation exists for the head at the
+  base or an ancestor of it, with the pin's own reader, would let the launcher stop earlier; it is a
+  later package.
 - **A refused publication stops under `required`.** Every refusal of the publication, and a pin
   whose commit holds no records command, stops with `stop: {step: records, code, reason}`, exit 2
   and no enqueue. Under `observing` the outcome is recorded and the enqueue goes on, as today.

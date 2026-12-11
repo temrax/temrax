@@ -240,8 +240,7 @@ is passed through.
    included. **Under `required`** the plain gate never runs: the pinned `temrax gate --preliminary`
    runs instead, with the same arguments without `--green`, and only its answer bound to this pull
    request, base and head with exit 0 and `evidence_pending` goes on. Then the confirmation query
-   runs, and the launcher stops when no confirmation exists for the head at the base or an ancestor
-   of it in the records repository's approvals store. Each stop ends with `launcher: stopped`, a
+   runs as on the other path; its answer is recorded and stops nothing. Each stop ends with `launcher: stopped`, a
    `stop` naming the step, exit 2, nothing published after it and nothing enqueued.
 6. **The records are published** ([published records](published-records.md)). A pin whose commit
    holds no `packages/cli/src/gate-records.ts` publishes nothing (`pin_unsupported`). Otherwise:
