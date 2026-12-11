@@ -1054,3 +1054,131 @@ test('the scan of router attempts passes an attempt whose only readable cost lin
   // by its usage instead.
   assert.notEqual(costOf('attempt-0-amount-paid'), 3_000_500n);
 });
+
+// The probe calls of a router job record, as the adapter `router-job-record` gives them: under the
+// digest of the job's result, at \`probe-<n>\`, with its usage, its recorded API equivalent and its
+// amount paid or a gap.
+function probeCalls(
+  resultName: string,
+  calls: readonly {
+    readonly input: number | null;
+    readonly output: number;
+    readonly recordedUsd: number | null;
+    readonly paidUsd: number | null;
+  }[],
+  context: { readonly delivery: string; readonly role: string },
+) {
+  const digest = sha256(`toy-result-${resultName}`);
+  const options = (kind: string, place: string) => ({
+    adapter: 'router-job-record',
+    context: { ...context, client: 'router' },
+    eventId: sha256(['router-job-record', digest, kind, place].join('\n')),
+  });
+  return calls.flatMap((call, index) => {
+    const place = `probe-${index}`;
+    return [
+      call.input === null
+        ? event(
+            'gap',
+            { dimension: 'usage', reason: 'missing_usage', records: 1 },
+            options('gap', `${place}-usage`),
+          )
+        : event(
+            'usage',
+            {
+              provider: 'openai',
+              model: 'invented-reviewer',
+              billing: 'api',
+              tokens: {
+                input: call.input,
+                cachedInput: null,
+                cacheWrite: null,
+                output: call.output,
+                reasoning: null,
+              },
+            },
+            options('usage', place),
+          ),
+      ...(call.recordedUsd === null
+        ? []
+        : [
+            event(
+              'cost',
+              { basis: 'api_equivalent', amountUsd: call.recordedUsd, priceCatalog: 'toy-catalog' },
+              options('cost', `${place}-api-equivalent`),
+            ),
+          ]),
+      call.paidUsd === null
+        ? event(
+            'gap',
+            { dimension: 'cost', reason: 'missing_cost', records: 1 },
+            options('gap', `${place}-cost`),
+          )
+        : event(
+            'cost',
+            { basis: 'amount_paid', amountUsd: call.paidUsd, priceCatalog: null },
+            options('cost', `${place}-amount-paid`),
+          ),
+    ];
+  });
+}
+
+test('a job with a probe call and an attempt shows both costs in its delivery; a probe call without usage is a declared gap', () => {
+  const reportFor = (probe: {
+    input: number | null;
+    recordedUsd: number | null;
+    paidUsd: number | null;
+  }) => {
+    const context = { delivery: 'TOY.1', role: 'review-of-toy' };
+    // The review's attempt: 1,000 input × 2 + 100 output × 10 = 3,000 micro-USD.
+    const events = [
+      ...routerResult(
+        'probe-calls',
+        {
+          operation: 'review',
+          status: 'finished',
+          verdict: 'approve',
+          findings: { blocker: 0, major: 0, minor: 0 },
+        },
+        [
+          {
+            model: 'invented-reviewer',
+            input: 1000,
+            output: 100,
+            recordedUsd: 0.003,
+            paidUsd: 0.003,
+          },
+        ],
+        context,
+      ),
+      ...probeCalls('probe-calls', [{ ...probe, output: 50 }], context),
+    ];
+    return reportOf(journal(events));
+  };
+  // The probe call: 500 input × 2 + 50 output × 10 = 1,500 micro-USD, recorded and paid; each call
+  // is taken at its recorded amount plus half a micro-USD.
+  const both = reportFor({ input: 500, recordedUsd: 0.0015, paidUsd: 0.0015 });
+  const [one] = both.deliveries;
+  assert.equal(one!.delivery, 'TOY.1');
+  assert.equal(one!.cost.valued, 2);
+  assert.equal(one!.cost.maxUsd, '0.004501000');
+  assert.deepEqual(one!.coverage.gapEvents, {});
+  // Twin: the probe call's usage is unknown. The attempt alone is valued, and the probe call is a
+  // usage gap and a cost gap of the delivery, never a zero.
+  const without = reportFor({ input: null, recordedUsd: null, paidUsd: null });
+  const [gapped] = without.deliveries;
+  assert.equal(gapped!.cost.valued, 1);
+  assert.equal(gapped!.cost.maxUsd, '0.003000500');
+  assert.deepEqual(gapped!.coverage.gapEvents, {
+    'cost/missing_cost': 1,
+    'usage/missing_usage': 1,
+  });
+  assert.ok(
+    without.gaps.some(
+      (gap) =>
+        gap.id === 'source_gap' &&
+        gap.adapter === 'router-job-record' &&
+        gap.key === 'usage/missing_usage',
+    ),
+  );
+});
