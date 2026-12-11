@@ -70,7 +70,14 @@ platform, operation and probe-gate writers and the generic telemetry reader's ow
 can still write version 1. The record adapters below use version 2 when introduced. No upgrade
 backfills events. Event IDs exclude versions. On reread the collector compares the fields common
 to both versions, ignoring observation time and all version attributes including `clientVersion`.
-It keeps the first reading. Two version 2 readings compare the added facts too.
+It keeps the first reading. Within the journal and the current batch, two version 2 readings
+compare the added facts too, even if a version 1 reading came first. A discarded duplicate is
+never written back to the journal.
+
+An added fact never costs a measured one. For the same input, keep the event ID, kind, measured
+values and place of any gap that version 1 journaled. When a source value cannot represent a new
+optional fact, the writer sets that fact alone to `null` on the same line. The reader still
+rejects malformed event lines. The original checks on the source and its counters still apply.
 
 ### Usage, router steps and unchanged kinds
 
@@ -89,6 +96,10 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   `tokens.cacheWrite`. A transcript gives its message input and tier split. A rollout gives
   the reported window and the last response's input. Neither uses a cumulative total as
   context size. An aggregate router call has no per-response context or tier split.
+  All four writers use `null` for an effort outside the key grammar or refused by the privacy
+  rules. A missing or inexact context count, a nonpositive window and a split without a matching
+  cache-write total leave just that field unknown. The rollout chain continues. Transcript
+  copies agree on model and exact usage. Effort comes from the first copy and never groups them.
 - `router_step` comes from `router-job-record`, format `"2"`, without a time. Each step has
   `result` (digest or `null` for a standalone job) and `position` (one-based index in its
   source list). A `step` of `probe_outcome` carries `channel` (key), `billing` (`api` or
@@ -196,15 +207,17 @@ Neither governance record supplies a time. Link by `result` to count a job's fin
 | `status`              | `passed`, `failed` or `blocked`                                               |
 | `complete`            | Boolean from `plan.bound`                                                     |
 | `gateValid`           | Boolean or `null` for an unknown or observing gate                            |
-| `mode`                | `required`, `observing` or `null` when unreported                             |
+| `mode`                | `required`, `observing` or `null` when unknown                                |
 | `base`, `tree`        | Each a Git object ID or `null` when unreported                                |
 
-A live result requires non-null `mode`, `base` and `tree` and supplies `timing.endedAt` as
-`occurredAt`.
-In this projection `observing` requires `gateValid: null`, as emitted by the writer. An
-inconsistent pair gives an `invalid_record` gap. Only `true` can satisfy the default predicate.
+A live result requires non-null `base` and `tree` and supplies `timing.endedAt` as `occurredAt`.
+It carries the reported mode except when an observing source reports a boolean `gateValid`.
+In that case preserve the version 1 gate value and outcome ID and write `mode: null`. An event
+with `mode: observing` still requires `gateValid: null`. Only `true` can satisfy the default predicate.
 The older `recorded-1` format keeps its existing status and completeness mapping, uses
-`base_sha` and `tree` where present and has no mode or end time. A reread keeps the original
+`base_sha` and `tree` where present and of the candidate's width and has no mode or end time.
+Check for a missing candidate before delivery attribution. Its gap stays at `candidate` even
+when the delivery is also missing. A reread keeps the original
 outcome ID. When the journal already holds the version 1 reading, its missing fields stay
 unknown under the collector's first-reading rule. The step link works with either version.
 

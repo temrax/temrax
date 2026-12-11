@@ -7,7 +7,9 @@ import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readJournal, type CollectResult } from '../src/index.ts';
+import { readObserverEvent } from '@temrax/schema/observer-event';
+import { readEvents } from '../src/event-content.ts';
+import { journalLines, readJournal, type CollectResult } from '../src/index.ts';
 import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
 
 const kinds = ['file', 'git-ref'] as const;
@@ -435,4 +437,47 @@ test('the old verification stays unchanged when a new reading supplies the mode,
   });
   assert.equal((await observer.collect()).duplicates, 1);
   assert.deepEqual(await entriesOf(observer), [old]);
+});
+
+test('a version 1 reading cannot hide a conflict between two version 2 readings in any order', async (t) => {
+  const old = usage();
+  const current = (effort: string) => ({
+    ...old,
+    schemaVersion: 2,
+    source: { ...(old.source as object), clientVersion: null },
+    payload: {
+      ...(old.payload as object),
+      effort,
+      contextTokens: null,
+      contextWindow: null,
+      cacheWriteTiers: null,
+    },
+  });
+  const a = current('high');
+  const b = current('low');
+  for (const order of [
+    [old, a, b],
+    [a, old, b],
+    [a, b, old],
+    [old, b, a],
+    [b, old, a],
+    [b, a, old],
+  ]) {
+    const events = order.map((value) => readObserverEvent(JSON.stringify(value)));
+    const { lines } = journalLines(null, events, events[0]!.observedAt, false);
+    assert.deepEqual(readEvents(lines), { events: [], refused: 0, duplicates: 1, conflicting: 1 });
+
+    const observer = observation(world(t, { repository: false }));
+    for (const event of events) observer.emit(event);
+    assert.deepEqual(facts(await observer.collect()), {
+      status: 'collected',
+      appended: 2,
+      duplicates: 1,
+      refused: 1,
+      olderReadingKept: 1,
+    });
+    const [kept, disclosure] = await entriesOf(observer);
+    assert.deepEqual(kept, events[0]);
+    assert.equal(disclosure!.kind, 'gap');
+  }
 });

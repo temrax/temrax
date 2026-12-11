@@ -10,7 +10,7 @@ import {
   type JobRecordProbe,
   type RouterJobRecord,
 } from '@temrax/schema/router-job-record';
-import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, usageEffort, type RecordFrame } from './event-line.ts';
 import type { AttemptBilling } from './router-result.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
@@ -43,7 +43,7 @@ function probeLines(frame: RecordFrame, probe: JobRecordProbe, index: number): s
       eventLine(frame, 'usage', place, {
         provider: probe.provider,
         model: probe.model,
-        effort: probe.effort,
+        effort: usageEffort(probe.effort),
         contextTokens: null,
         contextWindow: null,
         cacheWriteTiers: null,

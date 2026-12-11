@@ -22,9 +22,9 @@ const usage = {
   billing: null,
   effort: 'high',
   tokens: { input: 104, output: 1, reasoning: null, cachedInput: 0, cacheWrite: 4 },
-  contextWindow: 200,
-  contextTokens: 104,
-  cacheWriteTiers: { fiveMinutes: 3, oneHour: 1 },
+  contextWindow: null,
+  contextTokens: null,
+  cacheWriteTiers: null,
 };
 const review = {
   operation: 'review',
@@ -132,6 +132,19 @@ function line(
 }
 
 const request = line('usage', 'router-result', router, usage);
+const transcript = line(
+  'usage',
+  'claude-transcript',
+  { client: 'claude-code', session: digest },
+  { ...usage, contextTokens: 104, cacheWriteTiers: { fiveMinutes: 3, oneHour: 1 } },
+  time,
+  'structure-1',
+);
+const gap = line('gap', 'router-result', router, {
+  dimension: 'usage',
+  reason: 'missing_usage',
+  records: 1,
+});
 const job = (payload: object) => line('review_outcome', 'router-result', router, payload);
 const assigned = line('review_outcome', 'review-verdict', { delivery, role: 'review' }, verdict);
 const checked = line('verification_outcome', 'verify-result', verify, outcome, time);
@@ -151,9 +164,13 @@ const route = (payload: object) =>
 
 const table: readonly [string, object, 'read' | 'invalid_record' | 'unknown_format_version'][] = [
   ['usage', request, 'read'],
+  ['message with tier split', transcript, 'read'],
   [
     'wrong split',
-    { ...request, payload: { ...usage, cacheWriteTiers: { fiveMinutes: 2, oneHour: 1 } } },
+    {
+      ...transcript,
+      payload: { ...transcript.payload, cacheWriteTiers: { fiveMinutes: 2, oneHour: 1 } },
+    },
     'invalid_record',
   ],
   [
@@ -177,6 +194,12 @@ const table: readonly [string, object, 'read' | 'invalid_record' | 'unknown_form
     'invalid_record',
   ],
   ['observing', checked, 'read'],
+  ['preserved gate', { ...checked, payload: { ...outcome, gateValid: true, mode: null } }, 'read'],
+  [
+    'live without gate or mode',
+    { ...checked, payload: { ...outcome, mode: null } },
+    'invalid_record',
+  ],
   [
     'binding gate in observation',
     { ...checked, payload: { ...outcome, gateValid: true } },
@@ -209,6 +232,14 @@ const table: readonly [string, object, 'read' | 'invalid_record' | 'unknown_form
   ['billing switch', route(change), 'read'],
   ['unknown switch reason', route({ ...change, reason: 'other' }), 'invalid_record'],
   ['extra member', { ...request, extra: 1 }, 'invalid_record'],
+  ['extra context member', { ...request, context: { ...router, extra: 1 } }, 'invalid_record'],
+  [
+    'extra source member',
+    { ...request, source: { ...request.source, extra: 1 } },
+    'invalid_record',
+  ],
+  ['usage gap', gap, 'read'],
+  ['extra gap source member', { ...gap, source: { ...gap.source, extra: 1 } }, 'invalid_record'],
   [
     'missing client version',
     { ...request, source: { ...request.source, clientVersion: undefined } },

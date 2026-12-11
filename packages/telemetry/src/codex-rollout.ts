@@ -5,7 +5,7 @@ import type {
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
-import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
   isPlainObject,
@@ -231,12 +231,13 @@ function totalsOf(json: JsonRecord, payload: Record<string, unknown>, closed: bo
   if (total === null || last === null || info.last_usage_includes_reasoning !== true)
     return 'refused';
   const window = info.model_context_window;
-  if (window != null && (!isExactCount(json, info, 'model_context_window') || window === 0))
-    return 'refused';
   return {
     total,
     last,
-    contextWindow: typeof window === 'number' ? window : null,
+    contextWindow:
+      typeof window === 'number' && window > 0 && isExactCount(json, info, 'model_context_window')
+        ? window
+        : null,
     contextTokens: last.input,
   };
 }
@@ -355,7 +356,7 @@ function readTurnContext(
     closed && payload !== null && isInside(payload, turnContextKeys, turnContextCountFree)
       ? textOf(payload, 'model')
       : null;
-  reading.effort = reading.model === null ? null : textOf(payload, 'effort');
+  reading.effort = reading.model === null ? null : usageEffort(textOf(payload, 'effort'));
   if (reading.model === null)
     reading.out.push(
       gapLine(reading.frame, `model\n${line.index}`, {

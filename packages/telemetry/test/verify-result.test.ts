@@ -108,6 +108,38 @@ test('a record without a candidate is an attribution gap, not an outcome', () =>
   ]);
 });
 
+test('a missing candidate keeps the version 1 gap ID even without a delivery', () => {
+  const text = JSON.stringify(twin((record) => (record.candidate = null)));
+  const unbound = readTelemetryRecord(verifyResultSource, recordOf(text), {
+    ...telemetry,
+    context: {},
+  });
+  for (const lines of [read(text), unbound]) {
+    assert.deepEqual(gapsOf(lines), [gap('attribution', 'missing_source', 'recorded-1')]);
+    assert.equal(
+      eventsOf(lines)[0]!.eventId,
+      sha256(`verify-result\n${sha256(text)}\ngap\ncandidate`),
+    );
+  }
+});
+
+test('a recorded binding of another Git width loses only the incompatible added fact', () => {
+  const [clean] = eventsOf(read(fixtureObject(name)));
+  assert.ok(clean?.kind === 'verification_outcome' && clean.schemaVersion === 2);
+  for (const [field, fact] of [
+    ['base_sha', 'base'],
+    ['tree', 'tree'],
+  ] as const) {
+    const text = JSON.stringify({ ...fixtureObject(name), [field]: 'a'.repeat(64) });
+    const [event] = eventsOf(read(text));
+    assert.equal(
+      event!.eventId,
+      sha256(`verify-result\n${sha256(text)}\nverification_outcome\noutcome`),
+    );
+    assert.deepEqual(event!.payload, { ...clean.payload, [fact]: null });
+  }
+});
+
 test('claim 8: the valid twin is read; an invalid twin and an unknown version are gaps', () => {
   assert.equal(eventsOf(read(fixtureObject(name)))[0]!.kind, 'verification_outcome');
   const invalid = [
@@ -215,12 +247,28 @@ test('verdicts, the gate and the binding of a version 1 result are read as writt
   assert.equal(observing.gateValid, null);
 });
 
+test('observing results keep the version 1 outcome, gate value and ID even with a boolean gate', () => {
+  for (const gateValid of [null, true, false]) {
+    const text = JSON.stringify({ ...fixtureObject(live), mode: 'observing', gateValid });
+    const [event, ...rest] = eventsOf(read(text));
+    assert.deepEqual(rest, []);
+    assert.ok(event?.kind === 'verification_outcome' && event.schemaVersion === 2);
+    assert.equal(
+      event.eventId,
+      sha256(`verify-result\n${sha256(text)}\nverification_outcome\noutcome`),
+    );
+    assert.equal(event.payload.mode, gateValid === null ? 'observing' : null);
+    assert.equal(event.payload.gateValid, gateValid);
+    assert.equal(event.payload.status, 'passed');
+    assert.equal(event.payload.complete, true);
+  }
+});
+
 test('claim 8 for version 1: foreign, partial and invalid files are gaps, never outcomes', () => {
   assert.equal(eventsOf(read(fixtureObject(live)))[0]!.kind, 'verification_outcome');
   const text = fixtureText(live);
   const invalid: (string | object)[] = [
     liveTwin((record) => (record.verdict = 'green')),
-    liveTwin((record) => (record.mode = 'observing')),
     liveTwin((record) => (record.reason = 'red_evidence')),
     liveTwin((record) => (record.candidate = 'not-a-commit')),
     liveTwin((record) => (record.kind = 'green-record')),

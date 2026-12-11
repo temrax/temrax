@@ -70,7 +70,8 @@ export function sameContent(a: ObserverEvent, b: ObserverEvent): boolean {
 // names different content apart from the version attributes is left out whole.
 export function readEvents(given: readonly string[], stream?: ObservationStream) {
   const lines = readList(given, isText, 'journalLines');
-  const first = new Map<string, ObserverEvent>();
+  const first: ObserverEvent[] = [];
+  const comparisons = new Map<string, ObserverEvent>();
   const conflicting = new Set<string>();
   let refused = 0;
   let duplicates = 0;
@@ -84,11 +85,16 @@ export function readEvents(given: readonly string[], stream?: ObservationStream)
       continue;
     }
     if (stream !== undefined && event.stream !== stream) continue;
-    const earlier = first.get(event.eventId);
-    if (earlier === undefined) first.set(event.eventId, event);
-    else if (sameContent(earlier, event)) duplicates += 1;
-    else conflicting.add(event.eventId);
+    const earlier = comparisons.get(event.eventId);
+    if (earlier === undefined) {
+      first.push(event);
+      comparisons.set(event.eventId, event);
+    } else if (sameContent(earlier, event)) {
+      duplicates += 1;
+      // A matching v2 reading covers all v1 facts and can also detect a later v2 conflict.
+      if (event.schemaVersion > earlier.schemaVersion) comparisons.set(event.eventId, event);
+    } else conflicting.add(event.eventId);
   }
-  const events = [...first.values()].filter((item) => !conflicting.has(item.eventId));
+  const events = first.filter((item) => !conflicting.has(item.eventId));
   return { events, refused, duplicates, conflicting: conflicting.size };
 }

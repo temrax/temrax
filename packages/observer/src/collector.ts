@@ -139,9 +139,12 @@ function readInbox(
     const kept = filterStored(event, settings);
     return kept.status === 'kept' ? [event, kept.event] : [event];
   };
-  const known = new Map<string, readonly ObserverEvent[]>(
-    journal.entries.map((entry) => [entry.event.eventId, forms(entry.event)]),
-  );
+  const known = new Map<string, (readonly ObserverEvent[])[]>();
+  for (const { event } of journal.entries) {
+    const prior = known.get(event.eventId);
+    if (prior) prior.push(forms(event));
+    else known.set(event.eventId, [forms(event)]);
+  }
   const read: InboxRead = {
     events: [],
     consumed: [],
@@ -155,9 +158,15 @@ function readInbox(
     const prior = known.get(event.eventId);
     if (prior === undefined) {
       read.events.push(event);
-      known.set(event.eventId, [event]);
-    } else if (prior.some((earlier) => sameContent(earlier, event))) read.duplicates++;
-    else return false;
+      known.set(event.eventId, [[event]]);
+    } else {
+      if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
+        return false;
+      // Remember the first matching v2 duplicate for this batch without backfilling the journal.
+      if (event.schemaVersion === 2 && !prior.some((reading) => reading[0]!.schemaVersion === 2))
+        prior.push([event]);
+      read.duplicates++;
+    }
     return true;
   };
   // Each refused record is disclosed once as a gap. A record refused by the reader or the filter

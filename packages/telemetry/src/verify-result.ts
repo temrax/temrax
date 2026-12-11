@@ -131,10 +131,6 @@ function decodeVerification(
 
   if (formatVersion === resultFormat) {
     const result = readResult(record);
-    if (result.mode === 'observing' && result.gateValid !== null)
-      return [
-        gapLine(frame, 'outcome', { dimension: 'source', reason: 'invalid_record', records: 1 }),
-      ];
     if (telemetry.context.delivery === undefined) return missingDelivery();
     return [
       eventLine(
@@ -149,7 +145,8 @@ function decodeVerification(
           complete: result.plan.bound,
           gateValid: result.gateValid,
           candidate: result.candidate,
-          mode: result.mode,
+          // Keep the version 1 gate value when the reported mode contradicts it.
+          mode: result.mode === 'observing' && result.gateValid !== null ? null : result.mode,
           base: result.base,
           tree: result.tree,
         },
@@ -159,7 +156,6 @@ function decodeVerification(
     ];
   }
   const verification = readRecorded(record);
-  if (telemetry.context.delivery === undefined) return missingDelivery();
   // An exit record written without Git context names no candidate and cannot be attributed.
   if (verification.candidate === null)
     return [
@@ -169,6 +165,8 @@ function decodeVerification(
         records: 1,
       }),
     ];
+  if (telemetry.context.delivery === undefined) return missingDelivery();
+  const width = verification.candidate.length;
   return [
     eventLine(frame, 'verification_outcome', 'outcome', {
       run: sha256(`verify-run\n${verification.run}`),
@@ -178,8 +176,8 @@ function decodeVerification(
       gateValid: verification.gate,
       candidate: verification.candidate,
       mode: null,
-      base: verification.base_sha,
-      tree: verification.tree,
+      base: verification.base_sha?.length === width ? verification.base_sha : null,
+      tree: verification.tree?.length === width ? verification.tree : null,
     }),
   ];
 }

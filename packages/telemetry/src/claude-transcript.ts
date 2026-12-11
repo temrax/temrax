@@ -5,7 +5,7 @@ import type {
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
-import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
   isPlainObject,
@@ -284,22 +284,28 @@ function readLine(line: JsonLine): Reading {
   )
     return { kind: 'invalid', id };
   const usage = message.usage;
-  const effort = textOf(document, 'effort');
+  const tokens = !Object.hasOwn(message, 'usage')
+    ? 'missing_usage'
+    : isPlainObject(usage)
+      ? tokensOf(line.json, usage, model)
+      : 'invalid_record';
   const cache = isPlainObject(usage) ? usage.cache_creation : null;
   const fiveMinutes = countOf(line.json, cache, 'ephemeral_5m_input_tokens');
   const oneHour = countOf(line.json, cache, 'ephemeral_1h_input_tokens');
   return {
-    effort,
-    cacheWriteTiers: fiveMinutes === null || oneHour === null ? null : { fiveMinutes, oneHour },
+    effort: usageEffort(textOf(document, 'effort')),
+    cacheWriteTiers:
+      typeof tokens !== 'string' &&
+      fiveMinutes !== null &&
+      oneHour !== null &&
+      fiveMinutes + oneHour === tokens.cacheWrite
+        ? { fiveMinutes, oneHour }
+        : null,
     kind: 'message',
     id,
     occurredAt: document.timestamp as string,
-    identity: exactText(line.json, [model, effort, usage ?? null]),
-    tokens: !Object.hasOwn(message, 'usage')
-      ? 'missing_usage'
-      : isPlainObject(usage)
-        ? tokensOf(line.json, usage, model)
-        : 'invalid_record',
+    identity: exactText(line.json, [model, usage ?? null]),
+    tokens,
     model,
     version: clientVersionOf(document, 'version'),
   };

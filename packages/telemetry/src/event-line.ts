@@ -1,4 +1,6 @@
 import type { TelemetryContext } from '@temrax/core/observation';
+import { hasFixedSecret } from '@temrax/schema/json-text';
+import version2 from '@temrax/schema/observer-event-v2.schema.json' with { type: 'json' };
 import {
   ObserverEventRefusal,
   readObserverEvent,
@@ -10,6 +12,12 @@ import { sha256 } from './record.ts';
 
 type Kind = ObserverEvent['kind'];
 export type PayloadOf<K extends Kind> = Extract<ObserverEvent, { kind: K }>['payload'];
+
+// Source formats admit wider effort strings. Only the added fact can be lost here.
+const key = new RegExp(version2.$defs.key.pattern, 'u');
+export function usageEffort(value: string | null): string | null {
+  return value !== null && key.test(value) && !hasFixedSecret([value]) ? value : null;
+}
 
 /** What every event read from one record shares. */
 export interface RecordFrame {

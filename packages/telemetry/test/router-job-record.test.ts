@@ -17,6 +17,24 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 const idOf = (digest: string, kind: string, place: string) =>
   sha256(['router-job-record', digest, kind, place].join('\n'));
 
+test('a probe keeps its version 1 usage and ID even when its effort is not a key', () => {
+  for (const effort of ['high', 'High', 'x.high']) {
+    const record = fixtureObject(V2);
+    record.probes[0].effort = effort;
+    const [event] = eventsOf(read(record));
+    assert.ok(event?.kind === 'usage' && event.schemaVersion === 2, effort);
+    assert.equal(event.eventId, idOf(record.result, 'usage', 'probe-0'));
+    assert.equal(event.payload.effort, effort === 'high' ? 'high' : null);
+    assert.deepEqual(event.payload.tokens, {
+      input: 1000,
+      cachedInput: null,
+      cacheWrite: null,
+      output: 200,
+      reasoning: null,
+    });
+  }
+});
+
 test('the recorded version 2 record: usage and both amounts of the API call, a step for the remembered qualification, gaps for the call without usage', () => {
   const text = fixtureText(V2);
   const record = fixtureObject(V2);

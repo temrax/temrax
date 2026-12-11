@@ -5,7 +5,7 @@ import type {
 } from '@temrax/core/observation';
 import { parseResult, ResultRefusal, type Result } from '@temrax/schema';
 import type { ReviewOutcomePayload, UsagePayload } from '@temrax/schema/observer-event';
-import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, usageEffort, type RecordFrame } from './event-line.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
 type Attempt = Result['attempts'][number];
@@ -107,7 +107,7 @@ function attemptLines(
       eventLine(frame, 'usage', place, {
         provider: providerOf[attempt.channel],
         model: attempt.model,
-        effort: attempt.effort,
+        effort: usageEffort(attempt.effort),
         contextTokens: null,
         contextWindow: null,
         cacheWriteTiers: null,

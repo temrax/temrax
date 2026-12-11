@@ -85,7 +85,7 @@ function checkVerification(
   else {
     requireFact(
       formatVersion === '1' &&
-        mode !== null &&
+        (mode !== null || gateValid !== null) &&
         base !== null &&
         tree !== null &&
         occurredAt !== null,

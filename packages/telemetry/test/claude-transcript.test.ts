@@ -52,6 +52,38 @@ const gap = (
   clientVersion,
 });
 
+test('a mismatched tier split leaves the version 1 message usage intact', () => {
+  const [message] = rows().slice(1);
+  message.effort = 'high';
+  const [clean] = eventsOf(read(textOf([message])));
+  assert.ok(clean?.kind === 'usage' && clean.schemaVersion === 2);
+  assert.equal(
+    clean.eventId,
+    sha256(`claude-transcript\n${session}\nusage\nmessage\nexample-message-1`),
+  );
+  assert.deepEqual(clean.payload.cacheWriteTiers, { fiveMinutes: 0, oneHour: 200 });
+  assert.equal(clean.payload.effort, 'high');
+  message.message.usage.cache_creation.ephemeral_5m_input_tokens = 1;
+  assert.deepEqual(eventsOf(read(textOf([message]))), [
+    { ...clean, payload: { ...clean.payload, cacheWriteTiers: null } },
+  ]);
+});
+
+test('effort is optional and never divides copies of the same transcript message', () => {
+  const [, first, second] = rows();
+  first.effort = 'high';
+  second.effort = 'low';
+  const [clean] = eventsOf(read(textOf([first])));
+  assert.ok(clean?.kind === 'usage' && clean.schemaVersion === 2);
+  assert.deepEqual(eventsOf(read(textOf([first, second]))), [clean]);
+  for (const effort of ['High', 'x.high', 'sk-' + 'a'.repeat(20)]) {
+    first.effort = effort;
+    assert.deepEqual(eventsOf(read(textOf([first, second]))), [
+      { ...clean, payload: { ...clean.payload, effort: null } },
+    ]);
+  }
+});
+
 test('the recorded example gives one usage per model call in the neutral token form', () => {
   const events = eventsOf(read(fixtureText(name)));
   assert.deepEqual(

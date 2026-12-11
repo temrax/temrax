@@ -32,6 +32,25 @@ const gap = (dimension: string, reason: string, formatVersion: string | null = '
   formatVersion,
 });
 
+test('an attempt keeps its version 1 usage and ID even when its effort is not a key', () => {
+  for (const effort of ['high', 'High', 'x.high']) {
+    const record = fixtureObject(name);
+    record.attempts[1].effort = effort;
+    const text = JSON.stringify(record);
+    const event = eventsOf(read(text))[3];
+    assert.ok(event?.kind === 'usage' && event.schemaVersion === 2, effort);
+    assert.equal(event.eventId, sha256(`router-result\n${sha256(text)}\nusage\nattempt-1`));
+    assert.equal(event.payload.effort, effort === 'high' ? 'high' : null);
+    assert.deepEqual(event.payload.tokens, {
+      input: 4000,
+      cachedInput: null,
+      cacheWrite: null,
+      output: 300,
+      reasoning: null,
+    });
+  }
+});
+
 test('the recorded example gives its outcome, a usage gap for the attempt without usage, and the usage, API equivalent and amount-paid gap of the completed attempt', () => {
   const text = fixtureText(name);
   const events = eventsOf(read(text));

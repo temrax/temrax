@@ -57,6 +57,35 @@ const gap = (
 });
 const tokens = (event: { payload: unknown }) => (event.payload as { tokens: unknown }).tokens;
 
+test('an unrepresentable window or effort preserves both usages in the version 1 chain', () => {
+  const clean = eventsOf(read(fixtureText(name)));
+  const usages = clean.filter((event) => event.kind === 'usage');
+  assert.deepEqual(
+    usages.map((event) => event.eventId),
+    [5, 9].map((index) => sha256(`codex-rollout\n${thread}\nusage\nusage\n${index}`)),
+  );
+  for (const token of ['0', '-1', '1.5', '0.99999999999999999', '9007199254740992', '"wide"']) {
+    const text = fixtureText(name).replace(
+      '"model_context_window":1000000',
+      `"model_context_window":${token}`,
+    );
+    const expected = clean.map((event) =>
+      event === usages[0]
+        ? { ...event, payload: { ...event.payload, contextWindow: null } }
+        : event,
+    );
+    assert.deepEqual(eventsOf(read(text)), expected, token);
+  }
+  const lines = rows();
+  lines[1].payload.effort = 'High';
+  assert.deepEqual(
+    eventsOf(read(textOf(lines))),
+    clean.map((event) =>
+      event.kind === 'usage' ? { ...event, payload: { ...event.payload, effort: null } } : event,
+    ),
+  );
+});
+
 test('the recorded example gives each response once and the turn as a span', () => {
   const events = eventsOf(read(fixtureText(name)));
   assert.deepEqual(
