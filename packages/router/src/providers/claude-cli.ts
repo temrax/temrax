@@ -193,8 +193,8 @@ function streamProgress(events: readonly Event[]): ProbeDiagnostic['progress'] {
   return kinds.includes('unlisted') ? 'unknown' : 'none';
 }
 
-// The one value of a usage field that is no counter: the service tier's name, a direct field.
-const USAGE_LABELS: ReadonlySet<string> = new Set(['service_tier']);
+// A string made only of decimal digits is a count written as text, never a label.
+const DIGITS = /^[0-9]+$/u;
 
 // Every value inside a nested object or array of a usage field; the containers themselves are none.
 function leaves(value: unknown): unknown[] {
@@ -203,23 +203,30 @@ function leaves(value: unknown): unknown[] {
     : [value];
 }
 
-// The usage on the result: no usage field; valid counters that are all zero, cache counters
-// included; any counter above zero; or a usage field that cannot be read: `claudeUsage` refuses it,
-// or a value in it is neither a count (a whole number of zero or more) nor, as a direct field, the
-// service tier's name. `unknown` without a result.
+// The usage on the result, read over every leaf of the usage field at any depth: no usage field;
+// zero when every numeric leaf is a count (a whole number of zero or more) and all of them are zero,
+// cache counters included; positive when any is above zero; invalid when `claudeUsage` refuses the
+// field, or a leaf is a number that is no count, a string made only of decimal digits, or anything
+// but a number, a string, null or a boolean. Other strings, null and booleans are labels (the
+// service tier, the region, the speed, an absent credit) and carry no evidence of work; their values
+// are never copied. `unknown` without a result.
 export function usageForm(result: Event | undefined): ProbeDiagnostic['usage'] {
   if (result === undefined) return 'unknown';
   if (!Object.hasOwn(result, 'usage')) return 'absent';
   const native = result.usage;
   if (claudeUsage(native) === null || native === null || typeof native !== 'object')
     return 'invalid';
-  const counters: unknown[] = [];
-  for (const [name, value] of Object.entries(native)) {
-    if (USAGE_LABELS.has(name) && typeof value === 'string') continue;
-    counters.push(...leaves(value));
+  let positive = false;
+  for (const value of leaves(native)) {
+    if (typeof value === 'number') {
+      const counted = count(value);
+      if (counted === undefined) return 'invalid';
+      positive ||= counted > 0;
+    } else if (typeof value === 'string') {
+      if (DIGITS.test(value)) return 'invalid';
+    } else if (value !== null && typeof value !== 'boolean') return 'invalid';
   }
-  if (counters.some((value) => count(value) === undefined)) return 'invalid';
-  return counters.some((value) => (value as number) > 0) ? 'positive' : 'zero';
+  return positive ? 'positive' : 'zero';
 }
 
 // The statement that the provider rejected the call before any inference. True only when all of
