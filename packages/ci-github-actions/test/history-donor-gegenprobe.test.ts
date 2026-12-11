@@ -50,6 +50,8 @@ const branchPin: DonorRule = {
   base: groupB,
   baseParent: parentOfB,
   workflow: { ref: sourceRef, sha: groupB },
+  // This run's own workflow URL (added with the binding to the run's own required workflow).
+  workflowUrl: requiredUrl,
 };
 /** A pin to a commit: every run's workflow commit is the pinned one (fact 11). */
 const commitPin: DonorRule = { ...branchPin, workflow: { ref: sourceRef, sha: pinned } };

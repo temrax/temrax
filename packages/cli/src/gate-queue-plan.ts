@@ -12,6 +12,7 @@ import {
   actionsApi,
   chooseDonor,
   ghCommand,
+  ownWorkflowUrl,
   type ActionsApi,
   type DonorChoice,
 } from '@temrax/ci-github-actions';
@@ -89,19 +90,23 @@ const commitValue = (value: string, name: string) => {
 
 /**
  * The donor of this run's history, through the run's own listing (`chooseDonor` of the CI
- * adapter). B's first parent comes from Git; a platform call that refuses means no donor.
+ * adapter). B's first parent comes from Git; the donor runs this run's own required workflow, whose
+ * URL the run's own entry at its group commit names; a platform call that refuses means no donor.
  */
 export async function historyDonor(
   api: ActionsApi,
   repository: string,
   target: GitRepository,
-  base: string,
+  run: { readonly id: string; readonly base: string; readonly group: string },
   workflow: { readonly ref: string; readonly sha: string },
 ): Promise<DonorChoice> {
+  const { base } = run;
   const baseParent = await resolveCommit(target, `${base}^1`);
   if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
   try {
-    return await chooseDonor(api, { repository, base, baseParent, workflow });
+    const workflowUrl = await ownWorkflowUrl(api, run);
+    if (workflowUrl === null) return { outcome: 'none', reason: 'own_run_unknown' };
+    return await chooseDonor(api, { repository, base, baseParent, workflow, workflowUrl });
   } catch (error) {
     if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
     throw error;
@@ -260,7 +265,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
             actionsApi(repository, host.github?.(gh) ?? ghCommand({ program: gh })),
             repository,
             target,
-            base,
+            { id: context.run.id, base, group },
             context.workflow,
           );
     let history: History | null = null;

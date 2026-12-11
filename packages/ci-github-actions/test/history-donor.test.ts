@@ -8,6 +8,7 @@ import { CiRefusal } from '@temrax/core/ci';
 import {
   chooseDonor,
   historyArtifactName,
+  ownWorkflowUrl,
   type ActionsApi,
   type DonorRule,
   type RunArtifact,
@@ -25,6 +26,7 @@ const rule: DonorRule = {
   baseParent: PARENT,
   // The branch pin: the run's own workflow commit is B.
   workflow: { ref: REF, sha: B },
+  workflowUrl: 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/77',
 };
 
 function donorRun(overrides: Partial<WorkflowRun> = {}): WorkflowRun {
@@ -196,4 +198,32 @@ test('the manifest agrees with the run object and this run’s source on every f
     ),
     'donor',
   );
+});
+
+test('the donor runs the own required workflow of this run: another required workflow at the same path is none', async () => {
+  const other = 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/78';
+  assert.equal(await reason(choose([donorRun({ workflowUrl: other })])), 'no_run');
+  // Its twin: the same run with this run's own URL is the donor.
+  assert.equal(await reason(choose([donorRun()])), 'donor');
+  // A run that is not ruleset-required itself (its own URL a repository workflow's) has no donor.
+  const shadowOwn = {
+    ...rule,
+    workflowUrl: 'https://api.github.com/repos/toy-owner/toy-repo/actions/workflows/12',
+  };
+  assert.equal(await reason(choose([donorRun()], undefined, undefined, shadowOwn)), 'no_run');
+});
+
+test('ownWorkflowUrl: the one merge_group run of this ID at the own group commit', async () => {
+  const Q = 'f'.repeat(40);
+  const url = 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/77';
+  const mine = donorRun({ id: '4712', head: Q, status: 'in_progress', conclusion: null });
+  const lookup = (runs: readonly WorkflowRun[]) =>
+    ownWorkflowUrl(api(runs, [], {}), { id: '4712', group: Q });
+  assert.equal(await lookup([donorRun(), mine]), url);
+  // Twins: no run of this ID at Q, a run of this ID of another repository, of another event.
+  assert.equal(await lookup([donorRun()]), null);
+  assert.equal(await lookup([{ ...mine, repository: 'toy-owner/other' }]), null);
+  assert.equal(await lookup([{ ...mine, event: 'pull_request' }]), null);
+  // A run without a workflow URL names none.
+  assert.equal(await lookup([{ ...mine, workflowUrl: null }]), null);
 });

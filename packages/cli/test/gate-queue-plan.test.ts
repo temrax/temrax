@@ -471,6 +471,14 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
         });
         if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${base2}&per_page=100`))
           return json({ total_count: 1, workflow_runs: [runObject(4711, base2)] });
+        // Run 2's own entry at its group commit, still going: its workflow URL is the donor's.
+        if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${group2}&per_page=100`))
+          return json({
+            total_count: 1,
+            workflow_runs: [
+              { ...runObject(4712, group2), status: 'in_progress', conclusion: null },
+            ],
+          });
         if (path.endsWith('/actions/runs/4711/artifacts?per_page=100'))
           return json({
             total_count: 3,

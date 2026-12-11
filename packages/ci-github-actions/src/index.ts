@@ -40,6 +40,7 @@ export {
 } from './run-artifacts.ts';
 export {
   chooseDonor,
+  ownWorkflowUrl,
   historyArtifactName,
   type DonorChoice,
   type DonorRule,

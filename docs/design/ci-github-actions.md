@@ -85,11 +85,14 @@ name makes it `unreadable`. The gate decides what an unreadable artifact means.
 `merge_group` and group commit, and a run answer now also names its `workflow_url` when GitHub
 sends one (a ruleset-required run's ends in `/actions/required_workflows/<id>`; absent, it names
 none). `collectHistoryArtifacts` collects G's artifacts of the prefix `temrax-history-` by the
-rules above. `chooseDonor(api, rule)` chooses the run whose history this run takes: the one
-`merge_group` run at B of this repository that is ruleset-required on this run's required path,
+rules above. `ownWorkflowUrl(api, run)` reads this run's own workflow URL from its entry among the
+`merge_group` runs at its own group commit. `chooseDonor(api, rule)` chooses the run whose history
+this run takes: the one `merge_group` run at B of this repository that runs this run's own
+ruleset-required workflow (the same workflow URL) on this run's required path,
 completed green, whose `temrax-history-<attempt>` artifact of that attempt is listed for it and
 readable, and whose manifest agrees with the run object and this run's source on every field
 (repository, run ID and attempt, group commit B, its base B's first parent, the workflow ref, and the
 workflow commit: under the branch pin the donor's own base, under a pin to a commit that commit).
-Otherwise there is no donor (`no_run`, `ambiguous`, `not_succeeded`, `artifact_missing`,
+Otherwise there is no donor (`own_run_unknown`, `no_run`, `ambiguous`, `not_succeeded`,
+`artifact_missing`,
 `artifact_unreadable`, `manifest_mismatch`).

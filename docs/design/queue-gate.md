@@ -868,7 +868,8 @@ donor's group commit must be the next run's B.
 The next run takes the index only from a **donor run** for which every one of these holds:
 
 - the event is `merge_group` and its head is the next run's own B;
-- the run is a required run, its workflow URL under `required_workflows` (fact 2);
+- the run is a required run of this run's own required workflow: its workflow URL under
+  `required_workflows` (fact 2) is the one this run's own entry at its group commit names;
 - it belongs to this repository, and its path is the required path the active entry names;
 - its source (workflow ref and commit, in the run object and the manifest alike) is what the active
   entry names, applied to that run. Under the branch pin that is the required path at

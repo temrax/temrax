@@ -252,7 +252,13 @@ function serverVerify(
   return async (subject) => {
     const api = actionsApi(run.name, runner);
     // G's own donor, chosen through its own listing, never P's: the growth basis G binds V to.
-    const donor = await historyDonor(api, run.name, git, run.base, verify.workflow);
+    const donor = await historyDonor(
+      api,
+      run.name,
+      git,
+      { id: String(run.id), base: run.base, group: run.group },
+      verify.workflow,
+    );
     if (donor.outcome === 'donor')
       try {
         kept.history = readHistory(donor.content.manifest, donor.content.files);

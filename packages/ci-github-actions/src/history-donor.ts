@@ -21,6 +21,11 @@ export interface DonorRule {
   readonly baseParent: string;
   /** This run's `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`. */
   readonly workflow: { readonly ref: string; readonly sha: string };
+  /**
+   * This run's own workflow URL (`ownWorkflowUrl`): the donor is a run of the same required
+   * workflow, never of another one, even at the same path.
+   */
+  readonly workflowUrl: string;
 }
 
 export type DonorChoice =
@@ -36,6 +41,7 @@ export type DonorChoice =
   | {
       readonly outcome: 'none';
       readonly reason:
+        | 'own_run_unknown'
         | 'no_run'
         | 'ambiguous'
         | 'not_succeeded'
@@ -54,9 +60,29 @@ function pathOf(ref: string): string | null {
 }
 
 /**
+ * This run's own workflow URL, read from the repository's `merge_group` runs at its own group
+ * commit: the one run with this run's ID there, of this repository, or `null` (then there is no
+ * donor). A run that is not ruleset-required has a URL of its own that no donor matches.
+ */
+export async function ownWorkflowUrl(
+  api: ActionsApi,
+  own: { readonly id: string; readonly group: string },
+): Promise<string | null> {
+  const runs = (await api.queueRuns(own.group)).filter(
+    (run) =>
+      run.id === own.id &&
+      run.event === 'merge_group' &&
+      run.head === own.group &&
+      run.repository === api.repository,
+  );
+  return runs.length === 1 ? runs[0]!.workflowUrl : null;
+}
+
+/**
  * The donor run of this run, or why there is none. The donor is the `merge_group` run of this
- * repository whose head is B; it is a required run (its workflow URL under `required_workflows`)
- * on this run's required path; it is the run's latest attempt and that attempt succeeded; its
+ * repository whose head is B; it is a run of this run's own required workflow (the same workflow
+ * URL, under `required_workflows`) on this run's required path; it is the run's latest attempt and
+ * that attempt succeeded; its
  * history artifact of that attempt is listed for that run and head; and its manifest agrees with
  * the run object and with this run's source on every field: repository, run ID and attempt, group
  * commit B, its base B's first parent, the same workflow ref, and the workflow commit the entry
@@ -72,6 +98,7 @@ export async function chooseDonor(api: ActionsApi, rule: DonorRule): Promise<Don
       run.repository === rule.repository &&
       run.workflowUrl !== null &&
       requiredWorkflowUrl.test(run.workflowUrl) &&
+      run.workflowUrl === rule.workflowUrl &&
       run.path === path,
   );
   if (runs.length === 0) return { outcome: 'none', reason: 'no_run' };
