@@ -37,7 +37,8 @@ the adapter found the tools in `node_modules`; now their identity must come from
 a project with npm's `package-lock.json`, Yarn's lockfile, another lockfile version, or a lockfile
 outside the read form gets the reason `launcher_unknown` (target `pnpm-lock.yaml`, or the folder)
 from `checkSteps`. `describe` answers `unavailable`, so the plan blocks: `temrax verify` and the
-queue run's job P answer `adapter_refused` with `checks: { reason: "launcher_unknown", target }`.
+queue run's job P answer `adapter_refused` and name `{ reason: "launcher_unknown", target }` (in
+`detail.checks` and `checks`).
 npm's `package-lock.json` version 3 follows as a package of its own before the next release. The
 test runners `vitest` and `playwright` still find their launchers in `node_modules` when they
 plan, so the queue run's job P cannot plan their test steps (a known limit; the `node` runner

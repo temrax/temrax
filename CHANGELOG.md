@@ -11,6 +11,19 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ## Unreleased
 
+### Breaks
+
+- Static checks need pnpm's lockfile (`@temrax/stack-node`, row M7.6n). The type check, the
+  build, the format check and the lint name their tool (TypeScript, Prettier, ESLint) by its
+  identity in `pnpm-lock.yaml`, and a run binds it to the installed package before the step runs. A
+  project without a pnpm lockfile of version 9 (npm's `package-lock.json`, Yarn's lockfile, another
+  lockfile version, or one outside the form the adapter reads) plans no static checks any more:
+  `checkSteps` names `launcher_unknown`, and `temrax verify` answers `adapter_refused` with
+  `detail.checks: { reason: "launcher_unknown", target: "pnpm-lock.yaml" }` (the queue run's job P
+  with `checks`). To move over, keep the
+  project on pnpm's lockfile version 9; npm's `package-lock.json` version 3 follows before 0.5.0.
+  Every static step's identity changes once, so stored plan approvals are given again.
+
 ### Guarantees
 
 <!-- prettier-ignore -->
