@@ -50,6 +50,7 @@ import {
   THREAD,
   WORKDIR,
 } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { releaseFor } from './support/view.ts';
 
 const request = (fields: Partial<AttemptRequest> = {}): AttemptRequest => ({
@@ -74,6 +75,7 @@ const claude = (
     environment: { PATH: '/usr/bin', ...environment },
     launch: h.launch,
     maxBudgetUsd: 5,
+    personalHost: personalHost(),
   });
   return { ...h, adapter };
 };

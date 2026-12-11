@@ -10,7 +10,8 @@ export type RouterRefusalCode =
   | 'view_refused'
   | 'view_incomplete'
   | 'request_refused'
-  | 'endpoint_mismatch';
+  | 'endpoint_mismatch'
+  | 'subscription_not_personal';
 
 // A refusal before any provider call. The message names key names and files, never a key value.
 export class RouterRefusal extends Error {
