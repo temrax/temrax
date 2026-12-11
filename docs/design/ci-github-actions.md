@@ -10,8 +10,9 @@ synthetic suite; this package adds no CI job). Tested against a stub only: no li
 token and no network in the suite. Written new.
 
 **Packages.** `@temrax/schema/ci` reads the two records exactly (`ci-dispatch`, `ci-shard-result`,
-version 1), and since row M7.6a the two manifests of the queue run: `ci-verify-plan` (P's plan
-artifact) and `ci-verify-run` (V's artifact), version 1 ([queue gate](queue-gate.md), "Trust
+version 1), since row M7.6a the two manifests of the queue run: `ci-verify-plan` (P's plan
+artifact) and `ci-verify-run` (V's artifact), and since row M7.6b `ci-history-run` (G's history
+artifact), version 1 ([queue gate](queue-gate.md), "Trust
 boundaries of G and V"). `@temrax/core/ci` holds the provider-neutral `CiAdapter` seam the entry layer supplies.
 `@temrax/ci-github-actions` (dependency table row 3) implements it, including its GitHub access:
 record 0012 decision 2 gives dispatch, results, artifacts and concurrency to the CI adapter, and
@@ -79,3 +80,16 @@ attempt. An artifact the listing names for another run or head, or an expired on
 `unreadable` without a download; a download or an archive the reader refuses is `unreadable` too.
 The archive gives the manifest `manifest.json` and the record files `evidence/<sha256>`; any other
 name makes it `unreadable`. The gate decides what an unreadable artifact means.
+
+**The donor of the history** (row M7.6b). A sixth call lists the repository's runs by event
+`merge_group` and group commit, and a run answer now also names its `workflow_url` when GitHub
+sends one (a ruleset-required run's ends in `/actions/required_workflows/<id>`; absent, it names
+none). `collectHistoryArtifacts` collects G's artifacts of the prefix `temrax-history-` by the
+rules above. `chooseDonor(api, rule)` chooses the run whose history this run takes: the one
+`merge_group` run at B of this repository that is ruleset-required on this run's required path,
+completed green, whose `temrax-history-<attempt>` artifact of that attempt is listed for it and
+readable, and whose manifest agrees with the run object and this run's source on every field
+(repository, run ID and attempt, group commit B, its base B's first parent, the workflow ref, and the
+workflow commit: under the branch pin the donor's own base, under a pin to a commit that commit).
+Otherwise there is no donor (`no_run`, `ambiguous`, `not_succeeded`, `artifact_missing`,
+`artifact_unreadable`, `manifest_mismatch`).

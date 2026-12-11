@@ -801,7 +801,9 @@ writer is the owner's account, so that the stores only grow rests on the writers
 and the pre-push hook, a property of the client: a [residual](#residuals). The run can detect part
 of it (rows M7.2 and M7.6b): G records the store tips it read in its history, and a later run
 refuses a tip that does not descend from the recorded one or whose chain drops an entry, as the
-contract store's readers already do. A namespace protected by a branch or tag ruleset is not open to
+contract store's readers already do. Each judgement checks the tips it fetched against the donor's:
+a recorded tip that is gone, does not descend, or whose tree lacks a file of the recorded tree
+voids the run (`records_rewritten`). A namespace protected by a branch or tag ruleset is not open to
 the configured refs, which may not lie below `heads/` or `tags/`
 ([verify contracts](verify-contracts.md), "Configuration version 4"); it would be a format change of
 its own. Whether a ruleset can protect `refs/temrax/**` is an owner try, still open. If the owner
@@ -810,27 +812,59 @@ the chosen invocation avoids, and it departs from REQ-TEAM-005: a requirement ch
 
 ## History, retention and evidence import
 
-**The index (stage 1b).** For `node --test`, a scaffold's growth basis is its newest green run with
-record, base plan and every receipt stored and complete, and a plan approval names up to two basis
-scaffolds, `initial` and `previous` ([verify contracts](verify-contracts.md)). So the run keeps its
-history **by package and scaffold digest**: per scaffold the scaffold, the base plan, the green
-record, the step records with their receipts and the journal entries the growth check reads. It is
-not "the base's artifact" and not "the nearest ancestor", either of which can be another package's
-run. The cases:
+**The index (stage 1b, row M7.6b).** For `node --test`, a scaffold's growth basis is its newest
+green run with record, base plan and every receipt stored and complete, and a plan approval names up
+to two basis scaffolds, `initial` and `previous` ([verify contracts](verify-contracts.md)). So the
+run keeps its history **by package and scaffold digest**: per kept green run the scaffold, the base
+plan, the green record and every step record with the dispatch its receipt names. It is the record
+`history-index`, which also holds the record tips the writing run read. It is not "the base's
+artifact" and not "the nearest ancestor", either of which can be another package's run.
 
-| Case    | Meaning                                           | Decided as                                                 |
-| ------- | ------------------------------------------------- | ---------------------------------------------------------- |
-| first   | the plan's own scaffold has no run yet            | the first run of its own scaffold sets the basis, as today |
-| missing | a named basis scaffold has no entry               | `missing`, decided by the approval's growth decision       |
-| foreign | a named basis scaffold belongs to another package | `foreign`, as today                                        |
-| expired | the entry's run is older than the retention       | as `missing`                                               |
+**The basis by package** (the architect's decision of 2026-12-11). A server scaffold binds the group
+commit Q, so no confirmation can name it in advance: on the server the basis is chosen **by package**
+from the donor's index, never by a named digest. The register's "last comparable plan approval and
+the initial plan" (REQ-VERIFY-016) read, on the server, as the package's newest and oldest kept
+entries, by finish time. The confirmation's named `initial` and `previous` are host scaffolds and are
+not used on the server: the host's own growth check against them ran before the architect
+confirmed. Each place checks against its own history. The residual: growth between the host's
+confirmed run and a package's first server run is not compared; it is bounded by correspondence
+(the same selection on the same tree, or a transfer without test impact) and by V's inventory
+residual (H-9). The cases:
 
-Growth is decided after the run, as the code does: zero to positive, the threshold, and the
-approval's decision at exactly the threshold; missing current inventory refuses. No gap needs a new
-owner word.
+| Case    | Meaning                                                | Decided as                                              |
+| ------- | ------------------------------------------------------ | ------------------------------------------------------- |
+| found   | the donor's index holds kept entries of the package    | the oldest is `initial`, the newest `previous`          |
+| first   | the donor's index holds no entry of the package        | this run sets the basis, as the first run of a scaffold |
+| missing | there is no donor                                      | `missing`, decided by the approval's growth decision    |
+| foreign | a chosen entry's scaffold binds another package        | `foreign`, as today                                     |
+| expired | every entry of the package is older than the retention | as `missing`                                            |
 
-**Carried forward.** Each G run writes the whole index as an artifact of its own run. Its manifest
-names the run ID, the attempt, Q, and the run's `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`.
+A missing or expired basis is a fail-closed restart: after the index starts again (no donor, or a
+gap longer than the retention) a growth decision `within` blocks, so the first run needs the
+architect's growth word once. No other gap needs a new word.
+
+**Growth before the start** (REQ-VERIFY-016), split as the code splits it:
+
+- **P** chooses the donor and the basis and carries the donor's history (its manifest and every
+  file) in its plan artifact. P's answer names the donor and the case.
+- **V** takes the same basis from what P carried; its server approval names it (`initial` and
+  `previous` the chosen entries, or the scaffold itself with none). Its verify run checks growth
+  before the first obligation on the listed cases and after the run for runners without a list mode
+  (`node --test`). A growth the confirmation does not cover stops V before it runs anything.
+- **G** chooses its donor again on its own and derives the same basis; another basis in V's approval
+  is `artifact_plan_mismatch`. G then decides growth itself, the binding decision since V is
+  untrusted: on V's reported inventory before the start, and on the cases V's step records show for
+  every test step V ran after it. Zero to positive, the threshold, and the approval's decision at
+  exactly the threshold hold as in the code; a missing basis refuses unless the decision is
+  `approved`. A blocked growth is `growth_blocked`, which leaves `verify_missing`.
+
+**Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
+artifact `temrax-history-<attempt>` of its own run: the donor's entries still within the retention,
+this run's own green run when G judged V verified, and the record tips this run read. Its manifest,
+the record `ci-history-run`, names the run ID, the attempt, B and Q, the run's
+`GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, the index's digest and every record file, which
+travel as `evidence/<sha256>`. A run whose group does not land leaves an index nobody takes, since a
+donor's group commit must be the next run's B.
 The next run takes the index only from a **donor run** for which every one of these holds:
 
 - the event is `merge_group` and its head is the next run's own B;
@@ -905,9 +939,10 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 - The pull request and H come from the queue entry, never from an option. There is no `--green`
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
-- The stage 1b options come all together or not at all (row M7.6a). `--plan-digest` is the
-  digest of P's manifest, which P's job output carries; `--workflow-ref`, `--workflow-sha`, the
-  pin's tag and commit are the run's own. Without them the run planned no V, as with every wrapper
+- The stage 1b options come all together or not at all (rows M7.6a and M7.6b). `--plan-digest` is
+  the digest of P's manifest, which P's job output carries; `--workflow-ref`, `--workflow-sha`, the
+  pin's tag and commit are the run's own; `--history-out` is the folder G writes its history
+  artifact into, which must not exist. Without them the run planned no V, as with every wrapper
   up to version 3, and verify stays missing. None of them answers for a check: a digest that is
   not P's binds no plan, and verify stays missing too.
 - `--enforcing` names the [enforcing paths](#the-enforcing-paths-behind-ci-gate), which live with
