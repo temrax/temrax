@@ -25,6 +25,7 @@ import {
   type GateInput,
   type QueueRunAnswer,
   type QueueRunInput,
+  type QueueSubjectInput,
   type RunContext,
   type VerifyRunJudgement,
 } from '@temrax/gate';
@@ -386,20 +387,55 @@ function runGit(git: GitRepository, args: readonly string[], home: string): Prom
 }
 
 /** The run's own repository in `folder`: bare and empty, without templates. */
-async function ownRepository(run: Run, folder: string): Promise<GitRepository> {
+export async function ownRepository(git: string, folder: string): Promise<GitRepository> {
   const home = join(folder, 'home');
   const repository = join(folder, 'repository');
   mkdirSync(home);
   try {
     await runGit(
-      { repository: folder, git: run.git },
+      { repository: folder, git },
       ['init', '--bare', '--quiet', '--template=', repository],
       home,
     );
   } catch {
     throw new CliRefusal('git_failed', 'the run could not create its own repository');
   }
-  return { repository, git: run.git };
+  return { repository, git };
+}
+
+/**
+ * The seams the subject of a queue run is read through, for G and for P alike (row M7.6e): Q's
+ * queue entry from the platform, and Q, H and the published records fetched from `remote` into
+ * the run's own repository `git` (its folder holds `home`).
+ */
+export function queueSubjectSeams(input: {
+  readonly git: GitRepository;
+  readonly folder: string;
+  readonly remote: string;
+  readonly name: string;
+  readonly group: string;
+  readonly base: string;
+  readonly runner: Parameters<typeof githubQueue>[0]['runner'];
+}): QueueSubjectInput {
+  const { git, remote } = input;
+  const home = join(input.folder, 'home');
+  const queue = githubQueue({ repository: input.name, runner: input.runner });
+  return {
+    git,
+    repository: input.name,
+    base: input.base,
+    group: input.group,
+    entry: (expected) => readEntry(queue, input, expected),
+    fetchCommit: (commit) => seam(() => fetchCommit(git, remote, commit)),
+    mergeTree: (base, head) => seam(() => mergeTree(git, base, head)),
+    fetchRecords: (refs) =>
+      seam(async () => {
+        // Each judgement fetches into refs the repository does not hold yet.
+        for (const line of await refTips(git, refs))
+          await runGit(git, ['update-ref', '-d', line.split('\0')[0]!], home);
+        return fetchPublishedRecords(git, remote, refs);
+      }),
+  };
 }
 
 /**
@@ -422,7 +458,7 @@ function publishOutput(out: string, files: Readonly<Record<string, string>>): vo
 /** One read of Q's queue entry, as the gate takes it. */
 async function readEntry(
   queue: GitHubQueue,
-  run: Run,
+  run: { readonly group: string; readonly base: string },
   expected?: { readonly entry: string; readonly head: string },
 ): Promise<EntryRead> {
   try {
@@ -589,27 +625,20 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   mkdirSync(parent, { recursive: true });
   const folder = mkdtempSync(join(parent, 'run-'));
   try {
-    const git = await ownRepository(run, folder);
-    const home = join(folder, 'home');
+    const git = await ownRepository(run.git, folder);
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
-    const queue = githubQueue({ repository: run.name, runner });
     const kept: Stage1b = { history: null, judgement: null };
     const answer = await judgeQueueRun({
-      git,
-      repository: run.name,
-      base: run.base,
-      group: run.group,
+      ...queueSubjectSeams({
+        git,
+        folder,
+        remote: run.remote,
+        name: run.name,
+        group: run.group,
+        base: run.base,
+        runner,
+      }),
       enforcing: run.enforcing,
-      entry: (expected) => readEntry(queue, run, expected),
-      fetchCommit: (commit) => seam(() => fetchCommit(git, run.remote, commit)),
-      mergeTree: (base, head) => seam(() => mergeTree(git, base, head)),
-      fetchRecords: (refs) =>
-        seam(async () => {
-          // Each judgement fetches into refs the repository does not hold yet.
-          for (const line of await refTips(git, refs))
-            await runGit(git, ['update-ref', '-d', line.split('\0')[0]!], home);
-          return fetchPublishedRecords(git, run.remote, refs);
-        }),
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: lazyViews(host, places, git, run.base),
       ...(run.verify === null

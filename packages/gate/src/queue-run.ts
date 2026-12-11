@@ -128,6 +128,8 @@ export type QueueRunReasonCode =
   | 'records_rewritten'
   | 'records_unfetched'
   | 'contract_unchosen'
+  /** Two contracts chosen for one head (row M7.6e; the published check refuses it first). */
+  | 'contract_ambiguous'
   | 'gate_refused'
   | 'not_current';
 
@@ -206,7 +208,7 @@ const codeOf = (error: unknown): string => {
  * reason and no decision; a mixed rule change blocks and is judged on.
  */
 export function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswer> {
-  return queueRunWith(input, gitReads(input));
+  return queueRunWith(input, queueRunReads(input));
 }
 
 /**
@@ -226,7 +228,8 @@ export interface QueueRunReads {
   judge(input: GateInput): Promise<GateAnswer>;
 }
 
-function gitReads(input: QueueRunInput): QueueRunReads {
+/** The reads of a queue run over the run's own repository: G's, and P's through the resolution. */
+export function queueRunReads(input: Pick<QueueRunInput, 'git' | 'repository'>): QueueRunReads {
   const { git, repository } = input;
   return {
     commit: (revision) => resolveCommit(git, revision),
@@ -254,19 +257,7 @@ export async function queueRunWith(
 ): Promise<QueueRunAnswer> {
   const { repository, base, group } = input;
   const reasons: QueueRunReason[] = [];
-  const state = {
-    pullRequest: null as number | null,
-    head: null as string | null,
-    tree: { group: null as string | null, merge: null as string | null },
-    entry: { first: null as EntryRead | null, last: null as EntryRead | null },
-    content: null as ChangeClass | null,
-    records: null as QueueRunAnswer['records'],
-    contract: null as string | null,
-    decision: null as QueueRunDecision | null,
-    verify: null as ServerVerifyView | null,
-    verified: undefined as VerifyInput | null | undefined,
-    judgements: 0,
-  };
+  const state = freshState();
   const stop = (code: QueueRunReasonCode, detail: Record<string, unknown> = {}): never => {
     reasons.push({ code, detail });
     throw new Stop();
@@ -326,19 +317,94 @@ export async function queueRunWith(
   };
 }
 
-type State = {
-  pullRequest: number | null;
-  head: string | null;
-  tree: { group: string | null; merge: string | null };
-  entry: { first: EntryRead | null; last: EntryRead | null };
-  content: ChangeClass | null;
-  records: QueueRunAnswer['records'];
-  contract: string | null;
-  decision: QueueRunDecision | null;
-  verify: ServerVerifyView | null;
-  verified: VerifyInput | null | undefined;
-  judgements: number;
-};
+/**
+ * What job P binds a queue run's plan to (row M7.6e): the pull request and its head H from Q's
+ * queue entry, Q's tree, and the contract chosen for H, read exactly as G reads them.
+ */
+export interface QueueSubject {
+  readonly pullRequest: number;
+  readonly head: string;
+  readonly tree: string;
+  /** The digest of the contract head chosen for H in the published choices. */
+  readonly contract: string;
+}
+
+export type QueueSubjectAnswer =
+  | { readonly outcome: 'resolved'; readonly subject: QueueSubject }
+  | { readonly outcome: 'refused'; readonly reason: QueueRunReason };
+
+/** The seams of a queue run that resolving its subject needs, as G has them. */
+export type QueueSubjectInput = Pick<
+  QueueRunInput,
+  'git' | 'repository' | 'base' | 'group' | 'entry' | 'fetchCommit' | 'mergeTree' | 'fetchRecords'
+>;
+
+/**
+ * Resolves the subject of the queue run of Q on B (row M7.6e), with G's own steps: the subject
+ * checks (Q's one parent B, the current entry, H fetched, Q's tree the merge of B and H), then the
+ * published records at the configuration of B fetched and checked by G's own step, and the one
+ * contract chosen for the entry's pull request at H. The first step that fails refuses with G's
+ * reason, so P and G answer alike for one group. P reads the entry once: the read before the
+ * result, the judgement and the stage 1b steps are G's alone.
+ */
+export async function resolveQueueSubject(input: QueueSubjectInput): Promise<QueueSubjectAnswer> {
+  return queueSubjectWith(input, queueRunReads(input));
+}
+
+/** `resolveQueueSubject` over the given reads. */
+export async function queueSubjectWith(
+  input: QueueSubjectInput,
+  reads: QueueRunReads,
+): Promise<QueueSubjectAnswer> {
+  const reasons: QueueRunReason[] = [];
+  const state = freshState();
+  // Declared as StopFn, so a call narrows as a call that never returns.
+  const stop: StopFn = (code, detail = {}) => {
+    reasons.push({ code, detail });
+    throw new Stop();
+  };
+  try {
+    await bind(input as QueueRunInput, reads, state, stop);
+    const config = await configurationOf(reads, input.base, stop);
+    const refs = recordRefs(config, stop);
+    while (state.judgements < QUEUE_JUDGEMENTS) {
+      state.judgements += 1;
+      if ((await readRecords(input, reads, config, refs, state, stop)) === null) continue;
+      return {
+        outcome: 'resolved',
+        subject: {
+          pullRequest: state.pullRequest!,
+          head: state.head!,
+          tree: state.tree.group!,
+          contract: state.contract!,
+        },
+      };
+    }
+    stop('not_current', { judgements: state.judgements });
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+  }
+  return { outcome: 'refused', reason: reasons[0]! };
+}
+
+/** The run's state as the steps fill it; P fills the subject part only. */
+function freshState() {
+  return {
+    pullRequest: null as number | null,
+    head: null as string | null,
+    tree: { group: null as string | null, merge: null as string | null },
+    entry: { first: null as EntryRead | null, last: null as EntryRead | null },
+    content: null as ChangeClass | null,
+    records: null as QueueRunAnswer['records'],
+    contract: null as string | null,
+    decision: null as QueueRunDecision | null,
+    verify: null as ServerVerifyView | null,
+    verified: undefined as VerifyInput | null | undefined,
+    judgements: 0,
+  };
+}
+
+type State = ReturnType<typeof freshState>;
 type StopFn = (code: QueueRunReasonCode, detail?: Record<string, unknown>) => never;
 
 /** Subject checks 4 to 6 of the note: Q's one parent B, the current entry, Q's tree the merge. */
@@ -431,6 +497,64 @@ async function changesOf(
 }
 
 /** Fetches, checks and judges the published records until their tips hold still, at most 3 times. */
+/** The published refs of the configuration of B, or the run refuses `records_refused`. */
+function recordRefs(config: EffectiveConfig, stop: StopFn): readonly string[] {
+  const listed = listPublishedRefs(config);
+  if (listed.status === 'refused')
+    stop('records_refused', {
+      code: listed.reason.code,
+      ref: listed.reason.ref,
+      detail: listed.reason.detail,
+    });
+  return listed.refs.map((entry) => entry.ref);
+}
+
+/**
+ * One judgement's read of the published records, for G and for P (row M7.6e): fetched, checked as
+ * the configuration of B demands, grown since the donor's history where G has one, and the one
+ * contract chosen for H set in `state`. `null` when the fetch saw the remote move: the caller
+ * counts the judgement and reads again. No choice refuses `contract_unchosen`, two different
+ * choices `contract_ambiguous` (the published check refuses them as `choice_conflict` before).
+ */
+async function readRecords(
+  input: Pick<QueueRunInput, 'fetchRecords' | 'storeTips'>,
+  reads: QueueRunReads,
+  config: EffectiveConfig,
+  refs: readonly string[],
+  state: State,
+  stop: StopFn,
+): Promise<{
+  readonly fetched: readonly PublishedTip[];
+  readonly checked: Extract<PublishedAnswer, { readonly status: 'checked' }>;
+} | null> {
+  let fetched: readonly PublishedTip[];
+  try {
+    fetched = await input.fetchRecords(refs);
+  } catch (error) {
+    const code = codeOf(error);
+    if (code === 'remote_moved') return null;
+    stop('records_unfetched', { code });
+  }
+  const checked = await reads.check(config);
+  if (checked.status === 'refused')
+    stop('records_refused', {
+      code: checked.reason.code,
+      ref: checked.reason.ref,
+      detail: checked.reason.detail,
+    });
+  state.records = { tips: checked.tips, counts: checked.counts };
+  if (input.storeTips !== undefined) {
+    const grown = await input.storeTips(checked.tips);
+    if (grown.outcome === 'rewritten')
+      stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
+  }
+  const choices = [...new Set(await reads.choices(state.pullRequest!, state.head!))];
+  if (choices.length === 0) stop('contract_unchosen');
+  if (choices.length > 1) stop('contract_ambiguous', { choices: choices.sort() });
+  state.contract = choices[0]!;
+  return { fetched, checked };
+}
+
 async function judge(
   input: QueueRunInput,
   reads: QueueRunReads,
@@ -439,47 +563,19 @@ async function judge(
   stop: StopFn,
 ): Promise<void> {
   const { git, repository, base, group } = input;
-  const listed = listPublishedRefs(config);
-  if (listed.status === 'refused')
-    stop('records_refused', {
-      code: listed.reason.code,
-      ref: listed.reason.ref,
-      detail: listed.reason.detail,
-    });
-  const refs = listed.refs.map((entry) => entry.ref);
+  const refs = recordRefs(config, stop);
   const pullRequest = state.pullRequest!;
   const head = state.head!;
   while (state.judgements < QUEUE_JUDGEMENTS) {
     state.judgements += 1;
     state.decision = null;
-    let fetched: readonly PublishedTip[];
-    try {
-      fetched = await input.fetchRecords(refs);
-    } catch (error) {
-      const code = codeOf(error);
-      if (code === 'remote_moved') continue;
-      stop('records_unfetched', { code });
-    }
-    const checked = await reads.check(config);
-    if (checked.status === 'refused')
-      stop('records_refused', {
-        code: checked.reason.code,
-        ref: checked.reason.ref,
-        detail: checked.reason.detail,
-      });
-    state.records = { tips: checked.tips, counts: checked.counts };
-    if (input.storeTips !== undefined) {
-      const grown = await input.storeTips(checked.tips);
-      if (grown.outcome === 'rewritten')
-        stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
-    }
-    const choices = await reads.choices(pullRequest, head);
-    if (choices.length === 0) stop('contract_unchosen');
-    state.contract = choices[0]!;
+    const read = await readRecords(input, reads, config, refs, state, stop);
+    if (read === null) continue;
+    const { fetched, checked } = read;
     const answer = await reads.judge({
       git,
       subject: { repository, pullRequest, base, head, merge: group },
-      contract: state.contract,
+      contract: state.contract!,
       green: null,
       verification: null,
       ...(state.verified === undefined ? {} : { verified: state.verified }),
