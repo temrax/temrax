@@ -704,6 +704,7 @@ function launchWith(
     readMergingAccount: () => ({ name: 'Ada Example', login: 'ada-example' }),
     say: () => undefined,
     workingFolder: world.working,
+    privateRoot: world.working,
     runGate: () => {
       events.push('gate');
       return gate;

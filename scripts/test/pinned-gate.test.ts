@@ -296,6 +296,7 @@ function desk(
       readMergingAccount: () => account,
       say: () => undefined,
       workingFolder: folder,
+      privateRoot: folder,
       runGate: (argv) => {
         record.gates.push(argv);
         return gate;

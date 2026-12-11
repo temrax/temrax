@@ -712,6 +712,92 @@ enqueue path.
 5. The case pair: a pull request with only `verify_missing` locally reaches the run and lands on a
    green decision; a pull request with a missing verdict stops locally.
 
+**The launcher under `required` (row M7.7b).** `scripts/pinned-gate.ts` chooses its path from the
+base and builds the half of steps 1 to 3 that is not the command's
+([vcs-github](vcs-github.md), "The launcher of the own gate").
+
+- **The path from the base.** The launcher reads the last `queue-gate` record of the stage plan in
+  the base's configuration, for a head of the recovery class too: the stage plan comes from the
+  base, never from the head ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
+  decision 4). It reads it as `queueGateStage` and the wrapper's `stageOf` do: no `delivery` or no
+  `stages` is `absent`; a `delivery` that is no object, `stages` that are no array of objects, or a
+  last record whose stage is neither `observing` nor `required` exits 3 with
+  `queue_gate_stage_refused` before anything runs. Absent or `observing` is today's path, unchanged
+  in its steps, line and exits, with the two additions below that apply in both stages. The stage
+  check of the `gate` record (`gate_required_unsupported`, `gate_not_observing`) stays in both
+  paths: under a required queue gate the local gate is preliminary and decides nothing locally, so
+  its own record stays `observing`. The raise keeps it there and sets only the `queue-gate` record
+  to `required` ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 4: the
+  local check is a preliminary check where the server's check binds).
+- **The pin check under `required`.** After today's pin check (`pin_unknown`), the judging pin's
+  commit must hold `packages/gate/src/preliminary.ts`, the file row M7.7a2 added together with
+  `temrax gate --preliminary`, as a regular file. The launcher asks Git for the path at the pinned
+  commit, the way it finds the records command and the confirmation query; it reads no content. A
+  pin without it exits 3 with `pin_unsupported` before anything is written. For a head of the
+  recovery class the judging pin is the preceding pin, which must carry the file as well (the raise
+  needs two pins with the full check).
+- **The preliminary answer decides.** After today's submit checks (step 4 of the launcher's note),
+  the pinned `temrax gate --preliminary --vcs github` runs with an argument list the launcher
+  builds: the same as the plain gate's without `--green`. The plain gate never runs under
+  `required`. The last line of its output counts only as the canonical JSON text of its value, as
+  the CLI writes it, and only as the answer to this question: `command` is `gate`, `mode` is
+  `preliminary`, the exit it names is the process's, and the pull request, base, head and
+  `queueGate` are the ones the launcher asked about (`queueGate` is `required`). Exit 0 with the
+  state `evidence_pending` goes on. Every other answer stops, with `launcher: stopped` and a
+  `stop` of step `preliminary` that copies the answer's exit, state, reasons, pending evidence
+  and refusal. A refusal line of the command (no mode, its `refusal` code) gives its exit and
+  code, and any other answer is `answer_unreadable`. Nothing is published and nothing is enqueued;
+  the exit is 2.
+- **The confirmation** is asked as today, at the pin, and its answer is recorded in the line. It
+  stops nothing, under `required` too: which confirmation counts, for the base or an older one that
+  transfers, is P's to decide by its own rule (record 0011, decision 7), and the launcher reads no
+  record store itself (the readers come from the pin). A missing confirmation costs one queue run
+  that does not land. A pinned query that answers whether a confirmation exists for the head at the
+  base or an ancestor of it, with the pin's own reader, would let the launcher stop earlier; it is a
+  later package.
+- **A refused publication stops under `required`.** Every refusal of the publication, and a pin
+  whose commit holds no records command, stops with `stop: {step: records, code, reason}`, exit 2
+  and no enqueue. Under `observing` the outcome is recorded and the enqueue goes on, as today.
+- **The bounded retry, both stages.** Concurrent submits from several sessions move the stores
+  between a read and a push. The pinned records command runs at most three times in all. It runs
+  again after its refusal `stores_moved`, and, as today, once after a push whose local tips moved
+  meanwhile. When no run is left, the last refusal stands (`records_refused` with `stores_moved`, or
+  `records_moved`). Other refusals are not retried. Under `observing` the line does not change; under
+  `required` it names the runs (`attempts`).
+- **The launcher's temporary folder, both stages.** Every pinned child (the gate, the preliminary
+  form, the confirmation query, the records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a
+  folder the launcher creates fresh for this run: `launcher/run-` plus a random suffix below the
+  CLI's private state folder, `.temrax/state` in the user's home folder (`placesOf(home).state` in
+  `packages/cli/src/places.ts`). The CLI creates that folder private to the user
+  (`createPrivateFolder`: on Windows an access list of its own that grants only the user and hands
+  the grant down). The launcher makes its folders with a plain `mkdir` (mode 0700), so they inherit
+  that list, and sets no access list itself. It never creates the state folder: one it made would
+  not be private (mode bits mean nothing on Windows, and the home folder may hand down another
+  account's access, as on the own host). Without it, under `required` the launcher exits 3 with
+  `temporary_unavailable` before anything runs; any CLI command that keeps state creates it. Absent
+  or `observing`, where nothing binds, the children keep the session's temporary folder as before
+  row M7.7b, and the line adds `temporary: session`. The
+  run folder is removed after the run, whatever the run answered; one that cannot be removed is named
+  on standard error and changes no exit. So a verdict's validity never depends on the calling
+  session's `TEMP`: in a session whose `TEMP` carries a foreign access entry, the helper that
+  builds the review views refuses the folder (`helper_start_failed`, then `validity_unknown`), and
+  the preliminary form would stop every reviewed delivery. Git's own calls keep their environment.
+  The folder holds no secret: the children write their scratch files there, as they would in `TEMP`.
+- **The line under `required`:** `launcher` (`submitted`, `stopped`, `submit_refused` or
+  `refused`), `queueGate: required`, `pin`, `base`, `recovery` when the class chose the judge,
+  `preliminary` (exit and line), `confirmation`, `records`, `attempts`, `stop` when it stopped, and
+  `submit`. There is no `gate` field. Exits: 3 a refusal before any write; 2 a stop or a refusal of
+  the submit; otherwise the submit's.
+- **The recovery submit** (item 5 of [Switching the required set](#switching-the-required-set)) needs
+  no path of its own. Its base selects `required`, so the launcher runs the preliminary form at a
+  known pin with the file and enqueues on `evidence_pending`; under S0 the shared submit waits for
+  the admission alone. An unknown pin refuses as today, and one without the file refuses
+  `pin_unsupported`; either way the owner's enqueue is the way, as for an unknown pin.
+- **What this does not do.** The landing on a green decision is G's and comes with the switch of the
+  required set (row M7.6d). The case pair's launcher half is proved here with stand-in pins: a pull
+  request with only `verify_missing` is published and enqueued, one without its first review stops
+  with nothing published.
+
 **The minimum path for deliveries without a review.** Documents, tests, scripts and CI need no
 review, but after the raise they, and every revert, still need a contract, the architect's
 confirmation, the launcher's judgement, records and enqueue, and one queue run with `ci.yml`, V

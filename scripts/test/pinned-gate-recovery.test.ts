@@ -27,6 +27,7 @@ import {
   LAUNCHER_FILES,
   LauncherRefusal,
   prepare,
+  PRELIMINARY_PATH,
   type LauncherInput,
 } from '../pinned-gate.ts';
 import { CONFIG_PATH, KEEPER_RUNTIME_PATH, PIN_PATH } from '../pinned-review.ts';
@@ -88,7 +89,7 @@ function write(root: string, path: string, content: string | Buffer): void {
   writeFileSync(join(root, path), content);
 }
 
-const config = (marker: string) =>
+const config = (marker: string, queueGate?: string) =>
   `${JSON.stringify(
     {
       schemaVersion: 5,
@@ -102,6 +103,17 @@ const config = (marker: string) =>
             evidence: 'x',
             decision: 'x',
           },
+          ...(queueGate === undefined
+            ? []
+            : [
+                {
+                  component: 'queue-gate',
+                  stage: queueGate,
+                  date: '2026-01-01',
+                  evidence: 'x',
+                  decision: 'x',
+                },
+              ]),
         ],
       },
       mergeGovernance: { gate: { effectLevel: 'observing' } },
@@ -140,7 +152,13 @@ interface World {
 function world(
   t: TestContext,
   tags: { precedingTag: boolean; baseTag: boolean },
-  options: { readonly olderMissing?: boolean } = {},
+  options: {
+    readonly olderMissing?: boolean;
+    /** The base's and the state before's queue gate stage. */
+    readonly queueGate?: string;
+    /** The first pin whose commit holds the preliminary judgement. */
+    readonly preliminaryFrom?: 'pin-1' | 'pin-2';
+  } = {},
 ): World {
   const root = mkdtempSync(join(tmpdir(), 'pinned-gate-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -152,10 +170,13 @@ function world(
   write(source, '.gitignore', 'packages/keeper-win32-x64/runtime/\n');
   for (const path of WRAPPER) write(source, path, readFileSync(join(ROOT, path)));
   write(source, 'notes.txt', 'pin 1\n');
+  if (options.preliminaryFrom === 'pin-1') write(source, PRELIMINARY_PATH, '// preliminary\n');
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'pin 1');
   const pinned1 = git(source, 'rev-parse', 'HEAD');
   write(source, 'notes.txt', 'pin 2\n');
+  if (options.preliminaryFrom === 'pin-2') write(source, PRELIMINARY_PATH, '// preliminary\n');
+  git(source, 'add', '.');
   git(source, 'commit', '-q', '-am', 'pin 2');
   const pinned2 = git(source, 'rev-parse', 'HEAD');
   const state = (pin: string, commit: string, marker: string, older: boolean) => {
@@ -164,7 +185,7 @@ function world(
       rmSync(join(source, 'scripts/checked-gh.ts'), { force: true });
     else if (older) write(source, 'scripts/checked-gh.ts', OLDER);
     write(source, PIN_PATH, pinRecord(pin, commit));
-    write(source, CONFIG_PATH, config(marker));
+    write(source, CONFIG_PATH, config(marker, options.queueGate));
   };
   state('pin-1', pinned1, 'a', true);
   git(source, 'add', '-A');
@@ -338,4 +359,35 @@ test('launcher: where the state before held no launcher file, an executable one 
   // The twin: nothing at the path, as in the state before, is a member.
   const repair = prepare(w.input({ precedingTool: w.precedingTool }), stateOf(w), OWN);
   assert.equal(repair.recovery?.tag, 'pin-1');
+});
+
+test('launcher: under a required queue gate the repair is judged by the preceding pin, which must hold the preliminary judgement', (t) => {
+  const both = world(
+    t,
+    { precedingTag: true, baseTag: true },
+    { queueGate: 'required', preliminaryFrom: 'pin-1' },
+  );
+  const prepared = prepare(both.input({ precedingTool: both.precedingTool }), stateOf(both), OWN);
+  assert.deepEqual(prepared.pin, { tag: 'pin-1', commit: both.pinned1 });
+  assert.equal(prepared.queueGate, 'required');
+  // Only the base's pin holds it: the repair's judge does not, so the launcher refuses.
+  const later = world(
+    t,
+    { precedingTag: true, baseTag: true },
+    { queueGate: 'required', preliminaryFrom: 'pin-2' },
+  );
+  assert.equal(
+    refusalOf(() =>
+      prepare(later.input({ precedingTool: later.precedingTool }), stateOf(later), OWN),
+    ),
+    'pin_unsupported',
+  );
+  // An ordinary head is judged by the base's pin, which holds it.
+  const ordinary = prepare(
+    later.input({ expectedHead: later.heads.ordinary }),
+    stateOf(later),
+    OWN,
+  );
+  assert.equal(ordinary.pin.tag, 'pin-2');
+  assert.equal(ordinary.queueGate, 'required');
 });

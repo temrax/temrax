@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -65,9 +75,21 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 // merge's tree and the contract, and records the answer. While the gate observes, a missing
 // confirmation is a reason in the line and stops nothing.
 //
+// The queue path under `required` (row M7.7b; `docs/design/queue-gate.md`, "The launcher under
+// `required`"): the last `queue-gate` record of the base's stage plan chooses the path. Absent or
+// `observing` is the path above. Under `required` the judging pin must hold the preliminary
+// judgement, the pinned `temrax gate --preliminary` decides (only `evidence_pending` goes on), the
+// confirmation is recorded as on the other path, and a refused publication stops: nothing is
+// enqueued then. The plain gate never runs under `required`.
+//
+// Every pinned child runs with TEMP, TMP and TMPDIR set to a folder the launcher creates fresh for
+// the run below the CLI's private state folder (`.temrax/state/launcher` in the user's home folder)
+// and removes after it, so no verdict's validity depends on the calling session's temporary folder.
+//
 // The launcher builds the gate's argument list itself; nothing the caller supplies is passed
-// through. Exit codes: 3 refused before any write; otherwise the exit of the submit (0 enqueued or
-// nothing to change, 1 a text or account hit the search list, 2 refused or blocked).
+// through. Exit codes: 3 refused before any write; 2 stopped under `required`; otherwise the exit
+// of the submit (0 enqueued or nothing to change, 1 a text or account hit the search list, 2
+// refused or blocked).
 
 export const LAUNCHER_PATH = 'scripts/pinned-gate.ts';
 /** The files of the launcher that must equal their copies at the base. */
@@ -165,6 +187,14 @@ export function parseOptions(
   };
 }
 
+/** The stage of the queue gate the base's stage plan names. */
+export type QueueGateStage = 'absent' | 'observing' | 'required';
+
+/** The stage plan's component of the queue gate. */
+export const QUEUE_GATE_COMPONENT = 'queue-gate';
+/** The pinned tool's file that holds the preliminary judgement (`temrax gate --preliminary`). */
+export const PRELIMINARY_PATH = 'packages/gate/src/preliminary.ts';
+
 /** What the launcher checked before any write: the base, the judging pin and its tool checkout. */
 export interface Prepared {
   readonly base: string;
@@ -172,6 +202,12 @@ export interface Prepared {
   readonly tool: string;
   /** The preceding pin's place in `main`'s history when the recovery class chose it; else null. */
   readonly recovery: Recovery | null;
+}
+
+/** What `prepare` checked, with the stage that chooses the path. */
+export interface PreparedLaunch extends Prepared {
+  /** The last `queue-gate` record of the base's stage plan. */
+  readonly queueGate: QueueGateStage;
 }
 
 /** The preceding pin that judges a head of the recovery class. */
@@ -295,16 +331,65 @@ export function checkGateStage(config: unknown): void {
 }
 
 /**
+ * The last `queue-gate` record of a configuration's stage plan, read as the product's
+ * `queueGateStage` and the wrapper's `stageOf` read it: no `delivery` or no `stages` is `absent`;
+ * a `delivery` that is no object, `stages` that are no array of objects, or a last record with
+ * another stage refuses.
+ */
+export function queueGateStageOf(config: unknown): QueueGateStage {
+  const refused = () =>
+    new LauncherRefusal(
+      'queue_gate_stage_refused',
+      'the stage plan at the base names a queue gate stage this launcher does not know',
+    );
+  if (!isRecord(config)) throw refused();
+  const delivery = config.delivery;
+  if (delivery === undefined) return 'absent';
+  if (!isRecord(delivery)) throw refused();
+  const stages = delivery.stages;
+  if (stages === undefined) return 'absent';
+  if (!Array.isArray(stages) || !stages.every(isRecord)) throw refused();
+  const record = stages.filter((entry) => entry.component === QUEUE_GATE_COMPONENT).at(-1);
+  if (record === undefined) return 'absent';
+  if (record.stage === 'observing' || record.stage === 'required') return record.stage;
+  throw refused();
+}
+
+/**
+ * Whether the pinned commit holds the preliminary judgement as a regular file: Git lists the path
+ * at the commit in the tool checkout, or nothing. A failure of Git refuses as an unknown pin.
+ */
+export function pinHoldsPreliminary(git: string, tool: string, pin: Pin): boolean {
+  const answer = gitAnswer(git, tool, [
+    '--no-replace-objects',
+    '--literal-pathspecs',
+    'ls-tree',
+    '-z',
+    pin.commit,
+    '--',
+    PRELIMINARY_PATH,
+  ]);
+  if (answer === null)
+    throw new LauncherRefusal(
+      'pin_unknown',
+      `the tree of ${pin.tag} could not be read`,
+      'git_failed',
+    );
+  return regularFileOf(answer.toString('utf8'), PRELIMINARY_PATH) !== null;
+}
+
+/**
  * Every check before any write and before any gate: the base is the platform's tip of the base
  * branch and a commit of the records repository, the launcher's files are the base's, the pin is
- * known to this host, and the gate observes.
+ * known to this host, the gate observes, and the base's queue gate stage is one the launcher knows;
+ * under `required` the judging pin must hold the preliminary judgement.
  */
 export function prepare(
   input: LauncherInput,
   state: SubmitState,
   self: ReadonlyMap<string, Buffer>,
   platform: NodeJS.Platform = process.platform,
-): Prepared {
+): PreparedLaunch {
   const { git, repository } = input;
   const base = state.baseTip;
   if (base === null)
@@ -367,15 +452,25 @@ export function prepare(
     );
   // The configuration of the judging state: the base's, or for the recovery class the preceding
   // state's, which the head returns to.
-  let config: unknown;
-  try {
-    config = jsonAtBase(git, repository, recovery === null ? base : recovery.state, CONFIG_PATH);
-  } catch (error) {
-    if (!(error instanceof StarterRefusal)) throw error;
-    throw new LauncherRefusal('config_unreadable', error.message, error.code);
-  }
+  const configAt = (commit: string): unknown => {
+    try {
+      return jsonAtBase(git, repository, commit, CONFIG_PATH);
+    } catch (error) {
+      if (!(error instanceof StarterRefusal)) throw error;
+      throw new LauncherRefusal('config_unreadable', error.message, error.code);
+    }
+  };
+  const config = configAt(recovery === null ? base : recovery.state);
   checkGateStage(config);
-  return { base, pin, tool, recovery };
+  // The path comes from the base's stage plan, for a head of the recovery class too (record 0016,
+  // decision 4: the stage plan is read from the base, never from the head).
+  const queueGate = queueGateStageOf(recovery === null ? config : configAt(base));
+  if (queueGate === 'required' && !pinHoldsPreliminary(git, tool, pin))
+    throw new LauncherRefusal(
+      'pin_unsupported',
+      `the queue gate is required at the base and ${pin.tag} has no preliminary judgement`,
+    );
+  return { base, pin, tool, recovery, queueGate };
 }
 
 /** The argument list of the pinned `temrax gate`, built here from checked values only. */
@@ -412,10 +507,36 @@ export interface GateRun {
   readonly line: unknown;
 }
 
+/**
+ * The CLI's private state folder on this host, `.temrax/state` in the user's home folder
+ * (`placesOf(home).state` in `packages/cli/src/places.ts`). The CLI creates it private to the user
+ * (`createPrivateFolder`: on Windows an access list of its own that grants only the user, and
+ * hands that grant down); the launcher never creates it.
+ */
+export function hostPrivateRoot(): string {
+  return join(homedir(), '.temrax', 'state');
+}
+
+/**
+ * The environment of a pinned child: the launcher's own, with TEMP, TMP and TMPDIR (in whatever
+ * letter case they were set) replaced by the launcher's folder for this run.
+ */
+export function childEnvironment(folder: string): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (!/^(?:temp|tmp|tmpdir)$/iu.test(name)) environment[name] = value;
+  return { ...environment, TEMP: folder, TMP: folder, TMPDIR: folder };
+}
+
 /** Runs the pinned gate; it never throws, and nothing it answers stops the submit. */
-export function runPinnedGate(argv: readonly string[], tool: string): GateRun {
+export function runPinnedGate(
+  argv: readonly string[],
+  tool: string,
+  environment: NodeJS.ProcessEnv,
+): GateRun {
   const run = spawnSync(process.execPath, argv, {
     cwd: tool,
+    env: environment,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
     windowsHide: true,
@@ -508,9 +629,14 @@ export interface RecordsRun {
 }
 
 /** Runs the pinned records command; it never throws. */
-export function runPinnedRecords(argv: readonly string[], tool: string): RecordsRun {
+export function runPinnedRecords(
+  argv: readonly string[],
+  tool: string,
+  environment: NodeJS.ProcessEnv,
+): RecordsRun {
   const run = spawnSync(process.execPath, argv, {
     cwd: tool,
+    env: environment,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
     windowsHide: true,
@@ -703,18 +829,31 @@ function pushTips(input: LauncherInput, tips: readonly RecordTip[]): string[] {
   return moves.map(({ ref }) => ref);
 }
 
+/** The most runs of the pinned records command in one launch. */
+export const RECORDS_RUNS = 3;
+
+/** What the publication answered, and how often the records command ran for it. */
+export interface PublicationRun {
+  readonly publication: Publication;
+  readonly runs: number;
+}
+
 /**
  * Publishes the records before the enqueue: the pinned records command writes the choice and
- * checks the stores, the answered tips are pushed, and the local tips are read again; a store that
- * moved in between (a review written meanwhile) is published once more. Never throws: in this
- * stage what it answers is recorded and does not stop the enqueue.
+ * checks the stores, the answered tips are pushed, and the local tips are read again. Concurrent
+ * submits move the stores, so the command runs at most three times in all: again after its refusal
+ * `stores_moved`, and once again after a push whose local tips moved meanwhile (a review written
+ * between the check and the enqueue). Never throws: what it answers is recorded; whether it stops
+ * the enqueue is the caller's.
  */
 export function publishRecords(
   input: LauncherInput,
   prepared: Prepared,
   repositoryName: string,
-  run: (argv: readonly string[], tool: string) => RecordsRun,
-): Publication {
+  run: (argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv) => RecordsRun,
+  environment: NodeJS.ProcessEnv,
+): PublicationRun {
+  let runs = 0;
   try {
     // The pinned commit, which the tool checkout was checked to hold, names the command or not.
     const has = gitRun({ ...input, repository: prepared.tool }, [
@@ -722,23 +861,39 @@ export function publishRecords(
       '-e',
       `${prepared.pin.commit}:${RECORDS_COMMAND_PATH}`,
     ]);
-    if (has.status !== 0) return { status: 'pin_unsupported' };
+    if (has.status !== 0) return { publication: { status: 'pin_unsupported' }, runs };
     checkHooks(input);
     const argv = recordsArguments(input, prepared, repositoryName);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const tips = readRecordsAnswer(run(argv, prepared.tool));
+    let repeatedAfterPush = false;
+    for (;;) {
+      runs += 1;
+      let tips: readonly RecordTip[];
+      try {
+        tips = readRecordsAnswer(run(argv, prepared.tool, environment));
+      } catch (error) {
+        const moved =
+          error instanceof PublishRefusal &&
+          error.code === 'records_refused' &&
+          error.reason === 'stores_moved';
+        if (moved && runs < RECORDS_RUNS) continue;
+        throw error;
+      }
       const pushed = pushTips(input, tips);
       const now = localTips(input);
       if (tips.every((tip) => (now.get(tip.ref) ?? null) === tip.commit))
-        return { status: 'published', tips, pushed };
+        return { publication: { status: 'published', tips, pushed }, runs };
+      if (repeatedAfterPush || runs >= RECORDS_RUNS) throw new PublishRefusal('records_moved');
+      repeatedAfterPush = true;
     }
-    throw new PublishRefusal('records_moved');
   } catch (error) {
     if (!(error instanceof PublishRefusal)) throw error;
     return {
-      status: 'refused',
-      code: error.code,
-      ...(error.reason === undefined ? {} : { reason: error.reason }),
+      publication: {
+        status: 'refused',
+        code: error.code,
+        ...(error.reason === undefined ? {} : { reason: error.reason }),
+      },
+      runs,
     };
   }
 }
@@ -793,9 +948,14 @@ export function readConfirmationLine(stdout: string): unknown {
 }
 
 /** Runs the pinned confirmation query: its exit and its last output line, read exactly. */
-export function runPinnedConfirmation(argv: readonly string[], tool: string): GateRun {
+export function runPinnedConfirmation(
+  argv: readonly string[],
+  tool: string,
+  environment: NodeJS.ProcessEnv,
+): GateRun {
   const run = spawnSync(process.execPath, argv, {
     cwd: tool,
+    env: environment,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
     windowsHide: true,
@@ -814,10 +974,11 @@ export function runPinnedConfirmation(argv: readonly string[], tool: string): Ga
 export function checkConfirmation(
   input: LauncherInput,
   prepared: Prepared,
-  run: (argv: readonly string[], tool: string) => GateRun,
+  run: (argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv) => GateRun,
+  environment: NodeJS.ProcessEnv = process.env,
 ): ConfirmationCheck {
   try {
-    return askConfirmation(input, prepared, run);
+    return askConfirmation(input, prepared, run, environment);
   } catch {
     return { status: 'failed', refusal: null };
   }
@@ -826,7 +987,8 @@ export function checkConfirmation(
 function askConfirmation(
   input: LauncherInput,
   prepared: Prepared,
-  run: (argv: readonly string[], tool: string) => GateRun,
+  run: (argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv) => GateRun,
+  environment: NodeJS.ProcessEnv,
 ): ConfirmationCheck {
   // Whether the pin's commit holds the query's file: Git lists the path, or nothing when the pin
   // has no such file (no error output either); any failure of Git is `failed`.
@@ -844,7 +1006,7 @@ function askConfirmation(
   const listed = has.stdout.replace(/\n$/u, '');
   if (listed === '') return { status: 'pin_unsupported' };
   if (listed !== CONFIRMATION_COMMAND_PATH) return { status: 'failed', refusal: null };
-  const answer = run(confirmationArguments(input, prepared), prepared.tool);
+  const answer = run(confirmationArguments(input, prepared), prepared.tool, environment);
   const line = isRecord(answer.line) ? answer.line : {};
   // An answer counts only as the query's answer to this question: its own command and operation,
   // the exit it reports equal to the process's, and the subject's base and head the ones asked.
@@ -883,17 +1045,142 @@ function askConfirmation(
   return { status: 'failed', refusal: refused ? (line.refusal as string) : null };
 }
 
+/** The argument list of the pinned `temrax gate --preliminary`: the plain gate's without `--green`. */
+export function preliminaryArguments(
+  input: LauncherInput,
+  prepared: Prepared,
+  repositoryName: string,
+): string[] {
+  return [
+    join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
+    'gate',
+    '--preliminary',
+    '--vcs',
+    'github',
+    '--repository',
+    input.repository,
+    '--repository-name',
+    repositoryName,
+    '--pull-request',
+    input.number,
+    '--contract',
+    input.contract,
+    '--git',
+    input.git,
+    '--gh',
+    input.gh,
+  ];
+}
+
+/** Runs the pinned preliminary judgement: its exit and its last output line, read exactly. */
+export function runPinnedPreliminary(
+  argv: readonly string[],
+  tool: string,
+  environment: NodeJS.ProcessEnv,
+): GateRun {
+  const run = spawnSync(process.execPath, argv, {
+    cwd: tool,
+    env: environment,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error)
+    return { exit: null, line: { error: 'the preliminary judgement could not be started' } };
+  return { exit: run.status, line: readConfirmationLine(run.stdout ?? '') };
+}
+
+/** Why the launcher stopped under `required`: the step and what that step answered. */
+export type Stop = { readonly step: 'preliminary' | 'records' } & Record<string, unknown>;
+
+/**
+ * Reads the preliminary answer: `null` goes on, which only exit 0 with `evidence_pending` does in
+ * an answer bound to this question (the command's own line, read exactly, with its exit, pull
+ * request, base, head and `queueGate: required`). Every other answer is the stop it names: the
+ * bound line's state, reasons, pending evidence and refusal; a refusal line of the command; or
+ * `answer_unreadable`.
+ */
+export function preliminaryStop(
+  answer: GateRun,
+  input: LauncherInput,
+  prepared: Prepared,
+): Stop | null {
+  const line = isRecord(answer.line) ? answer.line : {};
+  const bound =
+    line.command === 'gate' &&
+    line.mode === 'preliminary' &&
+    line.exit === answer.exit &&
+    line.pullRequest === Number(input.number) &&
+    line.base === prepared.base &&
+    line.head === input.expectedHead &&
+    line.queueGate === 'required';
+  if (bound && answer.exit === 0 && line.state === 'evidence_pending') return null;
+  if (bound)
+    return {
+      step: 'preliminary',
+      exit: answer.exit,
+      state: line.state ?? null,
+      reasons: line.reasons ?? [],
+      pending: line.pending ?? [],
+      refusal: line.refusal ?? null,
+    };
+  // The command line's refusal names no mode: `gate`'s line repeating the process's exit.
+  const refused =
+    line.command === 'gate' &&
+    line.mode === undefined &&
+    line.exit === answer.exit &&
+    typeof line.refusal === 'string' &&
+    REASON_CODE.test(line.refusal);
+  return refused
+    ? { step: 'preliminary', exit: answer.exit, refusal: line.refusal }
+    : { step: 'preliminary', exit: answer.exit, code: 'answer_unreadable' };
+}
+
+/** A stop under `required`: nothing is published or enqueued after it. */
+class LauncherStop extends Error {
+  readonly stop: Stop;
+  constructor(stop: Stop) {
+    super(stop.step);
+    this.stop = stop;
+  }
+}
+
 export interface LauncherSeams extends GhSeams {
-  runGate(argv: readonly string[], tool: string): GateRun;
+  runGate(argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv): GateRun;
+  /** Runs the pinned preliminary judgement; the pinned tool's by default. */
+  runPreliminary?(argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv): GateRun;
   /** Runs the pinned confirmation query; the pinned tool's by default. */
-  runConfirmation?(argv: readonly string[], tool: string): GateRun;
+  runConfirmation?(argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv): GateRun;
   /** Runs the pinned records command; the pinned tool's by default. */
-  runRecords?(argv: readonly string[], tool: string): RecordsRun;
+  runRecords?(argv: readonly string[], tool: string, environment: NodeJS.ProcessEnv): RecordsRun;
+  /**
+   * The CLI's private state folder (`hostPrivateRoot()` on the host), below which the launcher's
+   * run folders inherit its access list; required, so no caller falls back to the session's
+   * temporary folder.
+   */
+  readonly privateRoot: string;
   /** Writes the launcher's one output line. */
   line(value: Record<string, unknown>): void;
 }
 
-/** The launcher's run: checks, then today's submit with the pinned gate before the enqueue. */
+/**
+ * The launcher's folder for this run: `launcher/run-` plus a random suffix below the CLI's private
+ * state folder, made with plain `mkdir` (mode 0700), so it inherits that folder's access list and
+ * the launcher sets none itself. The state folder must exist already: one the launcher made would
+ * not be private, so without it the launcher refuses.
+ */
+export function createTemporaryFolder(privateRoot: string): string {
+  if (!statSync(privateRoot).isDirectory()) throw new Error('the private root is no folder');
+  const parent = join(privateRoot, 'launcher');
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  return mkdtempSync(join(parent, 'run-'));
+}
+
+/**
+ * The launcher's run: checks, a temporary folder of its own for the pinned children, then today's
+ * submit with the path the base's queue gate stage chooses before the enqueue.
+ */
 export function launch(
   input: LauncherInput,
   searchList: SearchList,
@@ -902,7 +1189,7 @@ export function launch(
   platform: NodeJS.Platform = process.platform,
 ): number {
   const target = seams.readTarget();
-  let prepared: Prepared;
+  let prepared: PreparedLaunch;
   try {
     const state = readSubmitAnswer(seams.readSubmitState(input.number, target));
     prepared = prepare(input, state, self, platform);
@@ -916,15 +1203,94 @@ export function launch(
     });
     return 3;
   }
+  let temporary: string | null;
+  try {
+    temporary = createTemporaryFolder(seams.privateRoot);
+  } catch {
+    // Under `required` the folder is a condition. Absent or `observing`, nothing binds: the children
+    // get the session's temporary folder, as before row M7.7b, and the line says so.
+    if (prepared.queueGate === 'required') {
+      seams.line({
+        launcher: 'refused',
+        code: 'temporary_unavailable',
+        check: null,
+        message: 'the launcher could not create its temporary folder',
+      });
+      return 3;
+    }
+    temporary = null;
+  }
+  try {
+    return submitOnPath(
+      input,
+      searchList,
+      seams,
+      target,
+      prepared,
+      temporary === null ? process.env : childEnvironment(temporary),
+      temporary === null,
+    );
+  } finally {
+    if (temporary !== null)
+      try {
+        rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        seams.say(`the temporary folder ${temporary} could not be removed`);
+      }
+  }
+}
+
+function submitOnPath(
+  input: LauncherInput,
+  searchList: SearchList,
+  seams: LauncherSeams,
+  target: ReturnType<LauncherSeams['readTarget']>,
+  prepared: PreparedLaunch,
+  environment: NodeJS.ProcessEnv,
+  sessionTemporary: boolean,
+): number {
+  const required = prepared.queueGate === 'required';
   let gate: GateRun | null = null;
+  let preliminary: GateRun | null = null;
   let confirmation: ConfirmationCheck | null = null;
   let records: Publication | null = null;
-  const argv = gateArguments(input, prepared, target.repository);
+  let attempts = 0;
   const record = {
     pin: prepared.pin,
     base: prepared.base,
     ...(prepared.recovery === null ? {} : { recovery: prepared.recovery }),
   };
+  // The line under `required` names the stage and the preliminary answer; under `observing` it is
+  // today's line.
+  const answered = () =>
+    required
+      ? { queueGate: prepared.queueGate, ...record, preliminary, confirmation, records, attempts }
+      : {
+          ...record,
+          gate,
+          confirmation,
+          records,
+          ...(sessionTemporary ? { temporary: 'session' } : {}),
+        };
+  const publish = () => {
+    const published = publishRecords(
+      input,
+      prepared,
+      target.repository,
+      seams.runRecords ?? runPinnedRecords,
+      environment,
+    );
+    records = published.publication;
+    attempts = published.runs;
+    return published.publication;
+  };
+  const confirm = () =>
+    (confirmation = checkConfirmation(
+      input,
+      prepared,
+      seams.runConfirmation ?? runPinnedConfirmation,
+      environment,
+    ));
   let submit: number;
   try {
     submit = submitToQueue(
@@ -935,34 +1301,53 @@ export function launch(
       {
         base: prepared.base,
         run: () => {
-          gate = seams.runGate(argv, prepared.tool);
-          confirmation = checkConfirmation(
-            input,
-            prepared,
-            seams.runConfirmation ?? runPinnedConfirmation,
+          if (!required) {
+            gate = seams.runGate(
+              gateArguments(input, prepared, target.repository),
+              prepared.tool,
+              environment,
+            );
+            confirm();
+            publish();
+            return;
+          }
+          // Under `required`: the preliminary judgement decides, then the confirmation and the
+          // publication; any stop leaves nothing published after it and nothing enqueued.
+          preliminary = (seams.runPreliminary ?? runPinnedPreliminary)(
+            preliminaryArguments(input, prepared, target.repository),
+            prepared.tool,
+            environment,
           );
-          records = publishRecords(
-            input,
-            prepared,
-            target.repository,
-            seams.runRecords ?? runPinnedRecords,
-          );
+          const stopped = preliminaryStop(preliminary, input, prepared);
+          if (stopped !== null) throw new LauncherStop(stopped);
+          // The confirmation is recorded and stops nothing: which one counts is P's to decide.
+          confirm();
+          const published = publish();
+          if (published.status !== 'published')
+            throw new LauncherStop({
+              step: 'records',
+              code: published.status === 'refused' ? published.code : published.status,
+              ...(published.status === 'refused' && published.reason !== undefined
+                ? { reason: published.reason }
+                : {}),
+            });
         },
       },
     );
   } catch (error) {
+    if (error instanceof LauncherStop) {
+      seams.line({ launcher: 'stopped', ...answered(), stop: error.stop });
+      return 2;
+    }
     if (!(error instanceof CommandRefused) && !(error instanceof HookBlocked)) throw error;
     seams.line({
       launcher: 'submit_refused',
-      ...record,
-      gate,
-      confirmation,
-      records,
+      ...answered(),
       message: printable(error.message),
     });
     return 2;
   }
-  seams.line({ launcher: 'submitted', ...record, gate, confirmation, records, submit });
+  seams.line({ launcher: 'submitted', ...answered(), submit });
   return submit;
 }
 
@@ -985,7 +1370,8 @@ function main(args: readonly string[]): number {
   }
   requireGitleaks();
   const searchList = loadSearchListFromGit();
-  // The launcher's one output line also says whether this run enqueued: only then the gate ran.
+  // The launcher's one output line also says whether this run enqueued: only then the gate ran, or
+  // under a required queue gate the preliminary judgement (its line has no gate field).
   let written: Record<string, unknown> | null = null;
   const exit = launch(
     input,
@@ -993,6 +1379,7 @@ function main(args: readonly string[]): number {
     {
       ...hostSeams(searchList),
       runGate: runPinnedGate,
+      privateRoot: hostPrivateRoot(),
       line: (value) => {
         written = value;
         process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -1001,7 +1388,11 @@ function main(args: readonly string[]): number {
     ownFiles(),
   );
   const said = written as Record<string, unknown> | null;
-  const enqueued = said !== null && said.launcher === 'submitted' && said.gate !== null;
+  const enqueued =
+    said !== null &&
+    (said.queueGate === 'required'
+      ? said.launcher === 'submitted' && said.preliminary !== null
+      : said.launcher === 'submitted' && said.gate !== null);
   // After the launcher's own result: the collection starts detached and changes nothing here.
   return afterSubmit(exit, {
     repository: input.repository,

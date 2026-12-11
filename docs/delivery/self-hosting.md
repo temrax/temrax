@@ -1729,8 +1729,35 @@ query's refusal code or none.
   query's own command and operation, the exit it reports equal to the process's, and the base and
   head it names the ones asked; a refusal code is kept only from a refusal line of `verify` that repeats
   the process's exit. A missing confirmation is a reason in the line, not a stop.
-- The publication of the confirmation with the records, and any stop on a missing one, come with
-  later rows.
+- The publication of the confirmation with the records comes with a later row. A missing
+  confirmation never stops the submit, under a required queue gate either (next section).
+
+## A submit under a required queue gate (row M7.7b)
+
+The command is the same. The base's last `queue-gate` record chooses what the launcher does
+([the queue gate](../design/queue-gate.md), "The launcher under `required`"). While it is absent or
+`observing`, as today, everything above holds. Once the raise sets it to `required`:
+
+1. The base's pin, or for a head of the recovery class the preceding pin, must carry
+   `temrax gate --preliminary` (`pin-14` or later); an older pin refuses `pin_unsupported`
+   before anything is written, and its way back is the owner's enqueue, as for an unknown pin.
+2. After today's checks the pinned preliminary judgement runs. Only `evidence_pending` goes on:
+   every reason is pending evidence the queue run produces (`verify_missing`,
+   `verify_observing`). A missing, blocking or stale verdict, a contract or scope reason, a mixed
+   rule change or a refusal stops the submit, with the answer in the line's `stop`: fix it and
+   submit again.
+3. The confirmation is asked and recorded, and stops nothing: the queue run's planner decides which
+   confirmation counts. Without one, the queue run does not land; the architect confirms with
+   `temrax verify confirm` before the submit.
+4. The records are published; a refusal stops. Moved stores are read and published again, three
+   runs of the records command at most, under `observing` as well.
+5. Only then the expected head is enqueued. The queue run's decision on the group commit lets it
+   land (REQ-GATE-010); the landing on a green decision comes with the switch of the required set.
+
+A stop exits 2 and enqueues nothing. Every pinned child runs with a temporary folder the launcher
+owns, below the CLI's private `.temrax/state` in the home folder (any CLI command that keeps
+state creates it; under `required` the submit refuses without it), so a session's own `TEMP` cannot make a
+verdict's view unbuildable.
 
 ## Fallback while the router was observing
 

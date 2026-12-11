@@ -244,6 +244,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       }),
       say: () => undefined,
       workingFolder: working,
+      privateRoot: working,
       runGate: () => {
         gateRuns = true;
         return gate;
