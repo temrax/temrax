@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M1.S1r","previous":null,"protective":false,"revision":1,"risks":["public-text"],"schemaVersion":2,"scope":["CHANGELOG.md","docs/requirements/","packages/cli/README.md"],"surfaces":[]}
