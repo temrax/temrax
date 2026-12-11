@@ -97,8 +97,11 @@ function recordsAt(
   mkdirSync(records);
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
+  // The data release exists from version 6 on: an older version of this file holds none.
+  const { providerData: _release, ...security } = own.security ?? {};
   const config = {
     ...own,
+    ...(version >= 6 || own.security === undefined ? {} : { security }),
     schemaVersion: version,
     mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] },
   };
