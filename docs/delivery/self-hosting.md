@@ -1533,6 +1533,90 @@ with `--preceding-tool` naming the `pin-10` clone, which stays on the host for t
 judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
 the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+## Raising the pin to `pin-12`
+
+`pin-12` names `fe45f2a`, the commit of `main` that merged the project tools named from the
+lockfile ([pull request 206](https://github.com/temrax/temrax/pull/206)). Its merge group run
+passed. Beyond `pin-11` the pinned tool holds:
+
+- the approval store as a published record ref: the records command publishes
+  `refs/temrax/approvals` with the other record refs
+  ([pull requests 190](https://github.com/temrax/temrax/pull/190) and
+  [191](https://github.com/temrax/temrax/pull/191));
+- verify in the merge queue run (stage 1b): job P (`temrax gate queue-plan`), job V
+  (`temrax verify queue-run`), the stage 1b options of job G's `temrax gate queue-run`, and the
+  manifests of their artifacts ([pull request 194](https://github.com/temrax/temrax/pull/194));
+- the queue run's history: the donor, the growth basis by package, growth before the start, the
+  store-tip check and G's history artifact
+  ([pull request 202](https://github.com/temrax/temrax/pull/202));
+- project tools named by identity from `pnpm-lock.yaml` and bound by the run
+  ([pull request 206](https://github.com/temrax/temrax/pull/206));
+- riders from router stage 1, neutral for the switch and the allowance:
+  - a subscription call's paid amount is unknown, not zero
+    ([pull request 200](https://github.com/temrax/temrax/pull/200));
+  - the profile probe classifies a failed probe, in the record only
+    ([pull request 201](https://github.com/temrax/temrax/pull/201));
+  - the router job record of version 2, written by default, and each probe's model call and
+    provider recorded and valued in the observer
+    ([pull requests 203](https://github.com/temrax/temrax/pull/203) and
+    [204](https://github.com/temrax/temrax/pull/204)).
+
+`pin-11` (`fc7774e`) stays the last good revision before it. The configuration stays version 5, and
+review, gate and the queue gate stay `observing`. The verdict and decision records keep their
+versions.
+
+**What changes with it.**
+
+- **The records publish five refs.** The launcher's records command publishes
+  `refs/temrax/approvals` beside the other four, so a confirmation the architect stored reaches the
+  origin with the records, where the queue run reads the approval store. The launcher's
+  confirmation check answers as before: `confirmed` once stored, else `missing`.
+- **Stage 1b is in the pin but inactive.** Its commands and options are there; the workflow of
+  row M7.6c passes them. Without the stage 1b options `temrax gate queue-run` runs unchanged.
+- **Every static step's identity changes once.** The type check, build, format check and lint name
+  their tool `pkg-…` by its identity in place of `node` with a launcher path, so a confirmation
+  stored before `pin-12` no longer corresponds to a plan of `pin-12`: the architect confirms such a
+  head once more.
+- **Reviews re-qualify once.** The probe's pass criteria are at version 3 (version 1 in `pin-11`),
+  and a remembered qualification holds only for the criteria it passed, so the first Codex review
+  through `pin-12` probes once before it reviews; later jobs keep that qualification. The pinned
+  review writes the router job record of version 2.
+- **The tool.** Reviews and submits on a base that names `pin-12` use the `pin-12` clone. A review
+  or submit whose base still names `pin-11` keeps the `pin-11` clone.
+
+**The tag before the pull request is ready**, as for `pin-11`: the annotated tag `pin-12` is pushed
+on `fe45f2a` before this pull request is marked ready, and `git ls-remote` shows
+`refs/tags/pin-12^{}` at that commit.
+
+**The clone.** `pin-12` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `fe45f2a`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`.
+
+### The way back to `pin-11`
+
+Returning to `pin-11` is one rule pull request that sets the pin record back to `pin-11`
+(`fc7774e`). The configuration and the stage records stay: the loader of `pin-11` reads them. After
+the return:
+
+- the records command publishes four refs again; `refs/temrax/approvals` stays at the origin as it
+  was, and the launcher's confirmation check of `pin-11` reads the approval store of the records
+  repository as before;
+- the stage 1b commands leave the pinned tool, which changes nothing while no workflow passes
+  their options;
+- the static steps name their launcher path again, so a confirmation stored under `pin-12` no
+  longer corresponds: the architect confirms such a head once more;
+- the probe's pass criteria return to version 1, whose remembered qualification still holds where
+  it was kept;
+- the records written meanwhile stay readable, since the verdict and decision records keep their
+  versions; router job records of version 2 written meanwhile stay, and `pin-11` does not read them.
+
+The return is reviewed through `pin-12`, the pin of its base, and submitted through the launcher,
+whose gate only observes. A return that sets only the pin record back belongs to the recovery class
+when the configuration and the launcher's three files are unchanged since this raise: submit it
+with `--preceding-tool` naming the `pin-11` clone, which stays on the host for this, and `pin-11`
+judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
+the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
