@@ -23,7 +23,13 @@ import {
   type PlanScaffold,
   type StepRecord,
 } from '@temrax/schema/verify';
-import { basePlan, planScaffold, type AdapterGroup, type StepDraft } from '@temrax/verify';
+import {
+  basePlan,
+  planScaffold,
+  type AdapterGroup,
+  type History,
+  type StepDraft,
+} from '@temrax/verify';
 import {
   admitVerifyRun,
   judgeServerVerify,
@@ -34,6 +40,7 @@ import {
   type ExpectedPlan,
   type RunArtifact,
   type RunContext,
+  type ServerGrowth,
   type VerifyRunAdmission,
   type VerifyRunJudgement,
   type VerifyRunRefusalCode,
@@ -347,20 +354,16 @@ function derive(w: World, inventory: CiCaseInventory): Derived {
   const scaffold = planScaffold({ binding: w.binding, basePlan: w.serverPlan, inventory });
   const scaffoldDigest = digestOf(scaffold);
   const confirmed = w.confirmation;
-  // A growth basis that named the confirmed scaffold names the server scaffold.
-  const basis = (digest: string | null) =>
-    digest === confirmed.scaffold ? scaffoldDigest : digest;
+  // Row M7.6b (the architect's decision A): the server chooses the growth basis by package from its
+  // own history, never the confirmation's named host scaffolds. The donor here holds no entry of
+  // the package (`first`), so the basis is the server scaffold itself; the decision and approver
+  // are the confirmation's.
   const growth: CaseGrowth =
     confirmed.growth.decision === 'within'
-      ? {
-          initial: basis(confirmed.growth.initial)!,
-          previous: basis(confirmed.growth.previous),
-          decision: 'within',
-          approver: null,
-        }
+      ? { initial: scaffoldDigest, previous: null, decision: 'within', approver: null }
       : {
-          initial: basis(confirmed.growth.initial)!,
-          previous: basis(confirmed.growth.previous),
+          initial: scaffoldDigest,
+          previous: null,
           decision: 'approved',
           approver: confirmed.growth.approver,
         };
@@ -590,13 +593,36 @@ function admit(w: World, options: VerifyOptions = {}, edit?: Edit): VerifyRunAdm
   return admitVerifyRun(w.context, expectedPlan(w), [verifyArtifact(w, options, edit)]);
 }
 
+/**
+ * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
+ * sets the basis and the server approval's growth basis is its own scaffold.
+ */
+const firstRun: ServerGrowth = {
+  history: {
+    manifest: {} as History['manifest'],
+    index: {
+      schemaVersion: 1,
+      kind: 'history-index',
+      repository: 'toy-owner/toy-repo',
+      entries: [],
+      recordTips: [],
+    },
+    texts: new Map(),
+    scaffolds: new Map(),
+    plans: new Map(),
+    greens: new Map(),
+    steps: new Map(),
+  },
+  threshold: 0,
+};
+
 function judge(
   w: World,
   verify: readonly RunArtifact[],
   plans: readonly RunArtifact[] = [planArtifact(w).artifact],
   planDigest: string = planArtifact(w).digest,
 ): VerifyRunJudgement {
-  return judgeServerVerify(w.context, planDigest, plans, verify);
+  return judgeServerVerify(w.context, planDigest, plans, verify, firstRun);
 }
 
 const withoutRecord = (records: readonly string[], digest: string) =>
@@ -657,9 +683,11 @@ test('the consistent world: V is verified under the server approval the spec der
   assert.deepEqual(approval.approver, { role: 'architect', profile: 'toy-architect' });
   assert.deepEqual(approval.subject, { base: B, head: H, tree: T });
   assert.deepEqual(approval.decisions, w.confirmation.decisions);
+  // The server's basis (`first`: the donor holds no entry of the package): the scaffold itself;
+  // the confirmation's named host scaffolds are not used (row M7.6b).
   assert.deepEqual(approval.growth, {
-    initial: sha('first scaffold of the package'),
-    previous: digestOf(parts.derived.scaffold),
+    initial: digestOf(parts.derived.scaffold),
+    previous: null,
     decision: 'within',
     approver: null,
   });
@@ -1590,7 +1618,7 @@ test('judgeVerifyRun judges from the plan and the records it is given', () => {
   const w = world({ path: 'transfer' });
   const parts = verifyParts(w);
   const verify = [artifactOf(parts)];
-  assertVerified(w, judgeVerifyRun(w.context, w.plan, w.records, verify), parts);
+  assertVerified(w, judgeVerifyRun(w.context, w.plan, w.records, verify, firstRun), parts);
   // G derives from the server's base plan, the confirmation, and the confirmed scaffold and base
   // plan: without any of them there is no plan to judge from. (The contract head travels for V's
   // store; that P's artifact carries it is the artifact check's, below in `plan_unreadable`.)
@@ -1604,7 +1632,7 @@ test('judgeVerifyRun judges from the plan and the records it is given', () => {
     const lacking = new Map(w.records);
     assert.ok(lacking.delete(digest), label);
     assertRefused(
-      judgeVerifyRun(w.context, w.plan, lacking, verify),
+      judgeVerifyRun(w.context, w.plan, lacking, verify, firstRun),
       ['plan_unreadable'],
       `without ${label}`,
     );
@@ -1613,13 +1641,17 @@ test('judgeVerifyRun judges from the plan and the records it is given', () => {
   const unreadable = new Map(w.records);
   unreadable.set(digestOf(w.confirmedScaffold), '{"kind":"plan-scaffold"}');
   assertRefused(
-    judgeVerifyRun(w.context, w.plan, unreadable, verify),
+    judgeVerifyRun(w.context, w.plan, unreadable, verify, firstRun),
     ['plan_unreadable'],
     'an unreadable confirmed scaffold',
   );
   // A plan foreign to the run is refused where G takes P's plan from its artifact
   // (`judgeServerVerify`, the plan_foreign test above); `judgeVerifyRun` judges the plan it is given.
-  assertRefused(judgeVerifyRun(w.context, w.plan, w.records, []), ['artifact_missing'], 'no V');
+  assertRefused(
+    judgeVerifyRun(w.context, w.plan, w.records, [], firstRun),
+    ['artifact_missing'],
+    'no V',
+  );
 });
 
 test('only a verified judgement yields a verify input', () => {

@@ -38,6 +38,7 @@
     "./verify-step-record-v1.schema.json": "./verify-step-record-v1.schema.json",
     "./verify-green-record-v1.schema.json": "./verify-green-record-v1.schema.json",
     "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json",
+    "./verify-history-index-v1.schema.json": "./verify-history-index-v1.schema.json",
     "./stack-protocol": "./src/stack-protocol.ts",
     "./stack-request-v1.schema.json": "./stack-request-v1.schema.json",
     "./stack-response-v1.schema.json": "./stack-response-v1.schema.json",
@@ -49,6 +50,7 @@
     "./ci-shard-result-v1.schema.json": "./ci-shard-result-v1.schema.json",
     "./ci-verify-plan-v1.schema.json": "./ci-verify-plan-v1.schema.json",
     "./ci-verify-run-v1.schema.json": "./ci-verify-run-v1.schema.json",
+    "./ci-history-run-v1.schema.json": "./ci-history-run-v1.schema.json",
     "./json-text": "./src/json-text.ts",
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
@@ -109,6 +111,7 @@
       "./verify-step-record-v1.schema.json": "./dist/verify-step-record-v1.schema.json",
       "./verify-green-record-v1.schema.json": "./dist/verify-green-record-v1.schema.json",
       "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json",
+      "./verify-history-index-v1.schema.json": "./dist/verify-history-index-v1.schema.json",
       "./stack-protocol": {
         "types": "./dist/src/stack-protocol.d.ts",
         "default": "./dist/src/stack-protocol.js"
@@ -132,6 +135,7 @@
       "./ci-shard-result-v1.schema.json": "./dist/ci-shard-result-v1.schema.json",
       "./ci-verify-plan-v1.schema.json": "./dist/ci-verify-plan-v1.schema.json",
       "./ci-verify-run-v1.schema.json": "./dist/ci-verify-run-v1.schema.json",
+      "./ci-history-run-v1.schema.json": "./dist/ci-history-run-v1.schema.json",
       "./json-text": {
         "types": "./dist/src/json-text.d.ts",
         "default": "./dist/src/json-text.js"

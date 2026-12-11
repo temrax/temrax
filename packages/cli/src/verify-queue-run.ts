@@ -11,17 +11,23 @@ import { join } from 'node:path';
 import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
 import type { BasePlan, ContractHead, PlanApprovalV2 } from '@temrax/schema/verify';
-import { parseVerifyRecord } from '@temrax/schema/verify';
+import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   canonicalJson,
+  chooseBasis,
   countCases,
   environmentProfileDigest,
+  growthHistory,
+  HistoryRefusal,
   localEvidenceStore,
   planScaffold,
   recordDigest,
+  readCarriedBasis,
   resolveCommit,
   serverApproval,
   storeApproval,
+  type GrowthHistory,
+  type History,
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
@@ -46,6 +52,8 @@ export interface QueueRunRequest {
   readonly contract: ContractHead;
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approval: string;
+  /** The growth basis and its green runs from the history P carried (row M7.6b). */
+  readonly history: GrowthHistory;
 }
 /** The existing `verify run` path; its answer line read back. */
 export type RunVerify = (
@@ -109,6 +117,29 @@ export async function verifyQueueRun(
   const confirmation = record(plan.confirmation, 'plan-approval');
   if (confirmation.schemaVersion !== 2)
     throw new CliRefusal('plan_unreadable', 'the confirmation is no version-2 approval');
+  // The basis P carried: the one history index among its records and the records its entries
+  // name, read exactly; none means a missing basis. V chooses the basis from it as P did.
+  let history: History | null = null;
+  const indexes = [...records].filter(([, text]) => {
+    try {
+      parseVerifyRecord(text, 'history-index');
+      return true;
+    } catch (error) {
+      if (error instanceof VerifyRecordRefusal) return false;
+      throw error;
+    }
+  });
+  if (indexes.length > 1)
+    throw new CliRefusal('plan_unreadable', 'the plan carries more than one history index');
+  if (indexes.length === 1)
+    try {
+      history = readCarriedBasis(indexes[0]![0], records);
+    } catch (error) {
+      if (error instanceof HistoryRefusal)
+        throw new CliRefusal('plan_unreadable', 'the plan carries a basis that does not read');
+      throw error;
+    }
+  const basis = chooseBasis(history, plan.binding.package, plan.plannedAt);
   const target: GitRepository = { repository: input.repository, git: input.git };
   const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(JSON.stringify({ command: 'verify', operation: 'queue-run', exit, ...fields }));
@@ -191,6 +222,7 @@ export async function verifyQueueRun(
     const approval: PlanApprovalV2 = serverApproval(confirmation, scaffold, {
       head: plan.subject.head,
       plannedAt: plan.plannedAt,
+      basis,
     });
     approvalDigest = recordDigest(approval);
     // The throwaway approval store of V's own checkout.
@@ -206,6 +238,7 @@ export async function verifyQueueRun(
       contract,
       tools: input.tools,
       approval: approvalDigest,
+      history: growthHistory(history, basis),
     });
     const green = typeof ran.line?.['green'] === 'string' ? (ran.line['green'] as string) : null;
     if (green === null) {

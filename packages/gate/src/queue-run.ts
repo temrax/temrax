@@ -83,6 +83,16 @@ export interface QueueRunInput {
     readonly head: string;
     readonly tree: string;
   }): Promise<VerifyRunJudgement>;
+  /**
+   * Whether the published stores only grew since the donor's run read them (stage 1b, row M7.6b):
+   * called with the tips each judgement fetched and checked; absent without a donor history.
+   */
+  storeTips?(
+    tips: readonly PublishedTip[],
+  ): Promise<
+    | { readonly outcome: 'grown' }
+    | { readonly outcome: 'rewritten'; readonly ref: string; readonly reason: string }
+  >;
 }
 
 /** G's judgement of V, as the answer reports it. */
@@ -90,13 +100,16 @@ export type ServerVerifyView =
   | { readonly status: 'verified'; readonly green: string }
   | { readonly status: 'failed' }
   | { readonly status: 'refused'; readonly code: string }
-  | { readonly status: 'confirmation_stale'; readonly detail: string };
+  | { readonly status: 'confirmation_stale'; readonly detail: string }
+  | { readonly status: 'growth_blocked'; readonly reason: string };
 
 function serverVerifyView(judgement: VerifyRunJudgement): ServerVerifyView {
   if (judgement.status === 'verified') return { status: 'verified', green: judgement.digest };
   if (judgement.status === 'refused') return { status: 'refused', code: judgement.code };
   if (judgement.status === 'confirmation_stale')
     return { status: 'confirmation_stale', detail: judgement.detail };
+  if (judgement.status === 'growth_blocked')
+    return { status: 'growth_blocked', reason: judgement.reason };
   return { status: 'failed' };
 }
 
@@ -112,6 +125,7 @@ export type QueueRunReasonCode =
   | 'configuration_refused'
   | 'mixed_rule_change'
   | 'records_refused'
+  | 'records_rewritten'
   | 'records_unfetched'
   | 'contract_unchosen'
   | 'gate_refused'
@@ -454,6 +468,11 @@ async function judge(
         detail: checked.reason.detail,
       });
     state.records = { tips: checked.tips, counts: checked.counts };
+    if (input.storeTips !== undefined) {
+      const grown = await input.storeTips(checked.tips);
+      if (grown.outcome === 'rewritten')
+        stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
+    }
     const choices = await reads.choices(pullRequest, head);
     if (choices.length === 0) stop('contract_unchosen');
     state.contract = choices[0]!;

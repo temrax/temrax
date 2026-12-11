@@ -41,11 +41,16 @@ test('claim 8: a run answer reads its used fields exactly and ignores the rest',
     event: 'workflow_dispatch',
     head,
     branch: 'main',
+    // An answer without a workflow URL names none; one with it names that URL (row M7.6b).
+    workflowUrl: null,
     title: run.display_title,
     attempt: 1,
     status: 'completed',
     conclusion: 'success',
   });
+  const url = 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/77';
+  const [required] = await listed(runs([{ ...run, workflow_url: url }]));
+  assert.equal(required!.workflowUrl, url);
   const [waiting] = await listed(runs([{ ...run, status: 'queued', conclusion: null }]));
   assert.equal(waiting!.conclusion, null);
   const [detached] = await listed(runs([{ ...run, head_branch: null }]));
@@ -72,6 +77,7 @@ test('claim 8: malformed, unknown or contradicting run answers refuse', async ()
     ['short head', runs([{ ...run, head_sha: head.slice(1) }])],
     ['attempt zero', runs([{ ...run, run_attempt: 0 }])],
     ['missing title', runs([{ ...run, display_title: undefined }])],
+    ['workflow URL not text', runs([{ ...run, workflow_url: 77 }])],
     ['repository as text', runs([{ ...run, repository: repository }])],
     ['bad repository name', runs([{ ...run, repository: { full_name: 'x' } }])],
     ['fewer than counted', runs([run], 0)],

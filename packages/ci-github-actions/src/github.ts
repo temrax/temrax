@@ -58,6 +58,12 @@ export interface WorkflowRun {
   readonly head: string;
   /** The branch the run ran on; `null` when GitHub names none. */
   readonly branch: string | null;
+  /**
+   * The workflow URL GitHub names, or `null` when the answer has none. A ruleset-required run's
+   * URL ends in `/actions/required_workflows/<id>`; its `path` alone does not tell it from a
+   * repository workflow at the same path (`queue-gate.md`, fact 2).
+   */
+  readonly workflowUrl: string | null;
   readonly title: string;
   readonly attempt: number;
   readonly status: RunStatus;
@@ -83,6 +89,8 @@ export interface ActionsApi {
     inputs: Readonly<Record<string, string>>,
   ): Promise<void>;
   workflowRuns(workflow: string, head: string): Promise<readonly WorkflowRun[]>;
+  /** The repository's `merge_group` runs at group commit `head`, of every workflow. */
+  queueRuns(head: string): Promise<readonly WorkflowRun[]>;
   runArtifacts(run: string): Promise<readonly RunArtifact[]>;
   /** Up to `limit` bytes of the artifact's archive; more refuses. */
   artifactArchive(artifact: string, limit: number): Promise<Uint8Array>;
@@ -178,6 +186,7 @@ function readRun(value: unknown): WorkflowRun {
     event: text(value, 'event'),
     head: text(value, 'head_sha', forms.commit),
     branch: nullable(value, 'head_branch'),
+    workflowUrl: Object.hasOwn(value, 'workflow_url') ? nullable(value, 'workflow_url') : null,
     title: text(value, 'display_title'),
     attempt: count(value, 'run_attempt', 1),
     status,
@@ -277,6 +286,12 @@ export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
       checked(head, forms.commit);
       const query = `?event=workflow_dispatch&head_sha=${head}&per_page=${pageSize}`;
       const document = await get(`/actions/workflows/${workflow}/runs${query}`);
+      return readPage(document, 'workflow_runs', readRun);
+    },
+    async queueRuns(head) {
+      checked(head, forms.commit);
+      const query = `?event=merge_group&head_sha=${head}&per_page=${pageSize}`;
+      const document = await get(`/actions/runs${query}`);
       return readPage(document, 'workflow_runs', readRun);
     },
     async runArtifacts(run) {

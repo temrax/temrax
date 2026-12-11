@@ -39,6 +39,7 @@ function api(
     branchHead: () => Promise.reject(new Error('not used')),
     dispatchWorkflow: () => Promise.reject(new Error('not used')),
     workflowRuns: () => Promise.reject(new Error('not used')),
+    queueRuns: () => Promise.reject(new Error('not used')),
     runArtifacts: async (run) => {
       calls.push(`list ${run}`);
       return listed;

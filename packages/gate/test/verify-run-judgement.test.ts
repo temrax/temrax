@@ -13,30 +13,75 @@ import {
   planBinding,
   planScaffold,
   planServerRun,
+  chooseBasis,
+  readHistory,
   recordDigest,
   serverApproval,
+  type History,
 } from '@temrax/verify';
+import { builtEntry, historyArtifact } from '../../verify/test/support/history.ts';
 import {
-  judgeServerVerify,
-  judgeVerifyRun,
+  judgeServerVerify as judgeServerVerifyWith,
+  judgeVerifyRun as judgeVerifyRunWith,
   planArtifactName,
   verifyArtifactName,
   verifyInputOf,
+  type PlanRecords,
   type RunArtifact,
   type RunContext,
+  type ServerGrowth,
 } from '../src/index.ts';
 import { approvalOf, decisions, toyWorld } from '../../verify/test/support/approved.ts';
 import { toyProfile } from '../../verify/test/support/world.ts';
+
+/**
+ * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
+ * sets the basis and G's own growth check passes. The judgements below use it.
+ */
+const firstRun: ServerGrowth = {
+  history: {
+    manifest: {} as History['manifest'],
+    index: {
+      schemaVersion: 1,
+      kind: 'history-index',
+      repository: 'toy-owner/toy-repo',
+      entries: [],
+      recordTips: [],
+    },
+    texts: new Map(),
+    scaffolds: new Map(),
+    plans: new Map(),
+    greens: new Map(),
+    steps: new Map(),
+  },
+  threshold: 0,
+};
+const judgeVerifyRun = (
+  context: RunContext,
+  plan: CiVerifyPlan,
+  records: PlanRecords,
+  artifacts: readonly RunArtifact[],
+) => judgeVerifyRunWith(context, plan, records, artifacts, firstRun);
+const judgeServerVerify = (
+  context: RunContext,
+  digest: string,
+  plans: readonly RunArtifact[],
+  artifacts: readonly RunArtifact[],
+) => judgeServerVerifyWith(context, digest, plans, artifacts, firstRun);
 
 type Json = Record<string, any>;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const Q = 'a'.repeat(40);
 const plannedAt = '2026-12-10T20:00:00Z';
 
-async function runWorld(t: TestContext, excluded: readonly string[] = []) {
+async function runWorld(
+  t: TestContext,
+  excluded: readonly string[] = [],
+  decision: 'within' | 'approved' = 'within',
+) {
   const world = await toyWorld(t);
   const tree = world.scaffold.binding.tree;
-  const confirmation: PlanApprovalV2 = {
+  const draft: PlanApprovalV2 = {
     ...approvalOf(world.scaffold, {
       mode: 'team',
       decisions: decisions(
@@ -48,6 +93,17 @@ async function runWorld(t: TestContext, excluded: readonly string[] = []) {
     approver: { role: 'architect', profile: 'toy-architect' },
     subject: { base: world.base, head: world.head, tree },
   };
+  const confirmation: PlanApprovalV2 =
+    decision === 'approved'
+      ? {
+          ...draft,
+          growth: {
+            ...draft.growth,
+            decision: 'approved',
+            approver: { role: 'owner', profile: null },
+          },
+        }
+      : draft;
   const confirmed = { approval: confirmation, scaffold: world.scaffold, basePlan: world.plan };
   const binding = planBinding({
     head: Q,
@@ -96,13 +152,19 @@ async function runWorld(t: TestContext, excluded: readonly string[] = []) {
 function artifactFor(
   setup: Awaited<ReturnType<typeof runWorld>>,
   inventory: CaseInventory,
-  options: { readonly green?: boolean } = {},
+  options: { readonly green?: boolean; readonly history?: History | null } = {},
 ): RunArtifact {
   const { world, confirmation, binding, plan, context } = setup;
   const scaffold = planScaffold({ binding, basePlan: world.plan, inventory: world.inventory });
   const approval = serverApproval(confirmation, scaffold, {
     head: context.subject.head,
     plannedAt,
+    // V's basis, from the same history G judges with (P carries it).
+    basis: chooseBasis(
+      options.history === undefined ? firstRun.history : options.history,
+      binding.package,
+      plannedAt,
+    ),
   });
   const files = new Map<string, string>();
   const add = (record: Json) => {
@@ -307,23 +369,23 @@ test('server verify: P’s artifact is the one whose manifest P’s job output n
   const v2 = artifactFor(setup, setup.world.inventory);
   const manifest2 = JSON.parse((v2.content as { manifest: string }).manifest);
   manifest2.run = rerun.run;
-  assert.equal(
-    judgeServerVerify(
-      rerun,
-      digest,
-      [artifact],
-      [
-        {
-          name: verifyArtifactName(2),
-          content: {
-            ...(v2.content as { files: ReadonlyMap<string, Uint8Array> }),
-            manifest: JSON.stringify(manifest2),
-          },
-        },
-      ],
-    ).status,
-    'verified',
-  );
+  const current = {
+    name: verifyArtifactName(2),
+    content: {
+      ...(v2.content as { files: ReadonlyMap<string, Uint8Array> }),
+      manifest: JSON.stringify(manifest2),
+    },
+  };
+  assert.equal(judgeServerVerify(rerun, digest, [artifact], [current]).status, 'verified');
+  // Review round 1: the earlier attempt's artifact, readable and listed first (a V that failed),
+  // never supplies the files of the judgement; they are the admitted artifact's, this attempt's,
+  // which G's history writer keeps.
+  const earlier = artifactFor(setup, setup.world.inventory, { green: false });
+  const judged = judgeServerVerify(rerun, digest, [artifact], [earlier, current]);
+  assert.equal(judged.status, 'verified');
+  assert.equal(judged.status === 'verified' && judged.files, current.content.files);
+  const earlierFiles = (earlier.content as { files: ReadonlyMap<string, Uint8Array> }).files;
+  assert.notDeepEqual([...earlierFiles.keys()].sort(), [...current.content.files.keys()].sort());
 });
 
 test('server verify: only a verified judgement gives the gate a verify input', async (t) => {
@@ -347,4 +409,57 @@ test('server verify: only a verified judgement gives the gate a verify input', a
     { status: 'confirmation_stale', detail: 'tree' },
   ] as const)
     assert.equal(verifyInputOf(judgement), null);
+});
+
+test('growth: G decides from its own donor; zero to positive, above and at the threshold, a missing inventory', async (t) => {
+  const entry = (inventoryCases: number) =>
+    readHistory(
+      ...(Object.values(
+        historyArtifact([
+          builtEntry({ head: 'a1'.repeat(20), finishedAt: '2026-12-01T00:00:00Z', inventoryCases }),
+        ]),
+      ) as [string, Map<string, Uint8Array>]),
+    );
+  const judged = (
+    setup: Awaited<ReturnType<typeof runWorld>>,
+    history: History | null,
+    threshold: number,
+  ) =>
+    judgeVerifyRunWith(
+      setup.context,
+      setup.plan,
+      setup.records,
+      [artifactFor(setup, setup.world.inventory, { history })],
+      { history, threshold },
+    );
+  const within = await runWorld(t);
+  const approved = await runWorld(t, [], 'approved');
+  // The run counts 3 cases per group against the basis entry's inventory.
+  const rows: [string, History | null, number, string][] = [
+    ['zero to positive', entry(0), 0, 'growth_unapproved'],
+    ['above the threshold', entry(1), 50, 'growth_unapproved'],
+    ['exactly at the threshold', entry(2), 50, 'verified'],
+    ['a missing inventory (no donor)', null, 0, 'inventory_missing'],
+  ];
+  for (const [label, history, threshold, expected] of rows) {
+    const answer = judged(within, history, threshold);
+    const got = answer.status === 'growth_blocked' ? answer.reason : answer.status;
+    assert.equal(got, expected, label);
+    // Its twin: the approval's growth decision 'approved' passes every one of them.
+    assert.equal(judged(approved, history, threshold).status, 'verified', `${label}, approved`);
+  }
+  // The same history without growth: the basis entry counts what the run counts.
+  assert.equal(judged(within, entry(3), 0).status, 'verified');
+  // A basis chosen from another history than V's: V's approval names another basis.
+  const other = within;
+  assert.deepEqual(
+    judgeVerifyRunWith(
+      other.context,
+      other.plan,
+      other.records,
+      [artifactFor(other, other.world.inventory, { history: entry(3) })],
+      { history: null, threshold: 0 },
+    ),
+    { status: 'refused', code: 'artifact_plan_mismatch' },
+  );
 });

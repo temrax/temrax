@@ -11,6 +11,7 @@ import type {
 } from '@temrax/schema/verify';
 import { recordDigest } from './canonical.ts';
 import { planScaffold } from './plan.ts';
+import type { ServerBasis } from './history.ts';
 import { VerifyRefusal } from './refusal.ts';
 import {
   correspondence,
@@ -72,27 +73,28 @@ export function chooseConfirmation(
  * The server's own approval of `scaffold` (its plan for the group commit, with V's case inventory)
  * under the confirmation `confirmed`: a version-2 plan approval in the confirmation's mode (the
  * base's own operation mode) by its approver, with its decisions and growth decision, its subject
- * the server's base and tree with the pull request head, and `approvedAt` the time P planned. It is an artifact record, never stored (decision 4);
- * the same inputs give the same record, so G can derive it and compare its digest with V's.
+ * the server's base and tree with the pull request head, and `approvedAt` the time P planned. Its
+ * growth basis is the server's (`chooseBasis`, row M7.6b): the package's oldest and newest kept
+ * entries of the queue run's history; with none (`first`, `missing`, `expired`) the scaffold
+ * itself, as for any first run. The confirmation's named `initial` and `previous` are host
+ * scaffolds and are not used. It is an artifact record, never stored (decision 4); the same inputs
+ * give the same record, so G can derive it and compare its digest with V's.
  */
 export function serverApproval(
   confirmed: PlanApprovalV2,
   scaffold: PlanScaffold,
-  run: { readonly head: string; readonly plannedAt: string },
+  run: { readonly head: string; readonly plannedAt: string; readonly basis: ServerBasis },
 ): PlanApprovalV2 {
   const groups = scaffold.groups.map((group) => group.group).sort();
   const decided = confirmed.decisions.map((decision) => decision.group).sort();
   if (JSON.stringify(groups) !== JSON.stringify(decided)) throw new VerifyRefusal('invalid_plan');
   const own = recordDigest(scaffold);
-  // The confirmed scaffold, on the server, is the server's own: a growth basis that named it names
-  // the server scaffold, so the first run of the server scaffold sets its basis, as for any first
-  // run. Bases from the run's history come with row M7.6b.
-  const mapped = <T extends string | null>(digest: T): T =>
-    (digest === confirmed.scaffold ? own : digest) as T;
+  const { basis } = run;
+  const chosen = basis.case === 'found' || basis.case === 'foreign';
   const growth: CaseGrowth = {
     ...confirmed.growth,
-    initial: mapped(confirmed.growth.initial),
-    previous: mapped(confirmed.growth.previous),
+    initial: chosen ? basis.initial! : own,
+    previous: chosen ? basis.previous : null,
   };
   return {
     schemaVersion: 2,

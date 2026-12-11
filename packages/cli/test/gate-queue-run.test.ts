@@ -26,6 +26,7 @@ test('no option of gate queue-run answers for a check: there is no force switch'
     '--gh',
     '--git',
     '--group',
+    '--history-out',
     '--out',
     '--pin-commit',
     '--pin-tag',
@@ -47,6 +48,7 @@ test('the options of G’s judgement of V come all together, each in its form', 
     '--workflow-sha': q.base,
     '--pin-tag': 'pin-12',
     '--pin-commit': q.base,
+    '--history-out': join(q.world.root, 'history'),
   };
   for (const fields of [
     { '--workflow-ref': stage1b['--workflow-ref'] },

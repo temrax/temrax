@@ -12,6 +12,8 @@ import type { ActionsApi } from './github.ts';
 export const verifyArtifactPrefix = 'temrax-verify-';
 /** The name prefix of P's plan artifacts; the attempt follows (`temrax-plan-<attempt>`). */
 export const planArtifactPrefix = 'temrax-plan-';
+/** The name prefix of G's history artifacts; the attempt follows (`temrax-history-<attempt>`). */
+export const historyArtifactPrefix = 'temrax-history-';
 
 /** One artifact of V, as the gate's admission takes it. */
 export interface CollectedArtifact {
@@ -72,6 +74,17 @@ export function collectPlanArtifacts(
   run: { readonly id: string; readonly head: string },
 ): Promise<CollectedArtifact[]> {
   return collectRunArtifacts(api, run, planArtifactPrefix);
+}
+
+/**
+ * The artifacts of run `run` whose names start with G's history prefix, by the same rules: those a
+ * later run's G reads from its donor run (row M7.6b).
+ */
+export function collectHistoryArtifacts(
+  api: ActionsApi,
+  run: { readonly id: string; readonly head: string },
+): Promise<CollectedArtifact[]> {
+  return collectRunArtifacts(api, run, historyArtifactPrefix);
 }
 
 async function collectRunArtifacts(

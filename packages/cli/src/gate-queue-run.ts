@@ -26,7 +26,10 @@ import {
   type QueueRunAnswer,
   type QueueRunInput,
   type RunContext,
+  type VerifyRunJudgement,
 } from '@temrax/gate';
+import type { CiHistoryRun } from '@temrax/schema/ci';
+import { parseCiRecord } from '@temrax/schema/ci';
 import { canonicalGovernanceText } from '@temrax/schema/governance';
 import {
   githubQueue,
@@ -37,11 +40,21 @@ import {
 } from '@temrax/vcs-github';
 import {
   baseConfiguration,
+  canonicalJson,
+  canonicalText,
+  checkStoreTips,
+  HistoryRefusal,
+  nextHistory,
+  readHistory,
+  recordDigest,
   refTips,
   VerifyRefusal,
   type BaseConfiguration,
   type GitRepository,
+  type History,
+  type OwnEntry,
 } from '@temrax/verify';
+import { historyDonor } from './gate-queue-plan.ts';
 import { pairViews } from './gate-views.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -80,6 +93,8 @@ export const GATE_QUEUE_RUN_OPTIONS = {
   '--workflow-sha': 'value',
   '--pin-tag': 'value',
   '--pin-commit': 'value',
+  // Stage 1b, row M7.6b: the folder G writes its history artifact into (it must not exist).
+  '--history-out': 'value',
 } as const;
 
 const COMMIT = /^[0-9a-f]{40}$/u;
@@ -114,6 +129,7 @@ interface Run {
     readonly planDigest: string;
     readonly workflow: { readonly ref: string; readonly sha: string };
     readonly pin: { readonly tag: string; readonly commit: string };
+    readonly historyOut: string;
   } | null;
 }
 
@@ -148,18 +164,19 @@ function enforcingValues(options: ParsedOptions): readonly string[] {
   return prefixes;
 }
 
-/** The output folder: nothing may exist at its path yet; the command publishes it whole. */
-function outFolder(host: Host, options: ParsedOptions): string {
-  const out = hostPath(host, requiredValue(options, '--out'), '--out');
+/** An output folder: nothing may exist at its path yet; the command publishes it whole. */
+function newFolder(host: Host, options: ParsedOptions, name: '--out' | '--history-out'): string {
+  const out = hostPath(host, requiredValue(options, name), name);
   let present = true;
   try {
     lstatSync(out);
   } catch {
     present = false;
   }
-  if (present) throw new CliRefusal('invalid_option', 'option --out names a path that exists');
+  if (present) throw new CliRefusal('invalid_option', `option ${name} names a path that exists`);
   return out;
 }
+const outFolder = (host: Host, options: ParsedOptions) => newFolder(host, options, '--out');
 
 function matchingValue(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
   const value = requiredValue(options, name);
@@ -168,10 +185,14 @@ function matchingValue(options: ParsedOptions, name: string, pattern: RegExp, wh
 }
 
 /** The options of G's judgement of V: all of them with `--plan-digest`, none without it. */
-function verifyOf(options: ParsedOptions): Run['verify'] {
-  const named = ['--workflow-ref', '--workflow-sha', '--pin-tag', '--pin-commit'].filter(
-    (name) => options.value(name) !== undefined,
-  );
+function verifyOf(host: Host, options: ParsedOptions): Run['verify'] {
+  const named = [
+    '--workflow-ref',
+    '--workflow-sha',
+    '--pin-tag',
+    '--pin-commit',
+    '--history-out',
+  ].filter((name) => options.value(name) !== undefined);
   if (options.value('--plan-digest') === undefined) {
     if (named.length > 0)
       throw new CliRefusal('invalid_option', `option ${named[0]} needs --plan-digest`);
@@ -187,6 +208,7 @@ function verifyOf(options: ParsedOptions): Run['verify'] {
       tag: matchingValue(options, '--pin-tag', PIN_TAG, 'a pin tag'),
       commit: commitValue(options, '--pin-commit'),
     },
+    historyOut: newFolder(host, options, '--history-out'),
   };
 }
 
@@ -210,7 +232,7 @@ function runOf(host: Host, options: ParsedOptions): Run {
     out: outFolder(host, options),
     gh: hostPath(host, requiredValue(options, '--gh'), '--gh'),
     git: gitExecutable(host, options),
-    verify: verifyOf(options),
+    verify: verifyOf(host, options),
   };
 }
 
@@ -223,9 +245,26 @@ function serverVerify(
   run: Run,
   verify: NonNullable<Run['verify']>,
   runner: Parameters<typeof actionsApi>[1],
+  git: GitRepository,
+  kept: Stage1b,
 ): NonNullable<QueueRunInput['serverVerify']> {
   return async (subject) => {
     const api = actionsApi(run.name, runner);
+    // G's own donor, chosen through its own listing, never P's: the growth basis G binds V to.
+    const donor = await historyDonor(
+      api,
+      run.name,
+      git,
+      { id: String(run.id), base: run.base, group: run.group },
+      verify.workflow,
+    );
+    if (donor.outcome === 'donor')
+      try {
+        kept.history = readHistory(donor.content.manifest, donor.content.files);
+      } catch (error) {
+        if (!(error instanceof HistoryRefusal)) throw error;
+      }
+    const threshold = (await baseConfiguration(git, run.base)).settings.verify.growthApproval;
     const target = { id: String(run.id), head: run.group };
     const context: RunContext = {
       repository: run.name,
@@ -243,12 +282,95 @@ function serverVerify(
     try {
       const plans = await collectPlanArtifacts(api, target);
       const artifacts = await collectVerifyArtifacts(api, target);
-      return judgeServerVerify(context, verify.planDigest, plans, artifacts);
+      kept.judgement = judgeServerVerify(context, verify.planDigest, plans, artifacts, {
+        history: kept.history,
+        threshold,
+      });
+      return kept.judgement;
     } catch (error) {
       if (error instanceof CiRefusal) return { status: 'refused', code: 'artifact_unreadable' };
       throw error;
     }
   };
+}
+
+/** What G's stage 1b part keeps between its seams and the history it writes at the end. */
+interface Stage1b {
+  history: History | null;
+  judgement: VerifyRunJudgement | null;
+}
+
+const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * The history G writes into `--history-out` after its decision, in every merge-group run of stage
+ * 1b: the donor's entries still within the retention, this run's own entry when G judged V
+ * verified, and the record tips this run read; with the `ci-history-run` manifest. The folder
+ * appears whole or not at all.
+ */
+function writeHistory(
+  run: Run,
+  verify: NonNullable<Run['verify']>,
+  kept: Stage1b,
+  answer: QueueRunAnswer,
+  now: string,
+): void {
+  const judged = kept.judgement;
+  let own: OwnEntry | null = null;
+  if (judged !== null && judged.status === 'verified') {
+    // The files of exactly the artifact G admitted (this attempt's), never another listed one; the
+    // records the entry names were read from them exactly, and a file nobody reads is left out.
+    const texts = new Map<string, string>();
+    for (const [digest, bytes] of judged.files)
+      try {
+        texts.set(digest, exactUtf8.decode(bytes));
+      } catch {
+        continue;
+      }
+    own = {
+      scaffold: judged.scaffold,
+      basePlan: judged.basePlan,
+      green: judged.green,
+      greenDigest: judged.digest,
+      steps: judged.steps,
+      texts,
+      run: { id: String(run.id), attempt: run.attempt },
+    };
+  }
+  const next = nextHistory(kept.history, own, {
+    repository: run.name,
+    recordTips: answer.records?.tips ?? [],
+    now,
+  });
+  const indexText = canonicalText(next.index);
+  const index = recordDigest(next.index);
+  const texts = new Map(next.texts);
+  texts.set(index, indexText);
+  const manifest: CiHistoryRun = {
+    schemaVersion: 1,
+    kind: 'ci-history-run',
+    repository: run.name,
+    run: { id: String(run.id), attempt: run.attempt },
+    workflow: verify.workflow,
+    subject: { base: run.base, group: run.group },
+    index,
+    records: [...texts.keys()].sort(),
+  };
+  const manifestText = canonicalJson(manifest);
+  parseCiRecord(manifestText, 'ci-history-run');
+  const parent = dirname(verify.historyOut);
+  mkdirSync(parent, { recursive: true });
+  const stage = mkdtempSync(join(parent, '.history-'));
+  try {
+    mkdirSync(join(stage, 'evidence'));
+    writeFileSync(join(stage, 'manifest.json'), manifestText, { flag: 'wx' });
+    for (const [digest, text] of texts)
+      writeFileSync(join(stage, 'evidence', digest), text, { flag: 'wx' });
+    renameSync(stage, verify.historyOut);
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** Runs Git without user or system configuration; refuses as a seam when it fails. */
@@ -357,6 +479,7 @@ function verifyText(verify: QueueRunAnswer['verify']): string {
   if (verify.status === 'refused') return `refused: ${shown(verify.code)}`;
   if (verify.status === 'confirmation_stale')
     return `the confirmation does not hold: ${shown(verify.detail)}`;
+  if (verify.status === 'growth_blocked') return `growth blocked: ${shown(verify.reason)}`;
   return 'failed: no green record';
 }
 
@@ -470,6 +593,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
     const home = join(folder, 'home');
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
     const queue = githubQueue({ repository: run.name, runner });
+    const kept: Stage1b = { history: null, judgement: null };
     const answer = await judgeQueueRun({
       git,
       repository: run.name,
@@ -488,8 +612,18 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
         }),
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: lazyViews(host, places, git, run.base),
-      ...(run.verify === null ? {} : { serverVerify: serverVerify(run, run.verify, runner) }),
+      ...(run.verify === null
+        ? {}
+        : {
+            serverVerify: serverVerify(run, run.verify, runner, git, kept),
+            storeTips: async (tips) =>
+              kept.history === null
+                ? { outcome: 'grown' as const }
+                : checkStoreTips(git, kept.history.index.recordTips, tips),
+          }),
     });
+    if (run.verify !== null)
+      writeHistory(run, run.verify, kept, answer, (host.now ?? (() => new Date()))().toISOString());
     const exit = EXITS[answer.outcome];
     const line = JSON.stringify(outputLine(answer, run, exit));
     publishOutput(run.out, {
