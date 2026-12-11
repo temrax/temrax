@@ -197,3 +197,86 @@ test('every model call goes through dispatch or the probe: no other source calls
     'src/probe.ts',
   ]);
 });
+
+const COLLIDING_CANARY = 'colliding-file-canary-8e2f4c6a1b';
+
+test("a provider's own exclusion never releases what the global rules withhold: a case collision stays withheld; the twin without the collision releases the file", async () => {
+  const collision = memoryObjects();
+  const twinObjects = memoryObjects();
+  const empty = collision.commit({ 'README.md': 'Nothing here.\n' });
+  const colliding = collision.commit({
+    'src/a.ts': 'export const a = 1;\n',
+    'Src/b.ts': `export const b = '${COLLIDING_CANARY}';\n`,
+  });
+  const twinBase = twinObjects.commit({ 'README.md': 'Nothing here.\n' });
+  const alone = twinObjects.commit({ 'Src/b.ts': `export const b = '${COLLIDING_CANARY}';\n` });
+  const narrowed = release('openai', { exclude: ['src/a.ts'] });
+  const under = (objects: typeof collision, from: string, to: string, entry: Release | null) =>
+    buildView({
+      objects,
+      base: from,
+      candidate: to,
+      security: entry === null ? config.security : releasedSecurity(config.security, entry),
+    });
+  // The global rules withhold both files of the collision.
+  const globalView = await under(collision, empty, colliding, null);
+  assert.ok(!globalView.files.candidate.some((file) => file.path === 'Src/b.ts'));
+  // The provider's own exclusion of one of them does not release the other.
+  const view = await under(collision, empty, colliding, narrowed);
+  assert.ok(!view.files.candidate.some((file) => file.path === 'Src/b.ts'));
+  const withheld = await send({ providerData: [narrowed], view });
+  assert.equal(withheld.refusal, null);
+  assert.ok(!withheld.received.includes(COLLIDING_CANARY));
+  // Twin: without the collision the file is released and received.
+  const twinView = await under(twinObjects, twinBase, alone, narrowed);
+  assert.ok(twinView.files.candidate.some((file) => file.path === 'Src/b.ts'));
+  const twin = await send({ providerData: [narrowed], view: twinView });
+  assert.ok(twin.received.includes(COLLIDING_CANARY));
+});
+
+test("every file a provider's view releases is released by the global view, whatever the release", async () => {
+  const objects = memoryObjects();
+  const from = objects.commit({
+    'src/old.ts': 'export const old = 1;\n',
+    'docs/a.md': 'A.\n',
+    'lib/x.ts': 'export const x = 1;\n',
+  });
+  const to = objects.commit({
+    'src/a.ts': 'export const a = 1;\n',
+    'Src/b.ts': 'export const b = 2;\n',
+    'docs/a.md': 'A changed.\n',
+    'LIB/y.ts': 'export const y = 1;\n',
+    'lib/x.ts': 'export const x = 2;\n',
+  });
+  const releases: Release[] = [
+    release('openai'),
+    release('openai', { sides: ['candidate'] }),
+    release('openai', { sides: ['base'] }),
+    release('openai', { exclude: ['src/a.ts'] }),
+    release('openai', { exclude: ['lib/**', 'docs'] }),
+    release('openai', { exclude: ['**/x.ts'], sides: ['candidate'] }),
+    release('openai', { exclude: ['nothing/**'] }),
+  ];
+  const globalView = await buildView({
+    objects,
+    base: from,
+    candidate: to,
+    security: config.security,
+  });
+  for (const entry of releases) {
+    const view = await buildView({
+      objects,
+      base: from,
+      candidate: to,
+      security: releasedSecurity(config.security, entry),
+    });
+    for (const side of ['base', 'candidate'] as const) {
+      const allowed = new Set(globalView.files[side].map((file) => `${file.path} ${file.sha256}`));
+      for (const file of view.files[side])
+        assert.ok(
+          allowed.has(`${file.path} ${file.sha256}`),
+          `${JSON.stringify(entry)}: ${side}:${file.path}`,
+        );
+    }
+  }
+});

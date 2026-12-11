@@ -42,15 +42,19 @@ export function releaseFor(
 
 /**
  * The release rules a view for this provider is built under: the global exclusions and secret
- * patterns, the provider's own exclusions on top, and its released sides. They only narrow.
+ * patterns, then, on the files they release, the provider's own exclusions and its released sides.
+ * They only narrow.
  */
 export function releasedSecurity(
   security: SecuritySection,
   release: ProviderRelease,
 ): SecurityRules {
   return {
-    exclude: [...security.exclude, ...(release.exclude ?? [])],
+    exclude: [...security.exclude],
     secretPatterns: [...security.secretPatterns],
     sides: [...release.sides],
+    ...(release.exclude === undefined || release.exclude.length === 0
+      ? {}
+      : { providerExclude: [...release.exclude] }),
   };
 }

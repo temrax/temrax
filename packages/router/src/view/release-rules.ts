@@ -96,6 +96,20 @@ export interface SecurityRules {
   // The commit sides whose files the view releases; both when absent. A side left out is withheld
   // as excluded (the project's data release, REQ-SEC-003).
   readonly sides?: readonly ('base' | 'candidate')[];
+  // The exclusions of the provider's own release. They apply after the global classification, to
+  // files it released, so they only withhold more: a file the global rules withhold (a case
+  // collision among them) stays withheld.
+  readonly providerExclude?: readonly string[];
+}
+
+// Whether a path is excluded by one of the patterns, as `security.exclude` reads them; an invalid
+// pattern throws a `TypeError`.
+export function exclusionMatcher(patterns: readonly string[]): (path: string) => boolean {
+  const exclusions = patterns.map(compileExclusion);
+  return (path) => {
+    const segments = fold(path).split('/');
+    return exclusions.some((matches) => matches(segments));
+  };
 }
 
 // The release rules of one view: the fixed exclusions and recognizers, then the configured ones.
