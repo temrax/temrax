@@ -76,17 +76,23 @@ gives the merge group's selector the tracked tree and the diff from the merge ba
 reports each selected Linux test file, its local result and time or the reason it stays in CI.
 A failure or timeout makes the command fail.
 
-The command refuses to run outside the worktree root or with a dirty worktree. It rejects
-non-regular index entries and files marked `assume-unchanged` or `skip-worktree`, since Git
-status can hide edits to those files. It also rejects private names such as `.env` files
-among tracked paths and untracked paths under `scripts/` and `.githooks/` before scanning.
+The command disables the filesystem monitor for each Git call. It refuses to run outside the
+worktree root or with a dirty worktree. It rejects non-regular index entries and files marked
+`assume-unchanged` or `skip-worktree`, since Git status can hide edits to those files. It also
+rejects private names such as `.env` and `*.p12` among tracked paths and untracked paths under
+`scripts/` and `.githooks/` before scanning.
+
+The selector reads the committed blobs in one `git cat-file --batch` call using the object IDs
+from the clean index. This keeps local checkout filters and line endings out of the selection.
+A missing or incomplete blob stops the command. The selected tests run in the worktree.
 
 Only explicitly listed files under `scripts/test/` and `packages/core/test/` run locally.
 Unlisted tests stay in CI even when changed, as do tests that start helpers, slots, launchers,
 the keeper or toy executables. Each local file gets a separate Node process with a 30-second
-limit. The command creates a temporary folder under `~/.temrax/state/`, creating the parent
-directory if needed. Its Git and Node children inherit only `PATH` and `SystemRoot` and receive
-`TEMP`, `TMP` and `TMPDIR` set to that folder.
+limit. The command creates a scratch folder in the session's temporary directory
+(`os.tmpdir()`). The CLI alone sets up its private state folders. Git and Node children
+inherit only `PATH` and `SystemRoot` and receive `TEMP`, `TMP` and `TMPDIR` set to the scratch
+folder.
 
 For listed in-process tests, Node's permission model allows reads in the worktree and the
 temporary folder, writes only in the temporary folder and no child processes. Two tests run

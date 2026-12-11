@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import { rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import {
   checkPaths,
   checkoutArguments,
   childEnvironment,
+  committedTree,
+  createScratchFolder,
+  gitArguments,
   localPlan,
   runSelection,
   testArguments,
@@ -107,10 +113,35 @@ test('the whole suite leaves a newly renamed unlisted test to CI and drops its o
 });
 
 test('a private path stops the scan before any candidate is read', () => {
-  for (const name of ['.env', '.ENV.example', 'keys.env', 'private.pem', '.local/file']) {
+  for (const name of [
+    '.env',
+    '.ENV.example',
+    'keys.env',
+    'private.pem',
+    'x.p12',
+    'x.P12',
+    '.local/file',
+  ]) {
     assert.throws(() => checkPaths([`scripts/test/${name}`]), /private path/);
   }
-  checkPaths(['scripts/test/ordinary.test.ts', 'packages/cli/src/keys.ts']);
+  checkPaths([
+    'scripts/test/ordinary.test.ts',
+    'packages/cli/src/keys.ts',
+    'scripts/test/x.p12.txt',
+  ]);
+});
+
+test('Git reads the index and committed objects without a filesystem monitor or replacement refs', () => {
+  for (const command of [
+    ['status', '--porcelain', '-z'],
+    ['cat-file', '--batch'],
+  ])
+    assert.deepEqual(gitArguments(command), [
+      '-c',
+      'core.fsmonitor=false',
+      '--no-replace-objects',
+      ...command,
+    ]);
 });
 
 test('the diff starts at the merge base with the remote main ref and names both sides of a rename', () => {
@@ -139,7 +170,10 @@ test('the index includes flags and modes, preserving whitespace in regular and e
   ]);
   const id = 'd'.repeat(40);
   const paths = `H 100644 ${id} 0\tfirst file\0H 100755 ${id} 0\tsecond\tfile\n\0`;
-  assert.deepEqual(trackedFiles(paths), ['first file', 'second\tfile\n']);
+  assert.deepEqual(trackedFiles(paths), [
+    { id, path: 'first file' },
+    { id, path: 'second\tfile\n' },
+  ]);
   assert.deepEqual(trackedFiles(''), []);
 });
 
@@ -147,7 +181,10 @@ test('a single assume-unchanged or skip-worktree entry refuses the entire tree',
   const entry = `100644 ${'d'.repeat(40)} 0\t`;
   const first = `H ${entry}first\0`;
   const files = (tag: string) => first + `${tag} ${entry}second\0`;
-  assert.deepEqual(trackedFiles(files('H')), ['first', 'second']);
+  assert.deepEqual(
+    trackedFiles(files('H')).map(({ path }) => path),
+    ['first', 'second'],
+  );
   for (const tag of ['h', 'S', 's', 'm'])
     assert.throws(() => trackedFiles(files(tag)), /assume-unchanged or skip-worktree/, tag);
 });
@@ -157,6 +194,62 @@ test('links, submodules, unresolved stages and incomplete index entries are refu
   for (const record of [`H 120000 ${id} 0`, `H 160000 ${id} 0`, `M 100644 ${id} 2`])
     assert.throws(() => trackedFiles(`${record}\tfile\0`), /regular tracked files/);
   assert.throws(() => trackedFiles(`H 100644 ${id} 0\tfile`), /incomplete index entry/);
+});
+
+test('the batch counts bytes across embedded line feeds, multibyte text and empty blobs', () => {
+  const first = 'a'.repeat(40);
+  const second = 'b'.repeat(40);
+  const entries = trackedFiles(`H 100644 ${first} 0\tone\0H 100644 ${second} 0\ttwo\0`);
+  const batch = Buffer.from(`${first} blob 5\né\n\0z\n${second} blob 0\n\n`);
+  const tree = committedTree(entries, batch);
+  assert.deepEqual(tree.files, ['one', 'two']);
+  assert.equal(tree.read('one'), 'é\n\0z');
+  assert.equal(tree.read('two'), '');
+  assert.throws(() => tree.read('absent'), /absent/);
+});
+
+test('only the committed reader text changes selection for the same worktree paths', () => {
+  const named = 'a'.repeat(40);
+  const empty = 'b'.repeat(40);
+  const text = "read('../../../temrax.config.json')";
+  const reference = `${named} blob ${Buffer.byteLength(text)}\n${text}\n`;
+  const blank = `${empty} blob 0\n\n`;
+  const run = (id: string, record: string) => {
+    const tree = committedTree(
+      [
+        { path: reader, id },
+        { path: wholeFile, id: empty },
+        { path: config, id: empty },
+      ],
+      Buffer.from(record + blank + blank),
+    );
+    return localPlan([config], tree).run;
+  };
+  assert.deepEqual(run(named, reference), [reader]);
+  assert.deepEqual(run(empty, blank), []);
+});
+
+test('the complete batch is required before selection, even for a file no test reads', () => {
+  const id = 'd'.repeat(64);
+  const entries = [{ id, path: 'unused' }];
+  const parse = (batch: string) => committedTree(entries, Buffer.from(batch));
+  const valid = `${id} blob 3\nabc\n`;
+  assert.equal(parse(valid).read('unused'), 'abc');
+  assert.throws(() => parse(`${id} missing\n`), /missing tracked blob/);
+  assert.throws(() => parse(''), /incomplete blob header/);
+  assert.throws(() => parse(`${id} blob 3`), /incomplete blob header/);
+  assert.throws(() => parse(`${id} blob 3\na\n`), /incomplete blob content/);
+  assert.throws(() => parse(valid.slice(0, -1)), /incomplete blob content/);
+  assert.throws(() => parse(`${id} blob 2\nabc\n`), /incomplete blob content/);
+  assert.throws(() => parse(valid.replace('blob', 'tree')), /unexpected blob header/);
+  assert.throws(() => parse(valid.replace(id, 'e'.repeat(64))), /unexpected blob header/);
+  assert.throws(() => parse(valid + valid), /unexpected data/);
+});
+
+test('scratch space is created directly in the session temporary directory', (t) => {
+  const folder = createScratchFolder();
+  t.after(() => rmdirSync(folder));
+  assert.equal(dirname(resolve(folder)), resolve(tmpdir()));
 });
 
 test('in-process tests can read the worktree and scratch folder and write only in scratch', () => {

@@ -1,13 +1,14 @@
 // A local preview of the merge group's Linux files. CI does not use this host policy.
 import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
 
 const SELECTOR = 'scripts/test/ci-select.test.ts';
 const RUNNER = 'scripts/test/ci-runner.test.ts';
 const TIMEOUT_MS = 30_000;
+const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 // Reviewed by file, including its test support. A new test never inherits permission
 // from its folder. Only the selector (Git) and runner (Git and plan.ts) start children.
@@ -96,33 +97,74 @@ export function checkoutArguments(head: string) {
   };
 }
 
+interface TrackedFile {
+  readonly path: string;
+  readonly id: string;
+}
+
 /** Git status can hide edits to skip-worktree (S) and assume-unchanged (lowercase) entries. */
-export function trackedFiles(output: string): string[] {
+export function trackedFiles(output: string): TrackedFile[] {
   const entries = output.split('\0');
   if (entries.pop() !== '') throw new Error('incomplete index entry');
   return entries.map((entry) => {
     if (/^[a-zS] /u.test(entry))
       throw new Error('index contains assume-unchanged or skip-worktree files');
-    const path = /^H 100(?:644|755) [a-f0-9]+ 0\t(.+)$/su.exec(entry)?.[1];
-    if (!path) throw new Error('expected regular tracked files');
-    return path;
+    const match = /^H 100(?:644|755) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/su.exec(entry);
+    if (!match) throw new Error('expected regular tracked files');
+    return { id: match[1]!, path: match[2]! };
+  });
+}
+
+/** The batch names each requested blob in order. Sizes count bytes, including embedded line feeds. */
+export function committedTree(entries: readonly TrackedFile[], batch: Buffer): RepositoryTree {
+  const blobs = new Map<string, Buffer>();
+  let offset = 0;
+  for (const { path, id } of entries) {
+    const newline = batch.indexOf(0x0a, offset);
+    if (newline < 0) throw new Error('incomplete blob header');
+    const header = batch.toString('utf8', offset, newline);
+    if (header === `${id} missing`) throw new Error('missing tracked blob');
+    const match = /^([a-f0-9]+) blob (0|[1-9][0-9]*)$/u.exec(header);
+    if (!match || match[1] !== id) throw new Error('unexpected blob header');
+    const start = newline + 1;
+    const end = start + Number(match[2]);
+    if (end >= batch.length || batch[end] !== 0x0a) throw new Error('incomplete blob content');
+    blobs.set(path, batch.subarray(start, end));
+    offset = end + 1;
+  }
+  if (offset !== batch.length) throw new Error('unexpected data after the blob batch');
+  return {
+    files: [...blobs.keys()],
+    read(file) {
+      const blob = blobs.get(file);
+      if (!blob) throw new Error('file absent from the committed tree');
+      return blob.toString('utf8');
+    },
+  };
+}
+
+export function gitArguments(args: readonly string[]): string[] {
+  return ['-c', 'core.fsmonitor=false', '--no-replace-objects', ...args];
+}
+
+function gitBytes(env: NodeJS.ProcessEnv, args: readonly string[], input?: string): Buffer {
+  return execFileSync('git', gitArguments(args), {
+    env,
+    input,
+    timeout: TIMEOUT_MS,
+    windowsHide: true,
+    maxBuffer: MAX_GIT_OUTPUT_BYTES,
   });
 }
 
 function git(env: NodeJS.ProcessEnv, ...args: string[]): string {
-  return execFileSync('git', args, {
-    env,
-    encoding: 'utf8',
-    timeout: TIMEOUT_MS,
-    windowsHide: true,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  return gitBytes(env, args).toString('utf8');
 }
 
 // Check names before the selector reads candidates or a guard walks the tools.
 export function checkPaths(files: readonly string[]): void {
   const privateName =
-    /^(?:\.env.*|\.local|(?:.*\.)?keys?\.env|auth\.json|id_.*|.*\.(?:key|pem|pfx))$/iu;
+    /^(?:\.env.*|\.local|(?:.*\.)?keys?\.env|auth\.json|id_.*|.*\.(?:key|pem|pfx|p12))$/isu;
   if (files.some((file) => file.split('/').some((part) => privateName.test(part))))
     throw new Error('private path in the tree');
 }
@@ -133,15 +175,16 @@ function checkout(env: NodeJS.ProcessEnv) {
   const head = git(env, 'rev-parse', 'HEAD').trim();
   const args = checkoutArguments(head);
   const base = git(env, ...args.mergeBase).trim();
-  const files = trackedFiles(git(env, ...args.tracked));
-  checkPaths(files);
+  const entries = trackedFiles(git(env, ...args.tracked));
+  checkPaths(entries.map(({ path }) => path));
   checkPaths(git(env, 'ls-files', '--others', '-z', '--', 'scripts', '.githooks').split('\0'));
   if (git(env, 'status', '--porcelain', '-z') !== '')
     throw new Error('local selection needs a clean worktree');
   const changes = git(env, ...args.changesFrom(base))
     .split('\0')
     .filter(Boolean);
-  const tree: RepositoryTree = { files, read: (file) => readFileSync(file, 'utf8') };
+  const input = entries.map(({ id }) => `${id}\n`).join('');
+  const tree = committedTree(entries, gitBytes(env, ['cat-file', '--batch'], input));
   return { head, plan: localPlan(changes, tree) };
 }
 
@@ -215,11 +258,13 @@ export function runSelection(
   return failed;
 }
 
+export function createScratchFolder(): string {
+  return mkdtempSync(join(tmpdir(), 'local-selection-'));
+}
+
 function main(): void {
   const start = performance.now();
-  const state = join(homedir(), '.temrax', 'state');
-  mkdirSync(state, { recursive: true });
-  const temporary = mkdtempSync(join(state, 'local-selection-'));
+  const temporary = createScratchFolder();
   try {
     const env = childEnvironment(process.env, temporary);
     const { head, plan } = checkout(env);
