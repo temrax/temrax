@@ -212,7 +212,7 @@ test('the reading names the members measured on recorded lines; none of them is 
     type: 'example_line',
     payload: {},
   });
-  assert.deepEqual(outsideOf(textOf(unknown)), [['type.example_line']]);
+  assert.deepEqual(outsideOf(textOf(unknown)), [['type.(other)']]);
   assert.ok(gapsOf(read(textOf(unknown))).length > 0);
 });
 
@@ -263,14 +263,14 @@ test('usage before any model and per-response records without totals are gaps', 
   ]);
   const recordsOnly = rows().filter((line) => line.payload?.type !== 'token_count');
   const lines = read(textOf(recordsOnly));
-  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage', 1, null)]);
   assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 0);
 });
 
 test('unreadable lines are counted and a growing rollout keeps its event ids', () => {
   const lines = read(`${fixtureText(name)}not json\n{"type":"event_msg"`);
   assert.deepEqual(gapsOf(lines), [
-    gap('source', 'invalid_record', 2),
+    gap('source', 'invalid_record', 2, null),
     gap('usage', 'invalid_record'),
   ]);
   const early = eventsOf(read(textOf(rows().slice(0, 6)))).map((event) => event.eventId);
@@ -369,7 +369,7 @@ test('a per-response record after the last total is covered by no total: a gap',
   const late = rows();
   late.splice(10, 0, { ...late[6], timestamp: '2030-01-02T04:00:09.500Z' });
   const lines = read(textOf(late));
-  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage', 1, null)]);
   assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 2);
 });
 
@@ -549,4 +549,94 @@ test('a line that is unreadable or of an unknown type between totals breaks the 
       ),
     );
   }
+});
+
+// The recorded rollout with one line placed between the second and third token counts.
+function between(line: object) {
+  const lines = rows();
+  lines.splice(6, 0, line);
+  return lines;
+}
+const usageTimes = (lines: readonly string[]) =>
+  eventsOf(lines)
+    .filter((event) => event.kind === 'usage')
+    .map((event) => event.occurredAt);
+
+test('an event type not known to carry no usage breaks the chain; its type is never shown', () => {
+  const at = '2030-01-02T04:00:05.000Z';
+  const unknown = between({
+    timestamp: at,
+    type: 'event_msg',
+    payload: { type: 'EXAMPLE_CANARY' },
+  });
+  // The next total only starts a new chain: a gap, never a count moved past the unknown line.
+  const lines = read(textOf(unknown));
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'missing_usage')]);
+  assert.deepEqual(outsideOf(textOf(unknown)), [['event_msg.(other)']]);
+  assert.ok(!JSON.stringify(outsideOf(textOf(unknown))).includes('EXAMPLE_CANARY'));
+  // A line type is shown as a placeholder too, whatever its form.
+  const typed = between({ timestamp: at, type: 'EXAMPLE_CANARY', payload: {} });
+  assert.deepEqual(outsideOf(textOf(typed)), [['type.(other)']]);
+  // Twin: an event measured to carry no usage total keeps the chain and is not judged.
+  const known = between({
+    timestamp: at,
+    type: 'event_msg',
+    payload: { type: 'item_completed', content_token_count: 3 },
+  });
+  assert.deepEqual(usageTimes(read(textOf(known))), usageTimes(read(fixtureText(name))));
+  assert.deepEqual(gapsOf(read(textOf(known))), []);
+  assert.deepEqual(outsideOf(textOf(known)), []);
+});
+
+test('an inter-agent line keeps the chain only in its measured shape, without a number', () => {
+  const at = '2030-01-02T04:00:05.000Z';
+  const counted = between({
+    timestamp: at,
+    type: 'inter_agent_communication_metadata',
+    payload: { trigger_turn: false, total_token_usage: 5 },
+  });
+  assert.deepEqual(gapsOf(read(textOf(counted))), [
+    gap('usage', 'invalid_record'),
+    gap('usage', 'missing_usage'),
+  ]);
+  assert.deepEqual(outsideOf(textOf(counted)), [
+    ['inter_agent_communication_metadata.total_token_usage'],
+  ]);
+  // Twin: the measured shape keeps the chain.
+  const measured = between({
+    timestamp: at,
+    type: 'inter_agent_communication_metadata',
+    payload: { trigger_turn: true },
+    ordinal: 6,
+  });
+  assert.deepEqual(usageTimes(read(textOf(measured))), usageTimes(read(fixtureText(name))));
+  assert.deepEqual(gapsOf(read(textOf(measured))), []);
+  assert.deepEqual(outsideOf(textOf(measured)), []);
+});
+
+test('a measured turn-context member that holds a number leaves its turn a gap', () => {
+  const counted = textOf(secondTurn({ active_permission_profile: { id: 'example', tokens: 1 } }));
+  assert.equal(eventsOf(read(counted)).filter((event) => event.kind === 'usage').length, 2);
+  assert.deepEqual(outsideOf(counted), [['turn_context.active_permission_profile']]);
+  const meta = rows();
+  meta[0].payload.agent_nickname = { name: 'example', count: 2 };
+  assert.deepEqual(gapsOf(read(textOf(meta))), [gap('source', 'invalid_record', 1, null)]);
+  assert.deepEqual(outsideOf(textOf(meta)), [['session_meta.agent_nickname']]);
+});
+
+test('a gap of several lines names no version; a failed rollout keeps its gap id under any version', () => {
+  const text = `${fixtureText(name)}{"type":"event_msg"\n[1]\n`;
+  assert.deepEqual(
+    gapsOf(read(text)).filter((entry) => entry.dimension === 'source'),
+    [gap('source', 'invalid_record', 2, null)],
+  );
+  const anonymous = rows();
+  delete anonymous[0].payload.id;
+  const first = eventsOf(read(textOf(anonymous)));
+  anonymous[0].payload.cli_version = '9.8.7';
+  const newer = eventsOf(read(textOf(anonymous)));
+  assert.equal(newer[0]!.eventId, first[0]!.eventId);
+  // Twin: a change beyond the version is another reading, with another id.
+  anonymous[0].payload.cwd = '/work/example-other';
+  assert.notEqual(eventsOf(read(textOf(anonymous)))[0]!.eventId, first[0]!.eventId);
 });

@@ -363,3 +363,58 @@ test('a copy with an invalid time refuses its message, in either order', () => {
     );
   }
 });
+
+test('a version the event reader refuses is kept as no version, never a gap', () => {
+  // Built here: a version in the form of an access key, which the event reader refuses.
+  const keyShaped = ['AKIA', 'X'.repeat(16)].join('');
+  const refused = rows().map((line) => ({ ...line, version: keyShaped }));
+  const events = eventsOf(read(textOf(refused)));
+  assert.deepEqual(
+    events.map((event) => [event.kind, event.source.formatVersion]),
+    [
+      ['usage', 'unversioned'],
+      ['usage', 'unversioned'],
+    ],
+  );
+  assert.deepEqual(withoutVersion(read(textOf(refused))), withoutVersion(read(fixtureText(name))));
+});
+
+test('a measured member that holds a number is outside the reading', () => {
+  const counted = rows();
+  counted[4] = { ...counted[4], toolLimits: { tools: ['example-tool'], input_tokens: 7 } };
+  const lines = read(textOf(counted));
+  assert.deepEqual(kindsOf(lines), ['usage', 'gap']);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(outsideOf(textOf(counted)), [['toolLimits']]);
+  const safeguards = rows();
+  safeguards[4].message = { ...safeguards[4].message, safeguard_results: [{ type: 'x', n: 1 }] };
+  assert.deepEqual(outsideOf(textOf(safeguards)), [['message.safeguard_results']]);
+  // Twin: the same members without a number are inside.
+  const plain = rows();
+  plain[4] = { ...plain[4], toolLimits: { tools: ['example-tool'] } };
+  assert.deepEqual(outsideOf(textOf(plain)), []);
+  assert.deepEqual(kindsOf(read(textOf(plain))), ['usage', 'usage']);
+});
+
+test('an unknown member of an iteration cache creation is named', () => {
+  const nested = rows();
+  nested[4].message.usage.iterations[0].cache_creation.example_tokens = 1;
+  assert.deepEqual(outsideOf(textOf(nested)), [
+    ['message.usage.iterations.cache_creation.example_tokens'],
+  ]);
+  assert.deepEqual(gapsOf(read(textOf(nested))), [gap('usage', 'invalid_record', 1, '2.1.334')]);
+});
+
+test('a transcript of two sessions is one gap whose id no client version decides', () => {
+  const two = rows();
+  two[4].sessionId = 'example-session-2';
+  const first = eventsOf(read(textOf(two)));
+  const newer = eventsOf(read(textOf(two.map((line) => ({ ...line, version: '9.8.7' })))));
+  assert.deepEqual(gapsOf(read(textOf(two))), [gap('source', 'invalid_record')]);
+  assert.equal(newer.length, 1);
+  assert.equal(newer[0]!.eventId, first[0]!.eventId);
+  // Twin: a change beyond the version is another reading, with another id.
+  const other = structuredClone(two);
+  other[1].message.usage.output_tokens = 41;
+  assert.notEqual(eventsOf(read(textOf(other)))[0]!.eventId, first[0]!.eventId);
+});

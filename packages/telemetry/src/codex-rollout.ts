@@ -11,11 +11,16 @@ import {
   isPlainObject,
   readJsonLines,
   textOf,
-  TelemetryRecordRefusal,
   type JsonLine,
   type JsonRecord,
 } from './record.ts';
-import { clientVersionOf, memberName, outsideMembers } from './structure.ts';
+import {
+  clientVersionOf,
+  isInside,
+  OTHER,
+  outsideMembers,
+  versionFreeIdentity,
+} from './structure.ts';
 
 const adapter = 'codex-rollout';
 const adapterVersion = 1;
@@ -28,6 +33,11 @@ const keys = (...names: string[]): ReadonlySet<string> => new Set(names);
 // The lines this adapter reads carry these members; other lines (messages, tool calls, which may
 // also carry `metadata`) are not read.
 const lineKeys = keys('timestamp', 'type', 'payload', 'ordinal');
+// Members added after a check on recorded lines: names, a path, a thread id and a profile id. They
+// are read only while they hold no number at any depth, so none can carry a count; one that does
+// puts its line outside the reading.
+const sessionMetaCountFree = keys('agent_nickname', 'agent_path', 'forked_from_id');
+const turnContextCountFree = keys('active_permission_profile');
 const sessionMetaKeys = keys(
   'account_scoped',
   'creator_user_id',
@@ -50,10 +60,7 @@ const sessionMetaKeys = keys(
   'context_window',
   'git',
   'subagent_history_start_ordinal',
-  // Measured on recorded lines: names, a path and a thread id; none carries a count.
-  'agent_nickname',
-  'agent_path',
-  'forked_from_id',
+  ...sessionMetaCountFree,
 );
 const turnContextKeys = keys(
   'turn_id',
@@ -73,8 +80,7 @@ const turnContextKeys = keys(
   'summary',
   'sandbox_policy',
   'file_system_sandbox_policy',
-  // Measured on recorded lines: a profile id and the one it extends; no count.
-  'active_permission_profile',
+  ...turnContextCountFree,
 );
 const turnEdgeKeys = {
   task_started: keys(
@@ -109,14 +115,15 @@ const turnEdgeKeys = {
   ),
 } as const;
 const turnEdges = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' } as const;
-// Line types that never carry a token count. `inter_agent_communication_metadata` was measured on
-// recorded lines: a line ordinal and one flag, no count.
-const countFree = keys(
-  'response_item',
-  'world_state',
-  'compacted',
-  'inter_agent_communication_metadata',
-);
+// Line types that never carry a token count; they are not read.
+const countFree = keys('response_item', 'world_state', 'compacted');
+// A line type measured on recorded lines: a line ordinal and one flag. It keeps the chain of totals
+// only in that shape, with no number in its payload.
+const interAgent = 'inter_agent_communication_metadata';
+const interAgentKeys = keys('trigger_turn');
+// Event types that carry no usage total, measured on recorded lines; they are not read. A completed
+// item names the token count of its own content, which is no usage and not cumulative.
+const noUsageEvents = keys('item_completed', 'thread_settings_applied');
 const tokenCountKeys = keys('type', 'info', 'rate_limits');
 const infoKeys = keys(
   'total_token_usage',
@@ -321,7 +328,7 @@ function readTurnContext(
 ) {
   // A turn context that cannot be read leaves no model: later usage is a gap, never a stale model.
   reading.model =
-    closed && payload !== null && hasOnlyKeys(payload, turnContextKeys)
+    closed && payload !== null && isInside(payload, turnContextKeys, turnContextCountFree)
       ? textOf(payload, 'model')
       : null;
   if (reading.model === null)
@@ -340,13 +347,23 @@ function readTurnContext(
 function outsideOf(document: Record<string, unknown>, first: boolean): string[] | null {
   const payload = isPlainObject(document.payload) ? document.payload : null;
   const type = document.type;
-  const read = (allowed: ReadonlySet<string>, prefix: string) => [
+  const read = (
+    allowed: ReadonlySet<string>,
+    prefix: string,
+    countFreeMembers?: ReadonlySet<string>,
+  ) => [
     ...outsideMembers(document, lineKeys),
-    ...(payload === null ? [] : outsideMembers(payload, allowed, prefix)),
+    ...(payload === null ? [] : outsideMembers(payload, allowed, prefix, countFreeMembers)),
   ];
-  if (first && type === 'session_meta') return read(sessionMetaKeys, 'session_meta.');
-  if (type === 'turn_context') return read(turnContextKeys, 'turn_context.');
-  if (type === 'event_msg' && payload !== null && typeof payload.type === 'string') {
+  if (first && type === 'session_meta')
+    return read(sessionMetaKeys, 'session_meta.', sessionMetaCountFree);
+  if (type === 'turn_context') return read(turnContextKeys, 'turn_context.', turnContextCountFree);
+  if (type === interAgent)
+    return payload === null
+      ? [`${interAgent}.payload`]
+      : read(interAgentKeys, `${interAgent}.`, interAgentKeys);
+  if (type === 'event_msg') {
+    if (payload === null || typeof payload.type !== 'string') return ['event_msg.payload'];
     if (payload.type === 'token_count') {
       const names = read(tokenCountKeys, 'token_count.');
       const info = payload.info;
@@ -362,11 +379,39 @@ function outsideOf(document: Record<string, unknown>, first: boolean): string[] 
       const edge = payload.type as keyof typeof turnEdges;
       return read(turnEdgeKeys[edge], `${edge}.`);
     }
-    return null;
+    // An event type is a value of the record: it is never shown, only that it was not known.
+    return noUsageEvents.has(payload.type) ? null : [`event_msg.${OTHER}`];
   }
-  if (typeof type === 'string' && type !== 'token_usage_record' && !countFree.has(type))
-    return [`type.${memberName(type)}`];
-  return null;
+  if (type === 'token_usage_record' || (typeof type === 'string' && countFree.has(type)))
+    return null;
+  return [`type.${OTHER}`];
+}
+
+// The inter-agent line in its measured shape: it holds no count and keeps the chain of totals.
+const isCountFreeInterAgent = (document: Record<string, unknown>) =>
+  isInside(document, lineKeys) &&
+  isPlainObject(document.payload) &&
+  isInside(document.payload, interAgentKeys, interAgentKeys);
+
+// A rollout that cannot be read as one thread is one gap of the record, whose identity no client
+// version decides.
+function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): string[] {
+  const recordDigest = versionFreeIdentity(
+    lines.map((line) => line.json?.document ?? null),
+    (document) => {
+      if (document.type !== 'session_meta' || !isPlainObject(document.payload)) return document;
+      const { cli_version, ...payload } = document.payload;
+      return { ...document, payload };
+    },
+  );
+  const frame: RecordFrame = {
+    adapter,
+    adapterVersion,
+    formatVersion: null,
+    recordDigest,
+    telemetry,
+  };
+  return [gapLine(frame, 'record', { dimension: 'source', reason: 'invalid_record', records: 1 })];
 }
 
 function decodeRollout(
@@ -386,10 +431,10 @@ function decodeRollout(
   if (
     meta === null ||
     thread === null ||
-    !hasOnlyKeys(meta, sessionMetaKeys) ||
-    !hasOnlyKeys(lines[0]!.json!.document, lineKeys)
+    !isInside(meta, sessionMetaKeys, sessionMetaCountFree) ||
+    !isInside(lines[0]!.json!.document, lineKeys)
   )
-    throw new TelemetryRecordRefusal();
+    return recordGap(lines, telemetry);
   const identity = pseudonym('codex-thread', thread);
   const frame: RecordFrame = {
     adapter,
@@ -400,11 +445,13 @@ function decodeRollout(
     client: 'codex',
     session: identity,
   };
+  // A gap that stands for several lines names no client version.
+  const several = { ...frame, formatVersion: null };
   const reading: Reading = { frame, thread, out: [], model: null, previous: null, started: false };
   const invalid = lines.filter((line) => line.json === null).length + (incompleteTail ? 1 : 0);
   if (invalid > 0)
     reading.out.push(
-      gapLine(frame, 'lines-invalid', {
+      gapLine(several, 'lines-invalid', {
         dimension: 'source',
         reason: 'invalid_record',
         records: invalid,
@@ -426,16 +473,18 @@ function decodeRollout(
         readTokenCount(reading, line, payload, closed);
       } else if (Object.hasOwn(turnEdges, payload.type))
         readTurnEdge(reading, line, payload, closed);
+      else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
     // of an unknown type or a type that is no string, an event whose payload or type cannot be
-    // read) may have been a count.
+    // read, an inter-agent line in another shape) may have been a count.
+    else if (document?.type === interAgent && isCountFreeInterAgent(document)) continue;
     else if (typeof document?.type !== 'string' || !countFree.has(document.type))
       breakChain(reading, `usage\n${line.index}`);
   }
   if (uncoveredRecords > 0)
     reading.out.push(
-      gapLine(frame, 'usage-records', {
+      gapLine(several, 'usage-records', {
         dimension: 'usage',
         reason: 'missing_usage',
         records: uncoveredRecords,

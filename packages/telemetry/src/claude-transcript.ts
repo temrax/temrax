@@ -12,11 +12,10 @@ import {
   isUtcTimestamp,
   readJsonLines,
   textOf,
-  TelemetryRecordRefusal,
   type JsonLine,
   type JsonRecord,
 } from './record.ts';
-import { clientVersionOf, outsideMembers } from './structure.ts';
+import { clientVersionOf, isInside, outsideMembers, versionFreeIdentity } from './structure.ts';
 
 const adapter = 'claude-transcript';
 const adapterVersion = 1;
@@ -25,6 +24,16 @@ const adapterVersion = 1;
 // what is read. The member names below are the closed reading of an assistant line.
 const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
+// Members added after a check on recorded lines: names, flags, a list of tool names and statuses
+// per tool use. They are read only while they hold no number at any depth, so none can carry a
+// count; one that does puts its line outside the reading.
+const lineCountFree = new Set([
+  'toolLimits',
+  'attributionPlugin',
+  'closesQuietTurn',
+  'isApiErrorMessage',
+]);
+const messageCountFree = new Set(['safeguard_results']);
 const lineKeys = new Set([
   'parentUuid',
   'isSidechain',
@@ -61,11 +70,7 @@ const lineKeys = new Set([
   'attributionAgent',
   'staysIfReplyIsCut',
   'slug',
-  // Measured on recorded lines: names, a flag and a list of tool names; none carries a count.
-  'toolLimits',
-  'attributionPlugin',
-  'closesQuietTurn',
-  'isApiErrorMessage',
+  ...lineCountFree,
 ]);
 const messageKeys = new Set([
   'model',
@@ -81,8 +86,7 @@ const messageKeys = new Set([
   'input_transformations',
   'diagnostics',
   'context_management',
-  // Measured on recorded lines: statuses per tool use; no count.
-  'safeguard_results',
+  ...messageCountFree,
 ]);
 const counterKeys = [
   'input_tokens',
@@ -229,10 +233,10 @@ type Reading =
 
 // The members of an assistant line the closed reading does not name, at every level it reads.
 function outsideOf(document: Record<string, unknown>): string[] {
-  const names = outsideMembers(document, lineKeys);
+  const names = outsideMembers(document, lineKeys, '', lineCountFree);
   const message = document.message;
   if (!isPlainObject(message)) return names;
-  names.push(...outsideMembers(message, messageKeys, 'message.'));
+  names.push(...outsideMembers(message, messageKeys, 'message.', messageCountFree));
   const usage = message.usage;
   if (!isPlainObject(usage)) return names;
   names.push(...outsideMembers(usage, usageKeys, 'message.usage.'));
@@ -246,8 +250,17 @@ function outsideOf(document: Record<string, unknown>): string[] {
       names.push(...outsideMembers(usage[key], new Set(allowed), `message.usage.${key}.`));
   if (Array.isArray(usage.iterations))
     for (const iteration of usage.iterations)
-      if (isPlainObject(iteration))
+      if (isPlainObject(iteration)) {
         names.push(...outsideMembers(iteration, iterationKeys, 'message.usage.iterations.'));
+        if (isPlainObject(iteration.cache_creation))
+          names.push(
+            ...outsideMembers(
+              iteration.cache_creation,
+              new Set(cacheCreationKeys),
+              'message.usage.iterations.cache_creation.',
+            ),
+          );
+      }
   return names;
 }
 
@@ -259,9 +272,9 @@ function readLine(line: JsonLine): Reading {
   const id = isPlainObject(message) ? textOf(message, 'id') : null;
   const model = isPlainObject(message) ? textOf(message, 'model') : null;
   if (
-    !hasOnlyKeys(document, lineKeys) ||
+    !isInside(document, lineKeys, lineCountFree) ||
     !isPlainObject(message) ||
-    !hasOnlyKeys(message, messageKeys) ||
+    !isInside(message, messageKeys, messageCountFree) ||
     id === null ||
     model === null ||
     textOf(document, 'sessionId') === null ||
@@ -284,15 +297,33 @@ function readLine(line: JsonLine): Reading {
   };
 }
 
-function sessionOf(lines: readonly JsonLine[]): string | null {
+// The session the transcript belongs to; `undefined` when it names two.
+function sessionOf(lines: readonly JsonLine[]): string | null | undefined {
   const sessions = new Set(
     lines.flatMap((line) => {
       const session = line.json ? textOf(line.json.document, 'sessionId') : null;
       return session === null ? [] : [session];
     }),
   );
-  if (sessions.size > 1) throw new TelemetryRecordRefusal();
+  if (sessions.size > 1) return undefined;
   return sessions.values().next().value ?? null;
+}
+
+// A transcript that cannot be read as one session is one gap of the record, whose identity no
+// client version decides.
+function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): string[] {
+  const recordDigest = versionFreeIdentity(
+    lines.map((line) => line.json?.document ?? null),
+    ({ version, ...rest }) => rest,
+  );
+  const frame: RecordFrame = {
+    adapter,
+    adapterVersion,
+    formatVersion: null,
+    recordDigest,
+    telemetry,
+  };
+  return [gapLine(frame, 'record', { dimension: 'source', reason: 'invalid_record', records: 1 })];
 }
 
 function decodeTranscript(
@@ -309,8 +340,11 @@ function decodeTranscript(
   }
   const readings = lines.map(readLine);
   const assistant = readings.filter((reading) => reading.kind !== 'skip');
-  if (session === null && assistant.some((reading) => reading.kind === 'message'))
-    throw new TelemetryRecordRefusal();
+  if (
+    session === undefined ||
+    (session === null && assistant.some((reading) => reading.kind === 'message'))
+  )
+    return recordGap(lines, telemetry);
   const identity = claudeSessionPseudonym(session ?? '');
   // Gaps that stand for several lines name no client version; an event read from one message
   // carries the version of the line that wrote it.
