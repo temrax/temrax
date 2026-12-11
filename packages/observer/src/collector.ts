@@ -36,6 +36,7 @@ import {
   type StreamLayout,
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
+import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
@@ -69,6 +70,8 @@ export interface CollectOptions {
   readonly settings: InboxSettings;
   readonly stream: ObservationStream;
   readonly destination: JournalDestination;
+  /** Additional roles for operation spans, from the project's router assignments. */
+  readonly assignmentRoles?: readonly string[];
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
 }
@@ -219,7 +222,13 @@ function readInbox(
     }
     const filtered = filterStored(event, settings);
     read.consumed.push(path);
-    if (filtered.status !== 'kept' || filtered.event.stream !== stream) {
+    if (
+      filtered.status !== 'kept' ||
+      filtered.event.stream !== stream ||
+      (event.source.adapter === OPERATION_SOURCE &&
+        event.kind === 'time_span' &&
+        !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
+    ) {
       disclose(fileGap(name, bytes), 'invalid_record');
       continue;
     }

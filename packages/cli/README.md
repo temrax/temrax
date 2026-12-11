@@ -92,10 +92,12 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
               [--wsl-codex-home <path>] [--wsl-executable <file>]]
 ```
 
-1. **Configuration** from `--config-dir` (an installation folder holding `temrax.config.json`) or,
-   by default, from the base commit of the repository through Git; never from the candidate or the
-   working tree. `--route` is the per-run layer. A refused configuration exits 3
-   (`config_refused`, with the loader's code and layer).
+1. **Configuration** comes from `temrax.config.json` at the `--base` commit in `--repository` by
+   default. With `--config-dir`, the installation's `temrax.config.json` supplies the job settings.
+   In both cases, `route` reads the project's data release (`security.providerData`) only from the
+   base commit. Without that release, `route` sends nothing, even if the installation, candidate
+   or working tree grants permission. `--route` overrides the route for this run. Invalid job
+   settings cause exit 3 (`config_refused`, with the loader's code and layer).
 2. **Profiles** are the configuration's assignment for `--role`; the first is the primary, a second
    the fallback of the same provider.
 3. **Git objects** of both commits are read through the supervisor (job directory `git`): a small
