@@ -66,7 +66,9 @@ export const tokens = (input: number, output: number) => ({
 /**
  * The events the router-result adapter gives for one result: the outcome and, per attempt, its
  * usage and recorded API-equivalent amount, with the adapter's event ids (SHA-256 of adapter,
- * record digest, kind and place).
+ * record digest, kind and place). An attempt's `billing` is `api` unless given; a given
+ * `paidUsd` adds its amount-paid cost, and `null` the gap version 2 of the adapter gives for an
+ * unknown amount paid.
  */
 export function routerResult(
   name: string,
@@ -78,6 +80,8 @@ export function routerResult(
     readonly input: number;
     readonly output: number;
     readonly recordedUsd: number | null;
+    readonly billing?: 'api' | 'subscription' | null;
+    readonly paidUsd?: number | null;
   }[],
   context: EventContext,
 ): ObserverEvent[] {
@@ -104,7 +108,7 @@ export function routerResult(
         {
           provider: 'openai',
           model: attempt.model,
-          billing: 'api',
+          billing: attempt.billing === undefined ? 'api' : attempt.billing,
           tokens: {
             input: attempt.input,
             cachedInput: null,
@@ -128,6 +132,23 @@ export function routerResult(
               options('cost', `attempt-${index}-api-equivalent`),
             ),
           ]),
+      ...(attempt.paidUsd === undefined
+        ? []
+        : attempt.paidUsd === null
+          ? [
+              event(
+                'gap',
+                { dimension: 'cost', reason: 'missing_cost', records: 1 },
+                options('gap', `attempt-${index}-cost`),
+              ),
+            ]
+          : [
+              event(
+                'cost',
+                { basis: 'amount_paid', amountUsd: attempt.paidUsd, priceCatalog: null },
+                options('cost', `attempt-${index}-amount-paid`),
+              ),
+            ]),
     ]),
   ];
 }

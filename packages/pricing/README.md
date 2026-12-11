@@ -44,9 +44,10 @@ micro-USD; amounts are rounded to whole micro-USD.
 - `attemptCost(usage, entry, billing)` reports the API-equivalent amount and the amount paid side
   by side. The API equivalent is exact when the estimate is exact, otherwise the top of the range,
   so it is never below the API price. Under `subscription` billing the amount
-  paid is 0; under `api` billing it is the exact amount or `null` when only a range is known. A
-  missing entry, a missing or inconsistent usage and a prompt above `promptThreshold` leave the
-  API equivalent `null`; a missing entry leaves both amounts `null`.
+  paid is `null`: a subscription call may be included in the plan or billed as extra usage, and
+  nothing in the call says which. Under `api` billing it is the exact amount or `null` when only
+  a range is known. A missing entry, a missing or inconsistent usage and a prompt above
+  `promptThreshold` leave the API equivalent `null`; a missing entry leaves both amounts `null`.
 
 ## Valuation
 

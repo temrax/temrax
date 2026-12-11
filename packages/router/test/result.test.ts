@@ -347,8 +347,12 @@ test('a fallback after unavailability keeps both attempts in order; switches end
     ],
   );
   assert.equal(result.status, 'finished');
-  // The subscription attempt is free; its API equivalent stays unknown without usage.
-  assert.equal(result.attempts[1]!.amountPaidUsd, 0);
+  // Without usage the subscription attempt's API equivalent is unknown; its amount paid is unknown
+  // on a subscription in any case.
+  assert.deepEqual(
+    [result.attempts[1]!.apiEquivalentCostUsd, result.attempts[1]!.amountPaidUsd],
+    [null, null],
+  );
   // The job hands out the switch chain dispatch recorded; result.json has no place for it.
   const primary = anthropicPrimary.id;
   assert.deepEqual(switches, [
@@ -565,7 +569,7 @@ test('each exceeded limit is a structured cause in the result', async () => {
   assert.equal(blocked(outcome.result), 'answer_limit_exceeded');
   assert.equal(last(outcome.result), 'limit_exceeded');
 
-  // A zero budget allows no API attempt; the subscription costs nothing per call.
+  // A zero budget allows no API attempt; the budget never counts a subscription attempt.
   const zero = { ...LIMITS, budgetUsd: { job: 0 } };
   outcome = await run({ operation: 'review', limits: zero }, {});
   assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['budget_exceeded', 0]);
