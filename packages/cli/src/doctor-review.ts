@@ -18,7 +18,7 @@ export interface SkippedRole {
 
 /** The role lists of `config` whose entries the family policy skips for every author set. */
 export function skippedRoleEntries(config: EffectiveConfig): SkippedRole[] {
-  if (config.schemaVersion !== 5) return [];
+  if (config.schemaVersion !== 5 && config.schemaVersion !== 6) return [];
   const policies = new Set(config.review.familyPolicy.map((entry) => entry.role));
   return config.router.assignments
     .filter((assignment) => !policies.has(assignment.role))
@@ -35,7 +35,7 @@ export function skippedRoleEntries(config: EffectiveConfig): SkippedRole[] {
  * an operator step.
  */
 export function roleListCheck(id: string, config: EffectiveConfig, steps: string[]): Check {
-  if (config.schemaVersion !== 5)
+  if (config.schemaVersion !== 5 && config.schemaVersion !== 6)
     return {
       id,
       status: 'not_run',

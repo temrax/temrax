@@ -43,7 +43,8 @@ export type {
  * observation namespace (REQ-VERIFY-021), which version 4 refuses on reading.
  */
 export function evidenceSettings(config: EffectiveConfig): EvidenceSettings {
-  if (config.schemaVersion === 4 || config.schemaVersion === 5) return config.evidence;
+  if (config.schemaVersion === 4 || config.schemaVersion === 5 || config.schemaVersion === 6)
+    return config.evidence;
   if (config.schemaVersion !== 1) {
     const root = 'refs/temrax/' + config.observation.namespace;
     const { approvalRef, markerRef } = evidenceDefaults.git;

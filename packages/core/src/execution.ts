@@ -116,7 +116,7 @@ export function executionSettings(config: EffectiveConfig): ExecutionSettings {
 export function verifyExecutionSettings(config: EffectiveConfig): ExecutionSettings {
   const settings = executionSettings(config);
   const stateDir =
-    config.schemaVersion === 4 || config.schemaVersion === 5
+    config.schemaVersion === 4 || config.schemaVersion === 5 || config.schemaVersion === 6
       ? config.evidence.verify.stateDir
       : undefined;
   if (stateDir === undefined) return settings;

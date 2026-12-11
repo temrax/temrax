@@ -3,6 +3,7 @@ import schemaV2 from '../config-v2.schema.json' with { type: 'json' };
 import schemaV3 from '../config-v3.schema.json' with { type: 'json' };
 import schemaV4 from '../config-v4.schema.json' with { type: 'json' };
 import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
+import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -32,6 +33,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [3, compileResultSchema(schemaV3)],
   [4, compileResultSchema(schemaV4)],
   [5, compileResultSchema(schemaV5)],
+  [6, compileResultSchema(schemaV6)],
 ]);
 const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5];
 const maximumConfigLength = 1024 * 1024;
@@ -123,7 +125,7 @@ export function refsCollide(left: string, right: string): boolean {
 
 // Checked where a layer states the refs; the effective result states all of them.
 function checkEvidenceRefs(layer: ConfigLayer): void {
-  if (layer.schemaVersion !== 4 && layer.schemaVersion !== 5) return;
+  if (layer.schemaVersion !== 4 && layer.schemaVersion !== 5 && layer.schemaVersion !== 6) return;
   const refs = [
     layer.evidence?.git?.approvalRef,
     layer.evidence?.git?.markerRef,
@@ -167,7 +169,12 @@ function checkSectionSemantics(layer: ConfigLayer): void {
     if (names.some((name) => name.startsWith(observationVariablePrefix)))
       throw new ConfigRefusal('invalid_document');
   }
-  if (layer.schemaVersion === 3 || layer.schemaVersion === 4 || layer.schemaVersion === 5) {
+  if (
+    layer.schemaVersion === 3 ||
+    layer.schemaVersion === 4 ||
+    layer.schemaVersion === 5 ||
+    layer.schemaVersion === 6
+  ) {
     checkUnique((layer.execution?.resources ?? []).map((resource) => resource.name));
     const slots = layer.execution?.slots;
     // Checked where a layer states both; the effective result always states both.
@@ -176,14 +183,28 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   }
   checkEvidenceRefs(layer);
   // A required check kind is named once.
-  if (layer.schemaVersion === 4 || layer.schemaVersion === 5)
+  if (layer.schemaVersion === 4 || layer.schemaVersion === 5 || layer.schemaVersion === 6)
     checkUnique(layer.evidence?.stack?.checks ?? []);
-  if (layer.schemaVersion === 5) checkGovernance(layer);
+  if (layer.schemaVersion === 5 || layer.schemaVersion === 6) checkGovernance(layer);
+  if (layer.schemaVersion === 6) checkProviderData(layer);
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
 
-/** The rules of version 5's review and merge governance sections beyond the schema. */
-function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 }>): void {
+/**
+ * The rules of version 6's data release beyond the schema: one entry per provider, and in each entry
+ * an operation and a side named once.
+ */
+function checkProviderData(layer: Extract<ConfigLayer, { schemaVersion: 6 }>): void {
+  const releases = layer.security?.providerData ?? [];
+  checkUnique(releases.map((release) => release.provider));
+  for (const release of releases) {
+    checkUnique(release.operations);
+    checkUnique(release.sides);
+  }
+}
+
+/** The rules of the review and merge governance sections (versions 5 and 6) beyond the schema. */
+function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 | 6 }>): void {
   const review = layer.review;
   checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
   checkUnique((review?.required ?? []).map((entry) => entry.role));

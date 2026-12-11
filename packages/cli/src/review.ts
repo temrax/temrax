@@ -230,7 +230,7 @@ async function baseConfig(
       );
     throw error;
   }
-  if (config.schemaVersion !== 5)
+  if (config.schemaVersion !== 5 && config.schemaVersion !== 6)
     throw new CliRefusal('review_unconfigured', 'the base configuration has no review section');
   return config;
 }
