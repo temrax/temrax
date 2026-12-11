@@ -130,7 +130,7 @@ node scripts/pinned-review.ts --author claude|codex --repository <checkout of th
 request `--pull-request` and writes the verdict record into `--repository` (the main folder, the
 records repository of the own gate); the author set it hands over names the author's model family
 and `--author-model`, bound to `--candidate`. That path needs configuration version 5
-(`review_unconfigured`) and a pin after `pin-7` (`pin_without_review`), and never falls back to
+or later (`review_unconfigured`) and a pin after `pin-7` (`pin_without_review`), and never falls back to
 route: a failing review command adds `review_path_failed`. The
 [design note](../design/review-starter.md) has the decision table and the author set. Since
 `pin-8` the stage plan names the review path; what a review then needs is
