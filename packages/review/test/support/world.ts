@@ -115,7 +115,7 @@ export interface ConfigOptions {
   readonly policies?: Readonly<Record<string, string>>;
   readonly familyMode?: 'cross-family' | 'single-family';
   readonly override?: Readonly<Record<string, readonly string[]>>;
-  readonly version?: 4 | 5;
+  readonly version?: 4 | 5 | 6;
   /** Further sections of the project layer, such as `observation`. */
   readonly sections?: Readonly<Record<string, unknown>>;
 }
@@ -131,7 +131,7 @@ export function configOf(options: ConfigOptions = {}): EffectiveConfig {
     router: { assignments: toAssignments(options.assignments ?? {}) },
     models: Object.values(profiles),
     ...options.sections,
-    ...(version === 5
+    ...(version >= 5
       ? {
           review: {
             familyPolicy: Object.entries(options.policies ?? {}).map(([role, policy]) => ({

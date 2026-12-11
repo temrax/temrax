@@ -364,3 +364,15 @@ test('the verdict of a review over another view of the same request is refused, 
   assert.deepEqual(refusedAs(answer), { code: 'binding_mismatch', detail: { field: 'base' } });
   assert.equal(store.moves, 0);
 });
+
+test('a base configuration of version 6 writes a verdict as version 5 does; version 4 is unconfigured', async () => {
+  const six = written(
+    await writeVerdict(memoryStore(), verdictInput(), reviewConfig({ version: 6 })),
+  );
+  const five = written(await writeVerdict(memoryStore(), verdictInput(), reviewConfig()));
+  assert.deepEqual(six.record, five.record);
+  assert.equal(
+    refusedAs(await writeVerdict(memoryStore(), verdictInput(), reviewConfig({ version: 4 }))).code,
+    'review_unconfigured',
+  );
+});

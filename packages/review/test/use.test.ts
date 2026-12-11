@@ -155,3 +155,13 @@ test('an any role accepts every listed profile, the authors family included', ()
   const config = configOf({ assignments: { qa: ['opus'] }, policies: { qa: 'any' } });
   assert.deepEqual(eligibleUse(useOf({ role: 'qa', used: used('opus') }), config), eligible());
 });
+
+test('a base configuration of version 6 judges a use as version 5 does; version 4 is unconfigured', () => {
+  const lists = { assignments: { review: ['opus', 'sol'] }, policies: { review: 'other-family' } };
+  assert.deepEqual(eligibleUse(useOf(), configOf({ ...lists, version: 6 })), eligible());
+  assert.deepEqual(eligibleUse(useOf(), configOf(lists)), eligible());
+  assert.deepEqual(
+    eligibleUse(useOf(), configOf({ ...lists, version: 4 })),
+    ineligible('review_unconfigured'),
+  );
+});

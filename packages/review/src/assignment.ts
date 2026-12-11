@@ -1,7 +1,8 @@
 // Who may review what, decided before any review job runs (REQ-REVIEW-001 to -004, -014). The
 // checks run in a fixed order and the first that fails decides; each failure is a refusal with a
 // structured reason (REQ-CORE-012), never a throw. `docs/design/review-assignment.md` is the note.
-import type { EffectiveConfig, EffectiveConfigV5, FamilyPolicy } from '@temrax/core/config';
+import { fromVersion5 } from '@temrax/core/config';
+import type { EffectiveConfig, EffectiveConfigFromV5, FamilyPolicy } from '@temrax/core/config';
 import { changedItems, isIntactView, viewItems } from '@temrax/router';
 import type { ModelProfile, ReviewView } from '@temrax/router';
 import { judgeEntries } from './eligibility.ts';
@@ -24,7 +25,7 @@ export interface Role {
 
 // The role's policy before its list: a role without a policy is blocked whatever the list, an
 // override's included (REQ-REVIEW-003).
-export function resolveRole(config: EffectiveConfigV5, role: unknown): Role | Blocked {
+export function resolveRole(config: EffectiveConfigFromV5, role: unknown): Role | Blocked {
   const policy = config.review.familyPolicy.find((entry) => entry.role === role);
   if (!policy) return blocked('role_without_policy', { role });
   const assignment = config.router.assignments.find((entry) => entry.role === role);
@@ -48,7 +49,7 @@ function checkView(
 
 // An author whose family no profile has, or whose model a profile has under another family.
 export function unknownAuthor(
-  config: EffectiveConfigV5,
+  config: EffectiveConfigFromV5,
   author: DeclaredAuthor,
 ): Readonly<Record<string, unknown>> | null {
   if (!config.models.some((profile) => profile.family === author.family))
@@ -67,7 +68,7 @@ export function unknownAuthor(
 }
 
 // Every actual model author counts, co-authors and writers included (REQ-REVIEW-002).
-function checkAuthors(config: EffectiveConfigV5, input: CheckedInput): Blocked | null {
+function checkAuthors(config: EffectiveConfigFromV5, input: CheckedInput): Blocked | null {
   const { authors } = input;
   if (authors.candidate !== input.candidate)
     return blocked('authors_unbound', { declaredFor: authors.candidate });
@@ -102,7 +103,7 @@ export function releasedPaths(view: ReviewView): string[] {
  * reason. `config` is the effective configuration of the base, never of the candidate.
  */
 export function assignReview(input: AssignmentInput, config: EffectiveConfig): Assignment {
-  if (config.schemaVersion !== 5)
+  if (!fromVersion5(config))
     return blocked('review_unconfigured', { version: config.schemaVersion });
   const read = readInput(input);
   const role = resolveRole(config, read.role);
