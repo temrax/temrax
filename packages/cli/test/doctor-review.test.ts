@@ -212,11 +212,28 @@ test('the base configuration: before version 5 the check is not run as unconfigu
     [older.roles.status, older.roles.reason, older.roles.detail],
     ['not_run', 'review_unconfigured', { version: 4 }],
   );
-  const refused = await baseChecks(t, { schemaVersion: 6 });
+  const refused = await baseChecks(t, { schemaVersion: 7 });
   assert.equal(refused.configuration.reason, 'configuration_refused');
   assert.deepEqual(
     [refused.roles.status, refused.roles.reason],
     ['not_run', 'configuration_refused'],
   );
   assert.deepEqual(refused.steps, []);
+});
+
+test('the base configuration of version 6 is checked as version 5 is; version 4 stays unconfigured', async (t) => {
+  const project = {
+    schemaVersion: 5,
+    router: routed,
+    models: [models[0]],
+    review: { familyPolicy: [policy('review-of-claude')] },
+    evidence: { store: { destination: 'ci-artifact' } },
+  };
+  const five = await baseChecks(t, project);
+  const six = await baseChecks(t, { ...project, schemaVersion: 6 });
+  assert.deepEqual(
+    [six.configuration.reason, six.roles.status],
+    [five.configuration.reason, five.roles.status],
+  );
+  assert.equal(six.roles.status, 'passed');
 });

@@ -3,8 +3,9 @@
 // store and read back exactly. The checks run in a fixed order and the first that fails decides;
 // each failure is a refusal with a structured reason (REQ-CORE-012), and nothing is written on any.
 // `docs/design/verdict-record.md` and `docs/design/review-command.md` are the notes.
+import { fromVersion5 } from '@temrax/core/config';
 import { createHash } from 'node:crypto';
-import type { EffectiveConfig, EffectiveConfigV5 } from '@temrax/core/config';
+import type { EffectiveConfig, EffectiveConfigFromV5 } from '@temrax/core/config';
 import {
   GovernanceStoreRefusal,
   type GovernanceStore,
@@ -85,7 +86,7 @@ const byItem = (a: { item: string }, b: { item: string }) =>
 
 // The refs a governance ref must not meet: the configured evidence refs and the observation
 // namespace's ref root.
-function collisions(config: EffectiveConfigV5) {
+function collisions(config: EffectiveConfigFromV5) {
   const { approvalRef, markerRef, contractRef } = config.evidence.git;
   const refs = [approvalRef, markerRef, `refs/temrax/${config.observation.namespace}`];
   if (contractRef !== undefined) refs.push(contractRef);
@@ -217,7 +218,7 @@ async function writeRecord<K extends ReviewKind>(
   operation: FinishedJob['operation'],
   build: (result: FinishedJob, used: Verdict['profile']['used']) => GovernanceRecords[K],
 ): Promise<Written<GovernanceRecords[K]> | VerdictRefused> {
-  if (config.schemaVersion !== 5) return refused('review_unconfigured');
+  if (!fromVersion5(config)) return refused('review_unconfigured');
   const kinds = collisions(config);
   if (kinds.length > 0) return refused('ref_collision', { kinds });
   const result = input.job.result;

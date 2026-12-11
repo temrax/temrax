@@ -467,10 +467,10 @@ for (const [tok, exp] of [
   ['4.5', INV],
   ['4.00000000000000001', INV],
   ['3.99999999999999999', INV],
-  ['6', UNS],
-  ['6.0', UNS],
-  ['60e-1', UNS],
   ['7', UNS],
+  ['7.0', UNS],
+  ['70e-1', UNS],
+  ['8', UNS],
   ['1e400', UNS],
   ['0', INV],
   ['-0', INV],
@@ -493,17 +493,17 @@ cfg(
   INV,
 );
 cfg(
-  'version 6 decides before an unknown section',
+  'version 7 decides before an unknown section',
   v4((d) => {
-    d.schemaVersion = 6;
+    d.schemaVersion = 7;
     d.toyExtra = {};
   }),
   UNS,
 );
 cfg(
-  'version 6 decides before an invalid evidence value',
+  'version 7 decides before an invalid evidence value',
   v4((d) => {
-    d.schemaVersion = 6;
+    d.schemaVersion = 7;
     d.evidence.verify.unknown = 'none';
   }),
   UNS,
@@ -1147,17 +1147,17 @@ cfg(
   INV,
 );
 cfg(
-  'duplicate key decides before version 6',
+  'duplicate key decides before version 7',
   v4((d) => {
-    d.schemaVersion = 6;
+    d.schemaVersion = 7;
     d.evidence.store[key(1, 'destination')] = 'local';
   }),
   INV,
 );
 cfg(
-  '__proto__ key decides before version 6',
+  '__proto__ key decides before version 7',
   v4((d) => {
-    d.schemaVersion = 6;
+    d.schemaVersion = 7;
     d[key(1, '__proto__')] = {};
   }),
   INV,
@@ -1188,9 +1188,9 @@ cfg(
   SEC,
 );
 cfg(
-  'secret token decides before version 6',
+  'secret token decides before version 7',
   v4((d) => {
-    d.schemaVersion = 6;
+    d.schemaVersion = 7;
     d.evidence.stack.adapter = TOKEN;
   }),
   SEC,
@@ -1606,7 +1606,7 @@ layer(
   { schemaVersion: 4, evidence: { verify: { unknown: 'none' } } },
   LO(INV),
 );
-layer('override version 6', v4Doc, routerOverride(6), LO(UNS));
+layer('override version 7', v4Doc, routerOverride(7), LO(UNS));
 layer('override invalid JSON', v4Doc, '{"schemaVersion":1,', LO(JSN));
 layer('override secret token', v4Doc, { schemaVersion: 1, router: { route: TOKEN } }, LO(SEC));
 layer(
@@ -1733,7 +1733,7 @@ layer(
   null,
   LP(SEC),
 );
-layer('project layer: version 6', { ...v4Doc, schemaVersion: 6 }, null, LP(UNS));
+layer('project layer: version 7', { ...v4Doc, schemaVersion: 7 }, null, LP(UNS));
 layer('project layer: version 3 with evidence', { ...v3Doc, evidence: {} }, null, LP(INV));
 layer(
   'project layer: invalid evidence value with a valid override',

@@ -342,3 +342,12 @@ test('each field of the input is read once, so a later read cannot change the an
   const repeated = [...reads].filter(([, count]) => count > 1);
   assert.deepEqual(repeated, []);
 });
+
+test('a base configuration of version 6 assigns as version 5 does; version 4 is unconfigured', () => {
+  const lists = { assignments: { review: ['sol'] } };
+  assert.deepEqual(
+    assignReview(inputOf(), configOf({ ...lists, version: 6 })),
+    assignReview(inputOf(), configOf(lists)),
+  );
+  assertBlocked(assignReview(inputOf(), configOf({ ...lists, version: 4 })), 'review_unconfigured');
+});

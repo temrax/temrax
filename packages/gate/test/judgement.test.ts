@@ -508,3 +508,10 @@ test('reasons are unique and sorted, with codes of the gate only', () => {
   assert.equal(reasonCodes.length, 26);
   assert.deepEqual([...reasonCodes], [...reasonCodes].sort());
 });
+
+test('a base configuration of version 6 opens the gate as version 5 does; version 4 is unconfigured', () => {
+  assertJudgement(deliveryOf(), configOf({ version: 6 }), []);
+  assertJudgement(deliveryOf(), configOf({ version: 4 }), [
+    ['gate_unconfigured', null, null, null],
+  ]);
+});

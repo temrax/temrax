@@ -3,6 +3,7 @@ import schemaV2 from '../config-v2.schema.json' with { type: 'json' };
 import schemaV3 from '../config-v3.schema.json' with { type: 'json' };
 import schemaV4 from '../config-v4.schema.json' with { type: 'json' };
 import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
+import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -32,10 +33,34 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [3, compileResultSchema(schemaV3)],
   [4, compileResultSchema(schemaV4)],
   [5, compileResultSchema(schemaV5)],
+  [6, compileResultSchema(schemaV6)],
 ]);
-const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5];
+const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5, 6];
 const maximumConfigLength = 1024 * 1024;
 /** Variable names with this prefix belong to observation; credentials cannot use them. */
+// A layer or an effective configuration: what the version guards need.
+type Versioned = { readonly schemaVersion: number };
+
+// Version guards: whether a configuration has the sections of a version or of a later one. Every
+// later version keeps every section of the earlier ones, so a check is "this version or later" and
+// never names one version; a new version is added here, not at each check.
+/** Versions 3 and later: the execution section. */
+export const fromVersion3 = <T extends Versioned>(
+  config: T,
+): config is Extract<T, { readonly schemaVersion: 3 | 4 | 5 | 6 }> => config.schemaVersion >= 3;
+/** Versions 4 and later: the evidence section. */
+export const fromVersion4 = <T extends Versioned>(
+  config: T,
+): config is Extract<T, { readonly schemaVersion: 4 | 5 | 6 }> => config.schemaVersion >= 4;
+/** Versions 5 and later: the operation, review and merge governance sections, the contract store. */
+export const fromVersion5 = <T extends Versioned>(
+  config: T,
+): config is Extract<T, { readonly schemaVersion: 5 | 6 }> => config.schemaVersion >= 5;
+/** Versions 6 and later: the project's data release (`security.providerData`). */
+export const fromVersion6 = <T extends Versioned>(
+  config: T,
+): config is Extract<T, { readonly schemaVersion: 6 }> => config.schemaVersion >= 6;
+
 export const observationVariablePrefix = 'TEMRAX_OBS_';
 /** Layer 1 of the observation section: versions 2 to 5, and observers of version 1. */
 export const observationDefaults: ObservationSettings = Object.freeze({
@@ -123,7 +148,7 @@ export function refsCollide(left: string, right: string): boolean {
 
 // Checked where a layer states the refs; the effective result states all of them.
 function checkEvidenceRefs(layer: ConfigLayer): void {
-  if (layer.schemaVersion !== 4 && layer.schemaVersion !== 5) return;
+  if (!fromVersion4(layer)) return;
   const refs = [
     layer.evidence?.git?.approvalRef,
     layer.evidence?.git?.markerRef,
@@ -167,7 +192,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
     if (names.some((name) => name.startsWith(observationVariablePrefix)))
       throw new ConfigRefusal('invalid_document');
   }
-  if (layer.schemaVersion === 3 || layer.schemaVersion === 4 || layer.schemaVersion === 5) {
+  if (fromVersion3(layer)) {
     checkUnique((layer.execution?.resources ?? []).map((resource) => resource.name));
     const slots = layer.execution?.slots;
     // Checked where a layer states both; the effective result always states both.
@@ -176,14 +201,27 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   }
   checkEvidenceRefs(layer);
   // A required check kind is named once.
-  if (layer.schemaVersion === 4 || layer.schemaVersion === 5)
-    checkUnique(layer.evidence?.stack?.checks ?? []);
-  if (layer.schemaVersion === 5) checkGovernance(layer);
+  if (fromVersion4(layer)) checkUnique(layer.evidence?.stack?.checks ?? []);
+  if (fromVersion5(layer)) checkGovernance(layer);
+  if (fromVersion6(layer)) checkProviderData(layer);
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
 
-/** The rules of version 5's review and merge governance sections beyond the schema. */
-function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 }>): void {
+/**
+ * The rules of version 6's data release beyond the schema: one entry per provider, and in each entry
+ * an operation and a side named once.
+ */
+function checkProviderData(layer: Extract<ConfigLayer, { schemaVersion: 6 }>): void {
+  const releases = layer.security?.providerData ?? [];
+  checkUnique(releases.map((release) => release.provider));
+  for (const release of releases) {
+    checkUnique(release.operations);
+    checkUnique(release.sides);
+  }
+}
+
+/** The rules of the review and merge governance sections (versions 5 and 6) beyond the schema. */
+function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 | 6 }>): void {
   const review = layer.review;
   checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
   checkUnique((review?.required ?? []).map((entry) => entry.role));

@@ -3,6 +3,7 @@
 // stores: the verdicts, the role results, the contract choices, the contract store and the approval
 // store of the base's configuration, each with every record its exact reader takes and a chain in
 // the store form that only grew. The same check runs before the stores are published and after a run fetched them.
+import { fromVersion5 } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -92,7 +93,7 @@ const byRef = (left: { readonly ref: string }, right: { readonly ref: string }) 
  */
 export function publishedRefs(config: EffectiveConfig): readonly PublishedRef[] {
   const { contractRef, approvalRef } = evidenceSettings(config).git;
-  if (config.schemaVersion !== 5 || contractRef === undefined)
+  if (!fromVersion5(config) || contractRef === undefined)
     throw new Refused('configuration_unsupported', null, { schemaVersion: config.schemaVersion });
   const kinds = refCollisions(config);
   if (kinds.length > 0) throw new Refused('ref_collision', null, { kinds });

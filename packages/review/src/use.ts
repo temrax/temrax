@@ -2,6 +2,7 @@
 // a finished review ran on was eligible for its role, judged from the record against the base
 // configuration with the rule the assignment uses. Pure; the gate calls it on verdict records.
 // `docs/design/gate.md` is the note.
+import { fromVersion5 } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { resolveRole, unknownAuthor } from './assignment.ts';
 import { judgeEntries } from './eligibility.ts';
@@ -48,7 +49,7 @@ const ineligible = (cause: IneligibleCause): UseEligibility => ({ status: 'ineli
  * single-family mark answers that disclosure.
  */
 export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligibility {
-  if (config.schemaVersion !== 5) return ineligible('review_unconfigured');
+  if (!fromVersion5(config)) return ineligible('review_unconfigured');
   const role = resolveRole(config, use.role);
   if ('status' in role)
     return ineligible(

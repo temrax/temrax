@@ -66,7 +66,7 @@ export const claudeAuthor: DeclaredAuthor = {
 };
 
 export interface ConfigOptions {
-  readonly version?: 4 | 5;
+  readonly version?: 4 | 5 | 6;
   readonly familyMode?: 'cross-family' | 'single-family';
   readonly acceptNonStrict?: boolean;
   readonly assignments?: Readonly<Record<string, readonly ProfileId[]>>;
@@ -103,7 +103,7 @@ export function projectText(options: ConfigOptions = {}): string {
       })),
     },
     models: Object.values(profiles),
-    ...(version === 5
+    ...(version >= 5
       ? {
           review: {
             familyPolicy: Object.entries(merged.policies).map(([role, policy]) => ({

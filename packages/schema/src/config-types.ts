@@ -39,6 +39,26 @@ export interface SecurityConfig {
   readonly secretPatterns?: readonly string[];
   readonly readProfile?: ReadProfile;
 }
+/** An operation whose request may go to a provider. */
+export type ReleasedOperation = 'review' | 'qa' | 'role';
+/** A commit side whose files may go to a provider. */
+export type ReleasedSide = 'base' | 'candidate';
+/**
+ * The project's data release for one provider (REQ-SEC-003): the operations whose requests may go
+ * to it, the commit sides and whether attached images may, and file classes withheld from it in
+ * addition to the global exclusions. It only narrows; it holds no key, endpoint or credential name.
+ */
+export interface ProviderRelease {
+  readonly provider: string;
+  readonly operations: readonly ReleasedOperation[];
+  readonly sides: readonly ReleasedSide[];
+  readonly attachments: boolean;
+  readonly exclude?: readonly string[];
+}
+/** Version 6's security section: version 5's, plus the project's data release. */
+export interface SecurityConfigV6 extends SecurityConfig {
+  readonly providerData?: readonly ProviderRelease[];
+}
 export interface StageRecord {
   readonly component: string;
   readonly stage: 'built' | 'accepted' | 'observing' | 'required' | 'suspended';
@@ -238,8 +258,13 @@ export interface ConfigLayerV5 extends SharedSections {
   readonly review?: ReviewConfig;
   readonly mergeGovernance?: MergeGovernanceConfig;
 }
+/** Version 6 equals version 5 plus the project's data release in the security section. */
+export interface ConfigLayerV6 extends Omit<ConfigLayerV5, 'schemaVersion' | 'security'> {
+  readonly schemaVersion: 6;
+  readonly security?: SecurityConfigV6;
+}
 export type ConfigLayer =
-  ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4 | ConfigLayerV5;
+  ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4 | ConfigLayerV5 | ConfigLayerV6;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -277,8 +302,24 @@ export type EffectiveConfigV5 = ConfigLayerV5 &
     readonly review: ReviewSettings;
     readonly mergeGovernance: MergeGovernanceSettings;
   };
+export type EffectiveConfigV6 = ConfigLayerV6 &
+  EffectiveSections & {
+    readonly observation: ObservationSettings;
+    readonly execution: ExecutionSettings;
+    readonly evidence: EvidenceSettings;
+    readonly operation: OperationSettings;
+    readonly review: ReviewSettings;
+    readonly mergeGovernance: MergeGovernanceSettings;
+  };
 export type EffectiveConfig =
-  EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3 | EffectiveConfigV4 | EffectiveConfigV5;
+  | EffectiveConfigV1
+  | EffectiveConfigV2
+  | EffectiveConfigV3
+  | EffectiveConfigV4
+  | EffectiveConfigV5
+  | EffectiveConfigV6;
+/** A configuration of version 5 or later: every section of version 5. */
+export type EffectiveConfigFromV5 = EffectiveConfigV5 | EffectiveConfigV6;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'
