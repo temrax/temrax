@@ -23,6 +23,26 @@ none by default) and `workspaces` reads the project's workspace folders. `checkS
 required, workspaces })` gives the build and static steps or the reason they cannot be planned;
 `readBuildConfiguration(root, file)` reads a build configuration in its fixed form.
 
+**Project tools by identity (row M7.6n).** The type check, the build, the format check and the lint
+name their tool (TypeScript's `tsc`, Prettier, ESLint) by its identity in the project's
+`pnpm-lock.yaml`, read as data (`readLockfile`, `launcherIdentity`): the step's tool is `pkg-` and
+48 hex digits of the identity, and its arguments are the tool's own. Planning needs no installed
+`node_modules`. `bindLaunchers(root, tools)` binds each planned tool to the launcher an install
+wrote, after checking the installed package's name, version and `bin` and the integrity pnpm
+recorded against the identity; otherwise it names `missing`, `version_mismatch`,
+`integrity_mismatch`, `bin_mismatch` or `unreadable`, and the step's obligation blocks.
+
+**Since row M7.6n a project without a pnpm lockfile of version 9 plans no static checks.** Before,
+the adapter found the tools in `node_modules`; now their identity must come from the lockfile, and
+a project with npm's `package-lock.json`, Yarn's lockfile, another lockfile version, or a lockfile
+outside the read form gets the reason `launcher_unknown` (target `pnpm-lock.yaml`, or the folder)
+from `checkSteps`. `describe` answers `unavailable`, so the plan blocks: `temrax verify` and the
+queue run's job P answer `adapter_refused` with `checks: { reason: "launcher_unknown", target }`.
+npm's `package-lock.json` version 3 follows as a package of its own before the next release. The
+test runners `vitest` and `playwright` still find their launchers in `node_modules` when they
+plan, so the queue run's job P cannot plan their test steps (a known limit; the `node` runner
+needs none).
+
 | Operation   | Answer                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `describe`  | adapter `node` version 1, path classes, the runners and their test kinds, no risk classes, the fixed build and static steps (`checkSteps`: the type check per TypeScript configuration, and the build, format check and lint the trusted configuration requires; `unavailable` when they cannot be planned completely)                                                                              |
