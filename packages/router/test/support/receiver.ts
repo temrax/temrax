@@ -48,7 +48,9 @@ export interface ReceiverScript {
   readonly probe?: ProfileProbe;
   // Called during a CLI inference with the checkout the CLI reads, for example to change it.
   readonly duringInference?: (checkout: string) => void;
-  readonly security?: typeof config.security;
+  // The release rules of the job; a script without a data release keeps the fixtures' one.
+  readonly security?: Omit<typeof config.security, 'providerData'> &
+    Partial<Pick<typeof config.security, 'providerData'>>;
 }
 
 export interface CliCall {
@@ -216,7 +218,13 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
     dispatch(request, {
       registry,
       credentials: { read: (name) => (keys as Record<string, string>)[name] },
-      config: { ...config, security: script.security ?? config.security },
+      config: {
+        ...config,
+        security: {
+          providerData: config.security.providerData,
+          ...(script.security ?? config.security),
+        },
+      },
       catalog,
       cli: { checkoutRoot: checkoutRoot(), probe },
       personalHost: personalHost(),

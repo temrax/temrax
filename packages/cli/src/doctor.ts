@@ -14,7 +14,9 @@ import {
   denyEntryMissing,
   inspectPersonalHost,
   nativeLauncher,
+  providerDataOf,
   readProfiles,
+  releaseFor,
   RouterRefusal,
   Secret,
   wslLauncher,
@@ -657,6 +659,14 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // run: it would be a subscription call on a host that is not personal.
     checks.push(personalHostCheck(personal, steps));
     const allowance = personal.state === 'marked' ? personal.allowance : null;
+    // The project's data release, where a configuration is given (`--config-dir`): a provider it
+    // does not release for review gets no probe (REQ-SEC-003). Without a configuration there is no
+    // project, and a probe carries only its own invented files.
+    const releasing = probeProfiles
+      ? claudeApi === null
+        ? await installationConfig(host, options)
+        : claudeApi.config
+      : null;
     const clients: string[] = [];
     // The probes that ran, for the job record: one entry each, also for a probe that threw.
     const probeEntries: JobProbeEntry[] = [];
@@ -678,6 +688,23 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       // blocked probe says why.
       const api = spec.client === 'claude' ? claudeApi : null;
       const provider = spec.client === 'claude' ? 'anthropic' : 'openai';
+      const released =
+        releasing === null
+          ? null
+          : releaseFor(providerDataOf(releasing.security), provider, 'review');
+      if (released !== null && !released.released) {
+        checks.push(
+          check(id, 'blocked', released.refusal, {
+            model: spec.model,
+            effort: spec.effort,
+            provider,
+          }),
+        );
+        steps.push(
+          `The ${spec.client} probe was not run: the data release of the configuration in --config-dir ${released.refusal === 'provider_data_missing' ? 'is missing (security.providerData, configuration version 6)' : `does not release review requests to provider ${provider}`}.`,
+        );
+        continue;
+      }
       if (api === null && !coversSubscription(allowance, provider)) {
         checks.push(
           check(id, 'blocked', 'subscription_not_personal', {
