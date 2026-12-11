@@ -122,7 +122,11 @@ test('server approval: a version-2 approval of the server scaffold in the confir
     approver: { role: 'architect', profile: 'toy-architect' },
     subject: { base: world.base, head: world.head, tree: world.scaffold.binding.tree },
   };
-  const run = { head: world.head, plannedAt: '2026-12-10T20:00:00Z' };
+  const run = {
+    head: world.head,
+    plannedAt: '2026-12-10T20:00:00Z',
+    basis: { case: 'first', initial: null, previous: null } as const,
+  };
   const first = serverApproval(confirmed, world.scaffold, run);
   // It reads as a version-2 plan approval, and the same inputs give the same digest.
   assert.deepEqual(parseVerifyRecord(canonicalText(first), 'plan-approval'), first);
@@ -135,19 +139,37 @@ test('server approval: a version-2 approval of the server scaffold in the confir
     serverApproval({ ...confirmed, mode: 'single-user' }, world.scaffold, run).mode,
     'single-user',
   );
-  // A growth basis that named the confirmed scaffold names the server scaffold; any other stays.
-  const hostScaffold = 'c'.repeat(64);
-  const based = serverApproval(
+  // The growth basis is the server's (row M7.6b): the scaffold itself while the history holds no
+  // entry of the package, or none can be used (`first`, `missing`, `expired`); otherwise the
+  // chosen oldest and newest entries. The decision and approver are the confirmation's.
+  assert.equal(first.growth.initial, recordDigest(world.scaffold));
+  assert.equal(first.growth.previous, null);
+  assert.equal(first.growth.decision, confirmed.growth.decision);
+  for (const absent of ['missing', 'expired'] as const) {
+    const none = serverApproval(confirmed, world.scaffold, {
+      ...run,
+      basis: { case: absent, initial: null, previous: null },
+    });
+    assert.deepEqual(none.growth, first.growth, absent);
+  }
+  for (const chosen of ['found', 'foreign'] as const) {
+    const based = serverApproval(confirmed, world.scaffold, {
+      ...run,
+      basis: { case: chosen, initial: 'a'.repeat(64), previous: 'b'.repeat(64) },
+    });
+    assert.equal(based.growth.initial, 'a'.repeat(64), chosen);
+    assert.equal(based.growth.previous, 'b'.repeat(64), chosen);
+  }
+  // The confirmation's named host scaffolds are not used: another named basis, the same approval.
+  const hostNamed = serverApproval(
     {
       ...confirmed,
-      scaffold: hostScaffold,
-      growth: { ...confirmed.growth, initial: hostScaffold, previous: 'd'.repeat(64) },
+      growth: { ...confirmed.growth, initial: 'c'.repeat(64), previous: 'd'.repeat(64) },
     },
     world.scaffold,
     run,
   );
-  assert.equal(based.growth.initial, recordDigest(world.scaffold));
-  assert.equal(based.growth.previous, 'd'.repeat(64));
+  assert.deepEqual(hostNamed.growth, first.growth);
   // Another inventory (V counted other cases): another scaffold, another approval.
   const other = planScaffold({
     binding: world.scaffold.binding,

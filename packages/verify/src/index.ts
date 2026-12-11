@@ -261,3 +261,17 @@ export {
   type StoredConfirmation,
 } from './server-plan.ts';
 export { writeReadOnlyTree } from './read-only-tree.ts';
+export {
+  checkStoreTips,
+  chooseBasis,
+  growthHistory,
+  historyRetentionDays,
+  HistoryRefusal,
+  nextHistory,
+  readHistory,
+  type GrowthHistory,
+  type History,
+  type OwnEntry,
+  type ServerBasis,
+  type StoreTips,
+} from './history.ts';
