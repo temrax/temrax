@@ -755,6 +755,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause: job.result.status === 'blocked' ? job.result.cause : null,
+      // The router's message for a job it refused before any call, such as the missing key.
+      ...(job.message === null ? {} : { message: job.message }),
       round: plan.round,
       ...files,
     });
