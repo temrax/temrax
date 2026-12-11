@@ -1,20 +1,17 @@
 // A local preview of the merge group's Linux files. CI does not use this host policy.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
 
 const SELECTOR = 'scripts/test/ci-select.test.ts';
 const RUNNER = 'scripts/test/ci-runner.test.ts';
-const SELF_HOSTING = 'scripts/test/self-hosting.test.ts';
-const TREE_GUARDS = new Set([SELECTOR, SELF_HOSTING]);
 const TIMEOUT_MS = 30_000;
 
 // Reviewed by file, including its test support. A new test never inherits permission
 // from its folder. Only the selector (Git) and runner (Git and plan.ts) start children.
 const IN_PROCESS = new Set([
-  SELF_HOSTING,
   'scripts/test/ci-gate.test.ts',
   'scripts/test/ci-workflow.test.ts',
   'scripts/test/config-version-guard.test.ts',
@@ -26,6 +23,7 @@ const IN_PROCESS = new Set([
   'scripts/test/queue-gate-submit.test.ts',
   'scripts/test/records-answer-gegenprobe.test.ts',
   'scripts/test/release-oracle.test.ts',
+  'scripts/test/self-hosting.test.ts',
   'packages/core/test/boundaries.test.ts',
   'packages/core/test/config-v5-oracle.test.ts',
   'packages/core/test/config-v6-oracle.test.ts',
@@ -64,16 +62,12 @@ function ciReason(file: string): string | undefined {
 export function partitionTests(
   selected: readonly string[] | null,
   files: readonly string[],
-  changes: readonly string[],
 ): LocalPlan {
-  const touched = new Set(changes);
   const run: string[] = [];
   const left: { file: string; reason: string }[] = [];
   for (const file of selected ?? files.filter(isRunnableTest)) {
     const reason = ciReason(file);
     if (reason) left.push({ file, reason });
-    else if (selected === null && !TREE_GUARDS.has(file) && !touched.has(file))
-      left.push({ file, reason: 'whole suite, unchanged and not a tree guard' });
     else run.push(file);
   }
   return { run, left };
@@ -82,7 +76,7 @@ export function partitionTests(
 export function localPlan(changes: readonly string[], tree: RepositoryTree): LocalPlan {
   const selection = select(changes, tree);
   const selected = selection.jobs['test-part'] ? selection.linuxTests : [];
-  return partitionTests(selected, tree.files, changes);
+  return partitionTests(selected, tree.files);
 }
 
 function git(env: NodeJS.ProcessEnv, ...args: string[]): string {
@@ -177,7 +171,9 @@ export function runSelection(
 
 function main(): void {
   const start = performance.now();
-  const temporary = mkdtempSync(join(homedir(), '.temrax', 'state', 'local-selection-'));
+  const state = join(homedir(), '.temrax', 'state');
+  mkdirSync(state, { recursive: true });
+  const temporary = mkdtempSync(join(state, 'local-selection-'));
   try {
     const env = {
       PATH: process.env.PATH,

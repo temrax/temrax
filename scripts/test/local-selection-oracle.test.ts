@@ -24,10 +24,9 @@ const remote = [
   'scripts/test/nested/self-hosting.test.ts',
 ];
 const files = [...guards, ...readers, planner, oracle, ...remote, 'scripts/test/support/setup.ts'];
-const touched = [oracle, ...remote, 'scripts/test/removed.test.ts'];
 
 function check(selected: readonly string[] | null, run: string[], left: string[]) {
-  const result = partitionTests(selected, files, touched);
+  const result = partitionTests(selected, files);
   assert.deepEqual([...result.run].sort(), run.sort());
   assert.deepEqual(result.left.map(({ file }) => file).sort(), left.sort());
   for (const { file, reason } of result.left) assert.ok(reason.trim(), file);
@@ -37,10 +36,15 @@ test('a concrete list runs safe readers even if untouched and leaves every proce
   check([...readers, planner, ...remote], [...readers, planner], [...remote]);
 });
 
-test('the whole suite runs both guards and only touched safe tests alongside them', () => {
-  check(null, [...guards, oracle], [...remote, ...readers, planner]);
+test('the whole suite runs every listed file in the tree and leaves every other test to CI', () => {
+  check(null, [...guards, ...readers, planner, oracle], [...remote]);
 });
 
-test('an empty selection adds neither guards nor touched tests', () => {
+test('a changed unlisted test stays in CI even when selected by name', () => {
+  const changed = 'scripts/test/unclassified.test.ts';
+  check([changed], [], [changed]);
+});
+
+test('an empty selection runs nothing even when the tree contains listed files', () => {
   check([], [], []);
 });

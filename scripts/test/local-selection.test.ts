@@ -75,12 +75,21 @@ test('a failed reader does not hide the next result, and no helper or launcher s
   );
 });
 
-test('a package change runs the guards and the changed safe file, including after a rename', () => {
+test('a change to the planner alone runs the unchanged runner and all other listed tests', () => {
+  const planner = 'scripts/ci/plan.ts';
+  const runner = 'scripts/test/ci-runner.test.ts';
+  const plan = planFor([planner], { [planner]: '', [runner]: '' });
+  assert.deepEqual([...plan.run].sort(), [reader, runner, guard, settings]);
+});
+
+test('the whole suite leaves a newly renamed unlisted test to CI and drops its old name', () => {
   const old = 'packages/core/test/old.test.ts';
-  const plan = planFor([old, reader, helper]);
+  const renamed = 'packages/core/test/renamed.test.ts';
+  const plan = planFor([old, renamed, helper], { [renamed]: '' });
   assert.deepEqual([...plan.run].sort(), [reader, guard, settings]);
   assert.deepEqual(plan.left.map(({ file }) => file).sort(), [
     helper,
+    renamed,
     wholeFile,
     launcher,
     'test/support-modules.test.mjs',

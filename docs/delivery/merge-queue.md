@@ -77,14 +77,16 @@ result and time or the reason it stays in CI. A failure or timeout makes the com
 
 Only explicitly listed files under `scripts/test/` and `packages/core/test/` run locally.
 They check data, configuration, contracts and workflows in process. Only `ci-select.test.ts`
-and `ci-runner.test.ts` need child processes for Git and the real CI planner. New or unlisted
-tests and tests that start helpers, slots, launchers, the keeper or toy executables stay in CI.
+and `ci-runner.test.ts` need child processes for Git and the real CI planner. Unlisted tests
+stay in CI even when changed, as do tests that start helpers, slots, launchers, the keeper or
+toy executables.
 Each file gets a separate Node process with a 30-second limit and temporary storage under
-`~/.temrax/state/`.
+`~/.temrax/state/`. The command creates this directory if needed.
 
 For a concrete selection the command runs every listed file in it. For the whole Linux suite
-it runs only the two tree guards (`ci-select.test.ts` and `self-hosting.test.ts`) and listed
-tests added or modified by the change. CI still runs its original plan.
+it runs every listed file present in the tracked tree, even when the test itself is unchanged.
+This lets a change to `scripts/ci/plan.ts` alone exercise `ci-runner.test.ts` before queueing.
+CI still runs its original plan.
 
 ## Windows parts
 
