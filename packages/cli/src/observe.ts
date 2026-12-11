@@ -65,8 +65,15 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
 import { RESULT_BYTES, resultSources, type ResultKind } from './observe-sources.ts';
+import {
+  collectGitHub,
+  githubObservation,
+  GITHUB_OBSERVATION_OPTIONS,
+  type GitHubObservation,
+} from './observe-github.ts';
 
 export const OBSERVE_OPTIONS = {
+  ...GITHUB_OBSERVATION_OPTIONS,
   '--repository': 'value',
   '--project-folder': 'list',
   '--codex-home': 'list',
@@ -97,6 +104,7 @@ const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
+  readonly github: GitHubObservation;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
@@ -266,6 +274,7 @@ function observeRequest(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request: ObserveRequest = {
+    github: githubObservation(host, options, prefix),
     platform: host.platform,
     repository,
     root: root.path,
@@ -901,6 +910,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
   const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
   const verifyAwaiting = awaitingBy.get(verifyResultSource.adapter) ?? 0;
+  if (request.github !== null) {
+    const facts = await collectGitHub(host, request.github, merges.merges, telemetry);
+    const counts = tally(collected, facts.adapter);
+    counts.read += facts.read;
+    counts.refused += facts.refused;
+    collected.lines.push(...facts.lines);
+  }
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });

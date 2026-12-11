@@ -94,6 +94,56 @@ and the observer (row 10) both import it and never each other:
   Git refs below `refs/temrax/<namespace>/`, repository files below `.temrax/<namespace>/`, variables
   with prefix `TEMRAX_OBS_<NAMESPACE>_`; each stream gets its own subpath.
 
+## Pull request facts from GitHub
+
+`temrax observe --github-repository owner/name` opts into one read of the latest registered
+merge on the selected main line. The observation namespace variable `GITHUB_REPOSITORY` has the
+same effect when the option is absent. Use `--github-pull-request <number>` to collect an older
+landing. This bounds the work of the detached collection independently of repository age. With
+no repository name the source is off. Local Git still supplies the delivery, pull request number
+and landed commit for the predicate. Platform time can differ from the commit's committer time.
+
+The CLI supplies the existing GitHub runner (`gh`, or the absolute path in `--gh`). A fixed
+[GraphQL query](https://docs.github.com/en/graphql/reference/pulls) reads creation, draft state,
+head, merge time and commit, and just the ready, draft and merge queue transitions. The repository,
+number and landed commit must match. The Actions adapter reads
+[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) by GET at the final pull
+request head and, for a queued landing, the group commit that landed. Each list must fit one
+page. Earlier heads and discarded group commits have no run coverage here. Queue removals are
+visible even when their group commit is unknown.
+
+The `github-pull` adapter reads a version 1 projection in memory. It emits these schema 1 events
+for the delivery, without a session, so none of these spans attributes client usage.
+
+- A `merge` at the platform merge time, and paired `time_span` edges for `opened_to_merge` and
+  `ready_to_merge`. These elapsed intervals overlap. Neither is a worktree window or an estimate
+  of owner wait. The last ready transition after any return to draft starts the latter interval.
+  Without that transition, or for a draft at merge, it is unknown. The opening time cannot
+  substitute for readiness.
+- Each queue entry lasts until its removal or the merge (phase `queue`). The span distinguishes
+  a drop from a landing. Parallel workflow attempts retain their individual durations.
+- A completed pull request or group run starts at `run_started_at`. Only an explicit completion
+  time (`completed_at`, when supplied) closes a measured `ci` span. The usual listing supplies
+  only `updated_at`, which can change after completion. Schema 1 uses a separate phase,
+  `ci_estimated`, to keep this useful estimate visible on both edges and in the report without
+  adding it to measured CI seconds or waiting time. The CI wait counts overlapping queue
+  stays and measured runs once. A future schema 2 estimate flag could replace this phase.
+- A run without a link to the requested pull request leaves its own gap. Other bound runs in
+  the same listing still count. An invalid repository name gives `source_refused` before a call.
+- An absent time or empty run listing leaves a `missing_time` gap. An invalid or incomplete
+  answer or an unknown projection version is a source gap. A failed call, including missing
+  authentication or network, ends the read with one `missing_source` gap. The local collection
+  and its exit are unchanged.
+
+Only the repository and number and the platform's own commit IDs parameterize the reads.
+No journal content, delivery label, host path or free text goes to GitHub. No platform text,
+actor or response body is stored. The reader needs only a runner and an explicit target. The
+decoder takes bytes, attribution, stream and observation time, with no host lookups. Stable
+event IDs derive from the landing and the fact (including run ID and attempt), independent of
+list order, read time and version attributes. The run ID is pseudonymised with an unsalted hash
+and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
+receives ordinary events through its inbox and has no network dependency.
+
 ## Threat model and evidence
 
 In scope: an invalid event or configuration accepted; an unknown version accepted or read as zero; a
