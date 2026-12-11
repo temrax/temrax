@@ -1,8 +1,7 @@
 // The repository's own self-hosting records: the pin record has its form, the configuration passes
 // the configuration loader, the starter accepts it for both authors, the observer observes with free
 // text off, slots observe with one review slot, verify observes in a slot folder of its own, the
-// queue gate observes, and the stage table in
-// docs/delivery/self-hosting.md equals the stage records.
+// queue gate observes, and both published stage tables equal the stage records.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +19,7 @@ import { observationSettings } from '../../packages/core/src/observation.ts';
 import { predicateById } from '../../packages/observer/src/predicates.ts';
 import { assignReview } from '../../packages/review/src/index.ts';
 import { candidate, inputOf } from '../../packages/review/test/support/world.ts';
+import type { StageRecord } from '../../packages/schema/src/config.ts';
 import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { queueGateStage } from '../ci/queue-rules.ts';
 import { gateStageOf } from '../checked-gh.ts';
@@ -340,25 +340,54 @@ test('the report folder of verify and its runners is ignored, so a second run st
   assert.ok(lines.includes('.temrax/'));
 });
 
+function assertStageTable(
+  document: string,
+  records: readonly Pick<StageRecord, 'component' | 'stage' | 'date'>[],
+) {
+  const start = '<!-- stage-plan:start -->';
+  const from = document.indexOf(start);
+  const to = document.indexOf('<!-- stage-plan:end -->');
+  assert.ok(from >= 0 && to > from, 'missing stage table markers');
+  const [header, , ...rows] = document
+    .slice(from + start.length, to)
+    .trim()
+    .split('\n')
+    .map((line) => line.split('|').map((cell) => cell.trim()));
+  assert.ok(header && rows.length > 0);
+  // The self-hosting table also has columns for the ladder step and pin.
+  const component = header.indexOf('Component');
+  const stage = header.indexOf('Stage');
+  const date = header.indexOf('Since');
+  assert.deepEqual(
+    rows.map((row) => [row[component]?.replaceAll('`', ''), row[stage], row[date]]),
+    records.map((record) => [record.component, record.stage, record.date]),
+  );
+}
+
 test('the stage table equals the stage records', () => {
   const config = resolveConfig({ project: read('temrax.config.json') });
-  const records = (config.delivery?.stages ?? []).map((record) => [
-    record.component,
-    record.stage,
-    record.date,
-  ]);
-  const document = read('docs/delivery/self-hosting.md');
-  const table = document.slice(
-    document.indexOf('<!-- stage-plan:start -->'),
-    document.indexOf('<!-- stage-plan:end -->'),
+  assertStageTable(read('docs/delivery/self-hosting.md'), config.delivery?.stages ?? []);
+});
+
+test('the README stage table equals the stage records', () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  assertStageTable(read('README.md'), config.delivery?.stages ?? []);
+});
+
+test('a different stage in the README table fails the comparison', () => {
+  const records = [{ component: 'example', stage: 'observing', date: '2026-01-01' }] as const;
+  const table = [
+    '<!-- stage-plan:start -->',
+    '| Component | Stage | Since | Evidence |',
+    '| --- | --- | --- | --- |',
+    '| `example` | observing | 2026-01-01 | [Evidence](example.md) |',
+    '<!-- stage-plan:end -->',
+  ].join('\n');
+  assertStageTable(table, records);
+  assert.throws(
+    () => assertStageTable(table.replace('observing', 'required'), records),
+    assert.AssertionError,
   );
-  const rows = table
-    .split('\n')
-    .filter((line) => line.startsWith('| `'))
-    .map((line) => line.split('|').map((cell) => cell.trim()))
-    .map((cells) => [cells[1]!.replaceAll('`', ''), cells[3]!, cells[4]!]);
-  assert.ok(rows.length > 0);
-  assert.deepEqual(rows, records);
 });
 
 test("the data release (REQ-SEC-003): exactly the owner's release, both sides, no attachments, no exclusions of its own; every provider the file assigns is released for review", () => {

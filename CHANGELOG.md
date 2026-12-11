@@ -13,6 +13,9 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ### Breaks
 
+- `temrax route --config-dir` now takes `security.providerData` from the repository's base commit
+  (M1.S1e, REQ-SEC-003). Commit the [release](docs/design/config-v6-provider-data.md#the-release-of-a-route)
+  in the project's version-6 configuration. An installation release alone gives `provider_data_missing`.
 - The router sends only under the project's data release (`@temrax/router`, row M1.S1b,
   REQ-SEC-003). A configuration of versions 1 to 5, or of version 6 without
   `security.providerData`, sends nothing any more: every job is refused with

@@ -121,6 +121,7 @@ function commitAll(repository: string, message: string): string {
 }
 
 export interface WorldOptions {
+  // Null leaves the base without a configuration file.
   readonly config?: unknown;
   readonly candidateFiles?: Record<string, string>;
   // The providers the world's personal-host mark lists, or null for a host without a mark. A
@@ -144,10 +145,11 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
   mkdirSync(repository);
   git(repository, ['init', '--quiet', '--initial-branch', 'main']);
-  writeFileSync(
-    join(repository, 'temrax.config.json'),
-    JSON.stringify(options.config ?? CONFIG, null, 2),
-  );
+  if (options.config !== null)
+    writeFileSync(
+      join(repository, 'temrax.config.json'),
+      JSON.stringify(options.config ?? CONFIG, null, 2),
+    );
   writeFileSync(join(repository, 'example.ts'), 'export const example = 1;\n');
   const base = commitAll(repository, 'invented base');
   writeFileSync(join(repository, 'example.ts'), 'export const example = 2;\n');

@@ -85,3 +85,30 @@ Within one judgement the base configuration is fixed and has at most one release
 The gate keys cached views and failures by the recorded base and head, provider and operation.
 These identify the applicable rules and permission for that judgement. A new judgement starts
 with an empty cache.
+
+## The release of a route
+
+For `temrax route` (M1.S1e), the project is `--repository`. Its `temrax.config.json` at the exact
+`--base` commit supplies all of `security.providerData`, including operations, sides, attachments
+and provider exclusions. Neither the candidate nor the working tree can grant permission.
+
+- Without `--config-dir`, the base supplies the entire configuration.
+- With `--config-dir`, the trusted installation supplies assignments, model profiles, credential
+  names, endpoints, router settings, global exclusions, secret patterns and `security.readProfile`.
+  The base release replaces any installation release, even when absent or empty. Its entries must
+  also pass the installation's secret patterns. The same release governs the view and dispatch.
+- In both cases the per-run layer can select the route and read confinement only.
+
+Use the existing versioned configuration loader for the base. With an installation, a file
+containing only `schemaVersion: 6` and `security.providerData` suffices. No project profile or
+assignment is needed. Extracting a field from a rejected document could accept an unknown version,
+duplicate entries or invalid scope. A missing or unreadable base document therefore supplies no
+release. The route blocks with `provider_data_missing` before any provider request, including a
+probe. An empty release, an unlisted provider or an unlisted operation gives
+`provider_data_unreleased`. Without an installation, a missing base file leaves no settings to
+start a job and gives `provider_data_missing` at command input. Invalid settings needed to run the
+job still give `config_refused`.
+
+`doctor --probe-profiles` sends only synthetic probe data and has no repository job. With
+`--config-dir` its installation still authorizes the probe for `review`. Without that option
+there is no project release to consult. A probe within a route belongs to the project job.
