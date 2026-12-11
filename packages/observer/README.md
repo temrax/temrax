@@ -46,10 +46,12 @@ The collector is the journal's named owner. It takes `collector.lock` without wa
 
 - reads it only if it is a regular file of at most 256 KiB holding one line of valid UTF-8;
 - reads it with `parseObserverEvent` (notes admitted), then passes it through the filter with the current settings, and requires the collector's stream;
-- leaves out an event whose `eventId` the journal or this run already holds with the same content apart from `observedAt` (a duplicate), and refuses one with other content;
-- discloses every refused file once as a `gap` event (dimension `source`, adapter `observer-inbox`, reason `unknown_format_version` for a newer version, else `invalid_record`, `records` 1) whose `eventId` derives from the file name and content, so a second run never writes it twice.
+- leaves out an event whose `eventId` the journal or this run already holds with the same content apart from `observedAt` and the version attributes (a duplicate), and refuses one with other content, so the older reading stands;
+- discloses every refused file once as a `gap` event (dimension `source`, adapter `observer-inbox`, reason `unknown_format_version` for a newer version, else `invalid_record`, `records` 1) whose `eventId` derives from the file name and content, so a second run never writes it twice. For an event refused because its `eventId` names other content, the gap's `eventId` derives from that `eventId` and the digest of the compared content instead: every run writes its inbox files anew, and the same refusal is disclosed once however many runs follow.
 
-It then appends all entries in one `appendAll`, retrying up to three times after a `DestinationConflict` by reading again, and only after the append removes the files it consumed. A file of an unknown newer version stays in the inbox. Temporary inbox files older than an hour are removed. The result reports `status` (`collected`, `busy`, `lock_unreadable`, `lock_lost`, `journal_broken`, `conflict`, `failed`), `appended`, `duplicates`, `refused`, `pending`, `invalidLines`, `torn` and `recovered`.
+**Versions are attributes.** The version attributes are the event's `schemaVersion`, `source.adapterVersion` and `source.formatVersion`. They never decide whether two events with one `eventId` are the same, and the event id leaves them out as well (`@temrax/telemetry`). So a source read again under a newer adapter, another format version or another client version is the same event: a duplicate, nothing appended and nothing disclosed, and the journal keeps the attributes of its first reading. The compared content is written with every object's keys in sorted order, so the order of a reading's fields never counts, and a reading matches a journal entry in the form it was stored in or in the form the current settings keep of it, so a note dropped because free text was switched off since does not count either. The filter is never applied a second time to the stored form alone, because a second pass can rewrite an identifier again. The journal is append-only, so a new adapter reading that changes an old record's content beyond those attributes never replaces the older reading: it reaches old records only through a rebuild into a fresh root, which reads every source with one code state.
+
+It then appends all entries in one `appendAll`, retrying up to three times after a `DestinationConflict` by reading again, and only after the append removes the files it consumed. A file of an unknown newer version stays in the inbox. Temporary inbox files older than an hour are removed. The result reports `status` (`collected`, `busy`, `lock_unreadable`, `lock_lost`, `journal_broken`, `conflict`, `failed`), `appended`, `duplicates`, `refused` (of these `olderReadingKept`: an `eventId` with other content, the older reading kept), `pending`, `invalidLines`, `torn` and `recovered`.
 
 **Resumption.** A crash leaves either the inbox files or the journal entries, never neither. Before the append nothing is lost; between the append and the removal the next run finds the events in the journal and removes the files without a second entry; a segment or a ref move happens whole or not at all; Git objects of an append whose ref move never happened stay unreachable and the next run appends from the actual tip.
 
@@ -65,6 +67,7 @@ In scope: a prompt, an answer, free text that is switched off, a full path or a 
 | REQ-OBS-002                   | Inbox without waiting (a broken inbox and a held lock do not stop the emitter); append-only journal with chain checks; resumption after each crash point                        |
 | REQ-OBS-007 (file, git-ref)   | The same collector cases on both destinations; compare-and-swap; no branch, `HEAD`, index or working-tree change; Git subcommand allow-list                                     |
 | Claim 8 at the write boundary | An invalid record and an unknown version are refused at the emitter and disclosed at the collector; the valid twin is written                                                   |
+| Claim 13, REQ-OBS-002         | A record read again under a newer adapter or another format version is a duplicate on every run; one with a changed value is refused and disclosed once over three runs         |
 
 ## Deliveries, work windows, process state, predicates and analysis
 
@@ -161,8 +164,9 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
 ### Analysis: `analyze({ journalLines, attribution, deliveries, predicate, catalog, expectedSources })`
 
 Every journal line is read with `parseJournalEntry`; a refused line is counted. An event repeated with
-the same content (apart from `observedAt`) is read once (`duplicateEvents`); an event id that names
-different content is left out with all its events (`conflictingEventIds`). Each `usage` event is
+the same content (apart from `observedAt` and the version attributes) is read once
+(`duplicateEvents`); an event id that names different content is left out with all its events
+(`conflictingEventIds`). Each `usage` event is
 valued once with `@temrax/pricing`: per response for `claude-transcript` and `codex-rollout`, per
 attempt for `router-result` (`valueAttempt`, with the attempt's recorded API-equivalent amount found
 through the adapter's event ids: SHA-256 of the adapter, the result's digest that its review outcome

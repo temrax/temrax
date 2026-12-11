@@ -144,6 +144,47 @@ test('an event repeated in the journal is valued once; an id with two contents i
   );
 });
 
+test('an event read again under other versions is valued once; with other content it is left out', () => {
+  const usage = event(
+    'usage',
+    { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(100, 10) },
+    { adapter: 'claude-transcript', at: '2026-01-02T09:00:00Z', context: one },
+  );
+  // A version is an attribute: a newer adapter and another format version name the same event.
+  const reread = {
+    ...usage,
+    observedAt: '2026-02-02T00:00:00Z',
+    source: { ...usage.source, adapterVersion: 2, formatVersion: '2' },
+  } as ObserverEvent;
+  const repeated = analyze({
+    ...base,
+    journalLines: journal([usage, reread]),
+    attribution: { attributed: [] },
+  });
+  assert.deepEqual(
+    [
+      repeated.deliveries[0]!.cost.valued,
+      repeated.deliveries[0]!.cost.maxNano,
+      repeated.duplicateEvents,
+      repeated.conflictingEventIds,
+    ],
+    [1, 450_000n, 1, 0],
+  );
+  const changed = {
+    ...reread,
+    payload: { ...usage.payload, tokens: tokens(200, 10) },
+  } as ObserverEvent;
+  const conflicting = analyze({
+    ...base,
+    journalLines: journal([usage, changed]),
+    attribution: { attributed: [] },
+  });
+  assert.deepEqual(
+    [conflicting.deliveries[0]!.cost.valued, conflicting.conflictingEventIds],
+    [0, 1],
+  );
+});
+
 test("a gap that names only one of the delivery's sessions marks its coverage, without being given to it", () => {
   const usage = event(
     'usage',
