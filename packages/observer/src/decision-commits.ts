@@ -1,0 +1,96 @@
+// A head binds to its delivery through the gate decision record written at submit: the record names
+// the pull request and its head, and the main line's merge of that pull request names the delivery.
+// So windows and results keep their delivery after the branch is deleted and when the merge queue
+// lands the head on a moved base, where no tree of the main line equals the head's.
+import { createHash } from 'node:crypto';
+import {
+  GovernanceRecordRefusal,
+  governanceRefs,
+  parseGovernanceRecord,
+} from '@temrax/schema/governance';
+import { checkMerges, type DeliveryMerge } from './deliveries.ts';
+import { commitsOffMain, GitReadFailure, recordBlob, recordStore, refName } from './local-git.ts';
+
+const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+export interface DecisionCommits {
+  /** Each commit off the main line that a decided head holds, with the one delivery it serves. */
+  readonly commits: ReadonlyMap<string, string>;
+  /** Records the reader refused (not named by their digest, or refused by the record reader). */
+  readonly refused: number;
+}
+
+/**
+ * The commits of decided heads, by delivery: every gate decision record of the local store whose
+ * pull request the main line merged binds its head, and each commit off the main line that head
+ * holds, to that merge's delivery. A commit that two deliveries' heads hold binds to neither. A
+ * head whose commits Git no longer has binds only itself. No store, no binding: nothing is guessed.
+ */
+export async function readDecisionCommits(
+  repository: string,
+  input: { readonly merges: readonly DeliveryMerge[]; readonly main: string },
+): Promise<DecisionCommits> {
+  if (typeof input?.main !== 'string' || !refName.test(input.main))
+    throw new TypeError('main must be a branch ref');
+  const byPull = new Map(
+    checkMerges(input.merges).map((merge) => [merge.pullRequest, merge.delivery]),
+  );
+  let listing: string;
+  try {
+    listing = await recordStore(repository, governanceRefs['gate-decision']);
+  } catch (error) {
+    if (error instanceof GitReadFailure) return { commits: new Map(), refused: 0 };
+    throw error;
+  }
+  const heads = new Map<string, Set<string>>();
+  let refused = 0;
+  for (const line of listing.split('\n')) {
+    if (line === '') continue;
+    const entry = entryForm.exec(line);
+    if (entry === null) {
+      refused += 1;
+      continue;
+    }
+    const text = await recordBlob(repository, entry[1]!);
+    let record;
+    try {
+      // A record is read only under its own digest, by the exact reader of its kind.
+      if (sha256(text) !== entry[2]) throw new GovernanceRecordRefusal('invalid_document');
+      record = parseGovernanceRecord(text, 'gate-decision');
+    } catch (error) {
+      if (!(error instanceof GovernanceRecordRefusal)) throw error;
+      refused += 1;
+      continue;
+    }
+    const delivery = byPull.get(record.subject.pullRequest);
+    if (delivery === undefined) continue;
+    const deliveries = heads.get(record.subject.head) ?? new Set<string>();
+    deliveries.add(delivery);
+    heads.set(record.subject.head, deliveries);
+  }
+  const bound = new Map<string, Set<string>>();
+  const bind = (commit: string, deliveries: ReadonlySet<string>) => {
+    const known = bound.get(commit) ?? new Set<string>();
+    for (const delivery of deliveries) known.add(delivery);
+    bound.set(commit, known);
+  };
+  for (const [head, deliveries] of heads) {
+    bind(head, deliveries);
+    let held: string;
+    try {
+      held = await commitsOffMain(repository, [head], input.main);
+    } catch (error) {
+      if (error instanceof GitReadFailure) continue;
+      throw error;
+    }
+    for (const line of held.split('\n')) {
+      const commit = line.split('\0')[0];
+      if (commit) bind(commit, deliveries);
+    }
+  }
+  const commits = new Map<string, string>();
+  for (const [commit, deliveries] of bound)
+    if (deliveries.size === 1) commits.set(commit, [...deliveries][0]!);
+  return { commits, refused };
+}

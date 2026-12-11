@@ -674,3 +674,35 @@ export function writeReport(
   const relative = [...levels, name].join('/');
   return { markdown: `${relative}.md`, json: `${relative}.json` };
 }
+
+const amountLine = (view: AmountView): string => {
+  const gaps = Object.entries(view.gaps)
+    .map(([reason, count]) => `${reason} ${count}`)
+    .join(', ');
+  // The report's own money form: exact, an upper bound or a range, rounded outward to the cent.
+  const amount = view.maxUsd === null ? 'unknown' : money(view, view.method);
+  return `${amount} (${view.state}, ${view.method ?? 'none'}, valued ${view.valued}, gaps ${gaps || 'none'})`;
+};
+
+/**
+ * The measurement line of one delivery (REQ-OBS-019): its state, cost, review cost, time and
+ * coverage from the report, as figures, states and identifiers only (claim 20), or `null` when the
+ * report holds no such delivery. A missing figure is named `unknown`, never 0.
+ */
+export function measurementLine(report: ObservationReport, delivery: string): string | null {
+  const view = report.deliveries.find((item) => item.delivery === delivery);
+  if (view === undefined) return null;
+  const review = view.costByPart.review;
+  const seconds = view.time.secondsByPhase.delivery;
+  const gapEvents = Object.entries(view.coverage.gapEvents)
+    .map(([gap, count]) => `${gap} ${count}`)
+    .join(', ');
+  return [
+    `Observer: ${view.delivery} ${view.state}${view.reasons.length > 0 ? ` (${view.reasons.join(', ')})` : ''}`,
+    `cost ${amountLine(view.cost)}`,
+    `review ${review === null ? 'unknown' : amountLine(review)}`,
+    `time ${seconds === undefined ? `unknown, open ${view.time.openSpans}` : `${Math.round(seconds)} s`}`,
+    `coverage ${view.coverage.complete ? 'complete' : 'incomplete'}${gapEvents ? ` (gap events ${gapEvents})` : ''}`,
+    `report ${report.observedAt}`,
+  ].join(' · ');
+}

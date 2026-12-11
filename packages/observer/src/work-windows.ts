@@ -28,6 +28,11 @@ export interface WorkWindowInput {
   readonly main: string;
   readonly observedAt: string;
   readonly stream: ObservationStream;
+  /**
+   * Commits of decided heads with their delivery (`readDecisionCommits`): a held commit among them
+   * binds to that delivery when no merge's tree names one.
+   */
+  readonly decided?: ReadonlyMap<string, string>;
 }
 
 export interface WorkWindows {
@@ -83,6 +88,8 @@ const comparable = (folder: string) => {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 };
 const isoOf = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
+// A delivery id as an event identifier carries it.
+const DELIVERY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const isCommitId = (value: unknown): value is string =>
   typeof value === 'string' && FULL_ID.test(value);
 
@@ -125,6 +132,7 @@ async function heldDelivery(
   held: readonly HeldCommit[],
   byTree: ReadonlyMap<string, ReadonlySet<string>>,
   main: string,
+  decided: ReadonlyMap<string, string>,
 ): Promise<string | null> {
   const deliveries = new Set<string>();
   const seen = new Set<string>();
@@ -135,7 +143,25 @@ async function heldDelivery(
     if ((await isAncestor(repository, commit, main)) !== false) continue;
     for (const delivery of matched) deliveries.add(delivery);
   }
+  if (deliveries.size > 0) return deliveries.size === 1 ? [...deliveries][0]! : null;
+  // No merge's tree names a held commit (the queue landed the head on a moved base, or nothing
+  // merged it yet): a decided head the stretch held binds it.
+  for (const { commit } of held) {
+    const delivery = decided.get(commit);
+    if (delivery !== undefined) deliveries.add(delivery);
+  }
   return deliveries.size === 1 ? [...deliveries][0]! : null;
+}
+
+// The decided commits a caller passes, checked: full commit ids to delivery identifiers.
+function decidedOf(value: unknown): ReadonlyMap<string, string> {
+  if (value === undefined) return new Map();
+  if (!(value instanceof Map))
+    throw new TypeError('decided must be a map of commits to deliveries');
+  for (const [commit, delivery] of value)
+    if (!isCommitId(commit) || typeof delivery !== 'string' || !DELIVERY.test(delivery))
+      throw new TypeError('decided must be a map of commits to deliveries');
+  return value;
 }
 
 function treeIndex(merges: readonly DeliveryMerge[]): ReadonlyMap<string, ReadonlySet<string>> {
@@ -210,6 +236,7 @@ export async function readWorkWindows(
   )
     throw new TypeError('observedAt must be a UTC time and stream a known stream');
   const byTree = treeIndex(checkMerges(input.merges));
+  const decided = decidedOf(input.decided);
   const known = new Map<string, string>();
   for (const folder of await readWorktrees(repository)) {
     try {
@@ -242,7 +269,7 @@ export async function readWorkWindows(
       for (const stretch of stretchesOf(await reflog(folder)))
         resolved.push({
           stretch,
-          delivery: await heldDelivery(repository, stretch.held, byTree, input.main),
+          delivery: await heldDelivery(repository, stretch.held, byTree, input.main, decided),
         });
       stretches = resolved;
       history.set(key, stretches);
@@ -281,10 +308,13 @@ export async function readCommitDeliveries(
     readonly commits: readonly string[];
     readonly merges: readonly DeliveryMerge[];
     readonly main: string;
+    /** Commits of decided heads with their delivery, for a commit no branch holds any more. */
+    readonly decided?: ReadonlyMap<string, string>;
   },
 ): Promise<ReadonlyMap<string, string | null>> {
   const commits = readList(input.commits, isCommitId, 'commits');
   const byTree = treeIndex(checkMerges(input.merges));
+  const decided = decidedOf(input.decided);
   const result = new Map<string, string | null>();
   for (const commit of commits) {
     if ((await isAncestor(repository, commit, input.main)) !== false) {
@@ -309,6 +339,9 @@ export async function readCommitDeliveries(
         if (head !== commit && (await isAncestor(repository, commit, head)) !== true) continue;
         for (const delivery of matched) deliveries.add(delivery);
       }
+    // A commit no branch holds any more (deleted after the merge) or that no merge's tree names:
+    // the gate decision record of its head binds it.
+    if (deliveries.size === 0 && decided.has(commit)) deliveries.add(decided.get(commit)!);
     result.set(commit, deliveries.size === 1 ? [...deliveries][0]! : null);
   }
   return result;

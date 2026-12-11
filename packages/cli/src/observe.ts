@@ -2,7 +2,11 @@ import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, posix, resolve, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
-import { observationSettings } from '@temrax/core/observation';
+import {
+  observationNamespace,
+  observationSettings,
+  observationVariablePrefix,
+} from '@temrax/core/observation';
 import type { ObservationSettings, TelemetrySource } from '@temrax/core/observation';
 import {
   analyze,
@@ -10,7 +14,9 @@ import {
   collect,
   openDestination,
   predicateById,
+  measurementLine,
   readCommitDeliveries,
+  readDecisionCommits,
   readDeliveryMerges,
   readWorktrees,
   readWorkWindows,
@@ -25,9 +31,7 @@ import {
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
-import { parseResult, ResultRefusal } from '@temrax/schema';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
-import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import {
   parseRouterJobRecord,
   RouterJobRecordRefusal,
@@ -42,9 +46,7 @@ import {
   readRecordFile,
   readTelemetryRecord,
   routerJobRecordSource,
-  routerProbeGateSource,
   routerResultSource,
-  routerResultSourceFor,
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '@temrax/telemetry';
@@ -55,9 +57,13 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
+import { RESULT_BYTES, resultSources, type ResultKind } from './observe-sources.ts';
 
 export const OBSERVE_OPTIONS = {
   '--repository': 'value',
+  '--project-folder': 'list',
+  '--codex-home': 'list',
+  '--measurement-line': 'value',
   '--root': 'value',
   '--config-dir': 'value',
   '--stream': 'value',
@@ -78,11 +84,6 @@ const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 export const DEFAULT_DELIVERY_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
 const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
-const RESULT_BYTES = 1024 * 1024;
-// The router's result file name: only files of exactly this name below a results folder are read.
-const RESULT_FILE = 'result.json';
-// The verify result file `temrax verify run` writes; only files of exactly this name are read.
-const VERIFY_RESULT_FILE = 'verify-result.json';
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -98,19 +99,45 @@ interface ObserveRequest {
   readonly deliveryPattern: string;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
-  readonly codexSessions: string;
-  readonly codexGiven: boolean;
+  /** Rollout folders: `sessions` and `archived_sessions` of every Codex home, and any given one. */
+  readonly codexFolders: readonly string[];
+  /** Folders below which a client record is read whether or not its worktree still exists. */
+  readonly projectFolders: readonly string[];
+  /** The delivery whose measurement line the command writes, or `null` (off by default). */
+  readonly measurementLine: string | null;
   readonly routerResults: readonly string[];
   readonly routerJobRecords: readonly string[];
   readonly verifyResults: readonly string[];
   readonly expected: readonly string[];
 }
 
-function folderOption(host: Host, options: ParsedOptions, name: string, fallback: string) {
+// A list the host names in one variable, split by the platform's path list separator.
+const hostList = (host: Host, name: string): readonly string[] =>
+  (host.environment[name] ?? '')
+    .split(host.platform === 'win32' ? ';' : ':')
+    .filter((part) => part.length > 0);
+
+// A folder from its option, else from the host's variable, else the fallback.
+function folderOption(
+  host: Host,
+  options: ParsedOptions,
+  name: string,
+  variable: string | null,
+  fallback: string,
+) {
   const given = options.value(name);
-  return given === undefined
+  if (given !== undefined) return { path: resolve(hostPath(host, given, name)), given: true };
+  const named = variable === null ? undefined : host.environment[variable];
+  return named === undefined || named === ''
     ? { path: fallback, given: false }
-    : { path: resolve(hostPath(host, given, name)), given: true };
+    : { path: resolve(hostPath(host, named, variable!)), given: true };
+}
+
+// Folders from a list option, else from the host's list variable.
+function folderList(host: Host, options: ParsedOptions, name: string, variable: string) {
+  const given = options.values(name);
+  if (given.length > 0) return given.map((value) => resolve(hostPath(host, value, name)));
+  return hostList(host, variable).map((value) => resolve(hostPath(host, value, variable)));
 }
 
 /**
@@ -138,12 +165,34 @@ export function rootState(
 }
 
 // Reads the request from the command line; every refusal happens before anything is read or written.
-function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
+// What the command needs before it reads the configuration: the repository (from its option or
+// the host's `TEMRAX_OBS_REPOSITORY`) and the configuration folder.
+function observeBase(host: Host, options: ParsedOptions) {
+  const named = host.environment[`${observationVariablePrefix}REPOSITORY`];
   const repository = resolve(
-    hostPath(host, requiredValue(options, '--repository'), '--repository'),
+    options.value('--repository') === undefined && named !== undefined && named !== ''
+      ? hostPath(host, named, `${observationVariablePrefix}REPOSITORY`)
+      : hostPath(host, requiredValue(options, '--repository'), '--repository'),
   );
-  const root = options.value('--root');
   const configDir = options.value('--config-dir');
+  return {
+    repository,
+    configDir:
+      configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
+  };
+}
+
+// The rest of the request. Every folder comes from its option, else from the host's variable of the
+// declared namespace (`prefix`, for example `TEMRAX_OBS_OBSERVATION_ROOT`), so a call on a host
+// that names them needs no option.
+function observeRequest(
+  host: Host,
+  options: ParsedOptions,
+  base: { readonly repository: string; readonly configDir: string },
+  prefix: string,
+): ObserveRequest {
+  const { repository } = base;
+  const root = folderOption(host, options, '--root', `${prefix}ROOT`, repository);
   const main = options.value('--main') ?? DEFAULT_MAIN;
   if (!MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
@@ -167,36 +216,44 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     host,
     options,
     '--claude-projects',
+    `${prefix}CLAUDE_PROJECTS`,
     join(host.home, '.claude', 'projects'),
   );
-  const codex = folderOption(
+  // Every Codex home the host or the command names, else the user's own; each with its sessions
+  // and the sessions Codex archived (an archived thread leaves `sessions`).
+  const homes = folderList(host, options, '--codex-home', `${prefix}CODEX_HOMES`);
+  const sessions = options.value('--codex-sessions');
+  const codexFolders = [
+    ...(homes.length > 0 || sessions !== undefined ? homes : [join(host.home, '.codex')]).flatMap(
+      (home) => [join(home, 'sessions'), join(home, 'archived_sessions')],
+    ),
+    ...(sessions === undefined ? [] : [resolve(hostPath(host, sessions, '--codex-sessions'))]),
+  ];
+  const projectFolders = folderList(host, options, '--project-folder', `${prefix}PROJECT_FOLDERS`);
+  const routerResults = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
+  const routerJobRecords = folderList(
     host,
     options,
-    '--codex-sessions',
-    join(host.home, '.codex', 'sessions'),
+    '--router-job-records',
+    `${prefix}ROUTER_JOB_RECORDS`,
   );
-  const routerResults = options
-    .values('--router-results')
-    .map((value) => resolve(hostPath(host, value, '--router-results')));
-  const routerJobRecords = options
-    .values('--router-job-records')
-    .map((value) => resolve(hostPath(host, value, '--router-job-records')));
-  const verifyResults = options
-    .values('--verify-results')
-    .map((value) => resolve(hostPath(host, value, '--verify-results')));
+  const verifyResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
+  const line = options.value('--measurement-line');
+  if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
+    throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request: ObserveRequest = {
     platform: host.platform,
     repository,
-    root: root === undefined ? repository : resolve(hostPath(host, root, '--root')),
-    configDir:
-      configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
+    root: root.path,
+    configDir: base.configDir,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     main,
     deliveryPattern,
     claudeProjects: claude.path,
     claudeGiven: claude.given,
-    codexSessions: codex.path,
-    codexGiven: codex.given,
+    codexFolders,
+    projectFolders,
+    measurementLine: line ?? null,
     routerResults,
     routerJobRecords,
     verifyResults,
@@ -206,7 +263,9 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     [request.repository, '--repository'],
     [request.root, '--root'],
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
-    ...(codex.given ? [[codex.path, '--codex-sessions']] : []),
+    ...homes.map((path) => [path, '--codex-home']),
+    ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
+    ...projectFolders.map((path) => [path, '--project-folder']),
     ...routerResults.map((path) => [path, '--router-results']),
     ...routerJobRecords.map((path) => [path, '--router-job-records']),
     ...verifyResults.map((path) => [path, '--verify-results']),
@@ -222,7 +281,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
 
 // The configuration of the repository (or `--config-dir`): its observation section in version 2,
 // the documented defaults in version 1. The file is only read, never changed.
-async function observeSettings(request: ObserveRequest): Promise<{
+async function observeSettings(request: { readonly configDir: string }): Promise<{
   readonly settings: ObservationSettings;
   readonly predicate: DeliveryPredicate;
 }> {
@@ -308,6 +367,8 @@ interface SourceTally {
 }
 
 interface Collected {
+  /** The time of the oldest source file read but left for a later run, in ms since the epoch. */
+  oldestUnstored: number | null;
   readonly lines: string[];
   readonly sessions: Map<string, { worktree: string; since: string }>;
   readonly tallies: Map<string, SourceTally>;
@@ -335,12 +396,13 @@ function readSource(collected: Collected, adapter: string, root: string, file: s
   }
 }
 
-// Reads one client record through its adapter and places its sessions in the worktree.
+// Reads one client record through its adapter and places its sessions in the worktree; a record of
+// a project folder that is no current worktree is stored without a place, so no window binds it yet.
 function readClientRecord(
   collected: Collected,
   source: TelemetrySource,
   record: { readonly bytes: Uint8Array },
-  worktree: string,
+  worktree: string | null,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
   const counts = tally(collected, source.adapter);
@@ -357,7 +419,7 @@ function readClientRecord(
     collected.lines.push(line);
     const event = parseObserverEvent(line);
     const session = event.context.session;
-    if (session === undefined || event.occurredAt === null) continue;
+    if (worktree === null || session === undefined || event.occurredAt === null) continue;
     const known = collected.sessions.get(session);
     if (known === undefined || Date.parse(event.occurredAt) < Date.parse(known.since))
       collected.sessions.set(session, { worktree, since: event.occurredAt });
@@ -423,10 +485,31 @@ function readClients(
     byFolder.set(key, worktree);
     claudeNames.add(claudeFolderName(host, worktree));
   }
-  // A record is read only when the folder it records is a current worktree of this repository.
-  const place = (folder: string | null) => {
+  // A record is read when the folder it records is a current worktree of this repository (placed
+  // there), or lies below a project folder the host names (read without a place: its worktree may be
+  // gone, and the store keeps the record before the client deletes it).
+  const projects = request.projectFolders.flatMap((folder) => {
+    const key = folderKey(host.platform, folder);
+    if (key === null) return [];
+    claudeNames.add(claudeFolderName(host, folder));
+    return [key];
+  });
+  const separator = host.platform === 'win32' ? '\\' : '/';
+  const place = (folder: string | null): string | null | undefined => {
     const key = folder === null ? null : folderKey(host.platform, folder);
-    return key === null ? undefined : byFolder.get(key);
+    if (key === null) return undefined;
+    const worktree = byFolder.get(key);
+    if (worktree !== undefined) return worktree;
+    return projects.some((project) => key === project || key.startsWith(`${project}${separator}`))
+      ? null
+      : undefined;
+  };
+  // A Claude project folder belongs to the project when its name is a worktree's or starts with a
+  // project folder's name.
+  const prefixes = [...claudeNames];
+  const projectName = (name: string) => {
+    const folded = folds(host.platform) ? name.toLowerCase() : name;
+    return prefixes.some((prefix) => folded === prefix || folded.startsWith(`${prefix}-`));
   };
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.
@@ -441,7 +524,7 @@ function readClients(
       tally(collected, claude).refused += 1;
     }
     for (const entry of projects ?? []) {
-      if (!claudeNames.has(folds(host.platform) ? entry.name.toLowerCase() : entry.name)) continue;
+      if (!projectName(entry.name)) continue;
       const folder = join(request.claudeProjects, entry.name);
       if (!entry.isDirectory()) {
         tally(collected, claude).refused += 1;
@@ -461,37 +544,24 @@ function readClients(
     }
   }
   const codex = codexRolloutSource.adapter;
-  const codexRoot = rootState(host.platform, request.codexSessions);
-  if (codexRoot === 'refused') tally(collected, codex).refused += 1;
-  if (codexRoot === 'folder')
-    for (const found of entriesBelow(request.codexSessions, (name) => ROLLOUT_FILE.test(name))) {
+  for (const folder of request.codexFolders) {
+    // A home without archived sessions holds nothing there; a folder that is a link is refused.
+    const codexRoot = rootState(host.platform, folder);
+    if (codexRoot === 'refused') tally(collected, codex).refused += 1;
+    if (codexRoot !== 'folder') continue;
+    for (const found of entriesBelow(folder, (name) => ROLLOUT_FILE.test(name))) {
       if (found.kind === 'refused') {
         tally(collected, codex).refused += 1;
         continue;
       }
-      const record = readSource(collected, codex, request.codexSessions, found.path);
+      const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
       // A rollout of another folder belongs to another project and is not read.
       const worktree = place(rolloutFolder(record.bytes));
       if (worktree !== undefined)
         readClientRecord(collected, codexRolloutSource, record, worktree, telemetry);
     }
-}
-
-/** How one kind of result file is found, bound to its candidate and read. */
-interface ResultKind {
-  readonly roots: readonly string[];
-  readonly file: string;
-  readonly bytes: number;
-  /** The adapter whose source counts the files read and refused. */
-  readonly adapter: string;
-  /** The candidate a result names (`null` for none), or `undefined` when the text is no result. */
-  candidate(text: string): string | null | undefined;
-  /**
-   * The sources that read a result file; `readable` is whether its own reader accepted it, and
-   * `digest` is the SHA-256 of its bytes.
-   */
-  sources(readable: boolean, digest: string): readonly TelemetrySource[];
+  }
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -508,12 +578,14 @@ async function readResults(
   merges: readonly DeliveryMerge[],
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
-  places: ResultPlaces = new Map(),
+  places: ResultPlaces,
+  decided: ReadonlyMap<string, string>,
 ): Promise<number> {
   const records: {
     record: { bytes: Uint8Array };
     readable: boolean;
     candidate: string | null;
+    path: string;
   }[] = [];
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
@@ -546,6 +618,7 @@ async function readResults(
         record,
         readable: candidate !== undefined,
         candidate: candidate ?? null,
+        path: found.path,
       });
     }
   }
@@ -559,13 +632,17 @@ async function readResults(
           commits: candidates,
           merges,
           main: request.main,
+          decided,
         });
   let awaiting = 0;
-  for (const { record, readable, candidate } of records) {
+  for (const { record, readable, candidate, path } of records) {
     const digest = sha256(record.bytes);
     const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
     if (candidate !== null && delivery === null) {
       awaiting += 1;
+      const at = lstatSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (at !== undefined && (collected.oldestUnstored === null || at < collected.oldestUnstored))
+        collected.oldestUnstored = at;
       places.set(digest, 'awaiting');
       continue;
     }
@@ -662,60 +739,14 @@ function readJobRecords(
   return awaiting;
 }
 
-// Router results: a result of another format is one gap of the result source; its probe gates are
-// not known. A result whose job record is read has its probe calls there, so its probe gates are not
-// inferred again.
-const routerResults = (
-  request: ObserveRequest,
-  covered: ReadonlyMap<string, readonly AttemptBilling[] | null>,
-): ResultKind => ({
-  roots: request.routerResults,
-  file: RESULT_FILE,
-  bytes: RESULT_BYTES,
-  adapter: routerResultSource.adapter,
-  candidate(text) {
-    try {
-      const result = parseResult(text);
-      return result.binding === null ? null : result.binding.candidate;
-    } catch (error) {
-      if (error instanceof ResultRefusal || error instanceof TypeError) return undefined;
-      throw error;
-    }
-  },
-  // With its job record, each attempt's events carry the billing the record keeps.
-  sources: (readable, digest) =>
-    !readable
-      ? [routerResultSource]
-      : covered.has(digest)
-        ? [routerResultSourceFor(covered.get(digest) ?? null)]
-        : [routerResultSource, routerProbeGateSource],
-});
-
-// The live verify result source: the `verify-result` adapter restricted to the verify result format
-// version 1, the only format `temrax verify run` writes. A file of the earlier recorded format
-// found among live results is an unknown format version here, a gap and never an outcome.
-const liveVerifyResultSource: TelemetrySource = Object.freeze({
-  ...verifyResultSource,
-  formatVersions: Object.freeze(['1']),
-});
-
-// Verify results of `temrax verify run`: the candidate is read by the format's own reader; a file
-// it refuses is journaled without a delivery and becomes one gap of the source, never an outcome.
-const verifyResults = (request: ObserveRequest): ResultKind => ({
-  roots: request.verifyResults,
-  file: VERIFY_RESULT_FILE,
-  bytes: RESULT_BYTES,
-  adapter: verifyResultSource.adapter,
-  candidate(text) {
-    try {
-      return parseVerifyResult(text).candidate;
-    } catch (error) {
-      if (error instanceof VerifyResultRefusal || error instanceof TypeError) return undefined;
-      throw error;
-    }
-  },
-  sources: () => [liveVerifyResultSource],
-});
+/** The staleness line: one line of facts, times and counts only. */
+export const stalenessLineOf = (staleness: {
+  readonly collectedAt: string;
+  readonly previousCollection: string | null;
+  readonly pendingInbox: number;
+  readonly oldestUnstored: string | null;
+}) =>
+  `observation collected ${staleness.collectedAt}; previous collection ${staleness.previousCollection ?? 'none'}; inbox pending ${staleness.pendingInbox}; oldest source record not yet stored ${staleness.oldestUnstored ?? 'none'}`;
 
 async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
   const lines: string[] = [];
@@ -736,8 +767,14 @@ async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
  */
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const request = observeRequest(host, options);
-  const { settings, predicate } = await observeSettings(request);
+  const base = observeBase(host, options);
+  const { settings, predicate } = await observeSettings(base);
+  const request = observeRequest(
+    host,
+    options,
+    base,
+    observationNamespace(settings).variablePrefix,
+  );
   const observedAt = new Date().toISOString();
   const telemetry = { stream: request.stream, observedAt };
   let merges;
@@ -756,7 +793,22 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       );
     throw error;
   }
-  const collected: Collected = { lines: [], sessions: new Map(), tallies: new Map() };
+  // A head binds to its delivery through the gate decision record written at submit.
+  let decided: ReadonlyMap<string, string>;
+  try {
+    decided = (
+      await readDecisionCommits(request.repository, { merges: merges.merges, main: request.main })
+    ).commits;
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    decided = new Map();
+  }
+  const collected: Collected = {
+    oldestUnstored: null,
+    lines: [],
+    sessions: new Map(),
+    tallies: new Map(),
+  };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
   readClients(host, request, worktrees, collected, telemetry);
@@ -766,23 +818,34 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     main: request.main,
     observedAt,
     stream: request.stream,
+    decided,
   });
   collected.lines.push(...windows.lines);
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
-  const awaiting = await readResults(
-    request,
-    routerResults(request, coveredResults(jobRecordFiles)),
-    merges.merges,
-    collected,
-    telemetry,
-    resultPlaces,
-  );
+  // Every result source of the list, read alike; the router's places bind its job records.
+  const awaitingBy = new Map<string, number>();
+  const input = {
+    routerResults: request.routerResults,
+    verifyResults: request.verifyResults,
+    covered: coveredResults(jobRecordFiles),
+  };
+  for (const kind of resultSources.map((source) => source(input))) {
+    if (kind.roots.length === 0 && kind.adapter !== routerResultSource.adapter) continue;
+    const count = await readResults(
+      request,
+      kind,
+      merges.merges,
+      collected,
+      telemetry,
+      resultPlaces,
+      decided,
+    );
+    awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
+  }
+  const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
   const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
-  const verifyAwaiting =
-    request.verifyResults.length === 0
-      ? 0
-      : await readResults(request, verifyResults(request), merges.merges, collected, telemetry);
+  const verifyAwaiting = awaitingBy.get(verifyResultSource.adapter) ?? 0;
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });
@@ -790,6 +853,18 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
   const layout = streamLayout(request.root, settings, request.stream);
   const destination = openDestination(layout, settings.destination);
+  // The last collection before this one: the newest entry's record time in the journal.
+  let previous: string | null = null;
+  for (const line of await journalLinesOf(destination)) {
+    const at = (() => {
+      try {
+        return JSON.parse(line).recordedAt;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (typeof at === 'string' && (previous === null || at > previous)) previous = at;
+  }
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
@@ -838,6 +913,15 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     run,
   });
   const written = writeReport(request.root, settings, report);
+  // How fresh the store is: this collection, the one before, what waits in the inbox, and the
+  // oldest source record read but not yet stored (a result or job record waiting for its delivery).
+  const staleness = {
+    collectedAt: observedAt,
+    previousCollection: previous,
+    pendingInbox: collection.pending,
+    oldestUnstored:
+      collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
+  };
   const exit = collection.status === 'collected' ? EXIT.passed : EXIT.domainBlocked;
   host.write(
     JSON.stringify({
@@ -856,6 +940,12 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       // for a later run are named here.
       routerJobRecordsAwaiting: jobRecordsAwaiting,
       verifyResultsAwaitingBinding: verifyAwaiting,
+      staleness,
+      stalenessLine: stalenessLineOf(staleness),
+      // The delivery's measurement line, only when asked for (REQ-OBS-019: off by default).
+      ...(request.measurementLine === null
+        ? {}
+        : { measurementLine: measurementLine(report, request.measurementLine) }),
     }),
   );
   return exit;

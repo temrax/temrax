@@ -39,6 +39,7 @@ export { fileDestination } from './file-destination.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
+export { readDecisionCommits, type DecisionCommits } from './decision-commits.ts';
 export { GitReadFailure, gitReadForms } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
@@ -91,6 +92,7 @@ export {
 } from './analysis.ts';
 export {
   buildReport,
+  measurementLine,
   renderReport,
   REPORT_FORMAT,
   reportJson,
