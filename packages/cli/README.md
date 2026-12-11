@@ -825,9 +825,10 @@ refused before anything is read or written.
 configuration, no telemetry file. The output line: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
-(this collection's time, the journal's last collection before it, the inbox records still pending,
-and the time of the oldest source record read but not yet stored, a result or job record waiting for
-its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
+(this collection's time; the last collection before it, the time of the stream's newest report;
+the inbox records still pending after it, counted in the inbox whatever the collector's status, or
+`unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
+stored, a result or job record waiting for its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
 `measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
 identifiers only, `null` for a delivery the report does not hold). Without the option no line is
 produced. Exit 0 when the collector

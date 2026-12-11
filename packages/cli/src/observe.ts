@@ -537,7 +537,10 @@ function readClients(
   const prefixes = [...claudeNames];
   const projectName = (name: string) => {
     const folded = folds(host.platform) ? name.toLowerCase() : name;
-    return prefixes.some((prefix) => folded === prefix || folded.startsWith(`${prefix}-`));
+    return prefixes.some(
+      (prefix) =>
+        folded === prefix || folded.startsWith(prefix.endsWith('-') ? prefix : `${prefix}-`),
+    );
   };
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.

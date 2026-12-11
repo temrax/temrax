@@ -13,11 +13,12 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import test from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
+import { acquireLock, type ObservationReport } from '@temrax/observer';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -145,7 +146,7 @@ test('a rollout Codex moved to archived sessions is read like one in sessions', 
 
 // A gate decision record as the launcher stores it at submit: one blob named by its digest in the
 // tree of the store's tip commit.
-function storeDecision(project: Observed, pullRequest: number, head: string) {
+function storeDecision(project: Observed, pullRequest: number, head: string, at = head) {
   const template = JSON.parse(
     readFileSync(
       new URL('../../schema/test/fixtures/governance-v1/gate-decision.json', import.meta.url),
@@ -156,8 +157,8 @@ function storeDecision(project: Observed, pullRequest: number, head: string) {
     ...template.subject,
     pullRequest,
     head,
-    base: head,
-    tree: git(project.repository, null, 'rev-parse', `${head}^{tree}`),
+    base: at,
+    tree: git(project.repository, null, 'rev-parse', `${at}^{tree}`),
   };
   const text = JSON.stringify(template);
   const digest = createHash('sha256').update(text, 'utf8').digest('hex');
@@ -294,4 +295,110 @@ test('a head the queue landed on a moved base binds its window and review throug
     [2, 1],
   );
   assert.ok(toy(withRecord).cost.valued > toy(without).cost.valued);
+});
+
+test('a repository the host names as a link is refused before anything is read', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const link = join(world.root, 'linked-repository');
+  symlinkSync(project.repository, link, 'junction');
+  const host = {
+    ...world.host,
+    environment: { ...world.host.environment, TEMRAX_OBS_REPOSITORY: link },
+  };
+  assert.equal(
+    await run(['observe', '--main', MAIN, '--delivery-pattern', PATTERN], host),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'source_refused');
+  assert.ok(!existsSync(join(project.repository, '.temrax')));
+  // Twin: the real folder is read.
+  const real = {
+    ...world.host,
+    environment: { ...world.host.environment, TEMRAX_OBS_REPOSITORY: project.repository },
+  };
+  assert.equal(
+    await run(['observe', '--main', MAIN, '--delivery-pattern', PATTERN], real),
+    EXIT.passed,
+  );
+});
+
+test('a reviewed commit Git no longer knows binds through its decision record', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // A review of a head whose objects are gone (branch deleted, objects collected).
+  const gone = 'ab'.repeat(20);
+  const approval = JSON.parse(readFileSync(join(project.runs, 'approve', 'result.json'), 'utf8'));
+  approval.binding.candidate = gone;
+  mkdirSync(join(project.runs, 'gone'));
+  writeFileSync(
+    join(project.runs, 'gone', 'result.json'),
+    `${JSON.stringify(approval, null, 2)}\n`,
+  );
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  assert.equal(reportOf(project.repository, last(world)).run!.routerResultsAwaitingBinding, 2);
+  storeDecision(project, 11, gone, project.merged);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  assert.equal(reportOf(project.repository, last(world)).run!.routerResultsAwaitingBinding, 1);
+});
+
+test('a project folder that is a file system root reads the records below it', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  removeWorktree(project);
+  const root = parse(world.root).root;
+  assert.equal(await run(args(project, ['--project-folder', root]), world.host), EXIT.passed);
+  assert.equal(reportOf(project.repository, last(world)).run!.sources[0]!.read, 1);
+});
+
+test('the previous collection advances when a run appends nothing; a busy run counts its inbox', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  for (let index = 0; index < 3; index++)
+    assert.equal(await run(args(project), world.host), EXIT.passed);
+  const lines = world.lines.slice(-3).map((line) => JSON.parse(line));
+  assert.equal(lines[2].appended, 0);
+  assert.equal(lines[2].staleness.previousCollection, lines[1].staleness.collectedAt);
+  // A collector that holds the lock makes this run busy: what it emitted stays in the inbox.
+  const stream = join(project.repository, '.temrax', 'observation', 'operational');
+  const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+  assert.equal(held.status, 'acquired');
+  try {
+    assert.equal(await run(args(project), world.host), EXIT.domainBlocked);
+    const busy = last(world);
+    assert.equal(busy.collect, 'busy');
+    const inbox = readdirSync(join(stream, 'inbox')).filter((name) => name.endsWith('.json'));
+    assert.ok(inbox.length > 0);
+    assert.equal(busy.staleness.pendingInbox, inbox.length);
+  } finally {
+    if (held.status === 'acquired') held.lease.release();
+  }
+});
+
+test('a job record waiting for its result names the oldest record not yet stored', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const plain = [
+    'observe',
+    '--repository',
+    project.repository,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  assert.equal(await run(plain, world.host), EXIT.passed);
+  assert.equal(last(world).staleness.oldestUnstored, null);
+  const records = join(world.root, 'job-records');
+  mkdirSync(join(records, 'job'), { recursive: true });
+  writeFileSync(
+    join(records, 'job', 'job-record.json'),
+    readFileSync(
+      new URL('../../telemetry/test/fixtures/router-job-record-v2.json', import.meta.url),
+    ),
+  );
+  assert.equal(await run([...plain, '--router-job-records', records], world.host), EXIT.passed);
+  const line = last(world);
+  assert.equal(line.routerJobRecordsAwaiting, 1);
+  assert.match(line.staleness.oldestUnstored, /^\d{4}-\d{2}-\d{2}T/u);
 });
