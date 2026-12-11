@@ -108,13 +108,13 @@ its paths), `pending` (the pending reasons), `refusal` (code and detail, for `re
 subject (pull request, base, head and merge tree), the contract's package and digest, and
 `queueGate`, the stage (`absent`, `observing` or `required`).
 
-| Exit | When                                                                                     |
-| ---- | ---------------------------------------------------------------------------------------- |
-| 0    | `evidence_pending`: nothing stops the delivery before the queue run                      |
-| 1    | `stopped`: a stop reason or a path outside the scope                                     |
-| 2    | `refused`: the composition could not judge, or no merge could be formed; nothing written |
-| 3    | the command line or an input was refused before any judgement                            |
-| 4    | an unexpected failure                                                                    |
+| Exit | When                                                                                                                                                      |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `evidence_pending`: nothing stops the delivery before the queue run                                                                                       |
+| 1    | `stopped`: a stop reason or a path outside the scope                                                                                                      |
+| 2    | `refused`: the composition could not judge, no merge could be formed, or Git failed reading the scope after the judgement (`git_failed`); nothing written |
+| 3    | the command line or an input was refused before any judgement                                                                                             |
+| 4    | an unexpected failure                                                                                                                                     |
 
 **No `merge` command.** Merging is the consequence of an open decision of a required gate judged in
 the same run. A command of its own could never act on a stored decision (the gate note, "No older

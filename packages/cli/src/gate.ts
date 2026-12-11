@@ -17,7 +17,13 @@ import {
   surfaceImages,
   writeAcceptance,
 } from '@temrax/gate';
-import type { GateAnswer, GateInput, PreliminaryRefusal } from '@temrax/gate';
+import type {
+  GateAnswer,
+  GateInput,
+  PreliminaryAnswer,
+  PreliminaryJudged,
+  PreliminaryRefusal,
+} from '@temrax/gate';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
@@ -469,18 +475,37 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     verification: null,
     viewOf: pairViews(host, places, repository, configuration),
   });
+  const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
+    pathsOutsideScope(
+      repository,
+      { base: pull.base, head: pull.head, tree, commit: merge },
+      delivery.contract,
+    ),
+  );
+  return out(exit, { ...answer, tree: judged.status === 'judged' ? judged.subject.tree : null });
+}
+
+/**
+ * The preliminary answer and its exit, with the paths outside the contract's scope read after the
+ * judgement (row M7.7a). A Git failure in that read comes after the judgement, so it is the answer
+ * `refused` with `git_failed` and exit 2, as the composition's own refusals are; exit 3 stays for
+ * refusals before any judgement. Any other failure is unexpected and propagates.
+ */
+export async function preliminaryOutcome(
+  judged: PreliminaryJudged,
+  readScope: (tree: string) => Promise<string[]>,
+): Promise<{ readonly answer: PreliminaryAnswer; readonly exit: ExitCode }> {
   let outside: string[] = [];
-  let tree: string | null = null;
   if (judged.status === 'judged') {
-    tree = judged.subject.tree;
     try {
-      outside = await pathsOutsideScope(
-        repository,
-        { base: pull.base, head: pull.head, tree, commit: merge },
-        delivery.contract,
-      );
+      outside = await readScope(judged.subject.tree);
     } catch (error) {
-      return stopped(error);
+      if (!(error instanceof VerifyRefusal) && !(error instanceof LocalGitFailure)) throw error;
+      const refusal: PreliminaryRefusal = {
+        status: 'refused',
+        reason: { code: 'git_failed', detail: { step: 'scope' } },
+      };
+      return { answer: preliminaryAnswer(refusal, []), exit: EXIT.jobBlocked };
     }
   }
   const answer = preliminaryAnswer(judged, outside);
@@ -490,7 +515,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
       : answer.state === 'stopped'
         ? EXIT.domainBlocked
         : EXIT.jobBlocked;
-  return out(exit, { ...answer, tree });
+  return { answer, exit };
 }
 
 /** `temrax gate`: judge, report, and merge an open decision of a required gate. */
