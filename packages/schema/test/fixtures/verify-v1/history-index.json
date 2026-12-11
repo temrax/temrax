@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "kind": "history-index",
+  "repository": "toy-owner/toy-repo",
+  "entries": [
+    {
+      "package": "M9.1",
+      "scaffold": "5555555555555555555555555555555555555555555555555555555555555555",
+      "basePlan": "3333333333333333333333333333333333333333333333333333333333333333",
+      "green": "7777777777777777777777777777777777777777777777777777777777777777",
+      "finishedAt": "2026-12-04T09:33:00Z",
+      "steps": [
+        {
+          "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+          "record": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "dispatch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        {
+          "step": "b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c",
+          "record": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "dispatch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "run": { "id": "4711", "attempt": 1 }
+    },
+    {
+      "package": "M9.2",
+      "scaffold": "8888888888888888888888888888888888888888888888888888888888888888",
+      "basePlan": "9999999999999999999999999999999999999999999999999999999999999999",
+      "green": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "finishedAt": "2026-12-05T10:00:00.5Z",
+      "steps": [
+        {
+          "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+          "record": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dispatch": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ],
+      "run": { "id": "4712", "attempt": 2 }
+    }
+  ],
+  "recordTips": [
+    { "ref": "refs/temrax/approvals", "commit": "cccccccccccccccccccccccccccccccccccccccc" },
+    { "ref": "refs/temrax/marker", "commit": null }
+  ]
+}

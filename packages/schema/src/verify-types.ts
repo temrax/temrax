@@ -8,7 +8,8 @@ export type VerifyRecordKind =
   | 'dispatch'
   | 'step-record'
   | 'green-record'
-  | 'marker';
+  | 'marker'
+  | 'history-index';
 /** `repository` stands for the whole tree; otherwise sorted, unique path prefixes. */
 export type PathScope = 'repository' | readonly string[];
 export type StepClass = 'build' | 'static' | 'test';
@@ -302,6 +303,55 @@ export interface Marker {
   } | null;
   readonly updatedAt: string;
 }
+/** One step of a history entry's green run: its step record and the dispatch its receipt names. */
+export interface HistoryStep {
+  /** The step identity. */
+  readonly step: string;
+  /** SHA-256 of the step record. */
+  readonly record: string;
+  /** SHA-256 of the dispatch the step record's receipt names. */
+  readonly dispatch: string;
+}
+/**
+ * One green run the queue run keeps as a growth basis (stage 1b, row M7.6b), keyed by package and
+ * scaffold digest: the records it consists of, by digest, which travel as files beside the index.
+ */
+export interface HistoryEntry {
+  /** The package the scaffold binds. */
+  readonly package: string;
+  /** SHA-256 of the plan scaffold. */
+  readonly scaffold: string;
+  /** SHA-256 of the base plan the scaffold binds. */
+  readonly basePlan: string;
+  /** SHA-256 of the green record. */
+  readonly green: string;
+  /** The green record's `finishedAt`: the age the retention is judged on. */
+  readonly finishedAt: string;
+  /** Every step of the green record, sorted by step identity. */
+  readonly steps: readonly HistoryStep[];
+  /** The queue run that wrote the entry: its run ID and attempt. */
+  readonly run: { readonly id: string; readonly attempt: number };
+}
+/** A published record ref and the commit its tip named when it was read, or `null` for none. */
+export interface RecordTip {
+  readonly ref: string;
+  readonly commit: string | null;
+}
+/**
+ * The history the merge queue run carries forward (stage 1b, row M7.6b): every kept green run by
+ * package and scaffold digest, and the record tips the writing run read, so a later run can check
+ * that the published stores only grew.
+ */
+export interface HistoryIndex {
+  readonly schemaVersion: 1;
+  readonly kind: 'history-index';
+  /** `owner/name` of the repository. */
+  readonly repository: string;
+  /** Sorted by package, then by scaffold digest; each scaffold once. */
+  readonly entries: readonly HistoryEntry[];
+  /** Sorted by ref, each once. */
+  readonly recordTips: readonly RecordTip[];
+}
 export interface VerifyRecords {
   readonly 'contract-head': ContractHead;
   readonly step: Step;
@@ -312,6 +362,7 @@ export interface VerifyRecords {
   readonly 'step-record': StepRecord;
   readonly 'green-record': GreenRecord;
   readonly marker: Marker;
+  readonly 'history-index': HistoryIndex;
 }
 export type VerifyRecordRefusalCode =
   'invalid_json' | 'invalid_document' | 'unsupported_version' | 'secret_value';

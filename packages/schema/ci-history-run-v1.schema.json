@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CI record: History run manifest, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "ci-history-run" },
+    "repository": { "$ref": "#/$defs/repository" },
+    "run": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+        "attempt": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      },
+      "required": ["id", "attempt"],
+      "additionalProperties": false
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/\\.github/workflows/[A-Za-z0-9._-]{1,100}\\.ya?ml@refs/heads/[A-Za-z0-9._/-]{1,200}$"
+        },
+        "sha": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["ref", "sha"],
+      "additionalProperties": false
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "base": { "$ref": "#/$defs/commit" },
+        "group": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["base", "group"],
+      "additionalProperties": false
+    },
+    "index": { "$ref": "#/$defs/digest" },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 65536,
+      "items": { "$ref": "#/$defs/digest" }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "repository",
+    "run",
+    "workflow",
+    "subject",
+    "index",
+    "records"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

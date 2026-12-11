@@ -1,12 +1,14 @@
 // The records of CI: the two of a dispatch (REQ-VCS-008), the dispatch the adapter sends and the
 // caller keeps and the result each shard of the CI run writes into its artifact; and the manifest
 // job V of the queue run writes into its artifact (stage 1b, row M7.6a), which G admits only bound
-// to its own run, attempt and group commit. All cross a process and file boundary, so they are
-// read exactly against their versioned schemas.
+// to its own run, attempt and group commit; and the manifest G writes beside the history index
+// (row M7.6b), which a later run admits only from its donor. All cross a process and file
+// boundary, so they are read exactly against their versioned schemas.
 import dispatchV1 from '../ci-dispatch-v1.schema.json' with { type: 'json' };
 import shardResultV1 from '../ci-shard-result-v1.schema.json' with { type: 'json' };
 import verifyPlanV1 from '../ci-verify-plan-v1.schema.json' with { type: 'json' };
 import verifyRunV1 from '../ci-verify-run-v1.schema.json' with { type: 'json' };
+import historyRunV1 from '../ci-history-run-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, readSchemaVersion } from './json-text.ts';
 
@@ -123,11 +125,31 @@ export interface CiVerifyPlan {
   readonly obligations: readonly string[];
   readonly records: readonly string[];
 }
+/**
+ * What G of a queue run writes beside the history index, as `manifest.json` of its history artifact
+ * (stage 1b, row M7.6b): the run, attempt and workflow it belongs to, the run's base B and group
+ * commit Q, the index's digest and every record file the artifact carries. A later run takes the
+ * index only from a donor whose manifest agrees with the run object on every field.
+ */
+export interface CiHistoryRun {
+  readonly schemaVersion: 1;
+  readonly kind: 'ci-history-run';
+  readonly repository: string;
+  readonly run: { readonly id: string; readonly attempt: number };
+  /** `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA` of the run. */
+  readonly workflow: { readonly ref: string; readonly sha: string };
+  readonly subject: { readonly base: string; readonly group: string };
+  /** SHA-256 of the history index; one of `records`. */
+  readonly index: string;
+  /** SHA-256 of every record file the artifact carries, sorted, each once. */
+  readonly records: readonly string[];
+}
 export interface CiRecords {
   readonly 'ci-dispatch': CiDispatchRecord;
   readonly 'ci-shard-result': CiShardResult;
   readonly 'ci-verify-run': CiVerifyRun;
   readonly 'ci-verify-plan': CiVerifyPlan;
+  readonly 'ci-history-run': CiHistoryRun;
 }
 export type CiRecordKind = keyof CiRecords;
 export type CiRecordRefusalCode =
@@ -149,6 +171,7 @@ const schemas = new Map<CiRecordKind, Check>([
   ['ci-shard-result', compileResultSchema(shardResultV1)],
   ['ci-verify-run', compileResultSchema(verifyRunV1)],
   ['ci-verify-plan', compileResultSchema(verifyPlanV1)],
+  ['ci-history-run', compileResultSchema(historyRunV1)],
 ]);
 /**
  * Size limits on the UTF-8 bytes. A dispatch travels as a workflow input, and GitHub refuses
@@ -159,6 +182,7 @@ export const ciRecordLimits: Readonly<Record<CiRecordKind, number>> = Object.fre
   'ci-shard-result': 1024 * 1024,
   'ci-verify-run': 4 * 1024 * 1024,
   'ci-verify-plan': 1024 * 1024,
+  'ci-history-run': 4 * 1024 * 1024,
 });
 const refuse = (code: CiRecordRefusalCode) => new CiRecordRefusal(code);
 
@@ -211,6 +235,13 @@ function checkVerifyPlan(record: CiVerifyPlan): void {
     invalidUnless(record.records.includes(digest));
 }
 
+function checkHistoryRun(record: CiHistoryRun): void {
+  invalidUnless(Number.isSafeInteger(Number(record.run.id)));
+  invalidUnless(ascending(record.records));
+  // The history index is a record the artifact carries.
+  invalidUnless(record.records.includes(record.index));
+}
+
 /**
  * Reads one CI record of the named kind exactly: size, JSON syntax, duplicate and reserved keys,
  * fixed secret shapes, the exact `schemaVersion` token, `kind`, the closed structure, then the
@@ -229,6 +260,7 @@ export function parseCiRecord<K extends CiRecordKind>(text: string, kind: K): Ci
   if (kind === 'ci-dispatch') checkDispatch(record as CiDispatchRecord);
   else if (kind === 'ci-shard-result') checkShardResult(record as CiShardResult);
   else if (kind === 'ci-verify-run') checkVerifyRun(record as CiVerifyRun);
-  else checkVerifyPlan(record as CiVerifyPlan);
+  else if (kind === 'ci-verify-plan') checkVerifyPlan(record as CiVerifyPlan);
+  else checkHistoryRun(record as CiHistoryRun);
   return record;
 }

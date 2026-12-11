@@ -498,6 +498,54 @@ const bounds: Bound[] = [
     max: U32,
     at: edit('marker', (r, n) => (r.running.holder.pid = n)),
   },
+  {
+    kind: 'history-index',
+    path: 'entries',
+    min: 0,
+    max: 8192,
+    // One package, ascending scaffold digests: sorted by the pair and each scaffold once. An entry
+    // takes at least about 550 bytes, so the limit stays reachable within the 8 MiB of a record.
+    at: edit('history-index', (r, n) => {
+      const [first] = r.entries;
+      r.entries = digests(n).map((scaffold) => ({ ...first, scaffold }));
+    }),
+  },
+  {
+    kind: 'history-index',
+    path: 'entries[].steps',
+    min: 1,
+    max: 4096,
+    at: edit(
+      'history-index',
+      (r, n) =>
+        (r.entries[0].steps = digests(n).map((step, i) => ({
+          step,
+          record: digests(1, 100000 + i)[0],
+          dispatch: digests(1, 200000 + i)[0],
+        }))),
+    ),
+  },
+  {
+    kind: 'history-index',
+    path: 'entries[].run.attempt',
+    min: 1,
+    max: 1000,
+    at: edit('history-index', (r, n) => (r.entries[0].run.attempt = n)),
+  },
+  {
+    kind: 'history-index',
+    path: 'recordTips',
+    min: 0,
+    max: 64,
+    at: edit(
+      'history-index',
+      (r, n) =>
+        (r.recordTips = Array.from({ length: n }, (_, i) => ({
+          ref: `refs/temrax/t${pad(i)}`,
+          commit: i % 2 === 0 ? 'c'.repeat(40) : null,
+        }))),
+    ),
+  },
 ];
 
 // Fields a changed step body changes by its identity: its own id, and the groups that name it.

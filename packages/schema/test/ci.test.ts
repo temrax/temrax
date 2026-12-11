@@ -9,6 +9,7 @@ import {
 import dispatchSchema from '@temrax/schema/ci-dispatch-v1.schema.json' with { type: 'json' };
 import resultSchema from '@temrax/schema/ci-shard-result-v1.schema.json' with { type: 'json' };
 import verifyRunSchema from '@temrax/schema/ci-verify-run-v1.schema.json' with { type: 'json' };
+import historyRunSchema from '@temrax/schema/ci-history-run-v1.schema.json' with { type: 'json' };
 
 // Invented records; values in the form of a secret are assembled at run time.
 type Json = Record<string, any>;
@@ -105,11 +106,25 @@ const verifyPlan = (): Json => ({
   obligations: [step('6'), step('7')],
   records: [step('1'), step('3'), step('4')],
 });
+const historyRun = (): Json => ({
+  schemaVersion: 1,
+  kind: 'ci-history-run',
+  repository: 'toy-owner/toy-repo',
+  run: { id: '4711', attempt: 1 },
+  workflow: {
+    ref: 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+    sha: hex('c', 40),
+  },
+  subject: { base: hex('a', 40), group: hex('d', 40) },
+  index: step('2'),
+  records: [step('1'), step('2'), step('3')],
+});
 const examples: Record<CiRecordKind, () => Json> = {
   'ci-dispatch': dispatch,
   'ci-shard-result': shardResult,
   'ci-verify-run': verifyRun,
   'ci-verify-plan': verifyPlan,
+  'ci-history-run': historyRun,
 };
 function refused(text: string, kind: CiRecordKind, code: string, label = text): void {
   assert.throws(
@@ -136,7 +151,7 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
         'invalid_document',
       );
     const other = kind === 'ci-dispatch' ? 'ci-shard-result' : 'ci-dispatch';
-    if (kind === 'ci-verify-run' || kind === 'ci-verify-plan')
+    if (kind === 'ci-verify-run' || kind === 'ci-verify-plan' || kind === 'ci-history-run')
       refused(text, 'ci-shard-result', 'invalid_document', 'kind ' + kind);
     refused(text, other, 'invalid_document', 'kind ' + kind);
     for (const field of Object.keys(examples[kind]()))
@@ -165,6 +180,7 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
   assert.equal(dispatchSchema.properties.kind.const, 'ci-dispatch');
   assert.equal(resultSchema.properties.kind.const, 'ci-shard-result');
   assert.equal(verifyRunSchema.properties.kind.const, 'ci-verify-run');
+  assert.equal(historyRunSchema.properties.kind.const, 'ci-history-run');
 });
 
 test('claim 8: identifiers of the bound target are read in their fixed forms', () => {
@@ -369,4 +385,92 @@ test('claim 8: the verify plan reads only in its rules; each refusal beside its 
     (record: Json) => (record.plannedAt = '2026-12-10T20:00:00.250Z'),
   ])
     parseCiRecord(variant('ci-verify-plan', change), 'ci-verify-plan');
+});
+
+test('stage 1b, row M7.6b: the history run manifest reads only in its rules; each refusal beside its twin', () => {
+  const kind = 'ci-history-run';
+  assert.deepEqual(parseCiRecord(JSON.stringify(historyRun()), kind), historyRun());
+  // Each row: the refused change, then its twin, the nearest change that keeps the rule.
+  const pairs: [string, (record: Json) => void, (record: Json) => void][] = [
+    [
+      'the index not carried',
+      (record) => (record.records = [step('1'), step('3')]),
+      (record) => (record.index = step('3')),
+    ],
+    [
+      'records unsorted',
+      (record) => (record.records = [step('2'), step('1'), step('3')]),
+      (record) => (record.records = [step('1'), step('2')]),
+    ],
+    [
+      'a record twice',
+      (record) => (record.records = [step('1'), step('2'), step('2')]),
+      (record) => (record.records = [step('2')]),
+    ],
+    [
+      'a run ID beyond 2^53 - 1',
+      (record) => (record.run.id = '9007199254740993'),
+      (record) => (record.run.id = '9007199254740991'),
+    ],
+    [
+      'attempt beyond 1000',
+      (record) => (record.run.attempt = 1001),
+      (record) => (record.run.attempt = 1000),
+    ],
+    [
+      'a 64-hex group commit',
+      (record) => (record.subject.group = hex('d', 64)),
+      (record) => (record.subject.group = hex('e', 40)),
+    ],
+    [
+      'a subject with the tree of a verify run',
+      (record) => (record.subject.tree = hex('e', 40)),
+      (record) => (record.subject.base = hex('e', 40)),
+    ],
+    [
+      'a workflow ref without its ref',
+      (record) => (record.workflow.ref = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml'),
+      (record) =>
+        (record.workflow.ref =
+          'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/release/1'),
+    ],
+  ];
+  for (const [label, refusal, twin] of pairs) {
+    refused(variant(kind, refusal), kind, 'invalid_document', label);
+    parseCiRecord(variant(kind, twin), kind);
+  }
+  for (const [label, change] of [
+    ['no record', (record: Json) => (record.records = [])],
+    ['no index', (record: Json) => (record.index = null)],
+    ['an index digest too short', (record: Json) => (record.index = hex('2', 63))],
+    ['a record path', (record: Json) => (record.records = ['../' + step('1'), step('2')])],
+    ['a run ID with a leading zero', (record: Json) => (record.run.id = '04711')],
+    ['a run ID as a number', (record: Json) => (record.run.id = 4711)],
+    ['attempt zero', (record: Json) => (record.run.attempt = 0)],
+    ['a base in upper case', (record: Json) => (record.subject.base = hex('A', 40))],
+    ['a subject without its group', (record: Json) => delete record.subject.group],
+  ] as [string, (record: Json) => void][])
+    refused(variant(kind, change), kind, 'invalid_document', label);
+  // A verify run manifest is no history manifest, nor the other way round.
+  refused(JSON.stringify(verifyRun()), kind, 'invalid_document', 'verify run as history');
+  refused(JSON.stringify(historyRun()), 'ci-verify-run', 'invalid_document', 'history as run');
+});
+
+test('stage 1b, row M7.6b: a history run manifest is at most 4 MiB, counted before its records bound', () => {
+  const kind = 'ci-history-run';
+  const many = (count: number) =>
+    variant(kind, (record) => {
+      record.records = Array.from({ length: count }, (_, i) => i.toString(16).padStart(64, '0'));
+      record.index = record.records[0];
+    });
+  assert.equal(ciRecordLimits[kind], 4 * 1024 * 1024);
+  // 60,000 digests take about 4.0 MB and are read; 63,000 take about 4.2 MB, within the bound of
+  // 65,536 records, and are refused by size alone.
+  const within = many(60_000);
+  assert.ok(Buffer.byteLength(within) <= ciRecordLimits[kind]);
+  assert.equal(parseCiRecord(within, kind).records.length, 60_000);
+  const over = many(63_000);
+  assert.ok(Buffer.byteLength(over) > ciRecordLimits[kind]);
+  refused(over, kind, 'invalid_document', 'over the size limit');
+  assert.equal(historyRunSchema.properties.records.maxItems, 65536);
 });
