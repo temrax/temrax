@@ -1,7 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -1070,11 +1073,539 @@ async function releaseSlot(taken: SlotTaken): Promise<SlotRecord> {
   }
 }
 
+// --- The observation trigger (REQ-OBS-016, REQ-OBS-019; claim 7) ---------------------------------
+// The starter and the launcher start the collection after their own result, detached, and never
+// wait for it: their exit, output line and records are the same with a healthy, an absent or a
+// broken observer. Nothing starts and nothing is written when the host names no observation root.
+// The launcher imports this part, so both tools share one trigger.
+
+/** The fixed first line of a posted measurement line; a comment that holds it is never posted again. */
+export const MEASUREMENT_MARKER = '<!-- temrax-measurement-line v1 -->';
+
+/** What the host names for one observation namespace, read from its variables only. */
+export interface ObservationHost {
+  readonly namespace: string;
+  /** `TEMRAX_OBS_<NAMESPACE>_`. */
+  readonly prefix: string;
+  /** The observation root the host names, or `null`: then nothing starts. */
+  readonly root: string | null;
+  /** `<prefix>MEASUREMENT_LINE` is exactly `on` (a stop-gap for the project switch of REQ-OBS-019). */
+  readonly lineSwitch: boolean;
+}
+
+const NAMESPACE = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+
+/**
+ * The observation namespace of the repository's own configuration (`observation.namespace`, default
+ * `observation`) and what the host names for it. A configuration that cannot be read names no root.
+ */
+export function observationHost(
+  repository: string,
+  environment: Readonly<Record<string, string | undefined>>,
+): ObservationHost {
+  let namespace = 'observation';
+  let readable = true;
+  try {
+    const config = JSON.parse(readFileSync(join(repository, 'temrax.config.json'), 'utf8'));
+    const named = config?.observation?.namespace;
+    if (named !== undefined) {
+      if (typeof named !== 'string' || !NAMESPACE.test(named)) readable = false;
+      else namespace = named;
+    }
+  } catch {
+    readable = false;
+  }
+  const prefix = `TEMRAX_OBS_${namespace.toUpperCase().replaceAll('-', '_')}_`;
+  const root = environment[`${prefix}ROOT`];
+  return {
+    namespace,
+    prefix,
+    root: readable && typeof root === 'string' && isAbsolute(root) ? root : null,
+    lineSwitch: environment[`${prefix}MEASUREMENT_LINE`] === 'on',
+  };
+}
+
+// The names of the regular files of a folder below the root, never through a link; `null` when the
+// folder cannot be read, `[]` when it does not exist.
+function plainFiles(folder: string): readonly string[] | null {
+  try {
+    if (!statSync(folder).isDirectory()) return null;
+    if (realpathSync.native(folder) !== resolve(folder)) return null;
+    return readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+  }
+}
+
+const REPORT_NAME = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d*)Z\.json$/u;
+const INBOX_NAME = /^\d{16}-\d{1,10}-\d{6,}-[0-9a-f]{16}\.json$/u;
+
+/** The staleness line before this collection: the stream's newest report and its pending inbox. */
+export function stalenessLine(host: ObservationHost & { readonly root: string }): string {
+  const stream = join(host.root, '.temrax', host.namespace, 'operational');
+  let last: string | null = null;
+  for (const name of plainFiles(join(stream, 'reports')) ?? []) {
+    const match = REPORT_NAME.exec(name);
+    if (match === null) continue;
+    const at = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`;
+    const date = new Date(at);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19) !== at.slice(0, 19))
+      continue;
+    if (last === null || at > last) last = at;
+  }
+  const inbox = plainFiles(join(stream, 'inbox'));
+  const pending =
+    inbox === null ? 'unknown' : String(inbox.filter((name) => INBOX_NAME.test(name)).length);
+  return `observation: last collection ${last ?? 'none'}; inbox pending ${pending}; collection started`;
+}
+
+/** How the trigger reaches the system; the tests replace it. */
+export interface TriggerSeams {
+  readonly environment: Readonly<Record<string, string | undefined>>;
+  /** Starts the detached collection; it never waits for it. */
+  start(argv: readonly string[], cwd: string): void;
+  /** One line on standard error; standard output stays the tool's one line. */
+  warn(text: string): void;
+}
+
+export const hostTriggerSeams: TriggerSeams = {
+  environment: process.env,
+  start(argv, cwd) {
+    const child = spawn(process.execPath, argv, {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {});
+    child.unref();
+  },
+  warn(text) {
+    // A closed reader of standard error raises its error later, as an event: it is caught here
+    // and dropped, so the tool's exit never depends on it.
+    if (process.stderr.listenerCount('error') === 0) process.stderr.on('error', () => {});
+    process.stderr.write(`${text}\n`, () => {});
+  },
+};
+
+/**
+ * After a tool's own result: starts the collection detached when the host names an observation
+ * root, with the pinned tool's `observe`, and returns the result unchanged whatever happens here.
+ */
+export function afterResult<T>(
+  result: T,
+  input: { readonly repository: string; readonly tool: string },
+  seams: TriggerSeams = hostTriggerSeams,
+): T {
+  try {
+    const host = observationHost(input.repository, seams.environment);
+    if (host.root === null) return result;
+    const root = host.root;
+    seams.warn(stalenessLine({ ...host, root }));
+    seams.start(
+      [
+        fileURLToPath(import.meta.url),
+        '--collect',
+        '--repository',
+        input.repository,
+        '--tool',
+        input.tool,
+      ],
+      input.repository,
+    );
+  } catch {
+    try {
+      seams.warn('observation: collection not started');
+    } catch {
+      // Nothing of the observer may change the tool's result.
+    }
+  }
+  return result;
+}
+
+/**
+ * After the launcher's result: a pull request it enqueued (exit 0) while the host switches the line
+ * on is recorded as submitted from this host, so this host alone posts its line later; then the
+ * trigger. Nothing here changes the result.
+ */
+export function afterSubmit(
+  result: number,
+  input: {
+    readonly repository: string;
+    readonly tool: string;
+    readonly pullRequest: number;
+    /**
+     * Whether this run enqueued the pull request (the gate ran on the enqueue path): an exit 0 also
+     * answers a pull request already queued or merged, which this host did not submit.
+     */
+    readonly enqueued: boolean;
+  },
+  seams: TriggerSeams = hostTriggerSeams,
+): number {
+  try {
+    const host = observationHost(input.repository, seams.environment);
+    if (result === 0 && input.enqueued && host.root !== null && host.lineSwitch) {
+      const marks = marksFolder(input.repository, host.root, seams.environment);
+      if (marks !== null) recordSubmitted(marks, input.pullRequest);
+    }
+  } catch {
+    // The record is the observer's; the launcher's result stays its own.
+  }
+  return afterResult(result, input, seams);
+}
+
+// --- The collection and the measurement line (the detached part) --------------------------------
+
+/** The identifiers a measurement line may hold, as the observer, the predicates and the pricing write them. */
+export const LINE_IDENTIFIERS = Object.freeze({
+  amountStates: ['known', 'partial', 'unknown'],
+  methods: ['exact', 'interval', 'upper', 'none'],
+  predicateReasons: [
+    'merge_unknown',
+    'verification_missing',
+    'verification_order_unknown',
+    'verification_not_green',
+    'review_missing',
+    'review_order_unknown',
+    'review_not_approved',
+    'pinned_approval_missing',
+  ],
+  valuationGaps: [
+    'model_not_in_catalog',
+    'provider_mismatch',
+    'missing_usage',
+    'invalid_usage',
+    'missing_rate',
+    'invalid_amount',
+  ],
+  gapDimensions: ['usage', 'cost', 'time', 'attribution', 'source'],
+  gapReasons: [
+    'unknown_format_version',
+    'invalid_record',
+    'missing_usage',
+    'missing_cost',
+    'missing_price',
+    'missing_time',
+    'missing_source',
+    'missing_cut',
+  ],
+} as const);
+
+const anyOf = (values: readonly string[]) => `(?:${values.join('|')})`;
+
+/** A posted body, checked before it is posted: the marker and one line of figures and states only. */
+export function isMeasurementBody(text: string): boolean {
+  const ids = LINE_IDENTIFIERS;
+  const id = '[A-Za-z0-9][A-Za-z0-9._-]{0,63}';
+  const valuationGap = anyOf(ids.valuationGaps);
+  const gaps = `(?:none|${valuationGap} \\d+(?:, ${valuationGap} \\d+)*)`;
+  const money =
+    '(?:≤ \\d+\\.\\d{2} USD|\\d+\\.\\d{2,9} USD|\\d+\\.\\d{2}–\\d+\\.\\d{2} USD|unknown)';
+  const amount = `${money} \\(${anyOf(ids.amountStates)}, ${anyOf(ids.methods)}, valued \\d+, gaps ${gaps}\\)`;
+  const gapEvent = `${anyOf(ids.gapDimensions)}/${anyOf(ids.gapReasons)} \\d+`;
+  const reason = anyOf(ids.predicateReasons);
+  const line =
+    `Observer: ${id} (?:checked|not_checked)(?: \\(${reason}(?:, ${reason})*\\))?` +
+    ` · cost ${amount}` +
+    ` · review (?:${amount}|unknown)` +
+    ` · time (?:\\d+ s|unknown, open \\d+)` +
+    ` · coverage (?:complete|incomplete)(?: \\(gap events ${gapEvent}(?:, ${gapEvent})*\\))?` +
+    ` · report \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z`;
+  return new RegExp(`^${MEASUREMENT_MARKER}\\n${line}$`, 'u').test(text);
+}
+
+/** One delivery merged on the main line, with the pull request that merged it. */
+export interface LandedDelivery {
+  readonly delivery: string;
+  readonly pullRequest: number;
+  readonly mergedAt: string;
+}
+
+/** How the posting reaches the system; the tests replace it. */
+export interface PostSeams {
+  /** The folder of the marks, checked by `marksFolder`. */
+  readonly marks: string;
+  /** The deliveries merged on the main line, newest first. */
+  landed(): readonly LandedDelivery[];
+  /** The delivery's measurement line from the report, or `null` when the report holds none. */
+  lineOf(delivery: string): string | null;
+  /** The bodies of the pull request's comments; `null` when they cannot be read. */
+  comments(pullRequest: number): readonly string[] | null;
+  /** Posts one comment through the checked command; true when it was posted. */
+  post(pullRequest: number, body: string): boolean;
+}
+
+export type PostOutcome =
+  | 'posted'
+  | 'marked'
+  | 'already_posted'
+  | 'found_on_platform'
+  | 'not_in_report'
+  | 'body_refused'
+  | 'comments_unreadable'
+  | 'post_failed';
+
+/**
+ * The launcher's record that this host submitted a pull request while the switch was on: only that
+ * host ever posts its line, so two hosts never race for one comment. Created once; nothing of it
+ * reaches the launcher's result.
+ */
+export function recordSubmitted(marks: string, pullRequest: number): void {
+  mkdirSync(marks, { recursive: true });
+  try {
+    writeFileSync(join(marks, `${pullRequest}.submitted`), 'submitted\n', { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
+/**
+ * Posts the measurement line of each landed delivery this host submitted, once. The mark, a file
+ * per pull request created exclusively, is written before the post: a mark means posted or tried,
+ * so a failed post leaves a gap and never a second comment. A comment that already holds the marker
+ * (a lost mark) is never posted again. A pull request this host did not submit is never posted to.
+ */
+export function postLandedLines(seams: PostSeams): ReadonlyMap<number, PostOutcome> {
+  const outcomes = new Map<number, PostOutcome>();
+  for (const landed of seams.landed()) {
+    if (!existsSync(join(seams.marks, `${landed.pullRequest}.submitted`))) continue;
+    const mark = join(seams.marks, `${landed.pullRequest}.mark`);
+    if (existsSync(mark)) {
+      outcomes.set(landed.pullRequest, 'already_posted');
+      continue;
+    }
+    const line = seams.lineOf(landed.delivery);
+    if (line === null) {
+      outcomes.set(landed.pullRequest, 'not_in_report');
+      continue;
+    }
+    const body = `${MEASUREMENT_MARKER}\n${line}`;
+    if (!isMeasurementBody(body)) {
+      outcomes.set(landed.pullRequest, 'body_refused');
+      continue;
+    }
+    // The mark first: from here on this pull request is never posted to again by this host.
+    try {
+      writeFileSync(mark, 'tried\n', { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      outcomes.set(landed.pullRequest, 'already_posted');
+      continue;
+    }
+    const comments = seams.comments(landed.pullRequest);
+    if (comments === null) {
+      writeFileSync(mark, 'gap: comments_unreadable\n');
+      outcomes.set(landed.pullRequest, 'comments_unreadable');
+      continue;
+    }
+    if (comments.some((comment) => comment.includes(MEASUREMENT_MARKER))) {
+      writeFileSync(mark, 'found on the platform\n');
+      outcomes.set(landed.pullRequest, 'found_on_platform');
+      continue;
+    }
+    const posted = seams.post(landed.pullRequest, body);
+    writeFileSync(mark, posted ? 'posted\n' : 'gap: post_failed\n');
+    outcomes.set(landed.pullRequest, posted ? 'posted' : 'post_failed');
+  }
+  return outcomes;
+}
+
+// The folder of this host's marks for one repository: tool state, never in the observation store.
+// On Windows the local application data folder the host names; without it there are no marks, so
+// nothing is posted. The folder is refused when it lies inside the observation root or the
+// repository, or when its real place is not where it is named (a link on the way).
+export function marksFolder(
+  repository: string,
+  root: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const local = environment['LOCALAPPDATA'];
+  const state = environment.XDG_STATE_HOME;
+  const base =
+    platform === 'win32'
+      ? local !== undefined && isAbsolute(local)
+        ? join(local, 'Temrax')
+        : null
+      : state !== undefined && isAbsolute(state)
+        ? join(state, 'temrax')
+        : join(homedir(), '.local', 'state', 'temrax');
+  if (base === null) return null;
+  const key = createHash('sha256').update(realpathSync.native(repository)).digest('hex');
+  const folder = resolve(base, 'measurement-line', key.slice(0, 32));
+  for (const outer of [root, repository]) {
+    // Inside unless the way from the outer folder starts with a `..` segment: a child named
+    // `..state` is inside.
+    const inside = relative(resolve(outer), folder);
+    const leaves = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+    if (!leaves) return null;
+  }
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (realpathSync.native(folder) !== folder) return null;
+  } catch {
+    return null;
+  }
+  return folder;
+}
+
+/**
+ * The report `observe` names, read only at its own form of name (`.temrax/<namespace>/operational/
+ * reports/<UTC time>.json`), as a regular file whose real place is where it is named: no traversal,
+ * no link. `null` for anything else.
+ */
+export function reportFile(root: string, namespace: string, named: unknown): string | null {
+  const form = new RegExp(
+    `^\\.temrax/${namespace}/operational/reports/\\d{8}T\\d{6,15}Z\\.json$`,
+    'u',
+  );
+  if (typeof named !== 'string' || !form.test(named)) return null;
+  const path = resolve(root, ...named.split('/'));
+  try {
+    if (!lstatSync(path).isFile() || realpathSync.native(path) !== path) return null;
+  } catch {
+    return null;
+  }
+  return path;
+}
+
+const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][0-9]{0,8})\)$/u;
+
+/**
+ * The detached collection: runs the pinned tool's `observe` for the repository into the root the
+ * host names, then, with the switch on, posts the landed deliveries' lines. Its outcome goes into
+ * the marks folder only; nothing here reaches the tool that started it.
+ */
+export async function collect(args: readonly string[]): Promise<number> {
+  const value = (name: string) => {
+    const at = args.indexOf(name);
+    return at < 0 ? undefined : args[at + 1];
+  };
+  const repository = value('--repository');
+  const tool = value('--tool');
+  if (repository === undefined || tool === undefined) return 3;
+  const host = observationHost(repository, process.env);
+  if (host.root === null) return 0;
+  const observed = spawnSync(
+    process.execPath,
+    [
+      join(tool, 'packages', 'cli', 'src', 'main.ts'),
+      'observe',
+      '--repository',
+      repository,
+      '--root',
+      host.root,
+    ],
+    { cwd: repository, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (!host.lineSwitch) return 0;
+  const output = (observed.stdout ?? '').trim().split('\n').at(-1) ?? '';
+  let named: unknown;
+  try {
+    named = JSON.parse(output).reportJson;
+  } catch {
+    return 0;
+  }
+  const reportPath = reportFile(host.root, host.namespace, named);
+  if (reportPath === null) return 0;
+  const observer = await import(
+    pathToFileURL(join(tool, 'packages', 'observer', 'src', 'index.ts')).href
+  );
+  if (typeof observer.measurementLine !== 'function') return 0;
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  const marks = marksFolder(repository, host.root);
+  if (marks === null) return 0;
+  const git = spawnSync(
+    'git',
+    [
+      '-C',
+      repository,
+      'log',
+      '--first-parent',
+      '--max-count=200',
+      '--format=%cI%x09%s',
+      'refs/remotes/origin/main',
+      '--',
+    ],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  postLandedLines({
+    marks,
+    landed: () =>
+      (git.stdout ?? '').split('\n').flatMap((text) => {
+        const match = MERGE_LINE.exec(text);
+        return match === null
+          ? []
+          : [
+              {
+                mergedAt: new Date(match[1]!).toISOString(),
+                delivery: match[2]!,
+                pullRequest: Number(match[3]),
+              },
+            ];
+      }),
+    lineOf: (delivery) => observer.measurementLine(report, delivery),
+    comments(pullRequest) {
+      const read = spawnSync('gh', ['pr', 'view', String(pullRequest), '--json', 'comments'], {
+        cwd: repository,
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      try {
+        return JSON.parse(read.stdout).comments.map((comment: { body: string }) => comment.body);
+      } catch {
+        return null;
+      }
+    },
+    post(pullRequest, body) {
+      const file = join(marks, `${pullRequest}.body`);
+      writeFileSync(file, `${body}\n`);
+      return (
+        spawnSync(
+          process.execPath,
+          [
+            join(repository, 'scripts', 'checked-gh.ts'),
+            'pr',
+            'comment',
+            String(pullRequest),
+            '--body-file',
+            file,
+          ],
+          { cwd: repository, stdio: 'ignore', windowsHide: true },
+        ).status === 0
+      );
+    },
+  });
+  return 0;
+}
+
 function line(value: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
+// The value of a raw option, for the trigger only: the review reads its options exactly itself.
+const optionOf = (args: readonly string[], name: string) => {
+  const at = args.indexOf(name);
+  return at < 0 ? undefined : args[at + 1];
+};
+
+/**
+ * The starter: the review (or the check), then the observation trigger after its result; with
+ * `--collect` the detached collection the trigger starts.
+ */
 export async function main(args: readonly string[]): Promise<number> {
+  if (args[0] === '--collect') return collect(args.slice(1));
+  const exit = await review(args);
+  const repository = optionOf(args, '--repository');
+  const tool = optionOf(args, '--tool');
+  return repository === undefined || tool === undefined
+    ? exit
+    : afterResult(exit, { repository, tool });
+}
+
+async function review(args: readonly string[]): Promise<number> {
   let input: StarterInput;
   let prepared: Prepared;
   try {
