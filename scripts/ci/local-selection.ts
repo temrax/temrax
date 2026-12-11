@@ -1,0 +1,207 @@
+// A local preview of the merge group's Linux files. CI does not use this host policy.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { isRunnableTest, select, type RepositoryTree } from './select.ts';
+
+const SELECTOR = 'scripts/test/ci-select.test.ts';
+const RUNNER = 'scripts/test/ci-runner.test.ts';
+const SELF_HOSTING = 'scripts/test/self-hosting.test.ts';
+const TREE_GUARDS = new Set([SELECTOR, SELF_HOSTING]);
+const TIMEOUT_MS = 30_000;
+
+// Reviewed by file, including its test support. A new test never inherits permission
+// from its folder. Only the selector (Git) and runner (Git and plan.ts) start children.
+const IN_PROCESS = new Set([
+  SELF_HOSTING,
+  'scripts/test/ci-gate.test.ts',
+  'scripts/test/ci-workflow.test.ts',
+  'scripts/test/config-version-guard.test.ts',
+  'scripts/test/local-selection.test.ts',
+  'scripts/test/local-selection-oracle.test.ts',
+  'scripts/test/queue-gate-gegenprobe.test.ts',
+  'scripts/test/queue-gate-recovery-gegenprobe.test.ts',
+  'scripts/test/queue-gate-rules.test.ts',
+  'scripts/test/queue-gate-submit.test.ts',
+  'scripts/test/records-answer-gegenprobe.test.ts',
+  'scripts/test/release-oracle.test.ts',
+  'packages/core/test/boundaries.test.ts',
+  'packages/core/test/config-v5-oracle.test.ts',
+  'packages/core/test/config-v6-oracle.test.ts',
+  'packages/core/test/config-v6.test.ts',
+  'packages/core/test/evidence.test.ts',
+  'packages/core/test/execution.test.ts',
+  'packages/core/test/governance.test.ts',
+  'packages/core/test/observation-oracle.test.ts',
+  'packages/core/test/observation.test.ts',
+  'packages/core/test/path-encoding.test.ts',
+  'packages/core/test/probes.test.ts',
+  'packages/core/test/project-files.test.ts',
+  'packages/core/test/read-confinement.test.ts',
+  'packages/core/test/slot-contracts-oracle.test.ts',
+  'packages/core/test/verify-contracts-oracle.test.ts',
+  'packages/core/test/verify-state-dir.test.ts',
+]);
+
+interface LocalPlan {
+  readonly run: readonly string[];
+  readonly left: readonly { readonly file: string; readonly reason: string }[];
+}
+
+function ciReason(file: string): string | undefined {
+  if (IN_PROCESS.has(file) || file === SELECTOR || file === RUNNER) return undefined;
+  if (!file.startsWith('scripts/test/') && !file.startsWith('packages/core/test/'))
+    return 'outside the local test folders';
+  if (file.startsWith('scripts/test/pinned-')) return 'launcher or slot tests';
+  if (file === 'scripts/test/keeper-runtime.test.ts') return 'keeper runtime';
+  if (file === 'packages/core/test/evidence-seams.test.ts') return 'toy runner';
+  if (file === 'scripts/test/release.test.ts') return 'helper store';
+  return 'not on the local allowlist';
+}
+
+/** Null means the whole suite. The head supplies its members, so deletions cannot run. */
+export function partitionTests(
+  selected: readonly string[] | null,
+  files: readonly string[],
+  changes: readonly string[],
+): LocalPlan {
+  const touched = new Set(changes);
+  const run: string[] = [];
+  const left: { file: string; reason: string }[] = [];
+  for (const file of selected ?? files.filter(isRunnableTest)) {
+    const reason = ciReason(file);
+    if (reason) left.push({ file, reason });
+    else if (selected === null && !TREE_GUARDS.has(file) && !touched.has(file))
+      left.push({ file, reason: 'whole suite, unchanged and not a tree guard' });
+    else run.push(file);
+  }
+  return { run, left };
+}
+
+export function localPlan(changes: readonly string[], tree: RepositoryTree): LocalPlan {
+  const selection = select(changes, tree);
+  const selected = selection.jobs['test-part'] ? selection.linuxTests : [];
+  return partitionTests(selected, tree.files, changes);
+}
+
+function git(env: NodeJS.ProcessEnv, ...args: string[]): string {
+  return execFileSync('git', args, {
+    env,
+    encoding: 'utf8',
+    timeout: TIMEOUT_MS,
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+// Check names before the selector reads candidates or a guard walks the tools.
+export function checkPaths(files: readonly string[]): void {
+  const privateName =
+    /^(?:\.env.*|\.local|(?:.*\.)?keys?\.env|auth\.json|id_.*|.*\.(?:key|pem|pfx))$/iu;
+  if (files.some((file) => file.split('/').some((part) => privateName.test(part))))
+    throw new Error('private path in the tree');
+}
+
+function checkout(env: NodeJS.ProcessEnv) {
+  if (git(env, 'rev-parse', '--show-prefix').trim() !== '')
+    throw new Error('run at the worktree root');
+  const head = git(env, 'rev-parse', 'HEAD').trim();
+  const base = git(env, 'merge-base', 'origin/main', head).trim();
+  const entries = git(env, 'ls-files', '--stage', '-z').split('\0').filter(Boolean);
+  const files = entries.map((entry) => {
+    if (!/^100(?:644|755) [a-f0-9]+ 0\t/u.test(entry))
+      throw new Error('expected regular tracked files');
+    return entry.slice(entry.indexOf('\t') + 1);
+  });
+  checkPaths(files);
+  checkPaths(git(env, 'ls-files', '--others', '-z', '--', 'scripts', '.githooks').split('\0'));
+  if (git(env, 'status', '--porcelain', '-z') !== '')
+    throw new Error('local selection needs a clean worktree');
+  const changes = git(env, 'diff', '--no-renames', '--name-only', '-z', base, head, '--')
+    .split('\0')
+    .filter(Boolean);
+  const tree: RepositoryTree = { files, read: (file) => readFileSync(file, 'utf8') };
+  return { head, plan: localPlan(changes, tree) };
+}
+
+function runFile(file: string, env: NodeJS.ProcessEnv, temporary: string): boolean {
+  const permissions = IN_PROCESS.has(file)
+    ? [
+        '--permission',
+        `--allow-fs-read=${process.cwd()}`,
+        `--allow-fs-read=${temporary}`,
+        `--allow-fs-write=${temporary}`,
+      ]
+    : [];
+  const result = spawnSync(
+    process.execPath,
+    [...permissions, '--test', '--test-isolation=none', file],
+    {
+      encoding: 'utf8',
+      env,
+      timeout: TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  if (result.status === 0 && !result.error) return true;
+  console.log(
+    result.error?.message ?? result.signal ?? `exit ${result.status}`,
+    result.stdout,
+    result.stderr,
+  );
+  return false;
+}
+
+const seconds = (start: number) => ((performance.now() - start) / 1000).toFixed(2);
+
+export function runSelection(
+  plan: LocalPlan,
+  run: (file: string) => boolean,
+  line: (message: string) => void,
+): number {
+  line(`selected ${plan.run.length + plan.left.length} Linux test files`);
+  for (const { file, reason } of plan.left) line(`left to CI: ${file} (${reason})`);
+  for (const file of plan.run) line(`selected locally: ${file}`);
+  let failed = 0;
+  for (const file of plan.run) {
+    const start = performance.now();
+    const passed = run(file);
+    if (!passed) failed++;
+    line(`${passed ? 'passed' : 'failed'}: ${file} (${seconds(start)} s)`);
+  }
+  return failed;
+}
+
+function main(): void {
+  const start = performance.now();
+  const temporary = mkdtempSync(join(homedir(), '.temrax', 'state', 'local-selection-'));
+  try {
+    const env = {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: temporary,
+      TMP: temporary,
+      TMPDIR: temporary,
+    };
+    const { head, plan } = checkout(env);
+    const failed = runSelection(plan, (file) => runFile(file, env, temporary), console.log);
+    console.log(
+      `local selection: ${plan.run.length} run, ${failed} failed, ${plan.left.length} left to CI, ${seconds(start)} s at ${head.slice(0, 7)}`,
+    );
+    if (failed > 0) process.exitCode = 1;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error('local selection:', error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}

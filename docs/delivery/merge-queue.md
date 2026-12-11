@@ -67,6 +67,25 @@ architecture and requirements registers, `docs/glossary.md` the glossary test,
 A selection runs its Linux test files on both Node lines, in one part per 15 files and at most
 three; only the whole suite gets five parts per Node line. Everything else of the selection is in the run summary of `ci-gate`.
 
+### Local selection before queueing
+
+The merge group is the first CI run that tests the change. From the root of a clean package
+worktree with dependencies installed, run `node scripts/ci/local-selection.ts`. It gives the
+merge group's selector the tracked tree and both sides of renames in the diff from the merge
+base of `origin/main` and `HEAD` to `HEAD`. It reports each selected Linux test file, its local
+result and time or the reason it stays in CI. A failure or timeout makes the command fail.
+
+Only explicitly listed files under `scripts/test/` and `packages/core/test/` run locally.
+They check data, configuration, contracts and workflows in process. Only `ci-select.test.ts`
+and `ci-runner.test.ts` need child processes for Git and the real CI planner. New or unlisted
+tests and tests that start helpers, slots, launchers, the keeper or toy executables stay in CI.
+Each file gets a separate Node process with a 30-second limit and temporary storage under
+`~/.temrax/state/`.
+
+For a concrete selection the command runs every listed file in it. For the whole Linux suite
+it runs only the two tree guards (`ci-select.test.ts` and `self-hosting.test.ts`) and listed
+tests added or modified by the change. CI still runs its original plan.
+
 ## Windows parts
 
 When a run owes the Windows package tests, `plan` balances the test files over at most sixteen
