@@ -74,6 +74,19 @@ function folder(t: test.TestContext): string {
   return root;
 }
 
+// The request dispatch makes for the Claude CLI on the key: the active profile, the key it holds.
+const askClaude = (
+  profiles: ReturnType<typeof readProfiles>,
+  profile: typeof anthropicPrimary = anthropicPrimary,
+) => ({
+  adapter: 'claude-cli',
+  provider: 'anthropic',
+  billing: 'api' as const,
+  profile,
+  credential: new Secret(ANTHROPIC_KEY),
+  profiles,
+});
+
 function probeInput(root: string, adapter: ProviderAdapter, overrides: Partial<ProbeInput> = {}) {
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts, { recursive: true });
@@ -81,9 +94,7 @@ function probeInput(root: string, adapter: ProviderAdapter, overrides: Partial<P
   const base = resolveConfig({});
   const input: ProbeInput = {
     adapters: [adapter],
-    profiles: [anthropicPrimary],
-    config: { ...base, credentials: routerConfig.credentials },
-    credentials: { read: (name) => (name === ANTHROPIC_KEY_NAME ? ANTHROPIC_KEY : undefined) },
+    config: base,
     checkoutRoot: checkouts,
     folders,
     resolvePath: async (_adapter, path) => path,
@@ -103,11 +114,7 @@ async function probeClaude(t: test.TestContext, stream: string) {
   });
   const { input, profiles } = probeInput(folder(t), adapter);
   const entries: ProbeEntry[] = [];
-  const answer = await profileProbe(input, (entry) => entries.push(entry))({
-    adapter: 'claude-cli',
-    billing: 'api',
-    profiles,
-  });
+  const answer = await profileProbe(input, (entry) => entries.push(entry))(askClaude(profiles));
   return { answer, entries, h, adapter };
 }
 
@@ -237,11 +244,7 @@ test('A1-11: a diagnostic outside the closed values is not recorded; an adapter 
     };
     const { input, profiles } = probeInput(folder(t), adapter);
     const entries: ProbeEntry[] = [];
-    await profileProbe(input, (entry) => entries.push(entry))({
-      adapter: 'claude-cli',
-      billing: 'api',
-      profiles,
-    });
+    await profileProbe(input, (entry) => entries.push(entry))(askClaude(profiles));
     assert.equal(entries[0]!.diagnostic, expected);
     assert.equal(entries[0]!.outcome, 'unavailable');
   }
@@ -276,7 +279,6 @@ test('A1-5: a probe that throws writes its failed entry, keeps the checkout of a
       },
     };
     const { input, checkouts } = probeInput(folder(t), adapter, {
-      credentials: { read: (name) => keys[name as keyof typeof keys] },
       ...(kind === 'before-child'
         ? {
             resolvePath: async () =>
@@ -332,15 +334,11 @@ test('a probe whose adapter started no model call records no call; its twin with
     launch: refused.launch,
     maxBudgetUsd: 1,
   });
-  const { input, profiles } = probeInput(folder(t), adapter, {
-    profiles: [{ ...anthropicPrimary, effort: 'unknown-effort' }],
-  });
+  const { input, profiles } = probeInput(folder(t), adapter);
   const entries: ProbeEntry[] = [];
-  await profileProbe(input, (entry) => entries.push(entry))({
-    adapter: 'claude-cli',
-    billing: 'api',
-    profiles,
-  });
+  await profileProbe(input, (entry) => entries.push(entry))(
+    askClaude(profiles, { ...anthropicPrimary, effort: 'unknown-effort' }),
+  );
   assert.equal(refused.commands.length, 0);
   assert.equal(entries[0]!.call, null);
   // Twin: the clean rejection ran: a call whose usage the client did not report.

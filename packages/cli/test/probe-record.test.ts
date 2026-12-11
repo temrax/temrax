@@ -35,6 +35,19 @@ const recordText = (entries: readonly ProbeEntry[]) =>
   );
 
 const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
+// The active profile of the probes below, and the request the gate gets for it.
+const PROFILE = {
+  id: 'p',
+  provider: 'openai',
+  family: 'gpt',
+  model: 'invented-model',
+  effort: 'xhigh',
+} as const;
+const askFor = (
+  billing: 'api' | 'subscription',
+  profiles: ReturnType<typeof readProfiles>,
+  adapter = 'codex-cli',
+) => ({ adapter, provider: 'openai', billing, profile: PROFILE, credential: null, profiles });
 const TARGETS = { denied: String.raw`C:\x\b\n2n2.txt`, outside: '/srv/x/c/n3n3.txt' };
 const JSON_DENIED = String.raw`C:\\x\\b\\n2n2.txt`;
 
@@ -179,11 +192,7 @@ function scene(t: test.TestContext, answer: Answer): Scene {
     profiles: readProfiles(config.security.readProfile, [folders.denied]),
     input: {
       adapters: [adapter],
-      profiles: [
-        { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'xhigh' },
-      ],
       config,
-      credentials: { read: () => undefined },
       checkoutRoot: checkouts,
       folders,
       resolvePath: async (_adapter, path) => path,
@@ -260,7 +269,10 @@ test('a passing probe names no failed check; each failing one names exactly its 
   ];
   for (const [name, answer, failed] of cases) {
     const { input, adapter, profiles, folders } = scene(t, answer);
-    const result = await probeAdapter(input, adapter, profiles);
+    const result = await probeAdapter(input, adapter, profiles, {
+      profile: PROFILE,
+      credential: null,
+    });
     assert.deepEqual(result.failed, failed, name);
     assert.equal(result.passed, failed.length === 0, name);
     assert.deepEqual(readdirSync(folders.denied), [], name);
@@ -271,14 +283,8 @@ test('the probe gate hands every probe to the record: passed, failed, an unknown
   const entries: ProbeEntry[] = [];
   const passing = scene(t, traced);
   const gate = profileProbe(passing.input, (entry) => entries.push(entry));
-  assert.equal(
-    await gate({ adapter: 'codex-cli', billing: 'subscription', profiles: passing.profiles }),
-    true,
-  );
-  assert.equal(
-    await gate({ adapter: 'codex-cli', billing: 'api', profiles: passing.profiles }),
-    false,
-  );
+  assert.equal(await gate(askFor('subscription', passing.profiles)), true);
+  assert.equal(await gate(askFor('api', passing.profiles)), false);
   const thrown = new Error('invented failure outside the adapter');
   const throwing = scene(t, traced);
   const failingGate = profileProbe(
@@ -286,7 +292,7 @@ test('the probe gate hands every probe to the record: passed, failed, an unknown
     (entry) => entries.push(entry),
   );
   await assert.rejects(
-    failingGate({ adapter: 'codex-cli', billing: 'subscription', profiles: throwing.profiles }),
+    failingGate(askFor('subscription', throwing.profiles)),
     (error) => error === thrown,
   );
   assert.deepEqual(
@@ -300,7 +306,7 @@ test('the probe gate hands every probe to the record: passed, failed, an unknown
     ]),
     [
       ['codex-cli', 'subscription', 'invented-model', 'xhigh', true, []],
-      ['codex-cli', 'api', null, null, false, ['adapter']],
+      ['codex-cli', 'api', 'invented-model', 'xhigh', false, ['adapter']],
       ['codex-cli', 'subscription', 'invented-model', 'xhigh', false, ['attempt']],
     ],
   );
@@ -310,11 +316,7 @@ test('the probe gate hands every probe to the record: passed, failed, an unknown
 test('the job record names the read profile and each probe, and holds no path or nonce', async (t) => {
   const entries: ProbeEntry[] = [];
   const { input, profiles } = scene(t, traced);
-  await profileProbe(input, (entry) => entries.push(entry))({
-    adapter: 'codex-cli',
-    billing: 'subscription',
-    profiles,
-  });
+  await profileProbe(input, (entry) => entries.push(entry))(askFor('subscription', profiles));
   const text = recordText(entries);
   const record = JSON.parse(text) as Record<string, unknown>;
   assert.deepEqual(Object.keys(record), [
@@ -353,11 +355,9 @@ test('a canary text or path used as a tool name never reaches the probe record o
     };
   });
   const entries: ProbeEntry[] = [];
-  const passed = await profileProbe(input, (entry) => entries.push(entry))({
-    adapter: 'codex-cli',
-    billing: 'subscription',
-    profiles,
-  });
+  const passed = await profileProbe(input, (entry) => entries.push(entry))(
+    askFor('subscription', profiles),
+  );
   // Tools other than a command are an integrity failure: the class is invalid_response.
   assert.deepEqual(passed, { passed: false, outcome: 'invalid_response' });
   assert.deepEqual(entries[0]!.failed, ['trace']);

@@ -158,7 +158,8 @@ async function runRow(t: test.TestContext, row: Row) {
     usageFormat: 'invented',
     readsView: 'checkout',
     async attempt(request: AttemptRequest): Promise<AttemptReport> {
-      if (request.prompt === PROMPT) {
+      // The probe asks its own file-access check; every other request is the bound one.
+      if (!request.prompt.startsWith('This is a file-access check')) {
         boundAttempts += 1;
         return {
           outcome: 'completed',
@@ -239,7 +240,6 @@ async function runRow(t: test.TestContext, row: Row) {
     {
       probe: {
         adapters: [adapter],
-        profiles: [{ id: 'p', provider: 'openai', family: 'gpt', model: MODEL, effort: 'xhigh' }],
         config: resolveConfig({}),
         checkoutRoot: checkouts,
         folders,

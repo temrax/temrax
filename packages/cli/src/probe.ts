@@ -415,8 +415,9 @@ export async function probeAdapter(
 ): Promise<ProbeResult> {
   // The probe asks a review of its view: an adapter that offers no review cannot be probed.
   if (!adapter.operations.includes('review')) return failedAt('adapter');
+  // The active profile must be one of the adapter's provider.
   const { profile } = call;
-  if (profile === undefined) return failedAt('profile');
+  if (profile === undefined || profile.provider !== adapter.provider) return failedAt('profile');
   // Under API billing the key dispatch handed over, never one read here; none on the subscription.
   const credential = adapter.billing === 'api' ? call.credential : null;
   if (adapter.billing === 'api' && credential === null) return failedAt('credential');

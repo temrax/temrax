@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 3, source: '8c9f342a5f1b08773d0ab4f8b19de379cf907e61bbcda7a90a6fdc10933f605c' },
+    { version: 4, source: '3b24d777e95d8748dfa64fa2ac9701cbf8232ae16c4b1bca8843a2ccceee950a' },
   );
 });
 
@@ -425,11 +425,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
       {
         probe: {
           adapters: [adapter],
-          profiles: [
-            { id: 'p', provider: 'openai', family: 'gpt', model: 'example-model', effort: 'xhigh' },
-          ],
           config,
-          credentials: { read: () => undefined },
           checkoutRoot: checkouts,
           folders,
           resolvePath: async (_adapter, path) => path,
@@ -446,7 +442,16 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     );
   const ask = {
     adapter: 'codex-cli',
+    provider: 'openai',
     billing: 'subscription' as const,
+    profile: {
+      id: 'p',
+      provider: 'openai',
+      family: 'gpt',
+      model: 'example-model',
+      effort: 'xhigh',
+    },
+    credential: null,
     profiles: readProfiles(config.security.readProfile, [folders.denied]),
   };
   return {
