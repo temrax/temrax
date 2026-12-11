@@ -310,6 +310,69 @@ answers `{ status: 'refused', reason: { code, detail } }` and writes nothing:
 Either way the gate is closed. The gate reads no observation data: a healthy, absent or broken
 observer changes nothing in a decision.
 
+## The preliminary judgement (row M7.7a)
+
+Under a required queue gate the run's decision on the group commit Q decides
+([queue gate](queue-gate.md), "The queue path under `required`"); the local judgement is only a
+preliminary check ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 4), and
+a green run the host made, unbound to Q, never counts (decision 5). The preliminary judgement is that check. It may stop a delivery early,
+which saves a queue run; it never decides, never publishes and never lets anything merge.
+
+**What it reads.** `judgePreliminary(input)` of `@temrax/gate` takes the composition's input with
+`green: null` and `verification: null`, and reads exactly what `judgeGate` reads, in the same
+order and through the same readers (steps 1 to 8 above): the base configuration, the record tips,
+the contract head, the changed paths, the merge tree and the head's tree, the verdicts, results and
+acceptances with their validity and standing, and the surfaces' images. Both share one reading
+step, so they cannot read differently. It then judges with `judgeDelivery` and stops: it builds no
+decision record, writes into no store, renders no report and reads no tips a second time. Without a
+green record its verify reason is `verify_missing` by construction.
+
+**The table.** Every code of `reasonCodes` has one class, `pending` or `stop`:
+
+| Class     | Codes                                                                                 |
+| --------- | ------------------------------------------------------------------------------------- |
+| `pending` | `verify_missing`, `verify_observing`: the evidence the queue run makes is outstanding |
+| `stop`    | every other code, `verify_stale` and `verify_contract_mismatch` included              |
+
+A code the table does not name is `stop` (closed by default). A test fails when the table and
+`reasonCodes` differ in either direction, so a new reason code is a change of this table.
+
+**The scope stop.** Over the merge the gate judges, the predicted merge of the head into the base,
+the paths outside the contract head's `scope` come from `pathsOutsideScope` of `@temrax/verify`.
+Any such path gives the preliminary reason `scope_exceeded` with the sorted paths. It is not a
+reason code of the gate: it never enters `reasonCodes` or a decision record. Today the green
+record carries the scope binding, and after the raise V carries it; this stop only saves a queue run
+that would end without evidence.
+
+**The answer.** `preliminaryAnswer(judged, outside)` is pure:
+
+- `evidence_pending` when every reason is `pending` and no path is outside the scope;
+- `stopped` otherwise. Its `reasons` are the judgement's reasons of class `stop` in the gate's
+  order, then `scope_exceeded` with its paths when there are any;
+- `refused` when the composition could not judge: its refusal code and detail
+  (`configuration_refused`, `ref_collision`, `store_refused` for a record its reader refuses,
+  `verify_refused`, `git_failed`), or a merge that cannot be formed (`merge_conflict`,
+  `non_fast_forward`). A contract that is unknown or unauthorized is judged: it is the stop reason
+  `contract_unknown` or `contract_unauthorized`.
+
+Every answer names its `pending` reasons too, so the operator sees what the queue run still has to
+supply. `stopped` and `refused` both stop the enqueue; only `evidence_pending` lets the launcher go
+on.
+
+**Nothing counts.** The answer is an output line, not a record: it has no schema and no store. A
+`evidence_pending` answer is no decision and binds nothing: under `required` only the run's
+decision on Q lets a delivery land (REQ-GATE-010), and only G publishes (REQ-GATE-011).
+
+**The queue gate's stage.** `queueGateStage(config)` of `@temrax/gate` reads the stage plan of the
+base configuration exactly: the last `queue-gate` record of `delivery.stages` is `absent`,
+`observing` or `required`; any other stage (`built`, `accepted`, `suspended`) refuses. The
+preliminary judgement names the stage in its answer and works under each of the three. The merge
+path reads it before it judges: under `required` plain `temrax gate` refuses
+`queue_gate_selected` and names `--preliminary`; it judges nothing, reports nothing and merges or
+enqueues nothing. Under `observing` and `absent` it is unchanged. `temrax gate accept` does not read
+it: the acceptance stays the owner's terminal step. The queue gate's wrapper keeps its own reader of
+the same record (it imports only its own folder); G's queue run does not read the stage.
+
 ## Trust boundaries
 
 External, read exactly by the existing readers before they reach the gate: refs, trees and objects

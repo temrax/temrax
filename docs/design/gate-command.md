@@ -73,6 +73,49 @@ tree, the contract's package and digest, the green digest, the decision (kind, e
 and the number of judgements. A second run is safe: the same inputs give the same decision digest
 (`repeated`) and the same report, and the adapter answers `merged` again for a merged binding.
 
+**Under a required queue gate** (row M7.7a) the command reads the queue gate's stage at the base
+before it judges ([the gate note](gate.md), "The preliminary judgement"). Under `required` it exits 3
+with `queue_gate_selected`, which names `temrax gate --preliminary`: it judges nothing, publishes no
+report and merges or enqueues nothing, since only the queue run's decision lets a delivery land. A
+stage other than `observing` or `required` exits 3 with `queue_gate_stage_refused`. Under
+`observing`, or without a `queue-gate` record, nothing changes.
+
+## `temrax gate --preliminary`
+
+```text
+temrax gate --preliminary --repository <repository> --repository-name <owner/name>
+            --pull-request <n> --contract <file> [--vcs github --gh <file>] [--git <file>]
+```
+
+The preliminary judgement of a pull request, read only. It takes the options of the launcher's gate
+call without `--green` and `--checkout`: without a green record nothing is rechecked, so no
+worktree is needed, and `--green` or `--checkout` with `--preliminary` is `invalid_option`.
+
+1. The pull request is read through `Vcs.read`; the base configuration is read at its base, and the
+   queue gate's stage with it (a stage outside the three exits 3).
+2. The merge the gate would judge is formed as for the merge path: on GitHub the merge commit of the
+   base and the head in the records repository, never pushed; with the local adapter the head, which
+   must descend from the base.
+3. `judgePreliminary` judges it, `pathsOutsideScope` reads the paths outside the contract's scope,
+   and `preliminaryAnswer` classifies.
+
+It calls neither `Vcs.report` nor `Vcs.merge` nor `Vcs.enqueue`, writes into no store and works under
+every stage, so a launcher and a test can call it before the raise.
+
+The output is one JSON line: `command` `gate`, `mode` `preliminary`, `state` (`evidence_pending`,
+`stopped` or `refused`), `reasons` (the stop reasons in the gate's order, then `scope_exceeded` with
+its paths), `pending` (the pending reasons), `refusal` (code and detail, for `refused` only), the
+subject (pull request, base, head and merge tree), the contract's package and digest, and
+`queueGate`, the stage (`absent`, `observing` or `required`).
+
+| Exit | When                                                                                     |
+| ---- | ---------------------------------------------------------------------------------------- |
+| 0    | `evidence_pending`: nothing stops the delivery before the queue run                      |
+| 1    | `stopped`: a stop reason or a path outside the scope                                     |
+| 2    | `refused`: the composition could not judge, or no merge could be formed; nothing written |
+| 3    | the command line or an input was refused before any judgement                            |
+| 4    | an unexpected failure                                                                    |
+
 **No `merge` command.** Merging is the consequence of an open decision of a required gate judged in
 the same run. A command of its own could never act on a stored decision (the gate note, "No older
 approval over a newer block"), so it would judge again: it would be `gate` under a second name, and
