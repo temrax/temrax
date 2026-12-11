@@ -529,6 +529,7 @@ test('guard: every test-side file that lists the repository is a repository read
 
 test('real tree: documents run their contract tests on Linux, never Windows', () => {
   for (const [file, expected] of [
+    ['README.md', ['scripts/test/self-hosting.test.ts']],
     ['docs/glossary.md', ['test/glossary.test.mjs']],
     [
       'docs/architecture/adr/0001-stacks.md',
