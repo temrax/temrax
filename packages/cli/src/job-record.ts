@@ -1,0 +1,129 @@
+// The router job record of one job (`packages/schema/router-job-record-v2.schema.json`): every
+// profile probe of the job with its model call (usage and cost, as an attempt of `result.json`
+// holds them), the probes that threw, the deny paths left out or missing, and the digest of the
+// job's `result.json`. `route`, `review run` and `doctor --probe-profiles` write it for every job
+// without an option; the observer reads it through the telemetry adapter `router-job-record`. A
+// record that cannot be written leaves the job's result and exit as they are (claim 7).
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { ReadConfinement } from '@temrax/core/config';
+import { attemptCost, bundledCatalog, priceEntry } from '@temrax/pricing';
+import type { Usage } from '@temrax/pricing';
+import type { ProbeException } from '@temrax/router';
+import type {
+  JobRecordCall,
+  JobRecordProbe,
+  RouterJobRecord,
+} from '@temrax/schema/router-job-record';
+import type { DenyEvidence } from './job-run.ts';
+import { PRICE_CATALOG } from './job-run.ts';
+import type { JobProbeEntry } from './qualification.ts';
+
+/** The file name of a job record written beside its result. */
+export const JOB_RECORD_FILE = 'job-record.json';
+
+/** Where a job record goes: the file the caller named, else beside the result file. */
+export function jobRecordPath(resultFile: string, named: string | null): string {
+  return named ?? join(dirname(resultFile), JOB_RECORD_FILE);
+}
+
+/** The digest that ties a job record to its result: SHA-256 of the result file's text. */
+export const resultDigest = (text: string): string =>
+  createHash('sha256').update(text, 'utf8').digest('hex');
+
+function usageOf(usage: Usage | null): JobRecordCall['usage'] {
+  const input = usage?.input_tokens;
+  const output = usage?.output_tokens;
+  return Number.isSafeInteger(input) && input! >= 0 && Number.isSafeInteger(output) && output! >= 0
+    ? { inputTokens: input!, outputTokens: output! }
+    : null;
+}
+
+function amount(value: number | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The model call of one probe as an attempt records it: the usage, the price catalog, the API
+ * equivalent and the amount paid, each unknown as null and never zero; a subscription call's paid
+ * amount is unknown. Null for a probe that made no call.
+ */
+export function probeCall(
+  entry: Pick<JobProbeEntry, 'call' | 'model' | 'billing'>,
+): JobRecordCall | null {
+  if (entry.call === null) return null;
+  const price = entry.model === null ? null : priceEntry(bundledCatalog, entry.model);
+  const cost = attemptCost(entry.call.usage, price, entry.billing);
+  return {
+    usage: usageOf(entry.call.usage),
+    priceCatalog: cost.note === 'MODEL_NOT_IN_CATALOG' ? null : PRICE_CATALOG,
+    apiEquivalentCostUsd: amount(cost.apiEquivalentUsd),
+    amountPaidUsd: amount(cost.amountPaidUsd),
+  };
+}
+
+/** One probe entry in the record's form: its fields by name, the call priced. */
+export function recordProbe(entry: JobProbeEntry): JobRecordProbe {
+  return {
+    channel: entry.channel,
+    billing: entry.billing,
+    provider: entry.provider,
+    profile: entry.profile,
+    model: entry.model,
+    effort: entry.effort,
+    passed: entry.passed,
+    failed: [...entry.failed],
+    trace: entry.trace,
+    outcome: entry.outcome,
+    diagnostic: entry.diagnostic,
+    call: probeCall(entry),
+    ...(entry.qualification === undefined ? {} : { qualification: entry.qualification }),
+    ...(entry.qualifiedAt === undefined ? {} : { qualifiedAt: entry.qualifiedAt }),
+    ...(entry.gap === undefined ? {} : { gap: entry.gap }),
+  };
+}
+
+export interface JobRecordInput {
+  // The digest of the job's result file, or null for probes without one (`doctor`).
+  readonly result: string | null;
+  readonly readConfinement: ReadConfinement;
+  readonly probes: readonly JobProbeEntry[];
+  readonly probeExceptions: readonly ProbeException[];
+  readonly deny: DenyEvidence;
+}
+
+/** The job record of one job. It holds no `attempts` or `switches`: those are reserved for later. */
+export function jobRecord(input: JobRecordInput): RouterJobRecord {
+  return {
+    schemaVersion: 2,
+    kind: 'router-job-record',
+    result: input.result,
+    readConfinement: input.readConfinement,
+    probes: input.probes.map(recordProbe),
+    probeExceptions: input.probeExceptions.map(({ kind, adapter, billing, message }) => ({
+      kind,
+      adapter,
+      billing,
+      message,
+    })),
+    deny: { leftOut: [...input.deny.leftOut], missing: [...input.deny.missing] },
+  };
+}
+
+export const jobRecordText = (record: RouterJobRecord): string =>
+  `${JSON.stringify(record, null, 2)}\n`;
+
+/**
+ * Writes the job record to a new file and answers whether it was written. A file that exists is
+ * never replaced, and a record that cannot be written leaves the job's result and exit as they
+ * are: observation never decides a job (claim 7).
+ */
+export function writeJobRecord(file: string, record: RouterJobRecord): boolean {
+  try {
+    writeFileSync(file, jobRecordText(record), { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
