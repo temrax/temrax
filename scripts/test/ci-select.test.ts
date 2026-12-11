@@ -479,6 +479,7 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'test/packed-install.test.mjs': 'lists its temporary consumer folder',
   'test/config-packed-install.test.mjs': 'lists its temporary consumer folder',
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
+  'scripts/test/observation-trigger.test.ts': 'lists its temporary folders',
   'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
   'scripts/test/self-hosting.test.ts': 'lists the package folders, which it names',
   'scripts/test/queue-gate-v4-gegenprobe.test.ts':
