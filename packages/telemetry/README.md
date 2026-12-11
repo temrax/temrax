@@ -1,15 +1,18 @@
 # @temrax/telemetry
 
-Versioned telemetry adapters (REQ-OBS-005, REQ-CORE-011) behind the `TelemetrySource` interface of
-`@temrax/core/observation`. The package depends on `@temrax/schema` and `@temrax/core` only
+Telemetry adapters (REQ-OBS-005, REQ-OBS-018, REQ-CORE-011) behind the `TelemetrySource` interface
+of `@temrax/core/observation`. Temrax's own record formats are read `versioned`; the formats of
+the clients (Claude Code transcripts, Codex rollouts) are read by `structure`, whatever client
+version wrote them. The package depends on `@temrax/schema` and `@temrax/core` only
 (dependency table row 3); it never imports the router, the observer or a client, and the router
 never knows it. The entry layer reads each record and hands its bytes to an adapter; an adapter
 opens no file. `readRecordFile` (below) is the one reader of source files the package offers.
 
 ## Reading a record
 
-`readTelemetryRecord(source, record, context)` returns observer-event lines of schema version 1,
-each one valid under `parseObserverEvent`. It implements the caller contract of `TelemetrySource`:
+`readTelemetryRecord(source, record, context, outside?)` returns observer-event lines of schema
+version 1, each one valid under `parseObserverEvent`. It implements the caller contract of
+`TelemetrySource`. For a `versioned` source:
 
 1. `source.observeVersion(record)` names the format version. A throw (the record is not UTF-8, not
    one JSON object, holds a duplicate or reserved key, is larger than the adapter's bound) gives a
@@ -22,6 +25,19 @@ each one valid under `parseObserverEvent`. It implements the caller contract of 
    `cut`, `run` and `role` unchanged, and the caller's `session` unchanged where the caller named
    one (an adapter adds its record's own session pseudonym only where the caller named none). A line that is not becomes a gap
    `source`/`invalid_record`; the other lines stay.
+
+For a `structure` source (REQ-OBS-018) no version is observed, listed or compared: the client
+version is an attribute only, and each event carries the version of the line that wrote it in
+`source.formatVersion` (`unversioned` for a line that names none, or names one the event reader
+would refuse, by its form or its secret checks). The adapter reads each line by a closed reading of its members; a line outside it is
+a counted gap `invalid_record`, never zero. `unknown_format_version` stays for Temrax's own formats.
+A throwing decoder gives one gap `source`/`invalid_record` without a version, and step 3 holds
+for every line except the version. For each line outside the reading the adapter names the members
+that put it there (an empty list for a line inside it), and the reader passes those names, never a
+value, to `outside`; a member name of another form than a plain identifier is shown as `(other)`,
+and a line or event type, being a value, always is. A record the adapter cannot read as one session
+or thread is one gap whose identity is the record with its version members taken out, so a
+version-only change keeps its id.
 
 Nothing is read as zero and nothing blocks. The caller's context must itself form a valid event
 (for example `session` as a 64-digit hex pseudonym); otherwise the reader throws `TypeError` before
@@ -119,24 +135,27 @@ record with a key of the wrong shape is refused as a whole.
 ## Tests
 
 `test/fixtures` holds one hand-built recorded example per source (the probe-gate source reads the
-router result's); the tests derive every invalid
-and unknown-version twin from them at run time (claim 8), check that an unknown version and a model
-without usage are gaps and never zero (claim 13), that no content, path or raw id leaves an
+router result's); the tests derive every invalid,
+unknown-version and outside-the-reading twin from them at run time (claim 8), check that an unknown
+version of an own format, a client line outside its reading and a model without usage are gaps and
+never zero (claim 13), that the same client lines under another client version or none give the
+same events apart from the version attribute, that no source names a client version (a search test
+over the telemetry and observer sources and the observe command), that no content, path or raw id leaves an
 adapter, and that loading the package reaches only `schema` and `core`.
 
 ## `claudeTranscriptSource`
 
-Adapter `claude-transcript`, version 1: a Claude Code session transcript, one JSON object per line.
-The client writes no format version into a transcript; each line carries the version of the client
-that wrote it. Format versions are exact client versions (`2.1.322`, `2.1.330`, `2.1.332`,
-`2.1.334`); the record's version is the newest line's, and lines of an unlisted version in an
-otherwise listed record are a counted gap `source`/`unknown_format_version`. Bound 64 MiB, a line
-8 MiB. Unreadable lines and a last line still being written (no line feed) are a counted gap
+Adapter `claude-transcript`, version 1, read by structure: a Claude Code session transcript, one
+JSON object per line. The client writes no format version into a transcript; each line carries the
+version of the client that wrote it, and that version is the attribute of the events read from the
+line: a message's `usage` (or its own gap) carries the version of its first copy, so a transcript
+read again after it grew under a newer client gives byte-equal events for its earlier messages. A
+gap that stands for several lines carries no version. Bound 64 MiB, a line 8 MiB. Unreadable lines and a last line still being written (no line feed) are a counted gap
 `source`/`invalid_record`; two session ids in one file refuse the record.
 
 Read are the session id (as `SHA-256("claude-session\n" + id)`) and, per assistant message, its id,
-time, model and usage. The reading is closed: an assistant line, its message and its usage may carry only the members these client versions write (an unknown member in the line or message is a counted `source`/`invalid_record`, in the usage a `usage`/`invalid_record`); an assistant line without a listed version is a counted `source`/`unknown_format_version`; iterations must add up to the message. A message is written once per content block with the same usage, so there
-is one `usage` per message id; all copies are judged together: one usage when every copy is a readable copy (every member read from it valid, its time included) of the same exact text (tokens as written); a message whose copies are all of an unlisted version is a counted `source`/`unknown_format_version`; any other mix (a refused copy, a copy of another version, a copy that differs in any token) is a counted `usage`/`invalid_record`, never one of its copies. An assistant line that names no message id is counted on its own. Tokens in
+time, model and usage. The reading is closed: an assistant line, its message and its usage may carry only the members the reading names (an unknown member in the line or message refuses its message, a counted `usage`/`invalid_record`, and so does one in the usage); iterations must add up to the message. The members `toolLimits` (a list of tool names), `attributionPlugin`, `closesQuietTurn`, `isApiErrorMessage` and `message.safeguard_results` were added after a check on recorded lines that none of them carries a count; they are read only while they hold no number at any depth, and one that does puts its line outside the reading. A message is written once per content block with the same usage, so there
+is one `usage` per message id; all copies are judged together: one usage when every copy is a readable copy (every member read from it valid, its time included) of the same exact text (tokens as written), whatever client version wrote each copy; any other mix (a refused copy, a copy that differs in any token) is a counted `usage`/`invalid_record`, never one of its copies. An assistant line that names no message id is counted on its own. Tokens in
 the neutral form: `input` = input + cache creation + cache read, `cachedInput` = cache read,
 `cacheWrite` = cache creation, `output`, `reasoning` = the thinking count when it lies within the
 output. A message without usage is a gap `usage`/`missing_usage`; an unreadable counter or an
@@ -146,10 +165,11 @@ stable end. Prompts, answers, thinking, tool calls and results, paths and branch
 
 ## `codexRolloutSource`
 
-Adapter `codex-rollout`, version 1: a Codex rollout, one JSON object per line; the first line is the
-session start and names the client version (`0.171.0-alpha.13.2`). Bound 64 MiB, a line 8 MiB.
+Adapter `codex-rollout`, version 1, read by structure: a Codex rollout, one JSON object per line;
+the first line is the session start and names the client version, which is the attribute of every
+event read from the rollout (`unversioned` when it names none). Bound 64 MiB, a line 8 MiB.
 Read are the thread id (as `SHA-256("codex-thread\n" + id)`), the model of each turn, the cumulative
-token totals and the turn start and end. The lines read (session start, turn context, token counts, turn start and end) are read closed: only the members this client version writes; lines not read (messages, tool calls) are not judged.
+token totals and the turn start and end. The lines read (session start, turn context, token counts, turn start and end) are read closed: only the members the reading names; lines not read (messages, tool calls) are not judged by their members. The members `agent_nickname`, `agent_path` and `forked_from_id` of the session start, `active_permission_profile` of a turn context, the times `started_at`, `completed_at` and `duration_ms` of a turn abort, and the line type `inter_agent_communication_metadata` were added after a check on recorded lines that none of them carries a count. The added members other than the turn times are read only while they hold no number at any depth; the inter-agent line keeps the chain of totals only in its measured shape (one flag, no number). The event types `item_completed` (the token count of one item's content, no usage total) and `thread_settings_applied` carry no usage total and are not read; an event of any other type breaks the chain. A line outside the reading is named by its unknown members, or as `type.(other)` or `event_msg.(other)` for a line or event of a type not known to be free of counts. A gap that stands for several lines carries no version.
 
 - `usage` per response: the difference of consecutive totals (`total_token_usage` of `token_count`
   events), in the neutral form (`input` includes cached input, `output` includes reasoning, which

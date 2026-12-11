@@ -1,8 +1,12 @@
-// The reader's contract for any adapter: only a listed version is decoded, and every failure is a
-// gap event, never zero and never a block.
+// The reader's contract for any adapter: for a versioned format only a listed version is decoded,
+// a structure reading compares none, and every failure is a gap event, never zero and never a block.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { TelemetryContext, TelemetrySource } from '@temrax/core/observation';
+import type {
+  StructureTelemetrySource,
+  TelemetryContext,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import { readTelemetryRecord } from '../src/index.ts';
 import { eventsOf, gapsOf, kindsOf, observedAt, recordOf, session, telemetry } from './support.ts';
 
@@ -29,10 +33,13 @@ function usageLine(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function source(behaviour: Partial<TelemetrySource>): TelemetrySource & { decoded: number } {
+function source(
+  behaviour: Partial<VersionedTelemetrySource>,
+): VersionedTelemetrySource & { decoded: number } {
   const stub = {
     adapter: 'example-source',
     adapterVersion: 3,
+    reading: 'versioned' as const,
     formatVersions: ['7'],
     decoded: 0,
     observeVersion: () => '7',
@@ -200,4 +207,92 @@ test('a decoder cannot change the attribution it is checked against, nor the cal
     gap('invalid_record', '7'),
   ]);
   assert.equal(caller.context.delivery, 'example-delivery-7');
+});
+
+// A structure reading (REQ-OBS-018): the adapter lists no version and the reader compares none.
+function structure(
+  decode: StructureTelemetrySource['decode'],
+): StructureTelemetrySource & { decoded: number } {
+  const stub = {
+    adapter: 'example-source',
+    adapterVersion: 3,
+    reading: 'structure' as const,
+    decoded: 0,
+    decode(...args: Parameters<StructureTelemetrySource['decode']>) {
+      stub.decoded++;
+      return decode(...args);
+    },
+  };
+  return stub;
+}
+
+test('a structure reading admits each line whatever client version it names; no version is compared', () => {
+  const lines = [
+    usageLine(),
+    usageLine({
+      eventId: 'b'.repeat(64),
+      source: { adapter: 'example-source', adapterVersion: 3, formatVersion: '9.8.7' },
+    }),
+  ];
+  const read = readTelemetryRecord(
+    structure(() => lines),
+    record,
+    telemetry,
+  );
+  assert.deepEqual(read, lines);
+  // Twin: a line of another adapter or adapter version is still a gap, without a version.
+  const other = usageLine({
+    source: { adapter: 'example-source', adapterVersion: 4, formatVersion: '7' },
+  });
+  assert.deepEqual(
+    gapsOf(
+      readTelemetryRecord(
+        structure(() => [other]),
+        record,
+        telemetry,
+      ),
+    ),
+    [gap('invalid_record', null)],
+  );
+});
+
+test('a structure reading reports the member names of lines outside it, even when it fails', () => {
+  const names: (readonly string[])[] = [];
+  const outside = (members: readonly string[]) => names.push(members);
+  readTelemetryRecord(
+    structure((_record, _context, report) => {
+      report(['example_member']);
+      report(['first', 42 as unknown as string, 'second']);
+      return [usageLine()];
+    }),
+    record,
+    telemetry,
+    outside,
+  );
+  assert.deepEqual(names, [['example_member'], ['first', 'second']]);
+  // A throwing decoder is one invalid-record gap; what it reported before still reaches the caller.
+  names.length = 0;
+  const lines = readTelemetryRecord(
+    structure((_record, _context, report) => {
+      report(['example_member']);
+      throw new Error('decoder failure');
+    }),
+    record,
+    telemetry,
+    outside,
+  );
+  assert.deepEqual(gapsOf(lines), [gap('invalid_record', null)]);
+  assert.deepEqual(names, [['example_member']]);
+  // Without a caller to tell, the reading is the same.
+  assert.deepEqual(
+    readTelemetryRecord(
+      structure((_record, _context, report) => {
+        report(['example_member']);
+        return [usageLine()];
+      }),
+      record,
+      telemetry,
+    ),
+    [usageLine()],
+  );
 });

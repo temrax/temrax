@@ -599,10 +599,20 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
   const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
   const run = {
     collect: 'collected',
-    sources: [{ adapter: 'claude-transcript', read: 1, refused: 0 }],
+    sources: [
+      {
+        adapter: 'claude-transcript',
+        read: 1,
+        refused: 0,
+        lines: 0,
+        outside: 0,
+        outsideMembers: [],
+      },
+    ],
     sessions: { placed: 1, unplaced: 0 },
     merges: { delivered: 2, unregistered: 0 },
     routerResultsAwaitingBinding: 0,
+    olderReadingKept: 0,
   } as const;
   const input = {
     analysis,
@@ -613,7 +623,84 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
     run,
   };
   assert.equal(buildReport(input).run!.sources[0]!.read, 1);
+  // Lines outside a structure reading are shown with their member names, sorted and unique.
+  const outside = {
+    ...run,
+    olderReadingKept: 2,
+    sources: [
+      {
+        ...run.sources[0],
+        lines: 40,
+        outside: 3,
+        outsideMembers: ['message.example_part', 'toolLimits', '(other)'].sort(),
+      },
+    ],
+  };
+  const shown = buildReport({ ...input, run: outside });
+  assert.deepEqual(shown.run!.sources[0]!.outsideMembers, [
+    '(other)',
+    'message.example_part',
+    'toolLimits',
+  ]);
+  assert.equal(shown.run!.olderReadingKept, 2);
+  const text = renderReport(shown);
+  assert.ok(text.includes('older readings kept 2'));
+  assert.ok(
+    text.includes(
+      'outside the reading 3 of 40 lines (`(other)`, `message.example_part`, `toolLimits`)',
+    ),
+  );
   const twins: [string, unknown, unknown][] = [
+    ['older readings kept as text', analysis, { ...run, olderReadingKept: '1' }],
+    ['no count of older readings', analysis, (({ olderReadingKept, ...rest }) => rest)(run)],
+    [
+      'a member name holding a value',
+      analysis,
+      {
+        ...run,
+        sources: [
+          { ...run.sources[0], lines: 1, outside: 1, outsideMembers: ['note=hello there'] },
+        ],
+      },
+    ],
+    [
+      'member names out of order',
+      analysis,
+      {
+        ...run,
+        sources: [
+          { ...run.sources[0], lines: 5, outside: 2, outsideMembers: ['toolLimits', 'message.x'] },
+        ],
+      },
+    ],
+    [
+      'a member name twice',
+      analysis,
+      {
+        ...run,
+        sources: [{ ...run.sources[0], lines: 5, outside: 2, outsideMembers: ['a', 'a'] }],
+      },
+    ],
+    [
+      'more lines outside than judged',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: 1, outside: 2, outsideMembers: ['a'] }] },
+    ],
+    [
+      'member names without a line outside',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: 1, outside: 0, outsideMembers: ['a'] }] },
+    ],
+    [
+      'a judged line count as text',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: '1' }] },
+    ],
+    [
+      'an outside count as text',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], outside: '1' }] },
+    ],
     ['a count as text', analysis, { ...run, routerResultsAwaitingBinding: '1' }],
     [
       'a refused count as text',

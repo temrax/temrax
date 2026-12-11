@@ -1,4 +1,8 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  TelemetryContext,
+  TelemetryRecord,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import { parseResult, ResultRefusal, type Result } from '@temrax/schema';
 import type { ReviewOutcomePayload, UsagePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
@@ -179,7 +183,7 @@ const decodeResultWith =
  * its usage and cost, or a gap where the result has none; an unknown amount paid is a gap beside a
  * known API equivalent. The job id, the binding's evidence and the cause text are not carried; the result has no time, so `occurredAt` is `null`.
  */
-export const routerResultSource: TelemetrySource = routerResultSourceFor(null);
+export const routerResultSource: VersionedTelemetrySource = routerResultSourceFor(null);
 
 /**
  * The same source for a result whose job record was collected with it: each attempt's billing comes
@@ -188,10 +192,13 @@ export const routerResultSource: TelemetrySource = routerResultSourceFor(null);
  * record: one journaled earlier without it keeps its first events, and a later run that adds the
  * record discloses the difference instead of changing a figure.
  */
-export function routerResultSourceFor(billings: readonly AttemptBilling[] | null): TelemetrySource {
+export function routerResultSourceFor(
+  billings: readonly AttemptBilling[] | null,
+): VersionedTelemetrySource {
   return Object.freeze({
     adapter,
     adapterVersion,
+    reading: 'versioned',
     formatVersions: Object.freeze(['1']),
     observeVersion: (record: TelemetryRecord) =>
       schemaVersionOf(readJsonObject(record, maximumResultBytes)),

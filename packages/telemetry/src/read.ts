@@ -1,4 +1,9 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  OutsideReading,
+  TelemetryContext,
+  TelemetryRecord,
+  TelemetrySource,
+} from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
   parseObserverEvent,
@@ -27,18 +32,20 @@ const sameAttribution = (event: EventContext, caller: EventContext): boolean =>
   attributionKeys.every((key) => event[key] === caller[key]) &&
   (caller.session === undefined || event.session === caller.session);
 
-// A line counts only when it is a valid event of exactly this adapter, version and read.
+// A line counts only when it is a valid event of exactly this adapter and read, and, for a
+// versioned format, of exactly the version observed. A structure reading compares no version: the
+// client version is the attribute of each line.
 function isAdmitted(
   event: ObserverEvent | null,
   source: TelemetrySource,
-  version: string,
+  version: string | null,
   telemetry: TelemetryContext,
 ): event is ObserverEvent {
   return (
     event !== null &&
     event.source.adapter === source.adapter &&
     event.source.adapterVersion === source.adapterVersion &&
-    event.source.formatVersion === version &&
+    (version === null || event.source.formatVersion === version) &&
     event.stream === telemetry.stream &&
     event.observedAt === telemetry.observedAt &&
     sameAttribution(event.context, telemetry.context)
@@ -87,21 +94,68 @@ function checkedFrame(
   return frame;
 }
 
+const gapOf = (frame: RecordFrame, place: string) =>
+  readerGap(frame, place, { dimension: 'source', reason: 'invalid_record', records: 1 });
+
+// Every line of the decoder that is not a valid event of this adapter and read becomes a gap.
+function admitted(
+  lines: unknown,
+  source: TelemetrySource,
+  version: string | null,
+  frame: RecordFrame,
+): readonly string[] {
+  if (!Array.isArray(lines)) return [gapOf(frame, 'record')];
+  return lines.map((line: unknown, index) =>
+    isAdmitted(parsed(line), source, version, frame.telemetry)
+      ? (line as string)
+      : gapOf(frame, `line-${index}`),
+  );
+}
+
+// A structure reading (REQ-OBS-018): no version is observed, listed or compared. The names of
+// members outside the reading reach the caller; the adapter never sees the caller's callback.
+function readStructure(
+  source: Extract<TelemetrySource, { reading: 'structure' }>,
+  record: TelemetryRecord,
+  frame: RecordFrame,
+  outside: OutsideReading | undefined,
+): readonly string[] {
+  const names: (readonly string[])[] = [];
+  let lines: unknown;
+  try {
+    lines = source.decode(record, frame.telemetry, (members) => {
+      names.push(Array.isArray(members) ? members.filter((name) => typeof name === 'string') : []);
+    });
+  } catch {
+    lines = null;
+  }
+  const result = Array.isArray(lines)
+    ? admitted(lines, source, null, frame)
+    : [gapOf(frame, 'record')];
+  if (outside !== undefined) for (const members of names) outside(members);
+  return result;
+}
+
 /**
- * Reads one record through a versioned adapter (REQ-OBS-005, REQ-CORE-011, claims 8 and 13). A
- * version the adapter cannot observe or does not list, a record it refuses, a throwing decoder
- * and every line that is not a valid event of this adapter and read become a `gap` event. Nothing
- * is ever read as zero, and nothing here blocks: the result is a list of valid event lines.
- * Throws `TypeError` only for an invalid caller context, before the record is read.
+ * Reads one record through an adapter (REQ-OBS-005, REQ-OBS-018, REQ-CORE-011, claims 8 and 13).
+ * For a versioned format, a version the adapter cannot observe or does not list is a gap; a
+ * structure reading compares no version. A record the adapter refuses, a throwing decoder and every
+ * line that is not a valid event of this adapter and read become a `gap` event. Nothing is ever
+ * read as zero, and nothing here blocks: the result is a list of valid event lines. `outside`
+ * learns, for a structure reading, the member names of each line outside it. Throws `TypeError`
+ * only for an invalid caller context, before the record is read.
  */
 export function readTelemetryRecord(
   source: TelemetrySource,
   record: TelemetryRecord,
   caller: TelemetryContext,
+  outside?: OutsideReading,
 ): readonly string[] {
   if (!(record?.bytes instanceof Uint8Array)) throw new TypeError('invalid telemetry record');
   const telemetry = snapshotOf(caller);
   const frame = checkedFrame(source, record, telemetry);
+  if (source.reading === 'structure') return readStructure(source, record, frame, outside);
+  if (source.reading !== 'versioned') return [gapOf(frame, 'record')];
   let version: string | null;
   try {
     version = source.observeVersion(record);
@@ -123,21 +177,7 @@ export function readTelemetryRecord(
   try {
     lines = source.decode(record, version, telemetry);
   } catch {
-    return [
-      readerGap(known, 'record', { dimension: 'source', reason: 'invalid_record', records: 1 }),
-    ];
+    return [gapOf(known, 'record')];
   }
-  if (!Array.isArray(lines))
-    return [
-      readerGap(known, 'record', { dimension: 'source', reason: 'invalid_record', records: 1 }),
-    ];
-  return lines.map((line: unknown, index) =>
-    isAdmitted(parsed(line), source, version, telemetry)
-      ? (line as string)
-      : readerGap(known, `line-${index}`, {
-          dimension: 'source',
-          reason: 'invalid_record',
-          records: 1,
-        }),
-  );
+  return admitted(lines, source, version, known);
 }

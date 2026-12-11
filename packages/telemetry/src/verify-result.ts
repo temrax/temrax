@@ -1,4 +1,8 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  TelemetryContext,
+  TelemetryRecord,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import type { VerificationOutcomePayload } from '@temrax/schema/observer-event';
 import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
@@ -169,9 +173,10 @@ function decodeVerification(
  * verdict, the gate state, whether verify ran its plan and the candidate commit are read, the run id
  * leaves only as a SHA-256 pseudonym). Nothing else leaves a record.
  */
-export const verifyResultSource: TelemetrySource = Object.freeze({
+export const verifyResultSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
+  reading: 'versioned',
   formatVersions: Object.freeze([recordedFormat, resultFormat]),
   observeVersion,
   decode: decodeVerification,
