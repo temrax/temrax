@@ -7,12 +7,7 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import { ConfigRefusal, mergeGovernanceSettings, reviewSettings } from '@temrax/core/config';
 import type { EvidenceStore, StackAdapter } from '@temrax/core/evidence';
 import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
-import {
-  readProfileStanding,
-  readRoleResults,
-  readVerdicts,
-  verdictValidity,
-} from '@temrax/review';
+import { readProfileStanding, readRoleResults, readVerdicts } from '@temrax/review';
 import {
   canonicalGovernanceText,
   GovernanceRecordRefusal,
@@ -41,10 +36,10 @@ import { surfaceImages } from './image.ts';
 import { judgeDelivery } from './judgement.ts';
 import { refCollisions, snapshotRefs } from './refs.ts';
 import { renderGateReport } from './report.ts';
-import { failureOf, type ValidityFailure } from './validity-failure.ts';
+import { cachedViews, recordValidity, type ViewReader } from './record-validity.ts';
+import type { ValidityFailure } from './validity-failure.ts';
 import type {
   ContractInput,
-  GateValidity,
   Judgement,
   Received,
   ReceivedAcceptance,
@@ -73,12 +68,6 @@ export interface RecheckSources {
   readonly checkers?: readonly CheckerSource[];
 }
 
-/** The router's view of a pair: its hash and the released paths on either side, sorted. */
-export interface PairView {
-  readonly sha256: string;
-  readonly paths: readonly string[];
-}
-
 export interface GateInput {
   /** The repository holding base, head, merge commit and every store. */
   readonly git: GitRepository;
@@ -95,7 +84,7 @@ export interface GateInput {
    */
   readonly verified?: VerifyInput | null;
   /** The router's view of a pair, built under today's release rules; throws when it cannot. */
-  viewOf(pair: { readonly base: string; readonly head: string }): Promise<PairView>;
+  readonly viewOf: ViewReader;
 }
 
 export type GateRefusalCode =
@@ -275,65 +264,37 @@ async function readReviews(input: GateInput) {
   return { verdicts: verdicts.verdicts, results: results.results };
 }
 
-/**
- * Each record with its validity against the subject, judged with the view of the record's own pair
- * (one view per pair), and its read profile's standing under the base configuration.
- */
+/** Each record with its validity against the subject and its read profile's standing. */
 async function receive<R extends Verdict | RoleResult>(
   input: GateInput,
   config: EffectiveConfig,
   stored: readonly { readonly digest: string; readonly record: R }[],
-  views: Map<string, Promise<PairView>>,
+  viewOf: ReturnType<typeof cachedViews>,
   unknown: UnknownValidity[],
 ): Promise<Received<R>[]> {
   const { git, subject } = input;
   const settings = reviewSettings(config);
-  const viewOf = (base: string, head: string) => {
-    const key = `${base} ${head}`;
-    let view = views.get(key);
-    if (view === undefined) {
-      view = Promise.resolve().then(() => input.viewOf({ base, head }));
-      // Awaited by each record that needs it; a failure is that record's unknown validity.
-      view.catch(() => undefined);
-      views.set(key, view);
-    }
-    return view;
-  };
   const received: Received<R>[] = [];
   for (const entry of stored) {
     const { record } = entry;
     const { binding } = record;
-    let validity: GateValidity;
-    let step: UnknownValidity['step'] = 'view';
-    try {
-      const view = await viewOf(binding.base, binding.head);
-      step = 'base_changes';
-      const baseChanges = await changedPaths(git, binding.base, subject.base);
-      step = 'head_changes';
-      const headChanges = await changedPaths(git, binding.head, subject.head);
-      validity = verdictValidity(record, {
-        head: subject.head,
-        base: subject.base,
-        view: { sha256: view.sha256, paths: [...view.paths] },
-        baseChanges,
-        headChanges,
-      });
-    } catch (error) {
-      // The view of the record's pair or a Git read failed: unknown, which blocks. The cause is
-      // kept for the report, never for the judgement.
-      validity = { status: 'unknown' };
+    const validity = await recordValidity(record, subject, {
+      viewOf,
+      changes: (from, to) => changedPaths(git, from, to),
+    });
+    if (validity.status === 'unknown') {
       unknown.push({
         record: entry.digest,
         base: binding.base,
         head: binding.head,
-        step,
-        ...failureOf(error),
+        step: validity.step,
+        ...validity.failure,
       });
     }
     received.push({
       digest: entry.digest,
       record,
-      validity,
+      validity: validity.status === 'unknown' ? { status: 'unknown' } : validity,
       standing: readProfileStanding(record.readProfile, settings),
     });
   }
@@ -381,7 +342,7 @@ async function readAndJudge(input: GateInput) {
   const acceptances: ReceivedAcceptance[] = stored.filter(
     (entry) => entry.record.repository === subject.repository,
   );
-  const views = new Map<string, Promise<PairView>>();
+  const views = cachedViews(input.viewOf, config);
   const unknownValidity: UnknownValidity[] = [];
   const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views, unknownValidity);
   const results = await receive<RoleResult>(input, config, reviews.results, views, unknownValidity);

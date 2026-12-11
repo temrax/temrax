@@ -31,7 +31,6 @@ import {
   scopeBlock,
   scopedPrompt,
   verdictOutcome,
-  verdictValidity,
   writeRoleResult,
   writeVerdict,
 } from '@temrax/review';
@@ -49,6 +48,8 @@ import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { recordValidity } from '@temrax/gate';
+import { pairViews } from './gate-views.ts';
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import {
@@ -187,9 +188,8 @@ async function reviewPair(target: PullTarget, pull: PullRequest): Promise<Pair> 
 }
 
 /**
- * A pair whose base lies behind the base tip, where the base branch changed a path of the pair's
- * view since: every record of that pair is stale at the gate (`base_moved_in_view`), so no round
- * runs. The base branch is merged into the pull request first.
+ * Before a new round, require the base branch to be merged first when a path in the planning
+ * view has moved. Stored records have already been checked under their own provider releases.
  */
 async function refuseMovedBase(
   target: PullTarget,
@@ -262,60 +262,6 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
   return records.filter((stored) => stored.record.binding.assignment.role === target.role);
 }
 
-/**
- * The validity of a stored record for the pull request now (REQ-REVIEW-006), judged as the gate
- * judges it: against the request's base and head. `current` is the view of `pair`.
- */
-async function validityOf(
-  host: Host,
-  places: Places,
-  target: PullTarget,
-  config: EffectiveConfig,
-  record: Recorded,
-  pull: PullRequest,
-  current: { readonly pair: Pair; readonly read: JobView },
-  deadline: number,
-) {
-  const { binding } = record;
-  // The view of the record's own pair, built again under today's release rules of the provider that
-  // gave it; the current read is the global rules' view, so it stands in only where they are equal.
-  const provider = record.profile.used.provider;
-  const own =
-    binding.base === current.pair.base &&
-    binding.head === current.pair.head &&
-    rulesDigest(jobSecurity(config, provider)) === rulesDigest(config.security)
-      ? current.read
-      : await readJobView(
-          host,
-          places,
-          {
-            repository: target.repository,
-            base: binding.base,
-            candidate: binding.head,
-            git: target.git,
-          },
-          config,
-          deadline,
-          provider,
-        );
-  if ('cause' in own) return { cause: own.cause } as const;
-  try {
-    const [baseChanges, headChanges] = await Promise.all([
-      changedPaths(git(target), binding.base, pull.base),
-      changedPaths(git(target), binding.head, pull.head),
-    ]);
-    return verdictValidity(record, {
-      head: pull.head,
-      base: pull.base,
-      view: { sha256: own.view.sha256, paths: releasedPaths(own.view) },
-      baseChanges,
-      headChanges,
-    });
-  } catch {
-    return { cause: 'git_read_failed' } as const;
-  }
-}
-
 interface Planned {
   readonly vcs: Vcs;
   readonly pull: PullRequest;
@@ -326,7 +272,7 @@ interface Planned {
   readonly newest: StoredGovernanceRecord<Kind> | null;
   readonly read: JobView;
   readonly plan: RoundPlan | null;
-  /** Why the plan could not be made: a Git read of a view or of the changes failed. */
+  /** The record's release, a view or the changes could not be read. */
   readonly cause: string | null;
 }
 
@@ -360,22 +306,24 @@ async function planReview(
   );
   const planned = { vcs, pull, pair, config, records, newest, read };
   if ('cause' in read) return { ...planned, plan: null, cause: read.cause };
-  await refuseMovedBase(target, pull, pair, read.view);
   const settings = reviewSettings(config);
-  let validity = null;
-  if (newest !== null) {
-    validity = await validityOf(
-      host,
-      places,
-      target,
-      config,
-      newest.record,
-      pull,
-      { pair, read },
-      deadline,
-    );
-    if ('cause' in validity) return { ...planned, plan: null, cause: validity.cause };
-  }
+  const repository = git(target);
+  const viewOf = pairViews(host, places, repository, { view: read.view, deadline });
+  const validity =
+    newest === null
+      ? null
+      : await recordValidity(newest.record, pull, {
+          viewOf: (pair) => viewOf(pair, config),
+          changes: (from, to) => changedPaths(repository, from, to),
+        });
+  if (validity?.status === 'unknown')
+    return {
+      ...planned,
+      plan: null,
+      cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
+    };
+  // A current record may omit paths in the global planning view. Only a new round needs it.
+  if (validity?.status !== 'effective') await refuseMovedBase(target, pull, pair, read.view);
   const plan = planRound({
     newest:
       newest === null || validity === null

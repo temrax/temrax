@@ -34,7 +34,7 @@ import {
   type GateWorld,
   type GateWorldOptions,
 } from './support/gate-world.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, RELEASE } from './support/world.ts';
 
 /** A contract head without surfaces, so no acceptance is required; `scope` as named. */
 function head(scope: ContractHeadV2['scope'] = 'repository', name = 'demo'): ContractHeadV2 {
@@ -53,7 +53,15 @@ const stage = (value: string) => ({
 });
 
 async function world(t: TestContext, options: GateWorldOptions = {}): Promise<GateWorld> {
-  return gateWorld(t, { contract: head(), ...options });
+  return gateWorld(t, {
+    contract: head(),
+    ...options,
+    config: {
+      version: 6,
+      ...options.config,
+      extra: { security: { providerData: RELEASE }, ...options.config?.extra },
+    },
+  });
 }
 
 const preliminaryArgs = (g: GateWorld, extra: readonly string[] = []): string[] => [
@@ -210,7 +218,7 @@ test('a verdict that requests changes, and one bound to another view, stop', asy
 });
 
 test('a required acceptance that is missing stops; without a required surface nothing is asked', async (t) => {
-  const g = await gateWorld(t, { contract: contractHead({ surfaces: [screens] }) });
+  const g = await world(t, { contract: contractHead({ surfaces: [screens] }) });
   await addVerdicts(g, FIRST, SECOND);
   const answer = await preliminary(g);
   assert.equal(answer.line.state, 'stopped');
