@@ -1755,8 +1755,7 @@ The command is the same. The base's last `queue-gate` record chooses what the la
 
 A stop exits 2 and enqueues nothing. Every pinned child runs with a temporary folder the launcher
 owns, below `.temrax/tmp/launcher` in the home folder, so a session's own `TEMP` cannot make a
-verdict's view unbuildable. Until then, a launcher run from a session whose `TEMP` the review
-helper refuses sets `TEMP` and `TMP` under the user's profile before the submit.
+verdict's view unbuildable.
 
 ## Fallback while the router was observing
 
