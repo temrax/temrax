@@ -170,7 +170,7 @@ test('usage forms: absent, zero, positive, invalid, unknown', () => {
   assert.equal(usageForm(undefined), 'unknown');
   assert.equal(usageForm(result()), 'absent');
   assert.equal(usageForm(result({ input_tokens: 0, output_tokens: 0 })), 'zero');
-  // The service tier's name is the one value that is no counter; every other value must be a count.
+  // Labels beside the counters: strings that are no digit strings, null and booleans (M1.A1d).
   assert.equal(
     usageForm(
       result({
@@ -209,14 +209,27 @@ test('usage forms: absent, zero, positive, invalid, unknown', () => {
     { input_tokens: 0, output_tokens: 0, cache_creation: 'x' },
     { input_tokens: 0, output_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: -1 } },
     { input_tokens: 0, output_tokens: 0, cache_creation: null },
-    { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 'unreadable' } },
     { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: -1 } },
-    { input_tokens: 0, output_tokens: 0, server_tool_use: [0, 'x'] },
     { input_tokens: 0, output_tokens: 0, service_tier: 1.5 },
-    { input_tokens: 0, output_tokens: 0, nested: { service_tier: 'standard' } },
-    { input_tokens: 0, output_tokens: 0, speed: 'fast' },
+    { input_tokens: 0, output_tokens: 0, speed: '12' },
+    { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: '0' } },
   ])
     assert.equal(usageForm(result(invalid)), 'invalid', JSON.stringify(invalid));
+  // Twins of the three pinned cases of the known cache counters: counts and an object read as zero.
+  for (const twin of [
+    { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 },
+    { input_tokens: 0, output_tokens: 0, cache_creation: {} },
+    { input_tokens: 0, output_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 0 } },
+  ])
+    assert.equal(usageForm(result(twin)), 'zero', JSON.stringify(twin));
+  // Fields the reader does not know: a string of letters, null or a boolean is a label.
+  for (const labels of [
+    { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 'unreadable' } },
+    { input_tokens: 0, output_tokens: 0, server_tool_use: [0, 'x'] },
+    { input_tokens: 0, output_tokens: 0, nested: { service_tier: 'standard' } },
+    { input_tokens: 0, output_tokens: 0, speed: 'fast', fallback_credit: null, flag: true },
+  ])
+    assert.equal(usageForm(result(labels)), 'zero', JSON.stringify(labels));
 });
 
 test('a report says whether a model call started: the run that started, yes; one that did not start, no', async () => {

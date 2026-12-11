@@ -34,6 +34,7 @@ import {
   ran,
   readIn,
 } from './fixtures.ts';
+import { personalHost } from './personal-host.ts';
 import { checkoutRoot } from './view.ts';
 
 export type ApiStep = 'complete' | 'unavailable' | 'credit';
@@ -203,6 +204,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
         claudeAnswer,
       ),
       maxBudgetUsd: 5,
+      personalHost: personalHost(),
     }),
   ]);
   const probes: string[] = [];
@@ -217,6 +219,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
       config: { ...config, security: script.security ?? config.security },
       catalog,
       cli: { checkoutRoot: checkoutRoot(), probe },
+      personalHost: personalHost(),
     });
   return {
     run,

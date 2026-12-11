@@ -31,6 +31,7 @@ import {
   openaiFallback,
   openaiPrimary,
 } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { bound } from './support/view.ts';
 
 type Provider = 'openai' | 'anthropic';
@@ -2784,7 +2785,8 @@ function world(row: Row) {
             timeline.push('restore');
           },
         };
-  const context: DispatchContext = { registry, credentials, config };
+  // A host marked for both providers: the rows judge the routes, not the allowance.
+  const context: DispatchContext = { registry, credentials, config, personalHost: personalHost() };
   return { timeline, calls, overflow, reads, context, guard };
 }
 

@@ -5,6 +5,8 @@ import type { EffectiveConfig } from '@temrax/schema/config';
 import { billingRoute, decide, firstBilling } from './billing.ts';
 import { credentialName } from './credentials.ts';
 import type { CredentialSource } from './credentials.ts';
+import { coversSubscription } from './host.ts';
+import type { PersonalHostAllowance } from './host.ts';
 import { RouterRefusal } from './refusal.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
@@ -105,6 +107,10 @@ export interface DispatchContext {
   readonly cli?: CliRelease;
   readonly catalog?: PriceCatalog;
   readonly clock?: () => number;
+  // The host's allowance from `readPersonalHost`. Without one that covers a provider, a
+  // `subscription-only` route of that provider is refused and its subscription adapter counts as
+  // not available, whoever registered it.
+  readonly personalHost?: PersonalHostAllowance | null;
 }
 
 export interface AttemptRecord {
@@ -236,8 +242,9 @@ function checkRequest(request: DispatchRequest): void {
 }
 
 // Runs one operation over the planned profiles. Every refusal happens before the first provider
-// call: an unsupported route, a crossing fallback, a catalog provider that differs from the
-// configured one, and a missing key on `api-first`, which stops without any switch.
+// call: a subscription route the host does not allow, an unsupported route, a crossing fallback, a
+// catalog provider that differs from the configured one, and a missing key on `api-first`, which
+// stops without any switch.
 export async function dispatch(
   request: DispatchRequest,
   context: DispatchContext,
@@ -260,6 +267,20 @@ export async function dispatch(
     modelProvider: primary.provider,
   });
   const start = firstBilling(route);
+  // Subscription routes stay personal: a subscription adapter counts only where the host's
+  // allowance covers its provider.
+  const covered = (provider: string) => coversSubscription(context.personalHost, provider);
+  const find = (provider: string, billing: Billing): ProviderAdapter | null =>
+    billing === 'subscription' && !covered(provider)
+      ? null
+      : registry.find(provider, billing, operation);
+  if (route === 'subscription-only')
+    for (const profile of profiles)
+      if (!covered(profile.provider))
+        throw new RouterRefusal(
+          'subscription_not_personal',
+          `the route is subscription-only and the subscription of provider ${profile.provider} is not allowed on this host (no personal-host mark covers it, or this is a CI run); nothing was called`,
+        );
 
   for (const profile of profiles) {
     const listed = modelProvider(catalog, profile.model);
@@ -268,7 +289,7 @@ export async function dispatch(
         'provider_mismatch',
         `profile ${profile.id} names provider ${profile.provider}, the price catalog ${listed}`,
       );
-    const selected = registry.find(profile.provider, start, operation);
+    const selected = find(profile.provider, start);
     if (
       operation === 'qa' &&
       selected &&
@@ -399,7 +420,9 @@ export async function dispatch(
     const profile = profiles[index]!;
     if (route === 'subscription-only' && billing === 'api')
       throw new Error('an API attempt on the subscription-only route');
-    const adapter = registry.find(profile.provider, billing, operation)!;
+    const adapter = find(profile.provider, billing);
+    if (adapter === null)
+      throw new Error(`no ${billing} adapter of ${profile.provider} at an attempt`);
     if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
       throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     // An API attempt of a job with a budget gets what is left of it and the model's highest
@@ -503,7 +526,7 @@ export async function dispatch(
       billing,
       outcome,
       switchReasons: adapter.switchReasons?.[operation] ?? [],
-      subscriptionAvailable: registry.find(profile.provider, 'subscription', operation) !== null,
+      subscriptionAvailable: find(profile.provider, 'subscription') !== null,
       fallbackAvailable: index + 1 < profiles.length,
     });
     if (action === 'finish')
@@ -524,8 +547,8 @@ export async function dispatch(
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
     const nextAdapter =
       action === 'switch_billing'
-        ? registry.find(profile.provider, 'subscription', operation)
-        : registry.find(profiles[index + 1]!.provider, spent ? 'subscription' : start, operation);
+        ? find(profile.provider, 'subscription')
+        : find(profiles[index + 1]!.provider, spent ? 'subscription' : start);
     if (
       operation === 'qa' &&
       (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)

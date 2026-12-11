@@ -1,6 +1,7 @@
 import '../../../supervisor/test/support/helper-store.ts';
 import { registerLauncher, launcherBinding } from '../../src/launchers/index.ts';
 import { codexCliProvider } from '../../src/providers/codex-cli.ts';
+import { personalHost } from './personal-host.ts';
 import type { CodexCliOptions } from '../../src/providers/codex-cli.ts';
 import { issueExecution } from '../../../supervisor/src/execution.ts';
 // Invented fixtures: model ids, key names and key values exist only in these tests.
@@ -101,10 +102,11 @@ export const supervisedFixture = (launch: ProcessLauncher): ProcessLauncher => {
   });
   return execution;
 };
+// The Codex adapter of the tests, on a host marked personal unless the options say otherwise.
 export function fixtureCodexProvider(options: CodexCliOptions) {
   const binding = launcherBinding(options.launch);
   if (binding) registerLauncher({ ...binding, modelEvidence: options.modelEvidence });
-  return codexCliProvider(options);
+  return codexCliProvider({ personalHost: personalHost(), ...options });
 }
 
 // The commands of a reviewer that read its checkout: one that exited 0 in `cwd`, the folder the

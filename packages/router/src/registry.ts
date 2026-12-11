@@ -2,7 +2,8 @@ import { SWITCHABLE } from './billing.ts';
 import { OPERATIONS, OUTCOMES } from './types.ts';
 import type { Billing, Operation, ProviderAdapter } from './types.ts';
 
-const NAME = /^[a-z][a-z0-9-]{0,63}$/u;
+// The form of an adapter id and of a provider id.
+export const PROVIDER_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 
 // The registered adapters, at most one per provider and billing. Registration checks the
 // declaration, so an adapter cannot claim a switch reason outside the switchable outcomes.
@@ -15,7 +16,8 @@ export class ProviderRegistry {
 
   register(adapter: ProviderAdapter): void {
     const invalid = (reason: string) => new TypeError(`provider adapter: ${reason}`);
-    if (!NAME.test(adapter.id) || !NAME.test(adapter.provider)) throw invalid('id and provider');
+    if (!PROVIDER_ID.test(adapter.id) || !PROVIDER_ID.test(adapter.provider))
+      throw invalid('id and provider');
     if (adapter.billing !== 'api' && adapter.billing !== 'subscription') throw invalid('billing');
     if (
       !Array.isArray(adapter.operations) ||
