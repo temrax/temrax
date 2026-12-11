@@ -37,6 +37,7 @@ export const USAGE = [
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
+  '           emit --kind <kind> records one operation in the inbox',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
   '  review   status and run: the round of a role on a pull request, its record and report',
