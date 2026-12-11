@@ -25,6 +25,16 @@ records for the model evidence. This note fixes how a request ends (M1.A1e).
   alive after the job (REQ-PROD-001). The request settles as an unconfirmed end.
 - Every timer and listener is cleared in every path: answered, cancelled, timed out, child exit.
   Nothing is sent or ended after the request has settled.
-- An end counts as confirmed only when the child closed its pipes without a forced end and answered.
-  A bridge that answers the cancel with an error (`records`) settles as an unconfirmed end too: the
-  answer is no result, and the caller reads no records from it.
+- An end counts as confirmed only when the child closed its pipes without a forced end. A bridge
+  that then answered a result settles with it. A bridge that answered an error settles as
+  `WslAnswerError`: the request's own end is confirmed, and it has no result. For `run` the
+  execution reads that as an unconfirmed end, since the run's own end inside the distribution is
+  unproven. For `records` the model-evidence lookup reads it as no evidence.
+- Error output, a frame of another request, a failing child, a close without an answer, or a result
+  with a non-zero exit settle as an unconfirmed end.
+- Once the request has settled, no listener of it stays on the child or its pipes; later errors go
+  to a sink.
+- The model-evidence lookup passes an unconfirmed end of its records request on. The job stops
+  `end_unconfirmed` and keeps its checkout. When the job's own abort or deadline ended the lookup's
+  wait first (M1.A1b), the job has already stopped with that cause, and the request's later end
+  changes nothing.
