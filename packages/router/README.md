@@ -120,8 +120,9 @@ with nothing sent:
 
 `releaseFor(providerDataOf(security), provider, operation)` is the same predicate, and
 `releasedSecurity(security, release)` gives the rules the job's view is built under: the global
-rules with the provider's own exclusions on top and only its released sides. A side left out
-withholds every file of that side (`excluded`); a release of both sides without exclusions of
+rules, then, on the files they release (after their case-collision check), the provider's own
+exclusions and only its released sides, so it never releases more. A side left out withholds
+every file of that side (`excluded`); a release of both sides without exclusions of
 its own gives the global rules and the same view.
 
 ### Release rules

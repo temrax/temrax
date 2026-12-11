@@ -53,13 +53,16 @@ released for the job's operation. A refusal comes before any call, with nothing 
 | `attachments_unreleased`   | the request carries attachments and the release of the job's provider does not allow them          |
 | `view_unbound`             | the bound view was built under other release rules than the job provider's (`rulesDigest` differs) |
 
-The release rules of a job are the global rules plus the provider's own `exclude` and its `sides`.
-A side left out marks every file of that side withheld (`excluded`), so a change that shows its
-lines carries no diff; an added file still shows its candidate lines when the candidate side is
+The release rules of a job are the global rules, then the provider's own `exclude` and its `sides`.
+The provider's part applies only to files the global rules released, after their case-collision
+check, so it never releases a file the global rules withhold. A side left out, and a file the
+provider's own `exclude` names, are withheld (`excluded`), so a change that shows their lines
+carries no diff; an added file still shows its candidate lines when the candidate side is
 released. A release with both sides and no exclusions of its own gives the same rules, view and
 hash as the global rules. Each CLI command that runs a job (`route`, `review run`) builds the
-job's view under the release of its first profile's provider; `review run` checks a stored
-verdict's view under the release of the provider that gave it. `temrax doctor --probe-profiles`
+job's view under the release of its first profile's provider. In `review run` the assignment, the
+job and the verdict hold that one view, and a stored verdict's view is checked under the release
+of the provider that gave it. `temrax doctor --probe-profiles`
 applies the same predicate before a probe when `--config-dir` names a configuration: a provider
 the release does not name for `review` gets no probe (`blocked`, with the refusal code).
 
