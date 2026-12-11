@@ -29,6 +29,7 @@ import {
   realDirectory,
   resolveCommit,
   StarterRefusal,
+  afterResult,
   type Pin,
 } from './pinned-review.ts';
 import { readModule } from './queue-gate/v3/module.ts';
@@ -984,7 +985,7 @@ function main(args: readonly string[]): number {
   }
   requireGitleaks();
   const searchList = loadSearchListFromGit();
-  return launch(
+  const exit = launch(
     input,
     searchList,
     {
@@ -994,6 +995,8 @@ function main(args: readonly string[]): number {
     },
     ownFiles(),
   );
+  // After the launcher's own result: the collection starts detached and changes nothing here.
+  return afterResult(exit, { repository: input.repository, tool: input.tool });
 }
 
 if (import.meta.main) {
