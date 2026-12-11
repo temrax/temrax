@@ -40,7 +40,7 @@
       },
       "priceCatalog": "example-catalog-1",
       "apiEquivalentCostUsd": 0.0123,
-      "amountPaidUsd": null
+      "amountPaidUsd": 0
     }
   ],
   "verdictLine": "VERDICT: REQUEST_CHANGES",

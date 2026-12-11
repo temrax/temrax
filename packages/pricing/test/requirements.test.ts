@@ -151,7 +151,7 @@ test('REQ-PRICE-002: each cache tier and long context at hand-calculated rates',
       assert.deepEqual(attemptCost(usage, entry(model), billing), {
         apiEquivalentUsd: usd,
         apiEquivalentMethod: 'exact',
-        amountPaidUsd: billing === 'api' ? usd : 0,
+        amountPaidUsd: billing === 'api' ? usd : null,
         note: null,
       });
   };
@@ -176,7 +176,7 @@ test('REQ-PRICE-002: each cache tier and long context at hand-calculated rates',
     assert.deepEqual(attemptCost(usage, entry('example-openai'), 'subscription'), {
       apiEquivalentUsd: 6,
       apiEquivalentMethod: 'upper',
-      amountPaidUsd: 0,
+      amountPaidUsd: null,
       note: null,
     });
     // Under API billing the amount paid is unknown inside the range, never guessed.
@@ -208,7 +208,7 @@ test('REQ-PRICE-002: each cache tier and long context at hand-calculated rates',
     assert.deepEqual(attemptCost(usage, entry('example-openai'), 'subscription'), {
       apiEquivalentUsd: 0.0154,
       apiEquivalentMethod: 'upper',
-      amountPaidUsd: 0,
+      amountPaidUsd: null,
       note: null,
     });
     // An entry without a cache group prices every input token at the input rate.
@@ -250,10 +250,7 @@ test('REQ-PRICE-002: writes of unknown tier are priced at the higher write rate'
     output_tokens: 1000,
     input_tokens_details: { cached_tokens: 200000 },
   };
-  assert.deepEqual(attemptCost(long, entry('example-openai'), 'subscription'), {
-    ...upper(5.475),
-    amountPaidUsd: 0,
-  });
+  assert.deepEqual(attemptCost(long, entry('example-openai'), 'subscription'), upper(5.475));
   // Long context with writes of known tier keeps their own long-context rate (review round 2):
   // 300000 × 25 for 30-minute writes, 300000 × 50 for 12-hour writes.
   assert.deepEqual(
@@ -329,7 +326,7 @@ test('REQ-PRICE-003: a model without a catalog entry has unknown cost, never 0',
       amountPaidUsd: null,
       note: 'MODEL_NOT_IN_CATALOG',
     });
-  // Missing or inconsistent usage is unknown as well; a subscription still charged nothing.
+  // Missing or inconsistent usage is unknown as well, on either billing.
   assert.deepEqual(attemptCost(null, entry('example-openai'), 'api'), {
     apiEquivalentUsd: null,
     apiEquivalentMethod: null,
@@ -345,9 +342,42 @@ test('REQ-PRICE-003: a model without a catalog entry has unknown cost, never 0',
     {
       apiEquivalentUsd: null,
       apiEquivalentMethod: null,
-      amountPaidUsd: 0,
+      amountPaidUsd: null,
       note: 'USAGE_INCONSISTENT',
     },
   );
   assert.throws(() => attemptCost(usage, entry('example-openai'), 'free' as 'api'), TypeError);
+});
+
+test('REQ-PRICE-002: a catalogued subscription attempt has a known API equivalent and an unknown amount paid (A3-1)', () => {
+  // 1000 × 10 + 100 × 50 = 15000 micro-USD, the same API equivalent on either billing.
+  const usage = tokens(1000, 100, 0, 0);
+  assert.deepEqual(attemptCost(usage, entry('example-openai'), 'subscription'), {
+    apiEquivalentUsd: 0.015,
+    apiEquivalentMethod: 'exact',
+    amountPaidUsd: null,
+    note: null,
+  });
+  // Twin: the same attempt on API billing keeps its exact amount paid.
+  assert.deepEqual(attemptCost(usage, entry('example-openai'), 'api'), {
+    apiEquivalentUsd: 0.015,
+    apiEquivalentMethod: 'exact',
+    amountPaidUsd: 0.015,
+    note: null,
+  });
+  // An entry without a cache group: the same pair on the flat rates, 1000 × 1 + 100 × 2 = 1200.
+  for (const billing of ['api', 'subscription'] as const)
+    assert.deepEqual(attemptCost(usage, entry('example-plain'), billing), {
+      apiEquivalentUsd: 0.0012,
+      apiEquivalentMethod: 'no-cache',
+      amountPaidUsd: null,
+      note: null,
+    });
+  // An unpriced model on a subscription: both amounts unknown, as on the API (A3-4).
+  assert.deepEqual(attemptCost(usage, priceEntry(invented, 'example-missing'), 'subscription'), {
+    apiEquivalentUsd: null,
+    apiEquivalentMethod: null,
+    amountPaidUsd: null,
+    note: 'MODEL_NOT_IN_CATALOG',
+  });
 });

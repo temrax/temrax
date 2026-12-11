@@ -201,7 +201,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **cache tier** — The usage category that selects a cache-specific rate.
 - **long context** — The context-length category for which a different price may apply.
 - **API-equivalent cost** — What measured usage would cost at the applicable API rates.
-- **amount paid** — The actual charge under the billing channel used.
+- **amount paid** — The actual charge under the billing channel used. Unknown for a subscription call, which may be included in the plan or billed as extra usage.
 
 ## State and verdict identifiers
 

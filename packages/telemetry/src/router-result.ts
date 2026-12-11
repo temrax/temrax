@@ -7,7 +7,9 @@ import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from 
 type Attempt = Result['attempts'][number];
 
 const adapter = 'router-result';
-const adapterVersion = 1;
+// Version 2: an amount paid that is unknown is a gap also beside a known API equivalent, and a
+// recorded paid 0 of an attempt that may have run on a subscription is read as unknown.
+const adapterVersion = 2;
 // A router result is a few kilobytes; a larger file is not one.
 const maximumResultBytes = 1024 * 1024;
 
@@ -24,6 +26,16 @@ function billingOf(route: Result['route'], channel: Attempt['channel']): UsagePa
   if (route === 'subscription-only' || channel === 'codex-cli') return 'subscription';
   if (channel === 'openai-agents-api') return 'api';
   return null;
+}
+
+// A subscription call may be included in the plan or billed as extra usage, and nothing in the
+// result says which. Earlier routers recorded 0 for it, which never carried information: a 0 is
+// read as unknown wherever the billing is not `api` (a subscription, or a Claude CLI attempt whose
+// billing result version 1 does not record), for old and new records alike. A 0 under API billing
+// (no usage, nothing charged) stays 0.
+function amountPaidOf(billing: UsagePayload['billing'], attempt: Attempt): number | null {
+  if (attempt.amountPaidUsd === 0 && billing !== 'api') return null;
+  return attempt.amountPaidUsd;
 }
 
 function reviewOutcome(result: Result, digest: string): ReviewOutcomePayload {
@@ -56,6 +68,8 @@ function reviewOutcome(result: Result, digest: string): ReviewOutcomePayload {
 function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attempt, index: number) {
   const lines: string[] = [];
   const place = `attempt-${index}`;
+  const billing = billingOf(route, attempt.channel);
+  const amountPaid = amountPaidOf(billing, attempt);
   if (attempt.usage === null)
     lines.push(
       gapLine(frame, `${place}-usage`, { dimension: 'usage', reason: 'missing_usage', records: 1 }),
@@ -65,7 +79,7 @@ function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attem
       eventLine(frame, 'usage', place, {
         provider: providerOf[attempt.channel],
         model: attempt.model,
-        billing: billingOf(route, attempt.channel),
+        billing,
         tokens: {
           input: attempt.usage.inputTokens,
           cachedInput: null,
@@ -83,19 +97,29 @@ function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attem
         priceCatalog: attempt.priceCatalog,
       }),
     );
-  if (attempt.amountPaidUsd !== null)
+  if (amountPaid !== null)
     lines.push(
       eventLine(frame, 'cost', `${place}-amount-paid`, {
         basis: 'amount_paid',
-        amountUsd: attempt.amountPaidUsd,
+        amountUsd: amountPaid,
         priceCatalog: null,
       }),
     );
-  if (attempt.apiEquivalentCostUsd === null && attempt.amountPaidUsd === null)
+  // Neither amount: one gap for the attempt's cost. Only the amount paid: one gap for it beside
+  // the API equivalent, so an unknown charge is never read as none.
+  if (attempt.apiEquivalentCostUsd === null && amountPaid === null)
     lines.push(
       gapLine(frame, `${place}-cost`, {
         dimension: 'cost',
         reason: attempt.priceCatalog === null ? 'missing_price' : 'missing_cost',
+        records: 1,
+      }),
+    );
+  else if (amountPaid === null)
+    lines.push(
+      gapLine(frame, `${place}-amount-paid`, {
+        dimension: 'cost',
+        reason: 'missing_cost',
         records: 1,
       }),
     );
@@ -135,8 +159,8 @@ function decodeResult(
 
 /**
  * The router's `result.json` (result schema version 1) as telemetry: the outcome, and per attempt
- * its usage and cost, or a gap where the result has none. The job id, the binding's evidence and
- * the cause text are not carried; the result has no time, so `occurredAt` is `null`.
+ * its usage and cost, or a gap where the result has none; an unknown amount paid is a gap beside a
+ * known API equivalent. The job id, the binding's evidence and the cause text are not carried; the result has no time, so `occurredAt` is `null`.
  */
 export const routerResultSource: TelemetrySource = Object.freeze({
   adapter,
