@@ -159,6 +159,7 @@
           "packages/schema/result-v1.schema.json",
           "packages/schema/review-role-result-v1.schema.json",
           "packages/schema/review-verdict-v1.schema.json",
+          "packages/schema/router-job-record-v2.schema.json",
           "packages/schema/slot-state-v1.schema.json",
           "packages/schema/src/",
           "packages/schema/stack-request-v1.schema.json",
