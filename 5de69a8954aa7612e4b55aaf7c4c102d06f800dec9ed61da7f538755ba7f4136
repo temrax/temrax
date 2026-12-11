@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M1.S1p","previous":null,"protective":true,"revision":1,"risks":["review-assignment"],"schemaVersion":2,"scope":["scripts/test/","temrax.config.json"],"surfaces":[]}
