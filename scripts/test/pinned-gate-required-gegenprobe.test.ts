@@ -202,22 +202,29 @@ function scenarios(): Scenario[] {
     confirmation: 'confirmed',
     records: 'checked',
   });
-  for (const [privateRoot, stage, pin] of [
-    ['missing', 'absent', 'with-preliminary'],
-    ['missing', 'observing', 'without-preliminary'],
-    ['missing', 'required', 'with-preliminary'],
-    ['missing', 'required', 'without-preliminary'],
-    ['missing', 'accepted', 'with-preliminary'],
-    ['file', 'observing', 'with-preliminary'],
-    ['file', 'required', 'with-preliminary'],
-  ] as const)
+  // Without the private state folder: a refusal under a required queue gate, the session's own
+  // temporary folder on the other paths.
+  for (const [index, [privateRoot, stage, pin, records]] of (
+    [
+      ['missing', 'absent', 'with-preliminary', 'checked'],
+      ['missing', 'observing', 'without-preliminary', 'moved-always'],
+      ['missing', 'required-then-observing', 'with-preliminary', 'other-refusal'],
+      ['missing', 'required', 'with-preliminary', 'checked'],
+      ['missing', 'observing-then-required', 'with-preliminary', 'checked'],
+      ['missing', 'required', 'without-preliminary', 'checked'],
+      ['missing', 'accepted', 'with-preliminary', 'checked'],
+      ['file', 'observing', 'with-preliminary', 'moved-once'],
+      ['file', 'absent', 'without-preliminary', 'other-refusal'],
+      ['file', 'required', 'with-preliminary', 'checked'],
+    ] as const
+  ).entries())
     add(
       {
         stage,
         pin,
-        preliminary: 'evidence-pending',
-        confirmation: next(CONFIRMATIONS),
-        records: 'checked',
+        preliminary: PRELIMINARIES[index % PRELIMINARIES.length]!,
+        confirmation: CONFIRMATIONS[index % 2]!,
+        records,
       },
       privateRoot,
     );
@@ -282,9 +289,19 @@ function expectedOutcome(scenario: Scenario): Outcome {
   if (path === 'refused') return refused('queue_gate_stage_refused');
   if (path === 'required' && scenario.pin === 'without-preliminary')
     return refused('pin_unsupported');
-  // The launcher never creates the private state folder; the check is the last of step 3.
-  if (scenario.privateRoot !== 'folder') return refused('temporary_unavailable');
   const required = path === 'required';
+  // The launcher never creates the private state folder. Under a required queue gate the check is
+  // the last of step 3; on the other paths the children keep the session's own temporary folder and
+  // the line says so.
+  const session = scenario.privateRoot !== 'folder';
+  if (required && session) return refused('temporary_unavailable');
+  const requiredLine = (stop: boolean) => ({
+    queueGate: 'required',
+    'has:gate': false,
+    'has:preliminary': true,
+    'has:stop': stop,
+    'has:temporary': false,
+  });
   const children: Child[] = [];
   if (required) {
     children.push('preliminary');
@@ -300,7 +317,7 @@ function expectedOutcome(scenario: Scenario): Outcome {
         children,
         stop: { step: 'preliminary' },
         stopCarries: carries,
-        line: { queueGate: 'required', gate: false, preliminary: true, stop: true },
+        line: requiredLine(true),
       };
   } else children.push('gate');
   // The confirmation is asked and recorded; it stops nothing in any stage.
@@ -325,7 +342,7 @@ function expectedOutcome(scenario: Scenario): Outcome {
       children,
       stop: { step: 'records', code: 'records_refused', reason: refusal },
       stopCarries: [],
-      line: { queueGate: 'required', gate: false, preliminary: true, stop: true, attempts: runs },
+      line: { ...requiredLine(true), attempts: runs },
     };
   return {
     enqueued: true,
@@ -338,8 +355,10 @@ function expectedOutcome(scenario: Scenario): Outcome {
     stop: null,
     stopCarries: [],
     line: required
-      ? { queueGate: 'required', gate: false, preliminary: true, stop: false, attempts: runs }
-      : { keys: TODAY_KEYS },
+      ? { ...requiredLine(false), attempts: runs }
+      : session
+        ? { keys: [...TODAY_KEYS, 'temporary'].sort(), temporary: 'session' }
+        : { keys: TODAY_KEYS },
   };
 }
 
@@ -701,7 +720,9 @@ function launchScenario(
   const writes: (readonly string[])[] = [];
   const lines: Record<string, unknown>[] = [];
   let recordsRuns = 0;
-  const observe = (child: Child, argv: readonly string[], env: NodeJS.ProcessEnv) => {
+  const observe = (child: Child, argv: readonly string[], given: NodeJS.ProcessEnv) => {
+    // A child given no environment of its own inherits the session's.
+    const env = given ?? process.env;
     const temporary = Object.entries(env).filter(([name]) =>
       ['temp', 'tmp', 'tmpdir'].includes(name.toLowerCase()),
     );
@@ -800,12 +821,27 @@ function launchScenario(
   if (expected.launcher !== 'submitted' && remoteRecords(world) !== before)
     problems.push('records were published without a submit');
   // The temporary folder: one fresh folder below `<privateRoot>/launcher`, the same for every child
-  // of the run, present during each call and gone afterwards.
+  // of the run, present during each call and gone afterwards. Without the private state folder
+  // (only reachable off the required path) every child keeps the session's own TEMP, TMP and TMPDIR.
   const runParent = join(privateRoot, 'launcher');
   const folders = new Set(calls.map((call) => call.folder));
   if (folders.size > 1) problems.push(`the children ran in ${folders.size} folders`);
+  const session = scenario.privateRoot !== 'folder';
   for (const call of calls) {
     const label = `${call.child}:`;
+    if (session) {
+      for (const name of ['TEMP', 'TMP', 'TMPDIR']) {
+        const own = process.env[name];
+        const given = call.temporary
+          .filter(([key]) => key.toLowerCase() === name.toLowerCase())
+          .map(([, value]) => value);
+        if (own === undefined ? given.some((value) => value !== undefined) : given.length === 0)
+          problems.push(`${label} ${name} is not the session value`);
+        if (given.some((value) => value !== own))
+          problems.push(`${label} ${name} differs from the session value`);
+      }
+      continue;
+    }
     if (typeof call.folder !== 'string') {
       problems.push(`${label} no TEMP`);
       continue;
@@ -840,8 +876,7 @@ function launchScenario(
   const lineFacts: Record<string, unknown> = {};
   for (const key of Object.keys(expected.line)) {
     if (key === 'keys') lineFacts.keys = Object.keys(line).sort();
-    else if (key === 'gate' || key === 'preliminary' || key === 'stop')
-      lineFacts[key] = Object.hasOwn(line, key);
+    else if (key.startsWith('has:')) lineFacts[key] = Object.hasOwn(line, key.slice(4));
     else if (key === 'attempts')
       // The notes say the line names the runs; a count or a list of the runs both name them.
       lineFacts.attempts = Array.isArray(line.attempts) ? line.attempts.length : line.attempts;
@@ -900,10 +935,10 @@ test('the launcher under a required queue gate answers every oracle scenario as 
         if (call.child === 'gate') gateArguments.set(scenario.pin, call.argv);
         if (call.child === 'preliminary') preliminaryArguments.push([scenario.pin, call.argv]);
       }
-      // Fresh for each run: no earlier run used the same folder.
+      // Fresh for each run: no earlier run used the same folder (the session folder is not one).
       const fresh: string[] = [];
       for (const folder of new Set(calls.map((call) => call.folder)))
-        if (typeof folder === 'string') {
+        if (typeof folder === 'string' && scenario.privateRoot === 'folder') {
           if (seenFolders.has(folder)) fresh.push('the run folder is not fresh');
           seenFolders.add(folder);
         }
