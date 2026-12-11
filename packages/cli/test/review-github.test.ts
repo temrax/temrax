@@ -24,7 +24,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { json, message, reasoning, response } from '../../router/test/support/openai.ts';
 import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
-import { gitPath, KEY_NAME, makeWorld, MODEL } from './support/world.ts';
+import { gitPath, KEY_NAME, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import type { World } from './support/world.ts';
 
 const PULL = 7;
@@ -34,10 +34,10 @@ const OPENAI_KEY = 'TEMRAX_EXAMPLE_OPENAI_KEY';
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const ANSWER = 'VERDICT: APPROVE';
 
-// A version-5 configuration that sets up only review: an OpenAI reviewer over the Responses API
-// for a Claude author, whose family needs a profile of its own.
+// A version-6 configuration that sets up only review: an OpenAI reviewer over the Responses API
+// for a Claude author, whose family needs a profile of its own; both providers released.
 const CONFIG = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   router: {
     route: 'api-first',
     assignments: [{ role: 'code-review', profiles: ['sol'] }],
@@ -54,6 +54,7 @@ const CONFIG = {
       { provider: 'openai', name: OPENAI_KEY },
     ],
   },
+  security: { providerData: RELEASE },
   review: { familyPolicy: [{ role: 'code-review', policy: 'other-family' }], rounds: 2 },
   mergeGovernance: { verdict: { effectLevel: 'required' } },
 };

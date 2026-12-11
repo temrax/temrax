@@ -256,14 +256,16 @@ Read each identifier in the field that owns it. For example, a pull request can 
 
 ### Review, gate and oracle verdicts
 
-| Identifier        | German display         | Meaning                                                                                                    |
-| ----------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `APPROVE`         | freigegeben            | The reviewer approves the assessed candidate.                                                              |
-| `REQUEST_CHANGES` | Änderungen angefordert | The reviewer requests changes to the assessed candidate.                                                   |
-| `would_merge`     | würde mergen           | An observing gate records that the candidate would be allowed to merge.                                    |
-| `would_block`     | würde sperren          | An observing gate records that the candidate would be blocked.                                             |
-| `passed`          | bestanden              | The independent oracle's check succeeded. The CI adapter also uses this identifier for a successful check. |
-| `failed`          | fehlgeschlagen         | The independent oracle's check failed. The CI adapter also uses this identifier for a failed check.        |
+| Identifier         | German display         | Meaning                                                                                                    |
+| ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `APPROVE`          | freigegeben            | The reviewer approves the assessed candidate.                                                              |
+| `REQUEST_CHANGES`  | Änderungen angefordert | The reviewer requests changes to the assessed candidate.                                                   |
+| `would_merge`      | würde mergen           | An observing gate records that the candidate would be allowed to merge.                                    |
+| `would_block`      | würde sperren          | An observing gate records that the candidate would be blocked.                                             |
+| `evidence_pending` | Nachweis ausstehend    | The preliminary judgement found nothing that stops the delivery; the queue run's evidence is outstanding.  |
+| `stopped`          | gestoppt               | The preliminary judgement found a reason that stops the delivery before the queue run.                     |
+| `passed`           | bestanden              | The independent oracle's check succeeded. The CI adapter also uses this identifier for a successful check. |
+| `failed`           | fehlgeschlagen         | The independent oracle's check failed. The CI adapter also uses this identifier for a failed check.        |
 
 ### Finding severities, read profiles and disclosures
 

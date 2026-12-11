@@ -29,8 +29,17 @@ export const KEY_NAME = 'TEMRAX_EXAMPLE_ANTHROPIC_KEY';
 // Shaped like no real key: a fixed prefix of invented words and digits.
 export const KEY_VALUE = 'invented-key-value-4815162342-never-real';
 
+// The project's data release of the tests (configuration version 6): every operation, both sides and
+// attachments for both providers, so a job sends what it always sent; refusals have tests of their own.
+export const RELEASE = ['anthropic', 'openai'].map((provider) => ({
+  provider,
+  operations: ['review', 'qa', 'role'],
+  sides: ['base', 'candidate'],
+  attachments: true,
+}));
+
 export const CONFIG = {
-  schemaVersion: 1,
+  schemaVersion: 6,
   router: {
     route: 'api-first',
     assignments: [{ role: 'reviewer', profiles: ['claude-review'] }],
@@ -47,6 +56,7 @@ export const CONFIG = {
     },
   ],
   credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
+  security: { providerData: RELEASE },
 };
 
 // The test's own choice of Git: on Windows the real executable behind the launcher in `cmd`,

@@ -12,7 +12,23 @@ export { imageOf, surfaceImages } from './image.ts';
 export { decisionRecord, diffDigest } from './decision.ts';
 export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
 export { renderGateReport } from './report.ts';
-export { judgeGate } from './compose.ts';
+export { judgeGate, judgePreliminary } from './compose.ts';
+export type { PreliminaryJudged } from './compose.ts';
+export {
+  preliminaryAnswer,
+  QUEUE_GATE_COMPONENT,
+  queueGateStage,
+  reasonClass,
+  reasonClasses,
+} from './preliminary.ts';
+export type {
+  PreliminaryAnswer,
+  PreliminaryReason,
+  PreliminaryRefusal,
+  QueueGateStage,
+  ReasonClass,
+  ScopeExceeded,
+} from './preliminary.ts';
 export { snapshotRefs } from './refs.ts';
 export { ValidityFailureError } from './validity-failure.ts';
 export type {

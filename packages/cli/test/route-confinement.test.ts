@@ -14,7 +14,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { parseQualification, readQualification, writeQualification } from '../src/qualification.ts';
 import { codexStub } from './support/codex-stub.ts';
-import { gitPath, makeWorld } from './support/world.ts';
+import { gitPath, makeWorld, RELEASE } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import type { World } from './support/world.ts';
 import type { Host } from '../src/host.ts';
@@ -23,7 +23,7 @@ const PROMPT = 'Review the change to example.ts and answer with a verdict line.'
 const DAY = 86_400_000;
 
 const config = (router: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => ({
-  schemaVersion: 4,
+  schemaVersion: 6,
   router: {
     route: 'subscription-only',
     assignments: [{ role: 'reviewer', profiles: ['codex-review'] }],
@@ -41,6 +41,7 @@ const config = (router: Record<string, unknown> = {}, top: Record<string, unknow
     },
   ],
   credentials: { names: [] },
+  security: { providerData: RELEASE },
   ...top,
 });
 
@@ -224,7 +225,12 @@ test(
     // A path below the system's temporary folder that no one creates.
     const absent = join(tmpdir(), `temrax-route-confinement-absent-${randomUUID()}`);
     const security = (denyPaths: string[]) => ({
-      security: { exclude: [], secretPatterns: [], readProfile: { denyPaths, allowedTools: [] } },
+      security: {
+        exclude: [],
+        secretPatterns: [],
+        readProfile: { denyPaths, allowedTools: [] },
+        providerData: RELEASE,
+      },
     });
     const refused = setup(t, {}, security([absent]));
     const job = await refused.route();

@@ -19,6 +19,7 @@ test(
     const older = { ...reviewOnly('required'), schemaVersion: 4 } as Record<string, unknown>;
     delete older.review;
     delete older.mergeGovernance;
+    delete older.security;
     const unconfigured = await setup(t, 'VERDICT: APPROVE', { config: older });
     assert.equal(await run(unconfigured.args('run'), unconfigured.world.host), EXIT.refused);
     assert.equal(unconfigured.lastLine().refusal, 'review_unconfigured');

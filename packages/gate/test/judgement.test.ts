@@ -431,6 +431,7 @@ test('the required set comes only from contract, configuration and diff', () => 
 test('no force switch exists', () => {
   // The package exports these functions and the code and kind lists; none of them skips a check.
   assert.deepEqual(Object.keys(gate).sort(), [
+    'QUEUE_GATE_COMPONENT',
     'QueueRunSeamRefusal',
     'ValidityFailureError',
     'admitVerifyRun',
@@ -444,14 +445,19 @@ test('no force switch exists', () => {
     'judgeAcceptances',
     'judgeDelivery',
     'judgeGate',
+    'judgePreliminary',
     'judgeQueueRun',
     'judgeServerVerify',
     'judgeVerifyRun',
     'planArtifactName',
+    'preliminaryAnswer',
     'publishedKinds',
     'publishedRefs',
+    'queueGateStage',
     'queueRunReads',
     'queueSubjectWith',
+    'reasonClass',
+    'reasonClasses',
     'reasonCodes',
     'recordTipsOf',
     'renderGateReport',

@@ -278,7 +278,14 @@ async function runRow(t: test.TestContext, row: Row) {
     {
       registry: new ProviderRegistry([adapter]),
       credentials: { read: () => undefined },
-      config: { ...resolveConfig({}), credentials: routerConfig.credentials },
+      config: {
+        ...resolveConfig({}),
+        credentials: routerConfig.credentials,
+        security: {
+          ...resolveConfig({}).security,
+          providerData: routerConfig.security.providerData,
+        },
+      },
       cli: { checkoutRoot: checkouts, probe },
       personalHost: personalHost(),
       ...(dispatchClock === undefined ? {} : { clock: dispatchClock }),

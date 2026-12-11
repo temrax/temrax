@@ -103,6 +103,8 @@ export type {
   Transport,
 } from './providers/openai-responses-api.ts';
 
+export { providerDataOf, releasedSecurity, releaseFor } from './release.ts';
+export type { ReleaseAnswer, ReleaseRefusal } from './release.ts';
 export {
   nativeLauncher,
   PathResolutionStopped,
@@ -128,6 +130,7 @@ export {
   VIEW_FORMAT,
   viewItems,
   ViewRefusal,
+  rulesDigest,
 } from './view/view.ts';
 export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
 export { bindRequest, carriesRawDiff } from './view/request.ts';

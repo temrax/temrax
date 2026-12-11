@@ -122,6 +122,28 @@ export interface UnknownValidity extends ValidityFailure {
   readonly step: 'view' | 'base_changes' | 'head_changes';
 }
 
+/** The preliminary judgement's answer: the judgement of the subject, or the composition's refusal. */
+export type PreliminaryJudged =
+  | {
+      readonly status: 'judged';
+      readonly subject: {
+        readonly repository: string;
+        readonly pullRequest: number;
+        readonly base: string;
+        readonly head: string;
+        readonly tree: string;
+      };
+      readonly judgement: Judgement;
+      readonly unknownValidity: readonly UnknownValidity[];
+    }
+  | {
+      readonly status: 'refused';
+      readonly reason: {
+        readonly code: GateRefusalCode;
+        readonly detail: Readonly<Record<string, unknown>>;
+      };
+    };
+
 export type GateAnswer =
   | {
       readonly status: 'decided';
@@ -327,17 +349,8 @@ async function commitOf(git: GitRepository, name: string, commit: string): Promi
  * Judges the pull request `input.subject` and writes the decision record. Closed by default: any
  * unknown blocks with a reason, and a technical failure refuses and writes nothing.
  */
-export async function judgeGate(input: GateInput): Promise<GateAnswer> {
-  try {
-    return await judgeAndWrite(input);
-  } catch (error) {
-    if (error instanceof Refused)
-      return { status: 'refused', reason: { code: error.code, detail: error.detail } };
-    throw error;
-  }
-}
-
-async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
+/** What one reading of the composition's inputs judged; `judgeGate` and `judgePreliminary` share it. */
+async function readAndJudge(input: GateInput) {
   const { git, subject } = input;
   const configuration = await readBase(git, subject.base);
   const { config } = configuration;
@@ -402,6 +415,47 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     },
     config,
   );
+  return { configuration, refs, before, judged, changed, judgement, unknownValidity };
+}
+
+export async function judgeGate(input: GateInput): Promise<GateAnswer> {
+  try {
+    return await judgeAndWrite(input);
+  } catch (error) {
+    if (error instanceof Refused)
+      return { status: 'refused', reason: { code: error.code, detail: error.detail } };
+    throw error;
+  }
+}
+
+/**
+ * The preliminary judgement of a delivery (row M7.7a): what `judgeGate` reads, through the same
+ * reading step, judged without a green record, and nothing written: no decision record, no store,
+ * no report, no second read of the tips. A green record or recheck sources in `input` are not read:
+ * the preliminary judgement never takes the host's evidence, so its verify reason is
+ * `verify_missing` by construction.
+ */
+export async function judgePreliminary(input: GateInput): Promise<PreliminaryJudged> {
+  try {
+    const { judged, judgement, unknownValidity } = await readAndJudge({
+      ...input,
+      green: null,
+      verification: null,
+      verified: undefined,
+    });
+    return { status: 'judged', subject: judged, judgement, unknownValidity };
+  } catch (error) {
+    if (error instanceof Refused)
+      return { status: 'refused', reason: { code: error.code, detail: error.detail } };
+    throw error;
+  }
+}
+
+async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
+  const { git } = input;
+  const { configuration, refs, before, judged, changed, judgement, unknownValidity } =
+    await readAndJudge(input);
+  const { config } = configuration;
   const built = decisionRecord({
     judgement,
     effectLevel: mergeGovernanceSettings(config).gate.effectLevel,

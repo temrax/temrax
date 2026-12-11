@@ -296,12 +296,14 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     candidate: request.candidate,
     git: request.git,
   };
+  // The view under the release of the job's provider: what that provider may receive.
   const read = await readJobView(
     host,
     places,
     commits,
     config,
     Date.now() + limits.limits.jobTimeoutMs,
+    profiles[0]?.provider ?? null,
   );
   const bound = bindJobRequest(head, read, {
     operation: request.operation,

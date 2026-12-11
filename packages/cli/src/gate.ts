@@ -8,8 +8,23 @@
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
-import { judgeGate, snapshotRefs, surfaceImages, writeAcceptance } from '@temrax/gate';
-import type { GateAnswer, GateInput } from '@temrax/gate';
+import {
+  judgeGate,
+  judgePreliminary,
+  preliminaryAnswer,
+  queueGateStage,
+  snapshotRefs,
+  surfaceImages,
+  writeAcceptance,
+} from '@temrax/gate';
+import type {
+  GateAnswer,
+  GateInput,
+  PreliminaryAnswer,
+  PreliminaryJudged,
+  PreliminaryRefusal,
+} from '@temrax/gate';
+import type { EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
 import {
@@ -17,6 +32,7 @@ import {
   isAncestor,
   isWorkingTreeClean,
   localEvidenceStore,
+  pathsOutsideScope,
   recordDigest,
   refTips,
   resolveCommit,
@@ -66,6 +82,12 @@ export { VCS_ADAPTERS } from './pull-vcs.ts';
 
 /** The options of `temrax gate`. None of them answers for a check. */
 export const GATE_OPTIONS = { ...PULL_OPTIONS, '--green': 'value', '--checkout': 'value' } as const;
+
+/**
+ * The options of `temrax gate --preliminary` (row M7.7a): the pull request's, without a green record
+ * or a checkout, so `--green` and `--checkout` are refused as unknown options.
+ */
+export const GATE_PRELIMINARY_OPTIONS = { ...PULL_OPTIONS, '--preliminary': 'flag' } as const;
 
 /** The options of `temrax gate accept`: no account, no answer; the approver types at a terminal. */
 export const GATE_ACCEPT_OPTIONS = { ...PULL_OPTIONS, '--surface': 'list' } as const;
@@ -319,6 +341,7 @@ async function decideOnPlatform(
   } catch (error) {
     return stopped(error);
   }
+  refuseUnderRequiredQueueGate(configuration.config);
   let merged: Awaited<ReturnType<typeof mergeCommit>>;
   try {
     merged = await mergeCommit(delivery.repository, run.pull.base, run.pull.head);
@@ -346,6 +369,153 @@ async function decideOnPlatform(
   } finally {
     await removeCheckout(delivery.repository, folder);
   }
+}
+
+/** The queue gate's stage at the base; a stage that is not one of the queue gate's refuses. */
+function stageAtBase(config: EffectiveConfig): 'absent' | 'observing' | 'required' {
+  const stage = queueGateStage(config);
+  if (stage.status === 'refused')
+    throw new CliRefusal(
+      'queue_gate_stage_refused',
+      "the base's stage plan names the queue gate in a stage that is not one of its own",
+    );
+  return stage.stage;
+}
+
+/**
+ * The merge path under a required queue gate (row M7.7a): only the queue run's decision lets a
+ * delivery land, so plain `temrax gate` refuses before it judges; it reports, merges and enqueues
+ * nothing.
+ */
+function refuseUnderRequiredQueueGate(config: EffectiveConfig): void {
+  if (stageAtBase(config) === 'required')
+    throw new CliRefusal(
+      'queue_gate_selected',
+      'the queue gate is required at the base, so only its run decides: run temrax gate --preliminary',
+    );
+}
+
+/**
+ * `temrax gate --preliminary` (row M7.7a): the preliminary judgement of the pull request, read only.
+ * It forms the merge the gate would judge, judges it with `judgePreliminary`, reads the paths
+ * outside the contract's scope over that merge, and answers `evidence_pending`, `stopped` or
+ * `refused`. It never reports, merges or enqueues, and writes into no store.
+ */
+async function preliminary(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, GATE_PRELIMINARY_OPTIONS);
+  if (!options.flag('--preliminary'))
+    throw new CliRefusal('missing_option', 'option --preliminary is required');
+  const delivery = deliveryOf(host, options);
+  const { pull } = await readPull(host, delivery);
+  let configuration: BaseConfiguration;
+  try {
+    configuration = await readBase(delivery.repository, pull.base);
+  } catch (error) {
+    return stopped(error);
+  }
+  const queueGate = stageAtBase(configuration.config);
+  const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+    host.write(
+      JSON.stringify({
+        command: 'gate',
+        mode: 'preliminary',
+        exit,
+        pullRequest: delivery.number,
+        base: pull.base,
+        head: pull.head,
+        contract: { package: delivery.contract.package, digest: delivery.digest },
+        queueGate,
+        ...fields,
+      }),
+    );
+    return exit;
+  };
+  const refusedWith = (code: string): ExitCode => {
+    const refusal: PreliminaryRefusal = { status: 'refused', reason: { code, detail: {} } };
+    const answer = preliminaryAnswer(refusal, []);
+    return out(EXIT.jobBlocked, { ...answer, tree: null });
+  };
+  const repository = delivery.repository;
+  // The merge the gate would judge: the head with the local adapter, which merges fast-forward only;
+  // on GitHub the merge commit of base and head, formed in the records repository and never pushed.
+  let merge: string;
+  if (delivery.adapter.vcs === 'local') {
+    let fastForward: boolean;
+    try {
+      fastForward = await isAncestor(repository, pull.base, pull.head);
+    } catch (error) {
+      return stopped(error);
+    }
+    if (!fastForward) return refusedWith('non_fast_forward');
+    merge = pull.head;
+  } else {
+    let merged: Awaited<ReturnType<typeof mergeCommit>>;
+    try {
+      merged = await mergeCommit(repository, pull.base, pull.head);
+    } catch (error) {
+      if (error instanceof LocalGitFailure)
+        throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+      throw error;
+    }
+    if ('conflict' in merged) return refusedWith('merge_conflict');
+    merge = merged.commit;
+  }
+  const places = placesOf(host.home);
+  const judged = await judgePreliminary({
+    git: repository,
+    subject: {
+      repository: delivery.name,
+      pullRequest: delivery.number,
+      base: pull.base,
+      head: pull.head,
+      merge,
+    },
+    contract: delivery.digest,
+    green: null,
+    verification: null,
+    viewOf: pairViews(host, places, repository, configuration),
+  });
+  const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
+    pathsOutsideScope(
+      repository,
+      { base: pull.base, head: pull.head, tree, commit: merge },
+      delivery.contract,
+    ),
+  );
+  return out(exit, { ...answer, tree: judged.status === 'judged' ? judged.subject.tree : null });
+}
+
+/**
+ * The preliminary answer and its exit, with the paths outside the contract's scope read after the
+ * judgement (row M7.7a). A Git failure in that read comes after the judgement, so it is the answer
+ * `refused` with `git_failed` and exit 2, as the composition's own refusals are; exit 3 stays for
+ * refusals before any judgement. Any other failure is unexpected and propagates.
+ */
+export async function preliminaryOutcome(
+  judged: PreliminaryJudged,
+  readScope: (tree: string) => Promise<string[]>,
+): Promise<{ readonly answer: PreliminaryAnswer; readonly exit: ExitCode }> {
+  let outside: string[] = [];
+  if (judged.status === 'judged') {
+    try {
+      outside = await readScope(judged.subject.tree);
+    } catch (error) {
+      if (!(error instanceof VerifyRefusal) && !(error instanceof LocalGitFailure)) throw error;
+      const refusal: PreliminaryRefusal = {
+        status: 'refused',
+        reason: { code: 'git_failed', detail: { step: 'scope' } },
+      };
+      return { answer: preliminaryAnswer(refusal, []), exit: EXIT.jobBlocked };
+    }
+  }
+  const answer = preliminaryAnswer(judged, outside);
+  const exit =
+    answer.state === 'evidence_pending'
+      ? EXIT.passed
+      : answer.state === 'stopped'
+        ? EXIT.domainBlocked
+        : EXIT.jobBlocked;
+  return { answer, exit };
 }
 
 /** `temrax gate`: judge, report, and merge an open decision of a required gate. */
@@ -385,6 +555,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   };
   if (checkout === null) return decideOnPlatform(host, delivery, { vcs, pull, green }, out);
   const configuration = await recheckBase(checkout, delivery, pull.base);
+  refuseUnderRequiredQueueGate(configuration.config);
   let fastForward: boolean;
   try {
     fastForward = await isAncestor(delivery.repository, pull.base, pull.head);
@@ -521,5 +692,6 @@ export async function gateCommand(argv: readonly string[], host: Host): Promise<
   if (first === 'records') return gateRecords(rest, host);
   if (first === 'queue-plan') return gateQueuePlan(rest, host);
   if (first === 'queue-run') return gateQueueRun(rest, host);
+  if (argv.includes('--preliminary')) return preliminary(argv, host);
   return decide(argv, host);
 }
