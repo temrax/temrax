@@ -1202,26 +1202,40 @@ export function launch(
     });
     return 3;
   }
-  let temporary: string;
+  let temporary: string | null;
   try {
     temporary = createTemporaryFolder(seams.privateRoot);
   } catch {
-    seams.line({
-      launcher: 'refused',
-      code: 'temporary_unavailable',
-      check: null,
-      message: 'the launcher could not create its temporary folder',
-    });
-    return 3;
+    // Under `required` the folder is a condition. Absent or `observing`, nothing binds: the children
+    // get the session's temporary folder, as before row M7.7b, and the line says so.
+    if (prepared.queueGate === 'required') {
+      seams.line({
+        launcher: 'refused',
+        code: 'temporary_unavailable',
+        check: null,
+        message: 'the launcher could not create its temporary folder',
+      });
+      return 3;
+    }
+    temporary = null;
   }
   try {
-    return submitOnPath(input, searchList, seams, target, prepared, childEnvironment(temporary));
+    return submitOnPath(
+      input,
+      searchList,
+      seams,
+      target,
+      prepared,
+      temporary === null ? process.env : childEnvironment(temporary),
+      temporary === null,
+    );
   } finally {
-    try {
-      rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
-    } catch {
-      seams.say(`the temporary folder ${temporary} could not be removed`);
-    }
+    if (temporary !== null)
+      try {
+        rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        seams.say(`the temporary folder ${temporary} could not be removed`);
+      }
   }
 }
 
@@ -1232,6 +1246,7 @@ function submitOnPath(
   target: ReturnType<LauncherSeams['readTarget']>,
   prepared: PreparedLaunch,
   environment: NodeJS.ProcessEnv,
+  sessionTemporary: boolean,
 ): number {
   const required = prepared.queueGate === 'required';
   let gate: GateRun | null = null;
@@ -1249,7 +1264,13 @@ function submitOnPath(
   const answered = () =>
     required
       ? { queueGate: prepared.queueGate, ...record, preliminary, confirmation, records, attempts }
-      : { ...record, gate, confirmation, records };
+      : {
+          ...record,
+          gate,
+          confirmation,
+          records,
+          ...(sessionTemporary ? { temporary: 'session' } : {}),
+        };
   const publish = () => {
     const published = publishRecords(
       input,

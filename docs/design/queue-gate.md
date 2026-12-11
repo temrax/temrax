@@ -773,8 +773,10 @@ base and builds the half of steps 1 to 3 that is not the command's
   the grant down). The launcher makes its folders with a plain `mkdir` (mode 0700), so they inherit
   that list, and sets no access list itself. It never creates the state folder: one it made would
   not be private (mode bits mean nothing on Windows, and the home folder may hand down another
-  account's access, as on the own host), so without it the launcher exits 3 with
-  `temporary_unavailable` before anything runs; any CLI command that keeps state creates it. The
+  account's access, as on the own host). Without it, under `required` the launcher exits 3 with
+  `temporary_unavailable` before anything runs; any CLI command that keeps state creates it. Absent
+  or `observing`, where nothing binds, the children keep the session's temporary folder as before
+  row M7.7b, and the line adds `temporary: session`. The
   run folder is removed after the run, whatever the run answered; one that cannot be removed is named
   on standard error and changes no exit. So a verdict's validity never depends on the calling
   session's `TEMP`: in a session whose `TEMP` carries a foreign access entry, the helper that

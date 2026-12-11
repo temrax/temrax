@@ -683,7 +683,7 @@ test('the temporary folder: every pinned child gets the launcher folder, not the
   }
 });
 
-test('the temporary folder: without the CLI private state folder the launcher refuses temporary_unavailable and makes none', (t) => {
+test('the temporary folder: under required without the CLI private state folder the launcher refuses temporary_unavailable and makes none', (t) => {
   const w = world(t);
   const missing = join(w.root, 'no-state');
   const d = desk(t, w, { privateRoot: missing });
@@ -697,6 +697,26 @@ test('the temporary folder: without the CLI private state folder the launcher re
   const file = desk(t, w, { privateRoot: missing });
   assert.equal(launch(w.input(), searchList(t), file.seams, OWN), 3);
   assert.equal(file.lines[0]?.code, 'temporary_unavailable');
+});
+
+test('the temporary folder: under observing without the state folder the children keep the session folder, as before, and the line says so', (t) => {
+  for (const stage of ['observing', null]) {
+    const w = world(t, config(stage));
+    const missing = join(w.root, 'no-state');
+    const d = desk(t, w, { privateRoot: missing });
+    assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 0, String(stage));
+    assert.deepEqual(children(d), ['gate', 'confirmation', 'records'], String(stage));
+    for (const call of d.calls)
+      assert.deepEqual(
+        call.temp,
+        [process.env.TEMP, process.env.TMP, process.env.TMPDIR],
+        `${stage} ${call.child}`,
+      );
+    assert.equal(d.lines[0]?.temporary, 'session', String(stage));
+    assert.equal(enqueues(d).length, 1, String(stage));
+    assert.equal(existsSync(missing), false, String(stage));
+  }
+  // The twin under required: refused, nothing enqueued (the test above).
 });
 
 test(

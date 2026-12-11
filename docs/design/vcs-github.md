@@ -226,7 +226,8 @@ is passed through.
    commit must hold `packages/gate/src/preliminary.ts` as a regular file, or the launcher exits 3
    with `pin_unsupported` ([queue gate](queue-gate.md), "The launcher under `required`"). Last, the
    launcher creates its temporary folder for the run (step 8); if it cannot, it exits 3 with
-   `temporary_unavailable`.
+   `temporary_unavailable` under `required`, and otherwise goes on with the session's temporary
+   folder, as before, and `temporary: session` in its line.
 4. Today's submit, in shared code, reading the pull request again, in this order: a merged pull
    request ends with nothing changed; one that is not open is refused; a base branch other than
    `main` is refused; a tip of the base branch other than the base of step 1 is refused; a head other
@@ -287,7 +288,7 @@ is passed through.
    records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a folder the launcher creates
    fresh for the run below `.temrax/state/launcher` in the user's home folder with a plain `mkdir`,
    inheriting the access list of the CLI's private state folder, which it never creates itself
-   (without it: `temporary_unavailable`), and removes afterwards, whatever the run answered; one it cannot remove is named on standard error. A verdict's validity then never
+   (without it: step 3), and removes afterwards, whatever the run answered; one it cannot remove is named on standard error. A verdict's validity then never
    depends on the calling session's temporary folder.
 
 Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; 2 for a stop

@@ -1755,7 +1755,7 @@ The command is the same. The base's last `queue-gate` record chooses what the la
 
 A stop exits 2 and enqueues nothing. Every pinned child runs with a temporary folder the launcher
 owns, below the CLI's private `.temrax/state` in the home folder (any CLI command that keeps
-state creates it), so a session's own `TEMP` cannot make a
+state creates it; under `required` the submit refuses without it), so a session's own `TEMP` cannot make a
 verdict's view unbuildable.
 
 ## Fallback while the router was observing
