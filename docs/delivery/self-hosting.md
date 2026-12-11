@@ -1787,10 +1787,15 @@ refuses this version-6 file with `config_refused`, `unsupported_version`. After 
 - the starter and the contract-head tool at the base still take version 5 or later;
 - the records written meanwhile stay readable, since the record versions did not change.
 
-The return changes the configuration, so it is not of the recovery class: it is reviewed through
-`pin-14`, the pin of its base, and submitted through the launcher, whose gate only observes. When
-the launcher refuses, the owner adds it to the merge queue on the platform, as for `pin-8`
-([when the gate blocks its own repair](#the-way-back)).
+Either form is reviewed through `pin-14`, the pin of its base. A return that restores both files
+exactly as they stood before this raise, with the launcher's three files and the queue gate's
+wrapper unchanged since, belongs to the recovery class: the launcher compares the head with the
+state before the raise, and `pin-13` judges it in the launcher and in the required run. Submit it
+with `--preceding-tool` naming the `pin-13` clone, which stays on the host for this; without the
+option the launcher refuses with `preceding_tool_missing`. A return whose configuration differs from
+that state, because a later pull request changed it, is not of the recovery class: `pin-14` judges
+it, and the launcher's gate only observes. When the launcher refuses either form, the owner adds it
+to the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
 ## The launcher's confirmation check (stage 1b)
 
