@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkCatalog } from '@temrax/pricing';
-import { parseJournalEntry } from '@temrax/schema/observer-event';
+import { parseJournalEntry, type ObserverEvent } from '@temrax/schema/observer-event';
 import {
   analyze,
   buildReport,
@@ -265,6 +265,89 @@ test('missing SPEC information is unknown, disagreement is conflicting, never no
   assert.deepEqual(cut.runs, { closed: 0, open: 1, untimedEdges: 1, unpairedEdges: 0, seconds: 0 });
   assert.equal(cut.coverage.complete, false);
   assert.equal(cut.usage.state, 'unknown');
+});
+
+test('operation coverage follows the cut link, but never a sibling, a conflict or a gap', () => {
+  const adapter = 'observe-emit';
+  const cut = 'plan';
+  const link = (delivery: string) =>
+    event('delivery_cut', { delivery, cut, link: 'cut' }, { adapter, context: { delivery, cut } });
+  const start = event('spec_run', { cut, edge: 'start' }, { adapter, context: { cut } });
+  const change = event(
+    'amendment',
+    { cut, subject: 'amendment', class: 'unavoidable' },
+    { adapter, context: { delivery: 'TOY.1', cut } },
+  );
+  const events = [link('TOY.1'), link('TOY.3'), start, change];
+  const coverage = (items: readonly ObserverEvent[]) =>
+    reportOf(journal(items)).deliveries.map((item) => item.coverage.operations);
+  assert.deepEqual(coverage(events), [
+    ['amendment', 'delivery_cut', 'spec_run.start'],
+    ['delivery_cut', 'spec_run.start'],
+  ]);
+  const conflicting = event(
+    'delivery_cut',
+    { delivery: 'TOY.3', link: 'no_spec', cut: null },
+    { adapter, context: { delivery: 'TOY.3' } },
+  );
+  const gap = event(
+    'gap',
+    { dimension: 'source', reason: 'invalid_record', records: 1 },
+    { adapter, context: { delivery: 'TOY.3' } },
+  );
+  assert.deepEqual(coverage([...events, conflicting, gap])[1], ['delivery_cut']);
+  const other = { ...change, payload: { ...change.payload, class: 'unknown' as const } };
+  assert.deepEqual(coverage([...events, other])[0], ['delivery_cut', 'spec_run.start']);
+});
+
+test('parallel operations on the same span name keep their own role times and the report remains readable', () => {
+  const delivery = 'TOY.1';
+  const cut = 'plan';
+  const edge = (role: string, edge: 'start' | 'end', at: string) =>
+    event(
+      'time_span',
+      { span: 'one', edge, phase: 'review', activity: 'work', waitReason: null },
+      { adapter: 'observe-emit', context: { delivery, cut, role }, at },
+    );
+  const start = '2030-03-02T08:00:00Z';
+  const end = '2030-03-02T08:01:00Z';
+  const work = (edge: 'start' | 'end', at: string) =>
+    event(
+      'time_span',
+      { span: 'one', edge, phase: 'delivery', activity: 'work', waitReason: null },
+      { context: { delivery }, at },
+    );
+  const report = reportOf(
+    journal([
+      work('start', start),
+      edge('author', 'start', start),
+      edge('reviewer', 'start', start),
+      edge('reviewer', 'end', '2030-03-02T08:00:45Z'),
+      edge('author', 'end', end),
+      work('end', end),
+    ]),
+  );
+  assert.deepEqual(report.spec.cuts[0]!.secondsByRole, { author: 60, reviewer: 45 });
+  const { time } = report.deliveries[0]!;
+  assert.deepEqual(time.secondsByPhase, { delivery: 60, review: 105 });
+  assert.equal(time.timeShares.review, null);
+});
+
+test('intervention totals outside the exact count range are unknown and disclosed', () => {
+  const intervention = (count: number) =>
+    event(
+      'intervention',
+      { class: 'stop', count },
+      { adapter: 'observe-emit', context: { delivery: 'TOY.1' } },
+    );
+  const high = intervention(Number.MAX_SAFE_INTEGER);
+  const count = reportOf(journal([high])).deliveries[0]!.interventions;
+  assert.deepEqual(count, { state: 'recorded', byClass: { stop: Number.MAX_SAFE_INTEGER } });
+  const report = reportOf(journal([high, intervention(1)]));
+  assert.deepEqual(report.deliveries[0]!.interventions, { state: 'unknown' });
+  assert.ok(
+    report.gaps.some((gap) => gap.id === 'interventions_not_recorded' && gap.records === 2),
+  );
 });
 
 test('evaluation entries are absent from the operational report and counted, and the reverse', () => {

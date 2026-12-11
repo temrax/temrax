@@ -50,6 +50,58 @@ transcript. Every string is an enum, timestamp, digest, version or identifier
 single-line `note` of at most 256 characters on `intervention` and `amendment`; the parser refuses it
 unless the caller passes `{ freeText: true }`, which the observer derives from the configuration.
 
+## Reporting an operation with `temrax observe emit`
+
+When an operation has no result file, its caller can record one fact at the point it occurs
+(REQ-OBS-002, REQ-OBS-011, REQ-SPEC-013). These examples use the host's configured inbox.
+
+```text
+temrax observe emit --kind intervention --delivery TOY.1 --class correction --count 2
+temrax observe emit --kind delivery_cut --delivery TOY.1 --cut plan-3
+temrax observe emit --kind spec_run --cut plan-3 --run draft-1 --edge start
+temrax observe emit --kind time_span --cut plan-3 --role architect --phase planning --span p1 --edge start
+temrax observe emit --kind amendment --cut plan-3 --subject late_question --class avoidable
+```
+
+The command reads the same `--repository`, `--config-dir`, `--root` and `--stream` as collection.
+The repository can come from `TEMRAX_OBS_REPOSITORY`, the root from the configured namespace's
+`ROOT` variable. The CLI reads the project configuration and samples the clock once. It writes
+one event through the filtered inbox of that stream and returns without taking the journal lock,
+reading Git or client files, starting a process or running collection. The next ordinary collection
+appends the event and reports it. Only the collector writes the journal.
+
+The `observe-emit` adapter reads format `1` (the default for `--format-version`). Its input is the
+operation's arguments in a fixed order, with a UTC occurrence time (`--at`, defaulting to the
+sampled time). The caller may give a run identifier with `--run`. The adapter uses only this
+record and the supplied observation context. It has no clock, environment, file or repository
+lookup. The event ID hashes the adapter name, kind, occurrence time, attribution and payload.
+Replaying an operation with the same `--at` and identifiers keeps the same ID across hosts and
+collection times. Use distinct run or span identifiers for concurrent work. To close a span,
+repeat its attribution, phase, span and wait reason with `--edge end`.
+
+| `--kind`       | Fields in addition to the common options                                                                                                                                                                                                                                     |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intervention` | `--delivery`, `--class` and a positive decimal `--count`. Classes are `approval`, `clarification`, `correction`, `scope_change`, `unblock`, `stop` and `unknown`.                                                                                                            |
+| `amendment`    | `--cut`, optional `--delivery`, `--subject` (`amendment` by default, or `late_question`) and `--class` (`avoidable`, `unavoidable` or `unknown`). Report once per triggering record.                                                                                         |
+| `delivery_cut` | `--delivery` and exactly one of `--cut <id>` and `--no-spec`. Only the latter records `no_spec`.                                                                                                                                                                             |
+| `spec_run`     | `--cut` and `--edge start` or `--edge end`. Use the same run ID at both ends.                                                                                                                                                                                                |
+| `time_span`    | `--delivery` or `--cut` or both, `--role`, `--phase`, `--span` and `--edge start` or `--edge end`. Give the same span ID at both ends. A `--wait-reason` (`owner`, `review`, `ci`, `slot`, `host`, `capacity` or `unknown`) marks waiting. Otherwise the span measures work. |
+
+Only these five kinds enter through this command. It accepts no note, prompt, answer, session
+or arbitrary event JSON. The existing event reader checks the projected version 1 event.
+An invalid record or unsupported operation format yields one source gap (`invalid_record` or
+`unknown_format_version`) in place of a measurement. A malformed command line, an unavailable
+destination or a refused record gives a reason on standard error without repeating input.
+Every path exits 0, including an inbox write failure (claim 7).
+
+In the report, `coverage.operations` lists the kinds observed per delivery. For a run or span
+it lists each observed edge separately, for example `spec_run.start`. Presence alone cannot
+prove that the edges pair. An operation naming only a cut is visible through an unambiguous link
+to that cut. The cut's totals are counted once. Missing intervention counts and missing origin
+stay `unknown`, including on a delivery that ended before merge. A gap cannot supply a count, an
+edge or an origin. A total outside the exact integer range stays unknown. Parallel work can
+exceed the delivery window, in which case the report retains seconds and leaves the share unknown.
+
 ## Configuration version 2 and what the pinned router reads
 
 `config-v2.schema.json` equals version 1 with `schemaVersion: 2` and one opened section,

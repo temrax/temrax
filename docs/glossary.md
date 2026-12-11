@@ -88,6 +88,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 ## Observation
 
 - **event** — A report of something that happened, with the identifiers needed to attribute it.
+- **operation event** — A fact reported with `observe emit` when the operation has no result file. It records an owner intervention by class and count (`intervention`), a classified amendment or late question (`amendment`), a delivery's origin (`delivery_cut`), or the start or end of a SPEC run (`spec_run`) or role's work or wait (`time_span`).
 - **inbox** — Receives events before they are incorporated into the journal.
 - **journal** — The ordered record from which observation reports can be rebuilt. It is the observer's persistent store: append-only, with no expiry and no pruning.
 - **namespace** — Separates observation records belonging to different sources or projects.

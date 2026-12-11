@@ -27,7 +27,7 @@ import type {
   DeliveryAnalysis,
   SharedPart,
 } from './analysis.ts';
-import { replacedProbeGates } from './analysis.ts';
+import { analysisEvents, OPERATION_SOURCE } from './analysis.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
@@ -138,6 +138,8 @@ export interface DeliveryView {
   readonly coverage: {
     readonly complete: boolean;
     readonly sources: DeliveryAnalysis['coverage']['sources'];
+    /** Which operations were reported, independent of how many the procedure called for. */
+    readonly operations: readonly string[];
     readonly gapEvents: DeliveryAnalysis['coverage']['gapEvents'];
     readonly sessionGapEvents: DeliveryAnalysis['coverage']['sessionGapEvents'];
     /** Coverage per run; a run is named by a digest of its id, never by the id itself. */
@@ -310,7 +312,30 @@ function figureOf(
 
 const runName = (run: string) => `run-${sha256(`temrax-report-run\n${run}`).slice(0, 12)}`;
 
-function deliveryOf(item: DeliveryAnalysis): DeliveryView {
+// A delivery sees its own operations and the operations of its cut. A sibling delivery on
+// the same cut never supplies a missing intervention, amendment or edge.
+function reportedOperations(item: DeliveryAnalysis, operations: readonly ObserverEvent[]) {
+  const seen = new Set<string>();
+  for (const event of operations) {
+    if (event.context.delivery !== undefined) {
+      if (event.context.delivery !== item.delivery) continue;
+    } else if (event.context.cut !== item.origin.cut) continue;
+    switch (event.kind) {
+      case 'intervention':
+      case 'delivery_cut':
+      case 'amendment':
+        seen.add(event.kind);
+        break;
+      case 'time_span':
+      case 'spec_run':
+        seen.add(`${event.kind}.${event.payload.edge}`);
+        break;
+    }
+  }
+  return [...seen].sort();
+}
+
+function deliveryOf(item: DeliveryAnalysis, operations: readonly ObserverEvent[]): DeliveryView {
   return {
     delivery: item.delivery,
     state: item.judgement.checked ? 'checked' : 'not_checked',
@@ -337,6 +362,7 @@ function deliveryOf(item: DeliveryAnalysis): DeliveryView {
     coverage: {
       complete: item.coverage.complete,
       sources: item.coverage.sources,
+      operations: reportedOperations(item, operations),
       gapEvents: item.coverage.gapEvents,
       sessionGapEvents: item.coverage.sessionGapEvents,
       runs: Object.entries(item.coverage.runs)
@@ -383,29 +409,15 @@ function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
   return [...byKey.values()];
 }
 
-function readEvents(lines: readonly string[]): ObserverEvent[] {
-  const events = new Map<string, ObserverEvent>();
-  for (const line of lines) {
-    try {
-      const event = parseJournalEntry(line).event;
-      if (!events.has(event.eventId)) events.set(event.eventId, event);
-    } catch (error) {
-      if (!(error instanceof ObserverEventRefusal)) throw error;
-    }
-  }
-  // A probe-gate gap a job record replaced is no gap any more: the same gaps the analysis drops.
-  const replaced = replacedProbeGates(lines);
-  return [...events.values()].filter((event) => !replaced.has(event.eventId));
-}
-
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
 export function buildReport(given: ReportInput): ObservationReport {
   // Every value below comes from the checked snapshot, never from the caller's object again.
   const input = readReportInput(given);
   const { analysis, stream, run } = input;
   const lines = input.journalLines;
-  const events = readEvents(lines);
-  const deliveries = analysis.deliveries.map(deliveryOf);
+  const { events } = analysisEvents(lines);
+  const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
+  const deliveries = analysis.deliveries.map((item) => deliveryOf(item, operations));
   const cuts = analysis.cuts.map((cut): CutView => ({
     cut: cut.cut,
     runs: cut.runs,
@@ -603,6 +615,7 @@ export function renderReport(report: ObservationReport): string {
           ? [`valuation gaps ${gapList(item.cost.gaps)}`]
           : []),
         `runs ${item.coverage.runs.length}`,
+        `operations ${item.coverage.operations.map(cell).join(', ') || '`unknown`'}`,
       ].join('; ');
       out.push(
         `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} |`,

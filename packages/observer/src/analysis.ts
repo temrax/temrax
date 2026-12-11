@@ -201,6 +201,7 @@ type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
 const ROUTER = 'router-result';
 // The router job record's probe calls: valued as attempts are, beside the job's own attempts.
 const JOB_RECORD = 'router-job-record';
+export const OPERATION_SOURCE = 'observe-emit';
 /** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
@@ -338,12 +339,12 @@ export function supersededProbeGates(events: readonly ObserverEvent[]): Readonly
   return superseded;
 }
 
-/**
- * The replaced probe-gate gaps of a journal, read as `analyze` reads it (an id with two contents is
- * left out whole), so that the report and the analysis drop the same gaps.
- */
-export function replacedProbeGates(journalLines: readonly string[]): ReadonlySet<string> {
-  return supersededProbeGates(readEvents(journalLines).events);
+// Coverage and figures must see the same records. In particular neither a conflicting operation
+// nor a probe gap replaced by its job record can count as evidence in the report.
+export function analysisEvents(journalLines: readonly string[]) {
+  const read = readEvents(journalLines);
+  const replaced = supersededProbeGates(read.events);
+  return { ...read, events: read.events.filter((event) => !replaced.has(event.eventId)) };
 }
 
 // Router calls by their usage event id, paired with the recorded API-equivalent amount through the
@@ -412,7 +413,23 @@ function figure(totals: readonly Valuation[][], deliveries: number): CostFigure 
 const shareOf = (part: bigint | null, whole: bigint | null): Share =>
   part === null || whole === null || whole === 0n ? null : Number((part * PPM) / whole);
 
-// Closed spans in time order: edges pair by session and span; an end without its start is ignored.
+// Manually reported spans have no session. Two roles or runs can use the same local span name.
+function spanKey(event: Of<'time_span'>): string {
+  const { context, payload } = event;
+  if (event.source.adapter !== OPERATION_SOURCE)
+    return JSON.stringify([context.session ?? null, payload.span]);
+  return JSON.stringify([
+    OPERATION_SOURCE,
+    context.delivery,
+    context.cut,
+    context.run,
+    context.role,
+    payload.phase,
+    payload.waitReason,
+    payload.span,
+  ]);
+}
+
 function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
   const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
@@ -422,7 +439,7 @@ function closedSpans(events: readonly Of<'time_span'>[]) {
     .filter((event) => event.occurredAt !== null)
     .toSorted((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!));
   for (const event of ordered) {
-    const key = JSON.stringify([event.context.session ?? null, event.payload.span]);
+    const key = spanKey(event);
     if (event.payload.edge === 'start') {
       if (starts.has(key)) unpaired += 1;
       else starts.set(key, event);
@@ -530,10 +547,7 @@ function spansOf(events: readonly Of<'time_span'>[]) {
  * unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
-  const read = readEvents(input.journalLines);
-  const { refused, duplicates, conflicting } = read;
-  const replacedGates = supersededProbeGates(read.events);
-  const events = read.events.filter((event) => !replacedGates.has(event.eventId));
+  const { events, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
   const facts = readList(
     input.deliveries,
@@ -626,11 +640,15 @@ export function analyze(input: AnalysisInput): Analysis {
     if (delivery === undefined || event.context.session === undefined) continue;
     sessionsBy.set(delivery, new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]));
   }
-  // A delivery its usage names but Git does not know as merged is open, and still a delivery.
+  // An operation can be the only evidence of a delivery stopped before any usage or merge.
   const known = new Set(facts.map((item) => item.delivery));
+  const observed = new Set(valuedBy.keys());
+  for (const event of events)
+    if (event.source.adapter === OPERATION_SOURCE && event.kind !== 'gap' && event.context.delivery)
+      observed.add(event.context.delivery);
   const allFacts: DeliveryFacts[] = [
     ...facts,
-    ...[...valuedBy.keys()]
+    ...[...observed]
       .filter((delivery) => !known.has(delivery))
       .sort()
       .map((delivery) => ({ delivery, merges: [] })),
@@ -710,7 +728,9 @@ export function analyze(input: AnalysisInput): Analysis {
           const seconds = spans.secondsByPhase.get(part);
           return [
             part,
-            seconds === undefined || total === undefined || total === 0
+            // Parallel role spans can exceed the work window. Their seconds still stand,
+            // but there is no fraction of that window to report.
+            seconds === undefined || total === undefined || total === 0 || seconds > total
               ? null
               : Math.round((seconds * 1_000_000) / total),
           ];
@@ -718,7 +738,8 @@ export function analyze(input: AnalysisInput): Analysis {
       ) as Record<SharedPart, Share>,
       openSpans: spans.open,
       interventions:
-        interventions.length === 0
+        interventions.length === 0 ||
+        [...counts.values()].some((count) => !Number.isSafeInteger(count))
           ? null
           : (recordOf(counts) as Partial<Record<InterventionClass, number>>),
       origin: originOf(id, events),
