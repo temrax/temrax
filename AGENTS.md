@@ -65,14 +65,25 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
      schema readers) and the tooling that enforces these rules (the review starter, the GitHub
      guard, the hooks and the required checks of CI): one review, at most one narrow round over the
      fixes, and a counter-test with an independently written oracle. A second review only when the maintainer asks for it.
-4. **Merge** as squash, by the delivering agent, when all of these hold: the pull request has no
-   conflict with `main`; the required checks are green at exactly that head; where a review is
-   required, it covers the expected base and the current head with no open blocker or major
-   finding; every owner reservation the change touches is decided; rule paths change only in a
-   rule or tool pull request that contains nothing else. Never use `--admin`, `--auto` or
-   `[skip ci]`.
-5. **After the merge** CI runs on `main`. If the merge turned it red, fix or revert within 60
-   minutes; until then only the fix merges.
+4. **Submit to the merge queue** only when all conditions hold.
+   - The PR is ready and has no conflict with `main`.
+   - `node scripts/ci/local-selection.ts` passed on its head in a clean worktree.
+   - Both required PR admission checks (`ci-gate` and `queue-gate`) are green at that exact head.
+   - Required reviews cover the expected base and current head with no open blocker or major.
+   - The owner has decided every applicable reservation for this head.
+   - Rule paths change only in a rule or tool PR containing nothing else.
+
+   From the main checkout, submit that head through `scripts/pinned-gate.ts`. Never use `--admin`,
+   `--auto` or `[skip ci]`.
+
+   Watch the `merge_group` run itself, the first CI run to test the change. The queue merges by
+   squash when all required checks pass. If one fails, the queue drops the PR. Do not rely on a
+   PR notification. Push a fix and repeat step 4 for the new head.
+
+5. **After the merge**, check `main-audit.yml`. On every push to `main` it scans the full history
+   with gitleaks and the hooks' general search list. It verifies that only the queue can merge
+   into `main`. `ci.yml` has no push trigger. If your merge turns the audit red, fix or revert
+   within 60 minutes. Until then, only the repair may merge.
 
 Every pull request carries the measurement line of the template.
 
