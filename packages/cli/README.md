@@ -308,6 +308,10 @@ temrax gate queue-plan --repository <records repository> --repository-name <owne
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
             --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
             [--gh <file>]
+temrax gate queue-plan --remote <https URL or full path> --repository-name <owner/name>
+            --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> --contract <file>]
+            --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
+            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
@@ -355,7 +359,15 @@ check it could not plan and why (`launcher_unknown` for a project tool whose ide
 does not give exactly; row M7.6n). With `--gh` P finds the donor of the run's history (row M7.6b),
 carries the growth basis in the plan (the chosen entries of the donor's index with their scaffolds
 and base plans) and names the donor and the growth case in `history`; without it
-the run has no donor and every growth basis is `missing`. G's `gate queue-run` takes
+the run has no donor and every growth basis is `missing`. With `--remote` in place of
+`--repository` (row M7.6e) P takes only Q and B: it reads Q's queue entry through `--gh` with
+`gate queue-run`'s reader, fetches Q, H and the published records from the remote into a
+repository of its own, and resolves the pull request, H and the contract chosen for H with G's own
+steps; the contract head comes from the published contract store. A step that fails exits 1 with
+`unplanned` and G's reason (`entry_stale`, `contract_unchosen` and the others, or
+`contract_unstored`, `contract_unreadable`), and the line names the pull request and head once
+they are resolved. The three subject options come all three or not at all; given with `--remote`
+they must agree with what P resolved, else `subject_mismatch` names both. G's `gate queue-run` takes
 `--history-out` with the other stage 1b options and writes the run's history artifact there.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
