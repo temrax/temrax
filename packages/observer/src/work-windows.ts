@@ -317,8 +317,14 @@ export async function readCommitDeliveries(
   const decided = decidedOf(input.decided);
   const result = new Map<string, string | null>();
   for (const commit of commits) {
-    if ((await isAncestor(repository, commit, input.main)) !== false) {
+    const onMain = await isAncestor(repository, commit, input.main);
+    if (onMain === true) {
       result.set(commit, null);
+      continue;
+    }
+    // A commit Git does not know: only its decision record can bind it.
+    if (onMain === null) {
+      result.set(commit, decided.get(commit) ?? null);
       continue;
     }
     const tips = [

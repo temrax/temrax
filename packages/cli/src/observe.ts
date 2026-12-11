@@ -16,6 +16,7 @@ import {
   predicateById,
   DECISION_STORE,
   measurementLine,
+  readCollectionState,
   readCommitDeliveries,
   readDecisionCommits,
   readDeliveryMerges,
@@ -181,11 +182,28 @@ function observeBase(host: Host, options: ParsedOptions) {
       : hostPath(host, requiredValue(options, '--repository'), '--repository'),
   );
   const configDir = options.value('--config-dir');
-  return {
+  const base = {
     repository,
     configDir:
       configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
   };
+  // Checked before the configuration is read: a link named by the host or the command line is never
+  // followed.
+  const repositoryState = rootState(host.platform, base.repository);
+  if (repositoryState === 'absent')
+    throw new CliRefusal('source_missing', 'the folder of option --repository does not exist');
+  if (repositoryState === 'refused')
+    throw new CliRefusal(
+      'source_refused',
+      'the folder of option --repository is a link or no folder',
+    );
+  // A missing configuration folder stays the loader's refusal (`config_refused`); a link is refused here.
+  if (rootState(host.platform, base.configDir) === 'refused')
+    throw new CliRefusal(
+      'source_refused',
+      'the folder of option --config-dir is a link or no folder',
+    );
+  return base;
 }
 
 // The rest of the request. Every folder comes from its option, else from the host's variable of the
@@ -506,7 +524,11 @@ function readClients(
     if (key === null) return undefined;
     const worktree = byFolder.get(key);
     if (worktree !== undefined) return worktree;
-    return projects.some((project) => key === project || key.startsWith(`${project}${separator}`))
+    return projects.some(
+      (project) =>
+        key === project ||
+        key.startsWith(project.endsWith(separator) ? project : `${project}${separator}`),
+    )
       ? null
       : undefined;
   };
@@ -646,9 +668,7 @@ async function readResults(
     const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
     if (candidate !== null && delivery === null) {
       awaiting += 1;
-      const at = lstatSync(path, { throwIfNoEntry: false })?.mtimeMs;
-      if (at !== undefined && (collected.oldestUnstored === null || at < collected.oldestUnstored))
-        collected.oldestUnstored = at;
+      unstored(collected, path);
       places.set(digest, 'awaiting');
       continue;
     }
@@ -660,8 +680,16 @@ async function readResults(
   return awaiting;
 }
 
+// A source file read but left for a later run: the oldest of them names how stale the store is.
+function unstored(collected: Collected, path: string): void {
+  const at = lstatSync(path, { throwIfNoEntry: false })?.mtimeMs;
+  if (at !== undefined && (collected.oldestUnstored === null || at < collected.oldestUnstored))
+    collected.oldestUnstored = at;
+}
+
 interface JobRecordFile {
   readonly record: { readonly bytes: Uint8Array };
+  readonly path: string;
   // The record as its schema reads it, or null for a record of another version or form.
   readonly job: RouterJobRecord | null;
 }
@@ -700,7 +728,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
           throw error;
         job = null;
       }
-      files.push({ record, job });
+      files.push({ record, job, path: found.path });
     }
   }
   return files;
@@ -728,12 +756,13 @@ function readJobRecords(
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): number {
   let awaiting = 0;
-  for (const { record, job } of files) {
+  for (const { record, job, path } of files) {
     let context = {};
     if (job !== null && job.result !== null) {
       const place = places.get(job.result);
       if (place === undefined || place === 'awaiting') {
         awaiting += 1;
+        unstored(collected, path);
         continue;
       }
       if (place.delivery !== null) context = { delivery: place.delivery };
@@ -762,10 +791,10 @@ if (governanceRefs['gate-decision'] !== DECISION_STORE) throw new Error('decisio
 export const stalenessLineOf = (staleness: {
   readonly collectedAt: string;
   readonly previousCollection: string | null;
-  readonly pendingInbox: number;
+  readonly pendingInbox: number | null;
   readonly oldestUnstored: string | null;
 }) =>
-  `observation collected ${staleness.collectedAt}; previous collection ${staleness.previousCollection ?? 'none'}; inbox pending ${staleness.pendingInbox}; oldest source record not yet stored ${staleness.oldestUnstored ?? 'none'}`;
+  `observation collected ${staleness.collectedAt}; previous collection ${staleness.previousCollection ?? 'none'}; inbox pending ${staleness.pendingInbox ?? 'unknown'}; oldest source record not yet stored ${staleness.oldestUnstored ?? 'none'}`;
 
 async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
   const lines: string[] = [];
@@ -876,18 +905,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
   const layout = streamLayout(request.root, settings, request.stream);
   const destination = openDestination(layout, settings.destination);
-  // The last collection before this one: the newest entry's record time in the journal.
-  let previous: string | null = null;
-  for (const line of await journalLinesOf(destination)) {
-    const at = (() => {
-      try {
-        return JSON.parse(line).recordedAt;
-      } catch {
-        return undefined;
-      }
-    })();
-    if (typeof at === 'string' && (previous === null || at > previous)) previous = at;
-  }
+  // The last collection before this one: the newest report a collection of the stream wrote.
+  const previous = readCollectionState(request.root, settings, request.stream).lastReport;
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
@@ -941,7 +960,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const staleness = {
     collectedAt: observedAt,
     previousCollection: previous,
-    pendingInbox: collection.pending,
+    pendingInbox: readCollectionState(request.root, settings, request.stream).pendingInbox,
     oldestUnstored:
       collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
   };

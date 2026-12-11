@@ -45,6 +45,7 @@ export {
   type DecisionCommits,
   type DecisionReader,
 } from './decision-commits.ts';
+export { readCollectionState, type CollectionState } from './collection-state.ts';
 export { GitReadFailure, gitReadForms } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
