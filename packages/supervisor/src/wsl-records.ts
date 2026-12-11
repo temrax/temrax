@@ -4,7 +4,9 @@ import { join } from 'node:path';
 
 /** The file reads the walk makes; a seam for tests. */
 export interface RecordFiles {
-  readonly lstat: typeof lstat;
+  readonly lstat: (
+    path: string,
+  ) => Promise<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean }>;
   readonly readdir: (folder: string, options: { encoding: 'buffer' }) => Promise<Buffer[]>;
   readonly readFile: (path: string, options: { signal: AbortSignal }) => Promise<Buffer>;
 }
