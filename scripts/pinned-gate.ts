@@ -1235,6 +1235,48 @@ export interface LauncherSeams extends GhSeams {
 }
 
 /**
+ * Gives a folder the launcher just created an access list of its own with only the user, who also
+ * becomes its owner, as the CLI and the supervisor make their own folders private. Mode bits mean
+ * nothing on Windows, and an entry inherited from the home folder (another account's, say) would
+ * let the supervisor's owner check refuse the folder.
+ */
+function makePrivateOnWindows(folder: string): void {
+  const system = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+  if (!system) throw new Error('the system folder is unknown');
+  const run = (tool: string, args: readonly string[]) =>
+    spawnSync(join(system, 'System32', tool), args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      timeout: 15000,
+    });
+  const who = run('whoami.exe', ['/user', '/fo', 'csv', '/nh']);
+  const sid = /"(S-1-[0-9-]+)"\s*$/iu.exec(who.stdout ?? '')?.[1];
+  if (who.status !== 0 || sid === undefined) throw new Error('the user is unknown');
+  if (run('icacls.exe', [folder, '/setowner', `*${sid}`]).status !== 0)
+    throw new Error('the owner was not set');
+  if (run('icacls.exe', [folder, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`]).status !== 0)
+    throw new Error('the access list was not set');
+}
+
+/**
+ * The launcher's folder for this run: `run-` plus a random suffix below `root`, created fresh with
+ * mode 0700, and on Windows private to the user. A folder made but not made private is removed.
+ */
+export function createTemporaryFolder(root: string, platform: NodeJS.Platform): string {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const folder = mkdtempSync(join(root, 'run-'));
+  if (platform !== 'win32') return folder;
+  try {
+    makePrivateOnWindows(folder);
+  } catch (error) {
+    rmSync(folder, { recursive: true, force: true });
+    throw error;
+  }
+  return folder;
+}
+
+/**
  * The launcher's run: checks, a temporary folder of its own for the pinned children, then today's
  * submit with the path the base's queue gate stage chooses before the enqueue.
  */
@@ -1262,8 +1304,7 @@ export function launch(
   }
   let temporary: string;
   try {
-    mkdirSync(seams.temporaryRoot, { recursive: true, mode: 0o700 });
-    temporary = mkdtempSync(join(seams.temporaryRoot, 'run-'));
+    temporary = createTemporaryFolder(seams.temporaryRoot, platform);
   } catch {
     seams.line({
       launcher: 'refused',
