@@ -1,0 +1,161 @@
+// Hand-built platform answers, with invented values. All calls stop at the runner port.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { CiRefusal } from '@temrax/core/ci';
+import { readPullTimeline, readPullRunTimes, type GhRunner } from '@temrax/ci-github-actions';
+
+const fixture = () =>
+  JSON.parse(readFileSync(new URL('fixtures/pull-facts.json', import.meta.url), 'utf8'));
+const target = { repository: 'toy-owner/toy-repo', pullRequest: 11, commit: 'b'.repeat(40) };
+const subject = { event: 'pull_request', head: 'a'.repeat(40) } as const;
+const refused = (error: unknown) => error instanceof CiRefusal && error.code === 'invalid_response';
+
+function recorded(...answers: unknown[]) {
+  const calls: { args: readonly string[]; input: Uint8Array | null }[] = [];
+  const runner: GhRunner = {
+    async run(args, input) {
+      calls.push({ args, input });
+      const answer = answers.shift();
+      const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
+      return { exit: 0, stdout: new TextEncoder().encode(text) };
+    },
+  };
+  return { calls, runner };
+}
+
+test('one fixed query and two bounded GETs read only the named pull and its heads', async () => {
+  const { timeline, ci, group } = fixture();
+  const { calls, runner } = recorded(timeline, ci, group);
+  const facts = await readPullTimeline(target, runner);
+  assert.deepEqual(facts, {
+    opened: '2030-01-02T01:00:00Z',
+    ready: '2030-01-02T01:20:00Z',
+    merged: '2030-01-02T01:44:00Z',
+    head: subject.head,
+    queue: [
+      { entered: '2030-01-02T01:28:00Z', removed: '2030-01-02T01:30:00Z' },
+      { entered: '2030-01-02T01:34:00Z', removed: null },
+    ],
+  });
+  assert.deepEqual(await readPullRunTimes(target, runner, subject), [
+    { id: '47000000001', attempt: '2', start: '2030-01-02T01:20:00Z', end: '2030-01-02T01:25:00Z' },
+  ]);
+  assert.deepEqual(await readPullRunTimes(target, runner, { event: 'merge_group' }), [
+    { id: '47000000002', attempt: '1', start: '2030-01-02T01:35:00Z', end: '2030-01-02T01:43:00Z' },
+  ]);
+  assert.deepEqual(
+    calls.map(({ input }) => input),
+    [null, null, null],
+  );
+  const query = calls[0]!.args[5]!;
+  assert.match(query, /^query=query\(/u);
+  assert.doesNotMatch(query, /mutation|actor|title|body|comments|login/iu);
+  for (const node of timeline.data.repository.pullRequest.timelineItems.nodes)
+    assert.ok(query.includes(`... on ${node.kind} { createdAt }`));
+  assert.deepEqual(calls[0]!.args, [
+    'api',
+    'graphql',
+    '--hostname',
+    'github.com',
+    '-f',
+    query,
+    '-f',
+    'owner=toy-owner',
+    '-f',
+    'name=toy-repo',
+    '-F',
+    'number=11',
+  ]);
+  const get = (event: string, head: string) => [
+    'api',
+    '--hostname',
+    'github.com',
+    '--method',
+    'GET',
+    '--header',
+    'Accept: application/vnd.github+json',
+    '--header',
+    'X-GitHub-Api-Version: 2022-11-28',
+    `repos/toy-owner/toy-repo/actions/runs?event=${event}&head_sha=${head}&per_page=100`,
+  ];
+  assert.deepEqual(
+    calls.slice(1).map(({ args }) => args),
+    [get('pull_request', subject.head), get('merge_group', target.commit)],
+  );
+});
+
+test('a draft or absent ready transition has no ready time', async () => {
+  const { timeline } = fixture();
+  const pull = timeline.data.repository.pullRequest;
+  pull.isDraft = true;
+  assert.equal((await readPullTimeline(target, recorded(timeline).runner)).ready, null);
+  pull.isDraft = false;
+  for (const length of [0, 2]) {
+    pull.timelineItems.nodes =
+      fixture().timeline.data.repository.pullRequest.timelineItems.nodes.slice(0, length);
+    assert.equal((await readPullTimeline(target, recorded(timeline).runner)).ready, null);
+  }
+});
+
+test('a foreign landing, a partial query and malformed or unpaired transitions refuse', async () => {
+  const raw = JSON.stringify(fixture().timeline);
+  for (const [from, to] of [
+    ['"data":', '"errors":[],"data":'],
+    ['toy-repo', 'other'],
+    ['"number":11', '"number":11.00000000000000001'],
+    [target.commit, subject.head],
+    ['"hasNextPage":false', '"hasNextPage":true'],
+    ['01:44:00', '01:33:00'],
+    ['01:15:00', '01:05:00'],
+    ['2030-01-02', '2030-02-30'],
+    ['ReadyForReviewEvent', 'UnknownEvent'],
+    ['AddedToMergeQueueEvent', 'RemovedFromMergeQueueEvent'],
+    ['RemovedFromMergeQueueEvent', 'AddedToMergeQueueEvent'],
+    ['"isDraft":false', '"isDraft":null'],
+    ['"number":11', '"number":11,"number":11'],
+  ] as const) {
+    assert.ok(raw.includes(from));
+    await assert.rejects(
+      readPullTimeline(target, recorded(raw.replace(from, to)).runner),
+      refused,
+      to,
+    );
+  }
+});
+
+test('an unbound, duplicate or truncated workflow listing supplies no times', async () => {
+  const { ci, group } = fixture();
+  const run = ci.workflow_runs[0];
+  for (const change of [
+    { head_sha: target.commit },
+    { repository: { full_name: 'toy-owner/other' } },
+    { pull_requests: [{ number: 12 }] },
+    { event: 'push' },
+    { run_attempt: 0 },
+    { run_started_at: '2030-02-30T10:30:00Z' },
+    { updated_at: 'unknown' },
+  ]) {
+    const answer = { ...ci, workflow_runs: [{ ...run, ...change }] };
+    await assert.rejects(readPullRunTimes(target, recorded(answer).runner, subject), refused);
+  }
+  const duplicate = { total_count: 2, workflow_runs: [run, run] };
+  await assert.rejects(readPullRunTimes(target, recorded(duplicate).runner, subject), refused);
+  await assert.rejects(readPullRunTimes(target, recorded(group).runner, subject), refused);
+  await assert.rejects(
+    readPullRunTimes(target, recorded({ ...ci, total_count: 101 }).runner, subject),
+    (error: unknown) => error instanceof CiRefusal && error.code === 'too_many_entries',
+  );
+  run.status = 'in_progress';
+  run.conclusion = null;
+  const [pending] = await readPullRunTimes(target, recorded(ci).runner, subject);
+  assert.equal(pending!.end, null);
+});
+
+test('invalid request material reaches no runner', async () => {
+  const { calls, runner } = recorded();
+  for (const change of [{ repository: 'toy-owner/..' }, { pullRequest: -1 }, { commit: 'unknown' }])
+    await assert.rejects(readPullTimeline({ ...target, ...change }, runner), CiRefusal);
+  await assert.rejects(readPullRunTimes(target, runner, { ...subject, head: 'wrong' }), CiRefusal);
+  assert.equal(calls.length, 0);
+});

@@ -1,0 +1,123 @@
+// A bounded, optional source for one landing. Reads depend only on the chosen repository and
+// landing. Session files, reports, observation roots and journal contents are never inputs.
+import {
+  ghCommand,
+  readPullRunTimes,
+  readPullTimeline,
+  type GhRunner,
+  type PullTarget,
+} from '@temrax/ci-github-actions';
+import { CiRefusal } from '@temrax/core/ci';
+import type { TelemetryContext } from '@temrax/core/observation';
+import type { DeliveryMerge } from '@temrax/observer';
+import { githubPullSource, readTelemetryRecord } from '@temrax/telemetry';
+import type { Host } from './host.ts';
+import type { ParsedOptions } from './options.ts';
+import { CliRefusal } from './outcome.ts';
+import { hostPath } from './settings.ts';
+
+export const GITHUB_OBSERVATION_OPTIONS = {
+  '--github-repository': 'value',
+  '--github-pull-request': 'value',
+  '--gh': 'value',
+} as const;
+
+export function githubObservation(host: Host, options: ParsedOptions, prefix: string) {
+  const repository =
+    options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
+  const number = options.value('--github-pull-request');
+  const program = options.value('--gh');
+  if (!repository) {
+    if (number !== undefined || program !== undefined)
+      throw new CliRefusal('invalid_option', 'GitHub options need a GitHub repository');
+    return null;
+  }
+  if (number !== undefined && !/^[1-9][0-9]{0,8}$/u.test(number))
+    throw new CliRefusal(
+      'invalid_option',
+      'option --github-pull-request needs a pull request number',
+    );
+  return {
+    repository,
+    pullRequest: number === undefined ? null : Number(number),
+    program: program === undefined ? 'gh' : hostPath(host, program, '--gh'),
+  };
+}
+
+export type GitHubObservation = ReturnType<typeof githubObservation>;
+const callTimeoutMs = 10_000;
+
+const invalidAnswer = (error: unknown) =>
+  error instanceof CiRefusal && error.code !== 'call_failed';
+
+// Only the two platform identifiers and the expected commit reach the runner side. If the
+// pull request listing is malformed the group listing can still stand on its own.
+async function* readFacts(target: PullTarget, runner: GhRunner) {
+  const { head, ...timeline } = await readPullTimeline(target, runner);
+  yield { kind: 'timeline', ...timeline };
+  const subjects = [
+    { kind: 'ci', event: 'pull_request', head },
+    { kind: 'group', event: 'merge_group' },
+  ] as const;
+  for (const subject of subjects) {
+    if (subject.kind === 'group' && timeline.queue.at(-1)?.removed !== null) continue;
+    try {
+      yield { kind: subject.kind, runs: await readPullRunTimes(target, runner, subject) };
+    } catch (error) {
+      if (!invalidAnswer(error)) throw error;
+      yield { kind: 'gap', part: subject.kind, reason: 'invalid_record' };
+    }
+  }
+}
+
+// A failed call ends this source alone with one gap. Keep any earlier complete answers.
+export async function collectGitHub(
+  host: Pick<Host, 'github'>,
+  source: NonNullable<GitHubObservation>,
+  merges: readonly DeliveryMerge[],
+  telemetry: Omit<TelemetryContext, 'context'>,
+) {
+  const merge =
+    source.pullRequest === null
+      ? merges.at(-1)
+      : merges.find((entry) => entry.pullRequest === source.pullRequest);
+  const adapter = githubPullSource.adapter;
+  if (!merge) return { adapter, lines: [], read: 0, refused: 1 };
+  const { pullRequest, commit, delivery } = merge;
+  const target = { repository: source.repository, pullRequest, commit };
+  const lines: string[] = [];
+  let read = 0;
+  const records: object[] = [];
+  try {
+    const runner =
+      host.github?.(source.program) ??
+      ghCommand({ program: source.program, timeout: callTimeoutMs });
+    for await (const facts of readFacts(target, runner)) {
+      records.push(facts);
+      if (facts.kind !== 'gap') read++;
+    }
+  } catch (error) {
+    records.push(
+      invalidAnswer(error)
+        ? { kind: 'gap', part: 'timeline', reason: 'invalid_record' }
+        : { kind: 'gap', part: 'source', reason: 'missing_source' },
+    );
+  }
+  for (const facts of records) {
+    const record = { schemaVersion: 1, pull: String(pullRequest), commit, ...facts };
+    try {
+      lines.push(
+        ...readTelemetryRecord(
+          githubPullSource,
+          { bytes: new TextEncoder().encode(JSON.stringify(record)) },
+          { ...telemetry, context: { delivery } },
+        ),
+      );
+    } catch (error) {
+      // Even a delivery word that cannot form a safe event context is only a source refusal.
+      if (!(error instanceof TypeError)) throw error;
+      return { adapter, lines, read, refused: 1 };
+    }
+  }
+  return { adapter, lines, read, refused: 0 };
+}
