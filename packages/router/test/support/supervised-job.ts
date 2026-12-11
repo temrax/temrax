@@ -4,6 +4,7 @@ import { dispatch, ProviderRegistry } from '../../src/index.ts';
 import type { Launcher, ProcessCommand, ProcessOutcome } from '../../src/index.ts';
 import { report } from '../../src/types.ts';
 import { anthropicPrimary, catalog, config } from './fixtures.ts';
+import { personalHost } from './personal-host.ts';
 
 // A router job whose invented CLI exercises the real launcher and supervisor boundary.
 export async function routerJob(
@@ -54,6 +55,7 @@ export async function routerJob(
       config,
       catalog,
       cli: { checkoutRoot: checkoutRoot(), probe: async () => true },
+      personalHost: personalHost(),
     },
   );
   assert.ok(observed);

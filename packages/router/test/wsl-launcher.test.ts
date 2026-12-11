@@ -1,4 +1,5 @@
 import '../../supervisor/test/support/helper-store.ts';
+import { personalHost } from './support/personal-host.ts';
 import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -262,6 +263,7 @@ test(
     );
     const registry = new ProviderRegistry([
       codexCliProvider({
+        personalHost: personalHost(),
         executable,
         environment: { PATH: '/usr/bin:/bin' },
         launch: binding.launch,

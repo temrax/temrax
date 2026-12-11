@@ -29,6 +29,7 @@ import type {
   Launcher,
   ModelProfile,
   PathControls,
+  PersonalHostAllowance,
   ProbeException,
   ProviderAdapter,
   ResultHead,
@@ -248,6 +249,8 @@ export interface JobRunInput {
   readonly callerProvider: string | null;
   /** A folder of configuration files the job's clients must not read. */
   readonly configDir: string | null;
+  /** The host's allowance, read once by the command (`readPersonalHost`). */
+  readonly personalHost: PersonalHostAllowance | null;
 }
 
 // Runs the bound job on the configured adapters: the credentials, the native slot, the profile
@@ -331,6 +334,7 @@ export async function runBoundJob(
     transport: host.transport,
     maxBudgetUsd: config.router.maxBudgetUsd,
     codexConfinement,
+    personalHost: input.personalHost,
   });
   // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
   // earlier native job of the host to end, instead of being refused as `occupied` on its start.
@@ -421,6 +425,7 @@ export async function runBoundJob(
         config,
         catalog: bundledCatalog,
         priceCatalog: PRICE_CATALOG,
+        personalHost: input.personalHost,
         cli: {
           checkoutRoot: places.checkouts,
           probe: qualifiedProbe(
