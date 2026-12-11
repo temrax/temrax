@@ -770,6 +770,28 @@ their dispatches; a run that is not green writes the manifest with no green reco
 attempt, so after a rerun of the failed jobs the plan of P's earlier attempt still binds it. G is
 `temrax gate queue-run` with the stage 1b options.
 
+**P's subject** (row M7.6e). The workflow knows only Q and B. With `--remote` P resolves the rest
+itself, by G's own steps over the same seams (`resolveQueueSubject` of `@temrax/gate`, and the
+CLI's `queueSubjectSeams`, which G uses too): it fetches Q from the remote into a repository of its
+own, binds Q's one parent B, reads Q's queue entry once with G's reader and takes the pull request n
+and its head H from it, fetches H and requires Q's tree to be the merge of H onto B, reads the
+configuration at B, fetches the published records it lists and checks them with G's record step,
+and takes the one contract chosen for (n, H) in `refs/temrax/choices`. The contract head comes from
+the published contract store at B, by the chosen digest. The first step that fails refuses with
+G's reason (`entry_stale`, `entry_refused`, `entry_unreadable`, `subject_parents`,
+`subject_unreadable`, `head_unfetched`, `tree_differs`, `configuration_refused`,
+`records_unfetched`, `records_refused`, `not_current`, `contract_unchosen`), and two different
+choices for H, which the record check refuses first, `contract_ambiguous`; a chosen digest the
+store lacks is `contract_unstored`, a store that cannot be read `contract_unreadable`. P then
+writes nothing and answers `unplanned` with that reason, so V does not run and G judges verify
+missing; P's reason stands in P's answer line. P and G resolve one group alike: one test runs both
+on one world. P reads the entry once; the read before the result, the judgement and the stage 1b
+store checks are G's. `--pull-request`, `--head` and `--contract` stay for toy runs with
+`--repository` in place of `--remote`; given together with `--remote` they must name what P
+resolved, else `subject_mismatch` names both. P runs no candidate code: it reads Git objects and
+records through exact readers, with read permissions on contents and actions only, and costs one
+queue read per group.
+
 **P's artifact.** Any job of the run can upload an artifact under P's prefix, V included. G takes
 P's plan only from the artifact whose manifest has the digest P's job output names, and every
 artifact with that manifest must carry exactly the records it names, each under the digest of its
@@ -1148,10 +1170,10 @@ product and one repair delivery, with re-runs, runner minutes and time to merge.
 | REQ-GATE-009          | kept: the local gate runs, and is preliminary where the queue gate is `required`                                                                                | M7.0, M7.7        |
 | REQ-GATE-010          | in part: the check in the run on the own queue path; the local gate preliminary; the `team` preset later                                                        | M7.3, M7.7, M7.11 |
 | REQ-GATE-011          | in part: only the required run reports, bound to base, head and group commit; candidate code in V runs without publication rights, with the residual trust in V | M7.1, M7.3, M7.6  |
-| REQ-GATE-012          | in part: the merge through the platform queue; team cases later                                                                                                 | M7.3              |
+| REQ-GATE-012          | in part: the merge through the platform queue, P and G reading the subject from the queue entry alike; team cases later                                         | M7.3, M7.6e       |
 | REQ-GATE-013          | in part: published records checked in the run; accounts later                                                                                                   | M7.2, M7.3        |
 | REQ-GATE-015          | for this repository only with two full-check pins and the live repair pair                                                                                      | M7.3c, M7.10      |
-| REQ-VERIFY-019        | in part: groups of one pull request, one contract per pull request, two contracts refused                                                                       | M7.5              |
+| REQ-VERIFY-019        | in part: groups of one pull request, one contract per pull request, two contracts refused, in P as in G                                                         | M7.5, M7.6e       |
 | REQ-VERIFY-020        | in part: the queue path, as written                                                                                                                             | M7.5              |
 | REQ-VERIFY-024        | in part: the record and its binding; the origin outside the implementer's session stays a text rule                                                             | M7.5              |
 | REQ-VCS-002           | in part: real GitHub queue runs in own use; the case with a second account later                                                                                | M7.1 to M7.10     |

@@ -35,6 +35,7 @@ import {
 } from '@temrax/schema/router-job-record';
 import { createHash } from 'node:crypto';
 import {
+  attemptBillingsOf,
   attributeUsage,
   claudeTranscriptSource,
   codexRolloutSource,
@@ -43,9 +44,11 @@ import {
   routerJobRecordSource,
   routerProbeGateSource,
   routerResultSource,
+  routerResultSourceFor,
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '@temrax/telemetry';
+import type { AttemptBilling } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -298,6 +301,10 @@ const claudeFolderName = (host: Host, folder: string) => {
 interface SourceTally {
   read: number;
   refused: number;
+  /** Lines a structure reading judged; those outside it, and the member names that put them there. */
+  lines: number;
+  outside: number;
+  readonly outsideMembers: Set<string>;
 }
 
 interface Collected {
@@ -308,7 +315,11 @@ interface Collected {
 
 function tally(collected: Collected, adapter: string): SourceTally {
   let entry = collected.tallies.get(adapter);
-  if (entry === undefined) collected.tallies.set(adapter, (entry = { read: 0, refused: 0 }));
+  if (entry === undefined)
+    collected.tallies.set(
+      adapter,
+      (entry = { read: 0, refused: 0, lines: 0, outside: 0, outsideMembers: new Set() }),
+    );
   return entry;
 }
 
@@ -332,8 +343,17 @@ function readClientRecord(
   worktree: string,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
-  tally(collected, source.adapter).read += 1;
-  for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} })) {
+  const counts = tally(collected, source.adapter);
+  counts.read += 1;
+  // A line outside a structure reading is a gap in the journal; here only its count and the names
+  // of the members that put it there are kept, never a value.
+  const outside = (members: readonly string[]) => {
+    counts.lines += 1;
+    if (members.length === 0) return;
+    counts.outside += 1;
+    for (const name of members) counts.outsideMembers.add(name);
+  };
+  for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside)) {
     collected.lines.push(line);
     const event = parseObserverEvent(line);
     const session = event.context.session;
@@ -604,8 +624,14 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
 }
 
 /** The result digests that a readable job record names: their inferred probe-gate gap is not read. */
-function coveredResults(files: readonly JobRecordFile[]): ReadonlySet<string> {
-  return new Set(files.flatMap(({ job }) => (job?.result == null ? [] : [job.result])));
+// The results whose job record is read, each with its attempts' billing as the record keeps them
+// (null for a record without attempts).
+function coveredResults(
+  files: readonly JobRecordFile[],
+): ReadonlyMap<string, readonly AttemptBilling[] | null> {
+  return new Map(
+    files.flatMap(({ job }) => (job?.result == null ? [] : [[job.result, attemptBillingsOf(job)]])),
+  );
 }
 
 // Job records go with their result: journaled with the delivery the result was journaled with, or
@@ -639,7 +665,10 @@ function readJobRecords(
 // Router results: a result of another format is one gap of the result source; its probe gates are
 // not known. A result whose job record is read has its probe calls there, so its probe gates are not
 // inferred again.
-const routerResults = (request: ObserveRequest, covered: ReadonlySet<string>): ResultKind => ({
+const routerResults = (
+  request: ObserveRequest,
+  covered: ReadonlyMap<string, readonly AttemptBilling[] | null>,
+): ResultKind => ({
   roots: request.routerResults,
   file: RESULT_FILE,
   bytes: RESULT_BYTES,
@@ -653,11 +682,12 @@ const routerResults = (request: ObserveRequest, covered: ReadonlySet<string>): R
       throw error;
     }
   },
+  // With its job record, each attempt's events carry the billing the record keeps.
   sources: (readable, digest) =>
     !readable
       ? [routerResultSource]
       : covered.has(digest)
-        ? [routerResultSource]
+        ? [routerResultSourceFor(covered.get(digest) ?? null)]
         : [routerResultSource, routerProbeGateSource],
 });
 
@@ -782,7 +812,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const run: RunFacts = {
     collect: collection.status,
     sources: [...collected.tallies]
-      .map(([adapter, counts]) => ({ adapter, ...counts }))
+      .map(([adapter, counts]) => ({
+        adapter,
+        read: counts.read,
+        refused: counts.refused,
+        lines: counts.lines,
+        outside: counts.outside,
+        outsideMembers: [...counts.outsideMembers].sort(),
+      }))
       .sort((a, b) => (a.adapter < b.adapter ? -1 : a.adapter > b.adapter ? 1 : 0)),
     sessions: { placed: windows.placed, unplaced: windows.unplaced },
     merges: {
@@ -790,6 +827,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       unregistered: merges.unregistered,
     },
     routerResultsAwaitingBinding: awaiting,
+    olderReadingKept: collection.olderReadingKept,
   };
   const report = buildReport({
     analysis,

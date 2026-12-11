@@ -39,12 +39,22 @@ export const REPORT_FORMAT = 'temrax-observation-report/2';
 export interface RunFacts {
   /** The collector's status, or `not_run` when the report was built without collecting. */
   readonly collect: CollectStatus | 'not_run';
-  /** Source files by adapter: read through the adapter, or refused before it (link, bound). */
+  /**
+   * Source files by adapter: read through the adapter, or refused before it (link, bound); and the
+   * lines outside a structure reading with the member names that put them there, never values.
+   */
   readonly sources: readonly {
     readonly adapter: string;
     readonly read: number;
     readonly refused: number;
+    /** Lines a structure reading judged, and of these the lines outside it. */
+    readonly lines: number;
+    readonly outside: number;
+    /** Sorted and unique; a name of another form than the reading's is `(other)`. */
+    readonly outsideMembers: readonly string[];
   }[];
+  /** Inbox records refused because their id names other content: the older reading was kept. */
+  readonly olderReadingKept: number;
   /** Client sessions placed in a worktree of the repository, and those that were not. */
   readonly sessions: { readonly placed: number; readonly unplaced: number };
   /** Merges on the main line: deliveries, and merges whose subject names no delivery. */
@@ -515,6 +525,15 @@ function money(
   if (view.minUsd === view.maxUsd) return `${exact(view.maxUsd)} USD`;
   return `${cents(view.minUsd, false)}–${high} USD`;
 }
+const sourceText = (source: RunFacts['sources'][number]) =>
+  `\`${source.adapter}\` read ${source.read}, refused ${source.refused}` +
+  (source.lines === 0
+    ? ''
+    : `, outside the reading ${source.outside} of ${source.lines} lines` +
+      (source.outside === 0
+        ? ''
+        : ` (${source.outsideMembers.map((name) => `\`${name}\``).join(', ') || 'no member named'})`));
+
 const gapList = (gaps: Readonly<Record<string, number>>) => {
   const entries = Object.entries(gaps).filter(([, count]) => count > 0);
   return entries.length === 0
@@ -540,10 +559,8 @@ export function renderReport(report: ObservationReport): string {
   );
   if (report.run !== null) {
     const run = report.run;
-    out.push(`- collect: \`${run.collect}\``);
-    out.push(
-      `- sources: ${run.sources.map((source) => `\`${source.adapter}\` read ${source.read}, refused ${source.refused}`).join('; ') || 'none'}`,
-    );
+    out.push(`- collect: \`${run.collect}\`, older readings kept ${run.olderReadingKept}`);
+    out.push(`- sources: ${run.sources.map(sourceText).join('; ') || 'none'}`);
     out.push(
       `- sessions placed ${run.sessions.placed}, unplaced ${run.sessions.unplaced}; merges delivered ${run.merges.delivered}, unregistered ${run.merges.unregistered}; \`router_results_awaiting_binding\` ${run.routerResultsAwaitingBinding}`,
     );

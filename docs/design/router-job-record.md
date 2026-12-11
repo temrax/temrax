@@ -16,8 +16,10 @@ observer, and the path stays a pull.
   attempt of `result.json` has: `usage`, `priceCatalog`, `apiEquivalentCostUsd` and `amountPaidUsd`,
   each null when unknown and never zero. A subscription call's paid amount is unknown.
 - `attempts` (per attempt: profile, channel, billing) and `switches` (the switch chain in the form
-  the verdict record keeps) are reserved and optional. This package writes neither; the package that
-  records them fills them without a schema change or a version step.
+  the verdict record keeps): optional, reserved by M1.A1c2 and written since M1.A2 by `route` and
+  `review run` for every job that ran, an empty list when nothing ran. `doctor` writes neither.
+  Every value is closed: identifiers, channel names, billing and the three switch reasons; a chain
+  with any other reason is left out, never written wrong.
 
 Version 2 is the record's first version with a schema. The probe record written since `pin-10`
 carried `schemaVersion: 1` but never had a schema, so earlier records cannot stay readable under
@@ -53,6 +55,13 @@ one; under the version rule (REQ-CORE-002, REQ-CORE-004) they read as an unknown
   beside its attempts; a record without a result is identified by its own bytes.
 - No event for a probe outcome, a billing switch or a model fallback, and no new event kind: they
   stay in the record.
+- Each attempt's billing (M1.A2): `attemptBillingsOf` gives the record's `attempts` to the
+  `router-result` source of the same result (`routerResultSourceFor`), so each attempt's `usage`
+  event carries the billing that result version 1 cannot know, and its amount paid follows that
+  billing. It applies only when the record's attempts are the result's: as many, in order, on the
+  same channels. A result should be collected together with its record; one journaled earlier
+  without it keeps its first events, and the difference shows as a disclosed gap, never as a
+  changed figure.
 
 ## Valued in the report (`packages/observer/src/analysis.ts`)
 

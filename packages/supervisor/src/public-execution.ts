@@ -8,5 +8,5 @@ export type {
   PolicyEvidence,
   PolicyRecord,
 } from './helper.ts';
-export { wslExecution, wslRequest } from './wsl.ts';
+export { WslAnswerError, wslExecution, wslRequest } from './wsl.ts';
 export type { WslOptions } from './wsl.ts';

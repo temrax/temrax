@@ -22,7 +22,7 @@ const inventory = {
   DIST: [14, 9, 10],
   GATE: [19],
   NFR: [9, 5, 6],
-  OBS: [13],
+  OBS: [20],
   PRICE: [3],
   PROC: [15],
   PROD: [20, 6, 7, 8, 9],

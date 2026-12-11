@@ -149,7 +149,7 @@ export type { ReadProfiles, ReadTool } from './view/read-profile.ts';
 export { CHANGES_FILE, CheckoutRefusal, openCheckout } from './view/checkout.ts';
 export type { Checkout } from './view/checkout.ts';
 export { runJob } from './job.ts';
-export type { JobContext, JobRequest, JobResult } from './job.ts';
+export type { JobAttempt, JobContext, JobRequest, JobResult } from './job.ts';
 export { checkLimits, routerLimits, ROUTER_LIMIT_DEFAULTS } from './limits.ts';
 export type { LimitCause, RouterLimits } from './limits.ts';
 export { checkQaTargets, fileWorkspaceGuard } from './qa.ts';

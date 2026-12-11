@@ -4,7 +4,7 @@ import { posix, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import { readPersonalHost, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
-import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
+import type { JobResult, ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { JobRecordProbe, RouterJobRecord } from '@temrax/schema/router-job-record';
 import { personalHostPlace } from './host.ts';
@@ -217,6 +217,7 @@ function summary(
   probes: readonly JobRecordProbe[],
   probeExceptions: readonly ProbeException[],
   deny: DenyEvidence,
+  message: string | null,
 ) {
   return {
     command: 'route',
@@ -224,6 +225,8 @@ function summary(
     job: result.job,
     status: result.status,
     ...(result.status === 'blocked' ? { cause: result.cause } : {}),
+    // The router's message for a job it refused before any call, such as the missing key.
+    ...(message === null ? {} : { message }),
     ...(result.status === 'finished' && result.operation === 'review'
       ? { verdictLine: result.verdictLine, findings: result.findings }
       : {}),
@@ -251,6 +254,8 @@ export function writeJobRecordOf(
     readonly probes: readonly JobProbeEntry[];
     readonly probeExceptions: readonly ProbeException[];
     readonly deny: DenyEvidence;
+    // The router's answer of a job that ran; null when it was refused before dispatch.
+    readonly job: Pick<JobResult, 'attempts' | 'switches'> | null | undefined;
   },
   readConfinement: ReadConfinement,
 ): { readonly file: string | null; readonly record: RouterJobRecord } {
@@ -262,6 +267,8 @@ export function writeJobRecordOf(
     probes: job.probes,
     probeExceptions: job.probeExceptions,
     deny: job.deny,
+    attempts: job.job?.attempts ?? [],
+    switches: job.job?.switches ?? [],
   });
   const file = jobRecordPath(resultFile, named);
   return { file: writeJobRecord(file, record) ? file : null, record };
@@ -301,7 +308,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     prompt: request.prompt,
   });
   const codexJob = codexJobSettings(config, host.home, places, settings);
-  const { result, text, probes, probeExceptions, deny } = await runBoundJob(
+  const { result, text, probes, probeExceptions, deny, job, message } = await runBoundJob(
     host,
     places,
     settings,
@@ -329,7 +336,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     request.resultFile,
     resultText,
     request.probeRecordFile,
-    { probes, probeExceptions, deny },
+    { probes, probeExceptions, deny, job },
     codexJob.confinement.kind,
   );
   host.write(
@@ -342,6 +349,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
         written.record.probes,
         probeExceptions,
         deny,
+        message,
       ),
     ),
   );

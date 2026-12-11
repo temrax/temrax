@@ -1,4 +1,8 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  TelemetryContext,
+  TelemetryRecord,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import type { TimeSpanPayload } from '@temrax/schema/observer-event';
 import { claudeSessionPseudonym } from './claude-transcript.ts';
 import { eventLine, pseudonym, type RecordFrame } from './event-line.ts';
@@ -115,9 +119,10 @@ function decodeHook(
  * A Temrax hook record (written by `projectClaudeHookInput` when the hook fires) as one time-span
  * edge of a session, a turn or a subagent. Version 1, closed: exactly its five keys.
  */
-export const claudeHookSource: TelemetrySource = Object.freeze({
+export const claudeHookSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
+  reading: 'versioned',
   formatVersions: Object.freeze(['1']),
   observeVersion: (record: TelemetryRecord) =>
     schemaVersionOf(readJsonObject(record, maximumRecordBytes)),

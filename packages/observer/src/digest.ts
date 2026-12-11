@@ -9,7 +9,7 @@ export function sha256(value: string | Uint8Array): string {
 }
 
 // A domain label keeps each pseudonym apart from every other digest of the same value.
-export type PseudonymDomain = 'session' | 'path' | 'identifier' | 'inbox-gap';
+export type PseudonymDomain = 'session' | 'path' | 'identifier' | 'inbox-gap' | 'inbox-conflict';
 
 /** A stable pseudonym of a value: the same value in the same domain gives the same digest. */
 export function pseudonym(domain: PseudonymDomain, value: string): string {

@@ -84,9 +84,28 @@ the option the path is unchanged (subscription billing, no key).
 - `modelCall` and the probe record are unchanged by this: a halted probe that made a call keeps its
   call, with unknown usage.
 
+## The switch at the probe (M1.A2)
+
+- The gate (`probeGate` in `dispatch.ts`) answers a pass, or a failure with its classified outcome,
+  or null without a classifiable report (bare `false`, any other answer, a thrown probe).
+- Under effective `api-first`, a failed probe of an API-billed channel whose outcome is
+  `credit_exhausted` or `spending_limit` goes to the switch rule `decide`, with no model fallback
+  (`fallbackAvailable: false`). The rule switches only when the adapter declares the reason for the
+  operation, a subscription adapter of the same provider exists for it, and the host's allowance
+  covers the provider. The probe hands a billing class on only for a rejection before inference
+  (M1.A1a), so an integrity failure or work before the rejection never reaches the rule.
+- Every other failed probe stops the job `probe_failed`: `unavailable` at the probe included, and
+  every failed probe of a subscription channel. A halt during the gate keeps its own cause.
+- The step after a decided switch or fallback is one function (`advance`) at both places. A halt
+  keeps the partial state. A writing job whose next adapter lacks a confirmed end stops
+  `route_unsupported` and keeps its attempts, costs and chain; until M1.A2 this was a thrown refusal
+  that became an empty result. A spent budget stops before the restore; then the workspace is
+  restored and the chain records the step.
+- After a switch for exhausted credit or a spending limit, a fallback profile stays on the
+  subscription (the account has no usable API), and its probe gets no credential.
+- No result field changes: the switch is an ordinary entry of the chain, kept in the job record.
+
 ## Where the next packages attach
 
-- M1.A2 attaches the switch at the probe to the request above: the classified failure of the API
-  probe and the subscription probe of the same profile, with its own null credential.
 - M1.A1c2: the entry's `provider` and its model `call`, the job record written by default, and
   the observer adapter that decodes it (`docs/design/router-job-record.md`).

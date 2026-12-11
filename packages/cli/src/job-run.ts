@@ -184,6 +184,8 @@ export interface JobRun {
   readonly deny: DenyEvidence;
   /** `non-strict` when any attempt ran on an adapter with non-strict confinement. */
   readonly readProfile: ReadProfile;
+  /** The router's message for a job it refused before any call, redacted; null otherwise. */
+  readonly message: string | null;
 }
 
 /** One deny path as the job judges it before any attempt, with its role. */
@@ -285,7 +287,13 @@ export async function runBoundJob(
     );
   const codexJob = codexJobSettings(config, host.home, places, settings);
   const none: DenyEvidence = { leftOut: [], missing: [] };
-  const strict = { readProfile: 'strict' as const, probes, probeExceptions: [], deny: none };
+  const strict = {
+    readProfile: 'strict' as const,
+    probes,
+    probeExceptions: [],
+    deny: none,
+    message: null,
+  };
   if (bound.result) return { result: bound.result, text: null, job: null, ...strict };
   // A Codex client is handed deny rules on existing paths only; the adapter refuses an attempt
   // with a missing one. Under `non-strict` the credential files are a best effort: a missing one is
@@ -470,6 +478,7 @@ export async function runBoundJob(
       })),
       deny,
       readProfile: jobReadProfile(job.result, adapters),
+      message: job.message == null ? null : scrub(job.message),
     };
   } finally {
     rmSync(probeRoot, { recursive: true, force: true });

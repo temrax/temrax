@@ -1,4 +1,8 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  TelemetryContext,
+  TelemetryRecord,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import { parseResult, ResultRefusal, type Result } from '@temrax/schema';
 import { gapLine, type RecordFrame } from './event-line.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
@@ -63,9 +67,10 @@ function decodeProbeGates(
  * gap `cost`/`missing_cost` (records = the number of gates), never zero. A result without a probe
  * gate gives no event. Same record, bound and versions as `routerResultSource`.
  */
-export const routerProbeGateSource: TelemetrySource = Object.freeze({
+export const routerProbeGateSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
+  reading: 'versioned',
   formatVersions: Object.freeze(['1']),
   observeVersion: (record: TelemetryRecord) =>
     schemaVersionOf(readJsonObject(record, maximumResultBytes)),

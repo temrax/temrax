@@ -94,7 +94,7 @@ test('claim 8 at `--verify-results`: a folder that is missing, relative or linke
   );
   assert.deepEqual(
     report.run.sources.find((source: { adapter: string }) => source.adapter === 'verify-result'),
-    { adapter: 'verify-result', read: 1, refused: 0 },
+    { adapter: 'verify-result', read: 1, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
   );
   assert.deepEqual(world.listing(results), resultsBefore, 'the folder is only read');
 });
