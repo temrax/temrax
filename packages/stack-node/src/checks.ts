@@ -3,16 +3,17 @@
 // supervisor. Which checkers run and with which arguments is this adapter's code and the trusted
 // selection it is composed with (claim 11, REQ-PROD-013, REQ-STACK-005): the candidate's files only
 // decide the targets (which TypeScript configurations exist, in which workspaces) and are input the
-// tools read. No script text and no tool configuration ever names a command.
+// tools read. No script text and no tool configuration ever names a command. Each tool is named
+// by its identity in the lockfile (row M7.6n), read as data: planning resolves no module and needs
+// no installed `node_modules`.
 import { lstatSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
 import type { CheckKind } from '@temrax/schema/config';
-import { findPackageBin } from '@temrax/core/project-files';
 import { stepDraftIsCanonical } from '@temrax/schema/verify';
 import { readBuildConfiguration, type BuildConfigurationGap } from './build-configuration.ts';
-import { findProjectCompiler } from './compiler.ts';
+import { launcherIdentity, projectLockfile, projectTools } from './launchers.ts';
+import type { Lockfile } from './lockfile.ts';
 
 /** The check kinds a trusted configuration may require (`evidence.stack.checks`), sorted. */
 export const checkKinds: readonly CheckKind[] = Object.freeze([
@@ -50,6 +51,8 @@ export type CheckRefusalReason =
   | 'build_missing'
   | 'format_tool_unavailable'
   | 'lint_tool_unavailable'
+  /** A tool's identity is not read exactly: no pnpm lockfile of version 9, or outside its form. */
+  | 'launcher_unknown'
   | 'target_not_carried';
 
 export type CheckSteps =
@@ -131,6 +134,7 @@ function labelFor(kind: string, folder: string, taken: Set<string>): string {
 function staticStep(
   label: string,
   stepClass: 'build' | 'static',
+  tool: string,
   args: readonly string[],
   outputs: readonly string[],
   target: string,
@@ -141,7 +145,7 @@ function staticStep(
     testKind: null,
     runner: null,
     members: [],
-    command: { tool: 'node', args: [...args], cwd: '.' },
+    command: { tool, args: [...args], cwd: '.' },
     inputs: 'repository',
     outputs: [...outputs].sort(),
     resources: [],
@@ -185,51 +189,61 @@ function outputFolder(folder: string, file: string, kept: readonly string[]): st
   return folder + '/';
 }
 
-function compilerLauncher(root: string): string {
-  const compiler = findProjectCompiler(root);
-  if (compiler.outcome !== 'found') throw new Refused('compiler_unavailable', null);
-  return compiler.launcher;
+/** The lockfile, read once when a step first needs a tool; `launcher_unknown` when it is not read. */
+type Tools = () => Lockfile;
+
+function toolsOf(root: string): Tools {
+  let read: Lockfile | null = null;
+  return () => {
+    if (read === null) {
+      const found = projectLockfile(root);
+      if (found.outcome !== 'read') throw new Refused('launcher_unknown', 'pnpm-lock.yaml');
+      read = found.lockfile;
+    }
+    return read;
+  };
 }
 
-/** The real path of `typescript`'s manifest Node's resolver finds from `folder`, or `null`. */
-function resolvedCompiler(root: string, folder: string): string | null {
-  try {
-    return createRequire(join(root, ...folder.split('/'), 'package.json')).resolve(
-      'typescript/package.json',
-    );
-  } catch {
-    return null;
-  }
+/** The step tool of `tool` as `importer` declares it; `null` when the importer does not declare it. */
+function declaredTool(
+  tools: Tools,
+  importer: string,
+  tool: { readonly package: string; readonly bin: string },
+  target: string | null,
+): string | null {
+  const read = launcherIdentity(tools(), importer, tool);
+  if (read.outcome === 'unknown') throw new Refused('launcher_unknown', target);
+  return read.outcome === 'found' ? read.tool : null;
 }
 
 /**
- * The compiler of a target, relative to the root (REQ-STACK-007): the root's for the root; for a
- * workspace its own where it has one, else the root's when Node's resolver finds that one from the
- * workspace too (a hoisted compiler); anything else is no compiler of the workspace.
+ * The compiler of a target (REQ-STACK-007): the root's for the root; for a workspace its own where
+ * its importer declares `typescript`, else the root's where the root importer declares it (a hoisted
+ * compiler); anything else is no compiler of the workspace.
  */
-function compilerFor(root: string, folder: string): string {
-  if (folder === '.') return compilerLauncher(root);
-  const own = findPackageBin(root, 'typescript', 'tsc', { folder });
-  if (own.outcome === 'found') return `${folder}/${own.launcher}`;
-  const fromFolder = resolvedCompiler(root, folder);
-  if (fromFolder !== null && fromFolder === resolvedCompiler(root, '.'))
-    return compilerLauncher(root);
-  throw new Refused('compiler_unavailable', folder);
+function compilerFor(tools: Tools, folder: string): string {
+  if (folder !== '.') {
+    const own = declaredTool(tools, folder, projectTools.compiler, folder);
+    if (own !== null) return own;
+  }
+  const root = declaredTool(tools, '.', projectTools.compiler, folder === '.' ? null : folder);
+  if (root === null) throw new Refused('compiler_unavailable', folder === '.' ? null : folder);
+  return root;
 }
 
-function typecheckSteps(root: string, targets: readonly string[], taken: Set<string>): StepDraft[] {
+function typecheckSteps(
+  root: string,
+  tools: Tools,
+  targets: readonly string[],
+  taken: Set<string>,
+): StepDraft[] {
   const configured = targets.filter((folder) => hasFile(root, inFolder(folder, 'tsconfig.json')));
   return configured.map((folder) =>
     staticStep(
       labelFor('typecheck', folder, taken),
       'static',
-      [
-        compilerFor(root, folder),
-        '--noEmit',
-        ...noBuildInformation,
-        '-p',
-        inFolder(folder, 'tsconfig.json'),
-      ],
+      compilerFor(tools, folder),
+      ['--noEmit', ...noBuildInformation, '-p', inFolder(folder, 'tsconfig.json')],
       [],
       folder,
     ),
@@ -240,7 +254,12 @@ function typecheckSteps(root: string, targets: readonly string[], taken: Set<str
  * One build step per target whose build configuration (`tsconfig.build.json`, else
  * `tsconfig.json`) emits, with the configuration's output folders as its outputs.
  */
-function buildSteps(root: string, targets: readonly string[], taken: Set<string>): StepDraft[] {
+function buildSteps(
+  root: string,
+  tools: Tools,
+  targets: readonly string[],
+  taken: Set<string>,
+): StepDraft[] {
   const steps: StepDraft[] = [];
   const outputs: string[] = [];
   for (const folder of targets) {
@@ -268,7 +287,8 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
       staticStep(
         labelFor('build', folder, taken),
         'build',
-        [compilerFor(root, folder), ...noBuildInformation, '--noEmitOnError', '-p', file],
+        compilerFor(tools, folder),
+        [...noBuildInformation, '--noEmitOnError', '-p', file],
         own,
         folder,
       ),
@@ -312,18 +332,18 @@ function holdsTypeScript(root: string, folder: string): boolean {
 }
 
 /** The format check or the lint with the project's own tool, run once over the whole checkout. */
-function toolStep(root: string, kind: 'format' | 'lint', taken: Set<string>): StepDraft {
-  const [name, bin, args] =
+function toolStep(tools: Tools, kind: 'format' | 'lint', taken: Set<string>): StepDraft {
+  const [tool, args] =
     kind === 'format'
-      ? (['prettier', 'prettier', ['--check', '.']] as const)
-      : (['eslint', 'eslint', ['--max-warnings', '0', '.']] as const);
-  const tool = findPackageBin(root, name, bin);
-  if (tool.outcome !== 'found')
+      ? ([projectTools.format, ['--check', '.']] as const)
+      : ([projectTools.lint, ['--max-warnings', '0', '.']] as const);
+  const named = declaredTool(tools, '.', tool, null);
+  if (named === null)
     throw new Refused(
       kind === 'format' ? 'format_tool_unavailable' : 'lint_tool_unavailable',
       null,
     );
-  return staticStep(labelFor(kind, '.', taken), 'static', [tool.launcher, ...args], [], '.');
+  return staticStep(labelFor(kind, '.', taken), 'static', named, [...args], [], '.');
 }
 
 /**
@@ -340,7 +360,8 @@ export function checkSteps(input: CheckInput): CheckSteps {
     if (input.workspaces.outcome !== 'found') throw new Refused('workspaces_unknown', null);
     const folders = input.workspaces.folders;
     const taken = new Set<string>();
-    const typecheck = typecheckSteps(root, ['.', ...folders], taken);
+    const tools = toolsOf(root);
+    const typecheck = typecheckSteps(root, tools, ['.', ...folders], taken);
     if (required.has('typecheck')) {
       if (typecheck.length === 0) throw new Refused('typecheck_missing', null);
       // Without a root configuration, each workspace with TypeScript files needs its own: one left
@@ -353,12 +374,12 @@ export function checkSteps(input: CheckInput): CheckSteps {
     const steps = [...typecheck];
     if (required.has('build')) {
       // A project with workspaces builds them; the root of such a project is their shared base.
-      const build = buildSteps(root, folders.length > 0 ? folders : ['.'], taken);
+      const build = buildSteps(root, tools, folders.length > 0 ? folders : ['.'], taken);
       if (build.length === 0) throw new Refused('build_missing', null);
       steps.push(...build);
     }
-    if (required.has('format')) steps.push(toolStep(root, 'format', taken));
-    if (required.has('lint')) steps.push(toolStep(root, 'lint', taken));
+    if (required.has('format')) steps.push(toolStep(tools, 'format', taken));
+    if (required.has('lint')) steps.push(toolStep(tools, 'lint', taken));
     return { outcome: 'found', steps };
   } catch (error) {
     if (!(error instanceof Refused)) throw error;

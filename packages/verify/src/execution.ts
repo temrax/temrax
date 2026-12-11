@@ -112,6 +112,12 @@ export interface ExecutionInput {
    * receives exactly this environment and its resources' run environment, nothing inherited.
    */
   readonly tools: ReadonlyMap<string, ToolCommand>;
+  /**
+   * Project tools the run bound to their installed launchers (row M7.6n), by step tool name: apart
+   * from the profile, which the plan binds and which holds only the base's tools. A step's tool is
+   * looked up in the profile first; one in neither is unresolved and its obligation blocks.
+   */
+  readonly launchers?: ReadonlyMap<string, ToolCommand>;
   readonly environment: Readonly<Record<string, string>>;
   readonly store: EvidenceStore;
   /** Absolute folder of the run journals, outside the checkout. */
@@ -863,7 +869,8 @@ async function runObligation(
   });
   // Missing qualification blocks this obligation alone; the plan stays (claim 18).
   if (qualification.outcome !== 'qualified') return blocked(qualification.reason);
-  const tool = context.input.tools.get(step.command.tool);
+  const tool =
+    context.input.tools.get(step.command.tool) ?? context.input.launchers?.get(step.command.tool);
   if (tool === undefined) return blocked('tool_unresolved');
   if (step.class === 'test' && report === null) return blocked('no_results');
   // A known-failing step runs before merge only when something protects it (REQ-VERIFY-012).

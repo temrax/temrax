@@ -697,10 +697,17 @@ runs. A tree with a symbolic link, a gitlink or a path that could leave the fold
 (`tree_entry_refused`) before anything is written. P runs no install and no package script, updates
 no submodule, and no module resolves out of Q's `node_modules`, which the work tree does not hold.
 The stack adapter answers `layout` and `affected` from these files alone. Counting the cases runs
-candidate code, so it happens in V. **Known limit** (row M7.6n lifts it): the adapter finds a check's compiler
-launcher only in `node_modules`, which P's work tree never holds, and P never installs, not even
-without scripts (pnpm runs a `.pnpmfile.cjs` of Q). So P cannot plan a base configuration with such
-checks: it answers `unplanned` with `adapter_refused`, V does not run, and verify stays missing.
+candidate code, so it happens in V. **Project tools by identity** (row M7.6n): the static and build
+checks name their tools (the compiler, Prettier, ESLint) by their identity in Q's `pnpm-lock.yaml`,
+read as data ([stack-node](stack-node.md), "Project tools by identity"), so P plans them without
+`node_modules` and without installing, not even without scripts (pnpm runs a `.pnpmfile.cjs` of
+Q). V binds each tool to the launcher its own install wrote, only when the installed package is the
+one the plan names; otherwise that obligation blocks (`tool_unresolved`) and V's answer names why.
+A base whose lockfile names no tool exactly (no pnpm lockfile of version 9, or one outside its
+form) plans no such check: P answers `unplanned` with `adapter_refused` and `checks` naming
+`launcher_unknown`, V does not run, and verify stays missing. **Known limit:** the `vitest` and
+`playwright` runners still find their launchers in `node_modules` when they plan, so P cannot plan
+their test steps; the `node` runner needs none.
 
 **V** (stage 1b) runs the confirmed obligations, that is candidate code, on T in the same workflow
 run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trust-boundaries.md),

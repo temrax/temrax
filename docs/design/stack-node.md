@@ -34,15 +34,59 @@ JSON; `documentation` for Markdown; anything else unmapped.
 
 **Fixed steps (REQ-STACK-004, -007).** The build and static parts are fixed steps of `describe`:
 the core puts them in the group `fixed`, which no approval may exclude (REQ-VERIFY-005), runs build
-steps first and static steps next, and passes one only on exit code 0. Each runs the launcher of
-the project's own tool that Node's resolver finds from the project root, through the tool `node`,
-from the root (`cwd` `.`), with the whole tree as input; a workspace's type check and build run the
-workspace's own compiler (`findPackageBin` with `folder`), or the root's where Node's resolver
-finds that one from the workspace too (a hoisted compiler), else `compiler_unavailable`. The manifest and the launcher must really
-lie inside the checkout (a package folder linked inside it, as pnpm links it, is inside; another
-drive or share is outside), the launcher must be a regular file and fit the argument grammar.
-Project tools, the checks and the tests alike, run the project's configuration and code with the
-run's permissions (record 0004 decision 10: no sandbox).
+steps first and static steps next, and passes one only on exit code 0. Each runs a project tool
+named by its identity (below), from the root (`cwd` `.`), with the whole tree as input; a
+workspace's type check and build run the workspace's own compiler where its importer declares
+`typescript`, else the root's where the root importer declares it (a hoisted compiler), else
+`compiler_unavailable`. Project tools, the checks and the tests alike, run the project's
+configuration and code with the run's permissions (record 0004 decision 10: no sandbox).
+
+**Project tools by identity (row M7.6n).** The compiler, Prettier and ESLint are the project's
+tools, not the adapter's dependencies (record 0004's consequence, record 0001 decisions 6 and 7):
+record 0004 decision 10 binds the adapter's own command and interpreter, which stay the base's. The
+plan names each tool by its identity and never by a path that only an installed `node_modules`
+holds, so a plan is the same on a host with its dependencies installed and in the queue run's job
+P, whose read-only tree of the group commit holds none and which installs nothing.
+
+- **Identity, read as data.** From `pnpm-lock.yaml` with `lockfileVersion: '9.0'`, read line by line
+  in a fixed subset of YAML and never evaluated: the importer of the target (the root `.` or the
+  workspace folder) declares the package once among its `dependencies`, `devDependencies` or
+  `optionalDependencies`, with a registry version (`7.0.2`, with peers `9.39.1(jiti@2.6.1)`); the
+  `packages` section holds that package's entry once, with `resolution: {integrity: <SRI>}`. The
+  identity is the importer, the package, the version, the integrity and the launcher's `bin` name
+  (`tsc`, `prettier`, `eslint`). An alias to another package (a version that names a package,
+  `typescript@5.9.3`; an `npm:` alias of the same name installs that very package and reads as it),
+  a `link:`, `file:` or `workspace:` version, another resolution form, a missing or other lockfile
+  (npm, Yarn, another version), or anything outside the subset is `launcher_unknown`, never an empty plan (REQ-VERIFY-003): the required check
+  cannot be planned, `describe` is `unavailable`, and the plan blocks. A tool the importer does not
+  declare keeps its reason (`compiler_unavailable`, `format_tool_unavailable`,
+  `lint_tool_unavailable`).
+- **In the step.** The step's `command.tool` is `pkg-` and the first 48 hex digits of the SHA-256
+  of the identity; its arguments are the tool's own (`--noEmit …`, `--check .`), never a launcher
+  path. The tool is part of the step identity (REQ-VERIFY-007, record 0004 decision 4), so a
+  changed version or integrity of the tool changes the step, and a change to another package of the
+  lockfile does not. No schema changes: the tool name fits the identifier grammar.
+- **Bound where it runs.** Only the run binds a tool to a launcher, after its own install
+  (`bindLaunchers`): it reads the identity again from the checkout's lockfile, resolves the
+  package from the importer's folder with Node's resolver (manifest and launcher really inside the
+  checkout, the launcher a regular file), and requires the installed manifest's name, version and
+  `bin` entry and the integrity pnpm recorded in `node_modules/.pnpm/lock.yaml` to equal the
+  identity. A tool that binds runs as the profile's `node` with the launcher; one that does not is
+  left unbound, so its obligation blocks with `tool_unresolved` (`runner_unqualified`) and the run
+  names why: `missing`, `version_mismatch`, `integrity_mismatch`, `bin_mismatch` or `unreadable`.
+  The bound launchers are a table of the run apart from the environment profile (the profile is
+  bound in the plan and holds only the base's tools); the core, which knows no stack, only looks
+  tools up. The dispatch's tool digest records the launcher that ran.
+- **What each part of a command comes from.** The executable: the project's Node, the profile's
+  tool `node` from the trusted settings or the run's option, never Temrax's. The launcher: the
+  candidate's installed package, bound to the identity the plan names (REQ-STACK-007: the
+  project's compiler; in the queue run's job V, candidate code, residual H-9). The arguments: this
+  adapter's code (claim 11, REQ-STACK-005).
+- **Known limits.** Only pnpm's lockfile version 9: a project without it plans no static checks
+  (`launcher_unknown`); npm's `package-lock.json` version 3 follows as a package of its own. The
+  test runners `vitest` and `playwright` still find their launchers in `node_modules` at
+  planning, so the queue run's job P cannot plan their test steps; the `node` runner needs no
+  launcher.
 
 **Which checks run (claim 11, REQ-PROD-013, REQ-STACK-005).** The checker and its arguments are this
 adapter's code; which kinds run beyond the type check is the trusted configuration's choice:
@@ -105,8 +149,8 @@ no configuration of its own, or one whose files cannot be walked), `build_config
 (with the gap: `unreadable`, `not_json`, `unknown_key`, `unknown_option`, `writes_elsewhere`,
 `invalid_value`, `extends_unsupported`, `extends_cycle`), `build_output_missing` (emits without
 `outDir`), `build_output_unsafe`, `build_output_shared`, `build_missing` (required, nothing emits),
-`format_tool_unavailable`, `lint_tool_unavailable` and `target_not_carried` (a folder the argument
-grammar cannot carry).
+`format_tool_unavailable`, `lint_tool_unavailable`, `launcher_unknown` (a tool's identity not read
+exactly from the lockfile) and `target_not_carried` (a folder the argument grammar cannot carry).
 
 **Limits.** Build steps run in the core's order (by identity), not in the order of workspace
 dependencies: a workspace whose build needs another one's output may fail, never pass. One formatter
@@ -171,8 +215,8 @@ without `NODE_TEST_CONTEXT`; treat `tool_failed`, `unavailable` and a blocked qu
 blocking.
 
 **Threat model.** External boundary, read exactly: request text (the protocol reader), the JUnit
-report bytes, the project's `package.json` (`JSON.parse`, scripts by grammar), the TypeScript
-manifest the resolver finds. In scope: a run with no cases or an unreadable report counted green; a
+report bytes, the project's `package.json` (`JSON.parse`, scripts by grammar), `pnpm-lock.yaml` (the
+fixed subset), and at the run the installed manifests and `node_modules/.pnpm/lock.yaml`. In scope: a run with no cases or an unreadable report counted green; a
 runner started outside the supervisor or with Temrax's own Node; an argument passed through to a
 tool or a shell; an adapter that calls back into the core; evidence of one runner used for another
 obligation; image evidence beyond the image obligation. Internal boundary, trusted: values between

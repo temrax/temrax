@@ -20,6 +20,7 @@ import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
+import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
 const tree = 'b'.repeat(40);
 const passing =
@@ -159,9 +160,7 @@ test('an adapter the installation does not have gives no answer', async (t) => {
 });
 
 test('required check kinds reach the installed adapter in one fixed argument', async (t) => {
-  const { project, execution, environment } = world(t, {
-    ...toyFiles,
-    'tsconfig.json': '{}',
+  const tools = {
     'node_modules/typescript/package.json': JSON.stringify({
       name: 'typescript',
       version: '7.0.2',
@@ -174,6 +173,13 @@ test('required check kinds reach the installed adapter in one fixed argument', a
       bin: './bin/prettier.cjs',
     }),
     'node_modules/prettier/bin/prettier.cjs': '',
+  };
+  // The tools by their identity in the lockfile (row M7.6n).
+  const { project, execution, environment } = world(t, {
+    ...toyFiles,
+    'tsconfig.json': '{}',
+    ...tools,
+    'pnpm-lock.yaml': lockfileOf(tools),
   });
   // One lane: the positive control and the refusals share it, so a launcher the host blocks cannot
   // make a refusal pass.
@@ -197,7 +203,7 @@ test('required check kinds reach the installed adapter in one fixed argument', a
   const described = await formatted.describe();
   assert.deepEqual(
     described.outcome === 'answered' &&
-      described.output.fixed.map((step) => [step.label, step.command.args.slice(1)]),
+      described.output.fixed.map((step) => [step.label, step.command.args]),
     [
       [
         'typecheck',

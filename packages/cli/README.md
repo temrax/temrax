@@ -350,7 +350,9 @@ the group commit `--group` from a read-only work tree of it, executing none of i
 writes `--out`, which must not exist: `manifest.json` (`ci-verify-plan`) and the records it
 carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmation, the number of
 obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
-reason, and nothing is written. With `--gh` P finds the donor of the run's history (row M7.6b),
+reason, and nothing is written. An `adapter_refused` of the `node` adapter names in `checks` the
+check it could not plan and why (`launcher_unknown` for a project tool whose identity the lockfile
+does not give exactly; row M7.6n). With `--gh` P finds the donor of the run's history (row M7.6b),
 carries the growth basis in the plan (the chosen entries of the donor's index with their scaffolds
 and base plans) and names the donor and the growth case in `history`; without it
 the run has no donor and every growth basis is `missing`. G's `gate queue-run` takes
@@ -556,6 +558,13 @@ qualified paths, never looked up on the search path; Git defaults to its usual p
 Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
 `--exclude` are list options.
 
+**Project tools (row M7.6n).** A plan of the `node` adapter names the compiler, Prettier and ESLint
+by their identity in the lockfile (`pkg-` tools). Before `run` and `aggregate` start, they bind each
+one to the launcher installed in the checkout, as the profile's `node` with that launcher, when the
+installed package is the one the plan names; the answer names how each bound (`launchers`), and an
+obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
+the environment profile the plan binds.
+
 **The confirmation (stage 1b, REQ-VERIFY-024).** `confirm` is the architect's, run in the architect's
 own session. `--repository` is the records repository and holds both commits; `--head` is the pull
 request's head.
@@ -587,7 +596,10 @@ its digest), `--attempt` V's own attempt of the run. It counts the cases, builds
 derives the server approval, stores both in the checkout's approval store, runs P's obligations as
 `run` does, and writes `--out`: `manifest.json` (`ci-verify-run`) and the green record, step
 records and dispatches as `evidence/<sha256>`. Exit 0 is `ran` with the green record's digest;
-exit 1 is `failed` with the reason, and the manifest names no green record.
+exit 1 is `failed` with the reason, and the manifest names no green record; its `run` names, among
+where it stopped, how each project tool of the plan bound to the launcher V's install wrote
+(`launchers`: `bound`, `missing`, `version_mismatch`, `integrity_mismatch`, `bin_mismatch`,
+`unreadable`; row M7.6n).
 
 Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect

@@ -19,7 +19,8 @@ import { ConfigRefusal } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
-import type { ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/verify';
+import type { BasePlan, ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/verify';
+import { bindLaunchers, type LauncherOutcome } from '@temrax/stack-node';
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
   canonicalJson,
@@ -418,6 +419,51 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
   };
 }
 
+/** The project tools a run bound, and how each one bound (row M7.6n). */
+interface BoundLaunchers {
+  readonly launchers: ReadonlyMap<string, ToolCommand>;
+  readonly report: readonly {
+    readonly tool: string;
+    readonly package: string | null;
+    readonly version: string | null;
+    readonly outcome: LauncherOutcome;
+  }[];
+}
+
+/**
+ * Binds the plan's project tools (`pkg-` tools, named by identity) to the launchers installed in
+ * the checkout at `root`: a bound tool runs as the profile's `node` with its launcher; the others
+ * stay unbound and the report names why.
+ */
+function boundLaunchers(
+  root: string,
+  basePlan: BasePlan,
+  tools: ReadonlyMap<string, ToolCommand>,
+): BoundLaunchers {
+  const named = basePlan.steps
+    .map((step) => step.command.tool)
+    .filter((tool) => tool.startsWith('pkg-'));
+  if (named.length === 0) return { launchers: new Map(), report: [] };
+  const node = tools.get('node');
+  const bindings = bindLaunchers(root, named);
+  const launchers = new Map<string, ToolCommand>();
+  for (const binding of bindings)
+    if (binding.outcome === 'bound' && node !== undefined)
+      launchers.set(binding.tool, {
+        executable: node.executable,
+        args: [...node.args, binding.launcher!],
+      });
+  return {
+    launchers,
+    report: bindings.map((binding) => ({
+      tool: binding.tool,
+      package: binding.identity?.package ?? null,
+      version: binding.identity?.version ?? null,
+      outcome: binding.outcome,
+    })),
+  };
+}
+
 function runView(verification: Verification, planned: PlannedChange) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
@@ -624,6 +670,7 @@ async function verifyOperation(
   // runs when the start is refused, and every way out after the start frees its own marker.
   let window: AggregateToken | null = null;
   let journal: string | null = null;
+  let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
     planned = await planCandidate({
       host,
@@ -767,6 +814,9 @@ async function verifyOperation(
     // there.
     const layout = await planned.adapter.layout(planned.basePlan.changed);
     mkdirSync(journal!, { recursive: true });
+    // The project tools the plan names by identity, bound to the launchers installed in the
+    // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
+    bound = boundLaunchers(candidate.repository, planned.basePlan, request.tools);
     const verification = await verifyCandidate(runId, layout);
     const end =
       window === null
@@ -785,6 +835,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
+        ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
           ? {}
           : {
@@ -834,6 +885,7 @@ async function verifyOperation(
         adapter: planned.adapter,
         slots: openSlots({ stateRoot, settings }),
         tools: request.tools,
+        launchers: bound.launchers,
         environment: profile.environment,
         store: localEvidenceStore(places.evidence),
         journal: journal!,
