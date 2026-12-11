@@ -121,10 +121,15 @@ for the delivery, without a session, so none of these spans attributes client us
   Without that transition, or for a draft at merge, it is unknown. The opening time cannot
   substitute for readiness.
 - Each queue entry lasts until its removal or the merge (phase `queue`). The span distinguishes
-  a drop from a landing. Each completed workflow attempt reported by the listing has its own
-  span (phase `ci`, pull request or group), from `run_started_at` to `updated_at`. This measures
-  the listed attempt, with the last update as the completion estimate. Parallel runs retain
-  their individual durations. The wait for CI counts overlapping queue and run intervals once.
+  a drop from a landing. Parallel workflow attempts retain their individual durations.
+- A completed pull request or group run starts at `run_started_at`. Only an explicit completion
+  time (`completed_at`, when supplied) closes a measured `ci` span. The usual listing supplies
+  only `updated_at`, which can change after completion. Schema 1 uses a separate phase,
+  `ci_estimated`, to keep this useful estimate visible on both edges and in the report without
+  adding it to measured CI seconds or waiting time. The CI wait counts overlapping queue
+  stays and measured runs once. A future schema 2 estimate flag could replace this phase.
+- A run without a link to the requested pull request leaves its own gap. Other bound runs in
+  the same listing still count. An invalid repository name gives `source_refused` before a call.
 - An absent time or empty run listing leaves a `missing_time` gap. An invalid or incomplete
   answer or an unknown projection version is a source gap. A failed call, including missing
   authentication or network, ends the read with one `missing_source` gap. The local collection
@@ -135,7 +140,8 @@ No journal content, delivery label, host path or free text goes to GitHub. No pl
 actor or response body is stored. The reader needs only a runner and an explicit target. The
 decoder takes bytes, attribution, stream and observation time, with no host lookups. Stable
 event IDs derive from the landing and the fact (including run ID and attempt), independent of
-list order, read time and version attributes. A server can supply the same inputs. The observer
+list order, read time and version attributes. The run ID is pseudonymised with an unsalted hash
+and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
 receives ordinary events through its inbox and has no network dependency.
 
 ## Threat model and evidence

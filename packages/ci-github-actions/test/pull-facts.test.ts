@@ -39,10 +39,22 @@ test('one fixed query and two bounded GETs read only the named pull and its head
     ],
   });
   assert.deepEqual(await readPullRunTimes(target, runner, subject), [
-    { id: '47000000001', attempt: '2', start: '2030-01-02T01:20:00Z', end: '2030-01-02T01:25:00Z' },
+    {
+      id: '47000000001',
+      attempt: '2',
+      start: '2030-01-02T01:20:00Z',
+      completedAt: null,
+      updatedAt: '2030-01-02T01:25:00Z',
+    },
   ]);
   assert.deepEqual(await readPullRunTimes(target, runner, { event: 'merge_group' }), [
-    { id: '47000000002', attempt: '1', start: '2030-01-02T01:35:00Z', end: '2030-01-02T01:43:00Z' },
+    {
+      id: '47000000002',
+      attempt: '1',
+      start: '2030-01-02T01:35:00Z',
+      completedAt: null,
+      updatedAt: '2030-01-02T01:43:00Z',
+    },
   ]);
   assert.deepEqual(
     calls.map(({ input }) => input),
@@ -124,16 +136,41 @@ test('a foreign landing, a partial query and malformed or unpaired transitions r
   }
 });
 
-test('an unbound, duplicate or truncated workflow listing supplies no times', async () => {
+test('a run without the requested pull leaves its two bound neighbours intact', async () => {
+  const { ci } = fixture();
+  const run = ci.workflow_runs[0];
+  const other = { ...run, id: 47000000003, completed_at: '2030-01-02T01:24:00Z' };
+  const bound = await readPullRunTimes(
+    target,
+    recorded({
+      total_count: 2,
+      workflow_runs: [run, other],
+    }).runner,
+    subject,
+  );
+  assert.ok(bound[1] && 'completedAt' in bound[1]);
+  assert.equal(bound[1].completedAt, other.completed_at);
+  for (const pull_requests of [[], [{ number: 12 }], [{ number: '11' }]]) {
+    const unbound = { ...run, id: 47000000004, pull_requests };
+    const mixed = { total_count: 3, workflow_runs: [run, unbound, other] };
+    assert.deepEqual(await readPullRunTimes(target, recorded(mixed).runner, subject), [
+      bound[0],
+      { id: '47000000004', attempt: '2', unbound: true },
+      bound[1],
+    ]);
+  }
+});
+
+test('a foreign, duplicate or truncated workflow listing supplies no times', async () => {
   const { ci, group } = fixture();
   const run = ci.workflow_runs[0];
   for (const change of [
     { head_sha: target.commit },
     { repository: { full_name: 'toy-owner/other' } },
-    { pull_requests: [{ number: 12 }] },
     { event: 'push' },
     { run_attempt: 0 },
     { run_started_at: '2030-02-30T10:30:00Z' },
+    { completed_at: 'unknown' },
     { updated_at: 'unknown' },
   ]) {
     const answer = { ...ci, workflow_runs: [{ ...run, ...change }] };
@@ -149,7 +186,9 @@ test('an unbound, duplicate or truncated workflow listing supplies no times', as
   run.status = 'in_progress';
   run.conclusion = null;
   const [pending] = await readPullRunTimes(target, recorded(ci).runner, subject);
-  assert.equal(pending!.end, null);
+  assert.ok(pending && 'completedAt' in pending);
+  assert.equal(pending.completedAt, null);
+  assert.equal(pending.updatedAt, null);
 });
 
 test('invalid request material reaches no runner', async () => {

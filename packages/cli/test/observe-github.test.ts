@@ -89,9 +89,10 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   assert.equal(phases.opened_to_merge, 44 * 60);
   assert.equal(phases.ready_to_merge! / 60, 24);
   assert.equal(phases.queue, (2 + 10) * 60);
-  assert.equal(phases.ci, (5 + 8) * 60);
-  // The eight-minute group run falls entirely inside the second queue stay.
-  assert.equal(delivery.time.waitSecondsByReason.ci, (5 + 2 + 10) * 60);
+  assert.equal(phases.ci, undefined);
+  assert.equal(phases.ci_estimated, (5 + 8) * 60);
+  // Only the two measured queue stays contribute to waiting when both run ends are estimates.
+  assert.equal(delivery.time.waitSecondsByReason.ci, (2 + 10) * 60);
   assert.equal(delivery.time.openSpans, local.delivery.time.openSpans);
   assert.equal(delivery.state, local.delivery.state);
   assert.deepEqual(delivery.cost, local.delivery.cost);
@@ -119,10 +120,23 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
     )
     .join('');
   assert.ok(journal.includes(commit));
+  assert.equal(journal.match(/"phase":"ci_estimated"/gu)?.length, 4);
+  assert.doesNotMatch(journal, /"phase":"ci"/u);
   assert.doesNotMatch(
     journal,
     /Invented workflow title|Invented group title|gh-readonly-queue|toy-owner|toy-repo|4700000000[12]/u,
   );
+});
+
+test('an explicit completion measures CI even when the last update was later', async (t) => {
+  const { answers, observe } = project(t);
+  // Twin of the listed attempt above with a separately supplied completion timestamp.
+  answers.ci.workflow_runs[0].completed_at = '2030-01-02T01:24:00Z';
+  const { delivery, gaps } = await observe();
+  assert.deepEqual(gaps, []);
+  assert.equal(delivery.time.secondsByPhase.ci, 4 * 60);
+  assert.equal(delivery.time.secondsByPhase.ci_estimated, 8 * 60);
+  assert.equal(delivery.time.waitSecondsByReason.ci, (4 + 2 + 10) * 60);
 });
 
 test('a draft at merge has an opening and a merge, but no ready duration', async (t) => {
@@ -163,15 +177,21 @@ test('a partial workflow answer gives a gap and leaves the timeline intact', asy
   answers.group.total_count = 101;
   const { delivery, gaps } = await observe();
   assert.equal(delivery.time.secondsByPhase.ready_to_merge, 24 * 60);
-  assert.equal(delivery.time.secondsByPhase.ci, 5 * 60);
+  assert.equal(delivery.time.secondsByPhase.ci_estimated, 5 * 60);
   assert.deepEqual(gaps, [{ id: 'source_gap', adapter, key: 'source/invalid_record', records: 1 }]);
 });
 
-test('an unbound pull request run leaves the group run measurable', async (t) => {
+test('one unbound run leaves both bound runs and the group estimate in the report', async (t) => {
   const { answers, observe } = project(t);
-  answers.ci.workflow_runs[0].pull_requests = [];
+  const run = answers.ci.workflow_runs[0];
+  answers.ci.total_count = 3;
+  answers.ci.workflow_runs.push(
+    { ...run, id: 47000000003, pull_requests: [] },
+    { ...run, id: 47000000004, completed_at: '2030-01-02T01:23:00Z' },
+  );
   const { delivery, gaps } = await observe();
-  assert.equal(delivery.time.secondsByPhase.ci, 8 * 60);
+  assert.equal(delivery.time.secondsByPhase.ci, 3 * 60);
+  assert.equal(delivery.time.secondsByPhase.ci_estimated, (5 + 8) * 60);
   assert.deepEqual(gaps, [{ id: 'source_gap', adapter, key: 'source/invalid_record', records: 1 }]);
 });
 
@@ -182,7 +202,22 @@ test('an outage during an Actions call stops the source and keeps the landing', 
   assert.equal(calls.length, 2);
   assert.equal(delivery.time.secondsByPhase.ready_to_merge, 24 * 60);
   assert.equal(delivery.time.secondsByPhase.ci, undefined);
+  assert.equal(delivery.time.secondsByPhase.ci_estimated, undefined);
   assert.deepEqual(gaps, [{ id: 'source_gap', adapter, key: 'source/missing_source', records: 1 }]);
+});
+
+test('a malformed repository from the option or the host refuses the source before any call', async (t) => {
+  const { calls, observe } = project(t);
+  const local = await observe([]);
+  for (const result of [
+    await observe(['--github-repository', 'invalid']),
+    await observe([], { TEMRAX_OBS_OBSERVATION_GITHUB_REPOSITORY: 'toy-owner/..' }),
+  ]) {
+    assert.deepEqual(result.gaps, [{ id: 'source_refused', adapter, records: 1 }]);
+    assert.equal(result.line.appended, 0);
+    assert.deepEqual(result.delivery, local.delivery);
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('a number outside the local deliveries cannot trigger a platform read', async (t) => {

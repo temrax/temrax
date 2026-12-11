@@ -19,7 +19,8 @@ const run = {
   id: '47000000001',
   attempt: '2',
   start: '2030-01-02T01:20:00Z',
-  end: '2030-01-02T01:25:00Z',
+  completedAt: '2030-01-02T01:24:00Z',
+  updatedAt: '2030-01-02T01:25:00Z',
 };
 const ci = { ...common, kind: 'ci', runs: [run] };
 const context = { delivery: 'TOY.1' };
@@ -83,14 +84,41 @@ test('an unreadable projection, including an unknown version, gives one gap and 
     { ...timeline, queue: [{ entered: timeline.merged, removed: timeline.opened }] },
     { ...ci, pull: '11.1' },
     { ...ci, runs: [run, run] },
-    { ...ci, runs: [{ ...run, end: timeline.opened }] },
+    { ...ci, runs: [{ ...run, completedAt: timeline.opened }] },
+    { ...ci, runs: [{ ...run, completedAt: null, updatedAt: timeline.opened }] },
     { ...ci, runs: [{ ...run, id: 'unsafe/path' }] },
     { ...ci, kind: 'other' },
   ])
     gap(value, 'invalid_record');
   gap({ ...ci, runs: [] }, 'missing_time');
-  gap({ ...ci, runs: [{ ...run, end: null }] }, 'missing_time');
+  gap({ ...ci, runs: [{ ...run, completedAt: null, updatedAt: null }] }, 'missing_time');
   gap({ ...common, kind: 'gap', part: 'source', reason: 'missing_source' }, 'missing_source');
+});
+
+test('only an explicit completion gives measured CI edges and a CI wait', () => {
+  for (const kind of ['ci', 'group']) {
+    const measured = read({ ...ci, kind });
+    const estimate = read({ ...ci, kind, runs: [{ ...run, completedAt: null }] });
+    const edges = (events: typeof measured) =>
+      events.map((event) => {
+        assert.equal(event.kind, 'time_span');
+        return [
+          event.payload.phase,
+          event.payload.edge,
+          event.payload.waitReason,
+          event.occurredAt,
+        ];
+      });
+    assert.deepEqual(edges(measured), [
+      ['ci', 'start', 'ci', run.start],
+      ['ci', 'end', 'ci', run.completedAt],
+    ]);
+    assert.deepEqual(edges(estimate), [
+      ['ci_estimated', 'start', null, run.start],
+      ['ci_estimated', 'end', null, run.updatedAt],
+    ]);
+    assert.equal(new Set([...measured, ...estimate].map((event) => event.eventId)).size, 4);
+  }
 });
 
 test('the run and attempt identify a pair across listing order and observation time', () => {
@@ -98,7 +126,7 @@ test('the run and attempt identify a pair across listing order and observation t
   assert.ok(!JSON.stringify(pair).includes(run.id));
   assert.deepEqual(
     pair.map((event) => event.occurredAt),
-    [run.start, run.end],
+    [run.start, run.completedAt],
   );
   const ids = pair.map((event) => event.eventId);
   const other = { ...run, id: '47000000002' };

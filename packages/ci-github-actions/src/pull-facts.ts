@@ -151,6 +151,19 @@ export async function readPullTimeline(target: PullTarget, runner: GhRunner) {
   };
 }
 
+// A missing or unreadable pull request link affects only this run.
+function namesPull(links: unknown, number: number): boolean {
+  if (!Array.isArray(links)) return false;
+  return links.some((link) => {
+    try {
+      return isObject(link) && count(link, 'number', 1) === number;
+    } catch (error) {
+      if (error instanceof CiRefusal && error.code === 'invalid_response') return false;
+      throw error;
+    }
+  });
+}
+
 /** One complete listing of the last attempt of each workflow at the specified head. */
 export async function readPullRunTimes(
   target: PullTarget,
@@ -182,21 +195,17 @@ export async function readPullRunTimes(
     )
       throw invalid();
     seen.add(run.id);
+    const identity = { id: run.id, attempt: String(run.attempt) };
     // A group run has no pull request list. Its binding is the landed commit itself.
-    if (
-      event === 'pull_request' &&
-      (!Array.isArray(value.pull_requests) ||
-        !value.pull_requests.some(
-          (pull) => isObject(pull) && count(pull, 'number', 1) === pullRequest,
-        ))
-    )
-      throw invalid();
+    if (event === 'pull_request' && !namesPull(value.pull_requests, pullRequest))
+      return { ...identity, unbound: true };
     const complete = run.status === 'completed' && run.conclusion !== 'skipped';
     return {
-      id: run.id,
-      attempt: String(run.attempt),
+      ...identity,
       start: complete && value.run_started_at !== null ? time(value, 'run_started_at') : null,
-      end: complete ? time(value, 'updated_at') : null,
+      // A last update alone cannot establish when the attempt completed.
+      completedAt: complete && value.completed_at != null ? time(value, 'completed_at') : null,
+      updatedAt: complete && value.updated_at != null ? time(value, 'updated_at') : null,
     };
   });
 }

@@ -28,7 +28,7 @@ const id = (value: unknown): value is string =>
 function interval(
   frame: RecordFrame,
   span: string,
-  phase: 'opened_to_merge' | 'ready_to_merge' | 'ci' | 'queue',
+  phase: 'opened_to_merge' | 'ready_to_merge' | 'ci' | 'ci_estimated' | 'queue',
   start: string,
   end: string,
 ) {
@@ -100,23 +100,34 @@ function workflow(frame: RecordFrame, record: Record<string, unknown>) {
   if (runs.length === 0) return [missingTime(frame, String(kind))];
   const seen = new Set<string>();
   return runs.flatMap((run) => {
-    if (!isPlainObject(run) || !exact(run, ['id', 'attempt', 'start', 'end'])) throw invalid();
-    const { id: runId, attempt, start, end } = run;
-    if (
-      !id(runId) ||
-      !id(attempt) ||
-      seen.has(runId) ||
-      (start !== null && !second(start)) ||
-      (end !== null && !second(end))
-    )
-      throw invalid();
+    if (!isPlainObject(run)) throw invalid();
+    const { id: runId, attempt, start, completedAt, updatedAt } = run;
+    if (!id(runId) || !id(attempt) || seen.has(runId)) throw invalid();
     seen.add(runId);
     // Keep the type of run visible, with a pseudonym that fits the span identifier.
     const digest = sha256([frame.recordDigest, runId, attempt].join('\n'));
     const span = `${kind}-${digest.slice(0, 56)}`;
-    return start === null || end === null
+    if (kind === 'ci' && run.unbound === true && exact(run, ['id', 'attempt', 'unbound']))
+      return [
+        gapLine(frame, `${span}-unbound`, {
+          dimension: 'source',
+          reason: 'invalid_record',
+          records: 1,
+        }),
+      ];
+    if (
+      !exact(run, ['id', 'attempt', 'start', 'completedAt', 'updatedAt']) ||
+      (start !== null && !second(start)) ||
+      (completedAt !== null && !second(completedAt)) ||
+      (updatedAt !== null && !second(updatedAt))
+    )
+      throw invalid();
+    if (start === null) return [missingTime(frame, span)];
+    if (completedAt !== null) return interval(frame, span, 'ci', start, completedAt);
+    // A later reading with an explicit completion must pair independently of the estimate.
+    return updatedAt === null
       ? [missingTime(frame, span)]
-      : interval(frame, span, 'ci', start, end);
+      : interval(frame, `e-${span}`, 'ci_estimated', start, updatedAt);
   });
 }
 

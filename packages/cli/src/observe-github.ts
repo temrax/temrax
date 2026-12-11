@@ -27,7 +27,7 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
     options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
   const number = options.value('--github-pull-request');
   const program = options.value('--gh');
-  if (!repository) {
+  if (repository === undefined) {
     if (number !== undefined || program !== undefined)
       throw new CliRefusal('invalid_option', 'GitHub options need a GitHub repository');
     return null;
@@ -48,7 +48,8 @@ export type GitHubObservation = ReturnType<typeof githubObservation>;
 const callTimeoutMs = 10_000;
 
 const invalidAnswer = (error: unknown) =>
-  error instanceof CiRefusal && error.code !== 'call_failed';
+  error instanceof CiRefusal &&
+  (error.code === 'invalid_response' || error.code === 'too_many_entries');
 
 // Only the two platform identifiers and the expected commit reach the runner side. If the
 // pull request listing is malformed the group listing can still stand on its own.
@@ -87,6 +88,7 @@ export async function collectGitHub(
   const target = { repository: source.repository, pullRequest, commit };
   const lines: string[] = [];
   let read = 0;
+  let refused = 0;
   const records: object[] = [];
   try {
     const runner =
@@ -97,11 +99,13 @@ export async function collectGitHub(
       if (facts.kind !== 'gap') read++;
     }
   } catch (error) {
-    records.push(
-      invalidAnswer(error)
-        ? { kind: 'gap', part: 'timeline', reason: 'invalid_record' }
-        : { kind: 'gap', part: 'source', reason: 'missing_source' },
-    );
+    if (error instanceof CiRefusal && error.code === 'invalid_request') refused++;
+    else
+      records.push(
+        invalidAnswer(error)
+          ? { kind: 'gap', part: 'timeline', reason: 'invalid_record' }
+          : { kind: 'gap', part: 'source', reason: 'missing_source' },
+      );
   }
   for (const facts of records) {
     const record = { schemaVersion: 1, pull: String(pullRequest), commit, ...facts };
@@ -119,5 +123,5 @@ export async function collectGitHub(
       return { adapter, lines, read, refused: 1 };
     }
   }
-  return { adapter, lines, read, refused: 0 };
+  return { adapter, lines, read, refused };
 }
