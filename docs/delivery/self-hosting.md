@@ -229,7 +229,9 @@ predicate also asks for a green verification run with a valid gate, which no sou
 so it would count no delivery of Temrax as checked.
 
 **The measurement line of a pull request.** Every pull request carries the measurement line of the
-template. Its observer part comes from `temrax observe` of the tool clone of the current pin, run
+template. The manual procedure below is replaced once M2.O4 lands: the measured operations then start
+the collection themselves (REQ-OBS-016) and the landing posts the delivery's line where a project
+switches it on (REQ-OBS-019). The procedure stays valid until then. Its observer part comes from `temrax observe` of the tool clone of the current pin, run
 after the merge (a delivery exists only once its merge is on `main` with the package ID as the
 first word of its subject) and before the package's worktree is removed (client sessions are
 placed only in current worktrees). A pin before the change that reads the delivery from the merge

@@ -5,7 +5,7 @@ import test from 'node:test';
 const root = new URL('../docs/architecture/', import.meta.url);
 const directory = new URL('adr/', root);
 // The accepted number sequence for each record, including its final decision.
-const decisionCounts = [9, 14, 10, 11, 8, 12, 9, 9, 11, 21, 10, 8, 10, 11, 16, 8, 18];
+const decisionCounts = [9, 14, 10, 11, 8, 12, 9, 9, 11, 21, 10, 8, 12, 11, 16, 8, 18];
 
 test('the architecture index links every numbered record exactly once', () => {
   const files = readdirSync(directory).sort();

@@ -89,7 +89,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 
 - **event** — A report of something that happened, with the identifiers needed to attribute it.
 - **inbox** — Receives events before they are incorporated into the journal.
-- **journal** — The ordered record from which observation reports can be rebuilt.
+- **journal** — The ordered record from which observation reports can be rebuilt. It is the observer's persistent store: append-only, with no expiry and no pruning.
 - **namespace** — Separates observation records belonging to different sources or projects.
 - **delivery** — The observer groups the merge, verification, review and usage events for work on a delivery package. The package defines the work; its delivery is the unit of measurement.
 - **cost per checked delivery** — The attributed cost divided by the count of deliveries satisfying the checked predicate for the measurement.

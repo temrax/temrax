@@ -260,14 +260,14 @@ Each gap names the rows it lowers to `partial`, or why it lowers none.
    candidate's view. Verification is to exclude the namespace by its declaration (record 0013,
    decision 3). Lowers no row: claim 7 compares the same candidate, and that view is unchanged.
 3. **Pull request facts.** Review rounds, the ready time and CI of a pull request have no local
-   source; they need a GitHub source. Lowers no row: no P2 row names a GitHub source.
+   source; they need a GitHub source. Lowers no row: no P2 row named a GitHub source until REQ-OBS-005 gained one. Planned closure: M2.O8.
 4. **`codex-auto-review` usage** has no catalog entry: the provider's rate card names neither its
    model nor an API rate. Such usage is the gap `model_not_in_catalog` with its model id. Lowers no
    row: claim 13 asks for exactly this disclosure.
 5. **Time spans of review, verification, QA and gate, and waiting reasons:** no source records them;
-   the report names `time_not_recorded` per phase. Lowers REQ-OBS-003 and REQ-NFR-007.
+   the report names `time_not_recorded` per phase. Lowers REQ-OBS-003 and REQ-NFR-007. Planned closure: M2.O5 and M2.O6 (records and job times), M2.O7 (waiting from client hooks) and M2.O10 (the process and performance view, REQ-OBS-014).
 6. **Owner interventions:** no source records them; the report names `interventions_not_recorded`.
-   Lowers REQ-OBS-011.
+   Lowers REQ-OBS-011. Planned closure: M2.O9 (`temrax observe emit`).
 7. **Claude cache writes:** the event carries no cache-write tier, so a Claude usage with cache
    writes is valued as an interval over both write tariffs. Lowers no row: the interval is the
    declared coverage claim 13 asks for.
@@ -278,7 +278,7 @@ Each gap names the rows it lowers to `partial`, or why it lowers none.
 9. **Probe-gate cost:** a CLI attempt's read-profile probe is not in `result.json`; the report names
    `probe_gate_cost`. Lowers no row: it is a disclosed gap.
 10. **Claude Code hook records:** the hook source and its projection exist with a recorded example;
-    nothing writes hook records before the client adapter (P5). Lowers REQ-OBS-005.
+    nothing writes hook records before the client adapter (P5). Lowers REQ-OBS-005. Planned closure: M2.O7 for Claude Code; M2.O14 checks the same for Codex and Google Antigravity.
 11. **Free text switched on:** the note filter removes paths, identifiers and secret shapes, but it
     cannot know a project's private words; free text stays off by default. Lowers no row: REQ-OBS-009
     and claim 20 hold for every path, identifier and secret shape with free text on.
