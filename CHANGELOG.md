@@ -13,6 +13,13 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ### Breaks
 
+- The router sends only under the project's data release (`@temrax/router`, row M1.S1b,
+  REQ-SEC-003). A configuration of versions 1 to 5, or of version 6 without
+  `security.providerData`, sends nothing any more: every job is refused with
+  `provider_data_missing` before any probe or call, and a provider or operation the release does
+  not name with `provider_data_unreleased`. To move over, raise the configuration to version 6
+  and release each provider of `models` for its operations and sides
+  ([configuration version 6](docs/design/config-v6-provider-data.md)). There is no grace period.
 - Static checks need pnpm's lockfile (`@temrax/stack-node`, row M7.6n). The type check, the
   build, the format check and the lint name their tool (TypeScript, Prettier, ESLint) by its
   identity in `pnpm-lock.yaml`, and a run binds it to the installed package before the step runs. A
@@ -37,6 +44,7 @@ enforced), the non-promises, the qualified environments and the gaps.
 | The operator names the delivery's contract to `temrax gate` (single-user mode); the gate checks that it is its package's latest authorized revision and the one the green record is bound to, not that it is the pull request's package | Text rule | [gate command](docs/design/gate-command.md) |
 | On GitHub in single-user mode, `temrax gate` judges the merge commit of the tip of the base branch and the head, computed locally, and the adapter only puts the decided head into the merge queue, bound to that head; it never merges directly. Entries ahead in the queue can change what lands; the queue's own required check verifies that | Mechanics | [vcs-github](docs/design/vcs-github.md) |
 | On GitHub in single-user mode, records and reports stay in the local records repository; the adapter writes nothing to GitHub but the enqueue | Mechanics | [vcs-github](docs/design/vcs-github.md) |
+| The router sends to a provider only under the project's data release: nothing without one, nothing to a provider or for an operation it does not name, only the sides and files it releases to that provider, attachments only where released | Mechanics | [configuration version 6](docs/design/config-v6-provider-data.md) |
 
 ## 0.4.0
 

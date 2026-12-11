@@ -43,8 +43,31 @@ the released checkout.
 ## Enforcement (M1.S1b)
 
 The router checks the release once, in `dispatch`, before any call: every probe, attempt, billing
-switch and model fallback of a job goes to the providers of its profiles. A job without a release
-(every configuration of versions 1 to 5, and version 6 without `providerData`), or whose provider or
-operation is not released, or whose request has attachments the provider may not receive, is
-refused before any call. The job's view is built under its provider's release. `temrax doctor
---probe-profiles` applies the same predicate before a probe.
+switch and model fallback of a job goes to the providers of its profiles, so each of them must be
+released for the job's operation. A refusal comes before any call, with nothing sent:
+
+| Refusal                    | When                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `provider_data_missing`    | no release: every configuration of versions 1 to 5, and version 6 without `providerData`           |
+| `provider_data_unreleased` | a profile's provider has no entry, or its entry does not list the job's operation                  |
+| `attachments_unreleased`   | the request carries attachments and the release of the job's provider does not allow them          |
+| `view_unbound`             | the bound view was built under other release rules than the job provider's (`rulesDigest` differs) |
+
+The release rules of a job are the global rules plus the provider's own `exclude` and its `sides`.
+A side left out marks every file of that side withheld (`excluded`), so a change that shows its
+lines carries no diff; an added file still shows its candidate lines when the candidate side is
+released. A release with both sides and no exclusions of its own gives the same rules, view and
+hash as the global rules. Each CLI command that runs a job (`route`, `review run`) builds the
+job's view under the release of its first profile's provider; `review run` checks a stored
+verdict's view under the release of the provider that gave it. `temrax doctor --probe-profiles`
+applies the same predicate before a probe when `--config-dir` names a configuration: a provider
+the release does not name for `review` gets no probe (`blocked`, with the refusal code).
+
+### Interim until M1.S1d: the gate compares under the global rules
+
+The gate builds the view of a record's pair under the global rules (`viewOf(base, head)` names no
+provider). A verdict from a provider whose release narrows the view (a side left out, or an
+exclusion of its own) is bound to a view with another hash, so the gate reads it as `view_changed`:
+stale, never wrongly current. A release with both sides and no exclusions of its own is not
+affected. M1.S1d makes the gate build each record's view under the release of the provider that
+gave it.
