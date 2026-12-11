@@ -1,0 +1,200 @@
+# prettier-ignore
+{
+  "name": "queue-gate-shadow",
+  "on": {
+    "pull_request": { "types": ["opened", "synchronize", "reopened", "ready_for_review"] },
+    "merge_group": { "types": ["checks_requested"] }
+  },
+  "permissions": {},
+  "jobs": {
+    "plan": {
+      "name": "queue-gate-shadow P",
+      "if": "${{ github.event_name == 'merge_group' }}",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 20,
+      "permissions": { "contents": "read", "actions": "read" },
+      "outputs": {
+        "artifact": "${{ steps.plan.outputs.artifact }}",
+        "manifest": "${{ steps.plan.outputs.manifest }}",
+        "planned": "${{ steps.plan.outputs.planned }}"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": { "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": false }
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
+        },
+        {
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "id": "plan",
+          "name": "Plan the group commit with the pinned tool",
+          "shell": "bash",
+          "env": { "GITHUB_TOKEN": "${{ github.token }}" },
+          "run": "node scripts/queue-gate/v4/main.ts plan"
+        },
+        {
+          "name": "Keep P's plan",
+          "if": "${{ !cancelled() }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-plan-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate-plan",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    },
+    "verify": {
+      "name": "queue-gate-shadow V",
+      "needs": ["plan"],
+      "if": "${{ github.event_name == 'merge_group' }}",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 30,
+      "permissions": {},
+      "steps": [
+        {
+          "id": "planned",
+          "name": "End here unless P planned the group commit",
+          "shell": "bash",
+          "env": { "PLANNED": "${{ needs.plan.outputs.planned }}" },
+          "run": "if [ \"$PLANNED\" = true ]; then echo run=true >> \"$GITHUB_OUTPUT\"; else echo run=false >> \"$GITHUB_OUTPUT\"; fi"
+        },
+        {
+          "name": "Fetch the workflow's own commit without a token",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "run": "git init --quiet . && git remote add origin \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" && git fetch --quiet --no-tags origin \"$GITHUB_WORKFLOW_SHA\" && git checkout --quiet --detach FETCH_HEAD"
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
+        },
+        {
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "name": "Take P's plan",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+          "with": {
+            "name": "${{ needs.plan.outputs.artifact }}",
+            "path": "${{ runner.temp }}/queue-gate-plan"
+          }
+        },
+        {
+          "name": "Check out the group commit without Git configuration or attributes that change bytes",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "env": { "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null" },
+          "run": "git init --quiet \"$RUNNER_TEMP/queue-gate-q\" && mkdir -p \"$RUNNER_TEMP/queue-gate-q/.git/info\" && printf '* -text !eol -working-tree-encoding -filter -ident\\n' > \"$RUNNER_TEMP/queue-gate-q/.git/info/attributes\" && git -C \"$RUNNER_TEMP/queue-gate-q\" fetch --quiet --no-tags \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" \"$GITHUB_SHA\" && git -C \"$RUNNER_TEMP/queue-gate-q\" checkout --quiet --detach FETCH_HEAD && test \"$(git -C \"$RUNNER_TEMP/queue-gate-q\" rev-parse HEAD)\" = \"$GITHUB_SHA\""
+        },
+        {
+          "name": "Run P's obligations with the pinned tool",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "run": "node scripts/queue-gate/v4/main.ts verify"
+        },
+        {
+          "name": "Keep V's run",
+          "if": "${{ !cancelled() && steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-verify-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate-verify",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    },
+    "gate": {
+      "name": "queue-gate-shadow",
+      "needs": ["plan", "verify"],
+      "if": "${{ always() && github.event_name == 'merge_group' }}",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 20,
+      "permissions": { "contents": "read", "actions": "read", "pull-requests": "read" },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": { "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": false }
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
+        },
+        {
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "name": "Run the queue gate wrapper",
+          "shell": "bash",
+          "env": {
+            "GITHUB_TOKEN": "${{ github.token }}",
+            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}"
+          },
+          "run": "node scripts/queue-gate/v4/main.ts"
+        },
+        {
+          "name": "Keep the output of the queue run",
+          "if": "${{ !cancelled() }}",
+          "continue-on-error": true,
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "queue-gate-attempt-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate",
+            "if-no-files-found": "ignore"
+          }
+        },
+        {
+          "name": "Keep the history of the queue run",
+          "if": "${{ !cancelled() }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-history-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate-history",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    }
+  }
+}
