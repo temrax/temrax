@@ -196,6 +196,30 @@ function streamProgress(events: readonly Event[]): ProbeDiagnostic['progress'] {
 // A string made only of decimal digits is a count written as text, never a label.
 const DIGITS = /^[0-9]+$/u;
 
+// The counters `claudeUsage` reads, which it passes over when they are no count: when present, each
+// must be a count, and `cache_creation` an object, or the usage cannot be read.
+const KNOWN_COUNTERS = [
+  'input_tokens',
+  'output_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+] as const;
+const KNOWN_TIERS = ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'] as const;
+
+function knownCountersRead(native: object): boolean {
+  const counted = (holder: object, name: string) =>
+    !Object.hasOwn(holder, name) || count(field(holder, name)) !== undefined;
+  if (!KNOWN_COUNTERS.every((name) => counted(native, name))) return false;
+  if (!Object.hasOwn(native, 'cache_creation')) return true;
+  const tiers = field(native, 'cache_creation');
+  return (
+    tiers !== null &&
+    typeof tiers === 'object' &&
+    !Array.isArray(tiers) &&
+    KNOWN_TIERS.every((name) => counted(tiers, name))
+  );
+}
+
 // Every value inside a nested object or array of a usage field; the containers themselves are none.
 function leaves(value: unknown): unknown[] {
   return value !== null && typeof value === 'object'
@@ -206,15 +230,21 @@ function leaves(value: unknown): unknown[] {
 // The usage on the result, read over every leaf of the usage field at any depth: no usage field;
 // zero when every numeric leaf is a count (a whole number of zero or more) and all of them are zero,
 // cache counters included; positive when any is above zero; invalid when `claudeUsage` refuses the
-// field, or a leaf is a number that is no count, a string made only of decimal digits, or anything
-// but a number, a string, null or a boolean. Other strings, null and booleans are labels (the
-// service tier, the region, the speed, an absent credit) and carry no evidence of work; their values
-// are never copied. `unknown` without a result.
+// field, a counter it knows is present but no count (or `cache_creation` no object), or a leaf is a
+// number that is no count, a string made only of decimal digits, or anything but a number, a
+// string, null or a boolean. Other strings, null and booleans are labels (the service tier, the
+// region, the speed, an absent credit) and carry no evidence of work; their values are never
+// copied. `unknown` without a result.
 export function usageForm(result: Event | undefined): ProbeDiagnostic['usage'] {
   if (result === undefined) return 'unknown';
   if (!Object.hasOwn(result, 'usage')) return 'absent';
   const native = result.usage;
-  if (claudeUsage(native) === null || native === null || typeof native !== 'object')
+  if (
+    claudeUsage(native) === null ||
+    native === null ||
+    typeof native !== 'object' ||
+    !knownCountersRead(native)
+  )
     return 'invalid';
   let positive = false;
   for (const value of leaves(native)) {

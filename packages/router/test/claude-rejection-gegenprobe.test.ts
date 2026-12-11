@@ -8,10 +8,12 @@
 //     synthetic assistant error messages, and the final `result`; anything else makes it `false`;
 //   - usage on the result is absent or zero (valid counters, all zero, cache counters included).
 //
-// The usage rule (M1.A1d, after capture V1): every numeric leaf of the usage field, at any depth, is
-// a counter and must be a whole number of zero or more; zero only when all of them are zero. Other
-// strings, null and booleans are labels and carry no evidence of work, except a string made only of
-// decimal digits, which is a count written as text and makes the usage invalid.
+// The usage rule (M1.A1d, after capture V1): the counters the usage reader knows (input, output, the
+// cache reads and writes, and the two write tiers below `cache_creation`) must be counts when present,
+// and `cache_creation` an object. Every other numeric leaf, at any depth, is a counter and must be a
+// whole number of zero or more; zero only when all counters are zero. Other strings, null and
+// booleans are labels and carry no evidence of work, except a string made only of decimal digits,
+// which is a count written as text and makes the usage invalid.
 //
 // The real adapter runs against a fixture launcher: no process, no network.
 import assert from 'node:assert/strict';
@@ -233,6 +235,65 @@ const ROWS: readonly Row[] = [
     name: 'zero tokens and the same field as a count above zero',
     events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, fallback_credit: 3 })],
     expected: false,
+  },
+  // The counters the reader knows are never labels.
+  {
+    name: 'a known cache counter as a string of letters',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_read_input_tokens: 'unreadable' }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'a known cache counter as null',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_creation_input_tokens: null }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'twin: both known cache counters at zero',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }),
+    ],
+    expected: true,
+  },
+  {
+    name: 'the write tiers as a string',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, cache_creation: 'unreadable' })],
+    expected: false,
+  },
+  {
+    name: 'the write tiers as null',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, cache_creation: null })],
+    expected: false,
+  },
+  {
+    name: 'a known write tier as a boolean',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_creation: { ephemeral_5m_input_tokens: false } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'twin: the write tiers at zero beside a label',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({
+        ...ZERO,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0, tier: 'x' },
+      }),
+    ],
+    expected: true,
   },
   {
     name: 'zero tokens, zero nested counters and the service tier name',
