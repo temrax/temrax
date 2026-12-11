@@ -14,6 +14,7 @@ import type { ProcessCommand } from '../src/providers/process.ts';
 import { wslLauncher, registerLauncher } from '../src/launchers/index.ts';
 import { codexCliProvider } from '../src/providers/codex-cli.ts';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { personalHost } from './support/personal-host.ts';
 import { launcher, EXECUTABLE, WORKDIR, ran, codexStream, readLast } from './support/fixtures.ts';
 import { readProfiles } from '../src/view/read-profile.ts';
 import { releaseFor } from './support/view.ts';
@@ -55,6 +56,7 @@ for (const stop of ['abort', 'deadline'] as const) {
       modelEvidence: async () => null,
     });
     const adapter = codexCliProvider({
+      personalHost: personalHost(),
       executable: EXECUTABLE,
       environment: {},
       ...binding,
@@ -128,7 +130,12 @@ for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
           commands: readLast(queue.commands),
         }),
       });
-      const adapter = codexCliProvider({ executable: EXECUTABLE, environment: {}, ...binding });
+      const adapter = codexCliProvider({
+        executable: EXECUTABLE,
+        environment: {},
+        personalHost: personalHost(),
+        ...binding,
+      });
       if (scenario === 'unconfirmed')
         await assert.rejects(adapter.attempt(requestWithDeadline), UnconfirmedEnd);
       else {

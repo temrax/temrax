@@ -9,15 +9,22 @@ import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
   codexCliProvider,
+  coversSubscription,
   credentialName,
   denyEntryMissing,
+  inspectPersonalHost,
   nativeLauncher,
   readProfiles,
   RouterRefusal,
   Secret,
   wslLauncher,
 } from '@temrax/router';
-import type { ModelProfile, ProviderAdapter } from '@temrax/router';
+import type {
+  ModelProfile,
+  PersonalHostAllowance,
+  PersonalHostReading,
+  ProviderAdapter,
+} from '@temrax/router';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
@@ -33,6 +40,7 @@ import type { HelperExercise } from '@temrax/supervisor/host';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
+import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -534,6 +542,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const places = placesOf(host.home);
   const checks: Check[] = [];
   const steps: string[] = [];
+  // The mark is read once, before any probe: a subscription probe runs only where it allows.
+  const personal = inspectPersonalHost(personalHostPlace(host));
   const env = hostEnvironment(host);
   const work = disposableWork(host);
   try {
@@ -642,7 +652,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // target branch and the required workflow bound to its source.
     if (vcsRequest !== null) checks.push(await vcsSettingsCheck(host, vcsRequest));
 
-    // The read-profile probe of each client, under its launcher, in disposable folders.
+    // The personal-host mark, then the read-profile probe of each client, under its launcher, in
+    // disposable folders. A probe on the subscription of a provider the mark does not cover is not
+    // run: it would be a subscription call on a host that is not personal.
+    checks.push(personalHostCheck(personal, steps));
+    const allowance = personal.state === 'marked' ? personal.allowance : null;
     const clients: string[] = [];
     // The probes that ran, for the job record: one entry each, also for a probe that threw.
     const probeEntries: JobProbeEntry[] = [];
@@ -663,6 +677,21 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       // values and its own tool trace, when it reports one, go into the check's detail, so a
       // blocked probe says why.
       const api = spec.client === 'claude' ? claudeApi : null;
+      const provider = spec.client === 'claude' ? 'anthropic' : 'openai';
+      if (api === null && !coversSubscription(allowance, provider)) {
+        checks.push(
+          check(id, 'blocked', 'subscription_not_personal', {
+            model: spec.model,
+            effort: spec.effort,
+            billing: 'subscription',
+            provider,
+          }),
+        );
+        steps.push(
+          `The ${spec.client} probe runs on the subscription of ${provider}, which this host does not allow (${personal.state === 'ci' ? 'a CI run' : 'no personal-host mark covers it'}). On a personal machine outside CI run temrax host mark-personal --subscription <provider ids>; a server uses the API route only.`,
+        );
+        continue;
+      }
       const detail: Record<string, unknown> = {
         model: spec.model,
         effort: spec.effort,
@@ -671,7 +700,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       const identity = {
         channel: spec.client === 'claude' ? 'claude-cli' : 'codex-cli',
         billing: api === null ? ('subscription' as const) : ('api' as const),
-        provider: spec.client === 'claude' ? 'anthropic' : 'openai',
+        provider,
         profile: `doctor-${spec.client}`,
         model: spec.model,
         effort: spec.effort,
@@ -681,7 +710,16 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         async () => {
           let answer: Awaited<ReturnType<typeof profileProbeOnHost>>;
           try {
-            answer = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork, api);
+            answer = await profileProbeOnHost(
+              host,
+              work,
+              settings,
+              spec,
+              launcher,
+              linuxWork,
+              api,
+              allowance,
+            );
           } catch (error) {
             probeEntries.push({
               ...identity,
@@ -1013,6 +1051,33 @@ export async function slotStateChecks(stateRoot: string, steps: string[]): Promi
   return checks;
 }
 
+// The state of this host's personal-host mark. A marked, an unmarked and a CI host pass: each is a
+// state an operator may choose. A record that is not read as a mark is blocked, with a step.
+export function personalHostCheck(reading: PersonalHostReading, steps: string[]): Check {
+  switch (reading.state) {
+    case 'marked':
+      return check('host.personal', 'passed', null, {
+        state: 'marked',
+        file: reading.file,
+        subscription: reading.record.subscription,
+        markedAt: reading.record.markedAt,
+      });
+    case 'missing':
+      return check('host.personal', 'passed', null, { state: 'unmarked', file: reading.file });
+    case 'ci':
+      return check('host.personal', 'passed', null, { state: 'ci' });
+    case 'refused':
+      steps.push(
+        `The personal-host mark${reading.file === null ? '' : ` at ${reading.file}`} is not read as a mark (${reading.reason}). On a personal machine run temrax host unmark, then temrax host mark-personal --subscription <provider ids>; a server carries no mark.`,
+      );
+      return check('host.personal', 'blocked', 'mark_refused', {
+        state: 'refused',
+        reason: reading.reason,
+        file: reading.file,
+      });
+  }
+}
+
 // The job record of doctor's profile probes: a folder of its own below the CLI's state, with no
 // result beside it (`result: null`). A record that cannot be written changes no check or exit.
 function writeDoctorJobRecord(
@@ -1052,6 +1117,7 @@ async function profileProbeOnHost(
   launcher: LauncherName,
   linuxWork: string | null,
   api: ClaudeApiProbe | null,
+  personalHost: PersonalHostAllowance | null,
 ): Promise<{
   readonly outcome: ProbeResult;
   readonly parts: QualificationParts | null;
@@ -1083,6 +1149,7 @@ async function profileProbeOnHost(
       environment: cliBaseEnvironment(host.platform, host.environment),
       launch: binding.launch,
       maxBudgetUsd: PROBE_BUDGET_USD,
+      personalHost,
     });
   } else {
     adapter = codexCliProvider({
@@ -1093,6 +1160,7 @@ async function profileProbeOnHost(
           : cliBaseEnvironment(host.platform, host.environment),
       launch: binding.launch,
       modelEvidence: binding.modelEvidence,
+      personalHost,
     });
   }
   // On API billing the probe gets the key read before any launch, under its name only: it reads
