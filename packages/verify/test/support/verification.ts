@@ -22,6 +22,7 @@ import {
   runVerification,
   type ExecutionInput,
   type Verification,
+  type GrowthHistory,
 } from '../../src/index.ts';
 import type { WorldOptions } from './approved.ts';
 import { ends, executionWorld, toyReport, type ExecutionWorld, type Script } from './execution.ts';
@@ -87,6 +88,8 @@ export interface VerificationWorld extends ExecutionWorld {
     run?: string,
     /** More execution input: reuse, records. */
     extra?: Partial<ExecutionInput>,
+    /** The server's growth history, in place of the approval store and the journal (row M7.6b). */
+    history?: GrowthHistory,
   ): Promise<Verification>;
 }
 
@@ -124,6 +127,7 @@ export async function verificationWorld(
     plan = world.plan,
     run = newRun(),
     extra = {},
+    history,
   ) => {
     // Each run starts on a clean checkout: the reports of the run before go.
     rmSync(join(world.toy.repository, '.toy-reports'), { recursive: true, force: true });
@@ -137,6 +141,7 @@ export async function verificationWorld(
       admission: admit,
       inventory: answer,
       execution: { ...input, obligations: execution.obligations() },
+      ...(history === undefined ? {} : { history }),
     });
   };
   return { ...execution, approveCounted, verify };
