@@ -131,8 +131,12 @@ function identities(lockfile: Lockfile): Map<string, LauncherIdentity> {
   return found;
 }
 
-/** The installed manifest of `name` from `folder`, when it lacks the launcher `bin`. */
-function lacksBin(root: string, folder: string | undefined, name: string, bin: string): boolean {
+/** The installed manifest of `name` that Node's resolver finds from `folder`, or `null`. */
+function installedManifest(
+  root: string,
+  folder: string | undefined,
+  name: string,
+): Record<string, unknown> | null {
   try {
     const from = folder === undefined ? root : join(root, ...folder.split('/'));
     const manifest: unknown = JSON.parse(
@@ -141,30 +145,38 @@ function lacksBin(root: string, folder: string | undefined, name: string, bin: s
         'utf8',
       ),
     );
-    if (typeof manifest !== 'object' || manifest === null) return false;
-    const record = manifest as Record<string, unknown>;
-    const bins = record['bin'];
-    return (
-      record['name'] === name &&
-      !(typeof bins === 'string' && name === bin) &&
-      !(
-        typeof bins === 'object' &&
-        bins !== null &&
-        typeof (bins as Record<string, unknown>)[bin] === 'string'
-      )
-    );
+    return typeof manifest === 'object' && manifest !== null && !Array.isArray(manifest)
+      ? (manifest as Record<string, unknown>)
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Whether the manifest of `name` names the launcher `bin` as npm names commands: an entry of that
+ * name in a `bin` object, or a `bin` string, which names the command after the package (its name
+ * without the scope). A `bin` string of TypeScript names the command `typescript`, never `tsc`.
+ */
+function namesBin(manifest: Readonly<Record<string, unknown>>, name: string, bin: string): boolean {
+  const bins = manifest['bin'];
+  if (typeof bins === 'string') return name.replace(/^@[^/]+\//u, '') === bin;
+  return (
+    typeof bins === 'object' &&
+    bins !== null &&
+    !Array.isArray(bins) &&
+    typeof (bins as Record<string, unknown>)[bin] === 'string'
+  );
 }
 
 /**
  * Binds each planned step tool to the launcher installed in the checkout at `root`, after its
  * install: the tool's identity is read again from the checkout's lockfile; the package is resolved
  * from the importer's folder with Node's resolver (manifest and launcher really inside the checkout,
- * the launcher a regular file); the installed manifest's name, version and `bin` entry and the
- * integrity pnpm recorded in `node_modules/.pnpm/lock.yaml` must equal the identity. Every other
- * case names its reason and binds nothing.
+ * the launcher a regular file); the installed manifest's name, version and `bin` entry must equal the
+ * identity, and pnpm's record of the install in `node_modules/.pnpm/lock.yaml` must name, for the
+ * identity's importer, the same version, and for that package the same integrity. Every other case
+ * names its reason and binds nothing.
  */
 export function bindLaunchers(root: string, tools: readonly string[]): LauncherBinding[] {
   const lockfile = projectLockfile(root);
@@ -185,10 +197,12 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
       ...(folder === undefined ? {} : { folder }),
     });
     if (found.outcome === 'absent') return unbound('missing');
-    if (found.outcome !== 'found')
-      return unbound(
-        lacksBin(root, folder, identity.package, identity.bin) ? 'bin_mismatch' : 'unreadable',
-      );
+    const manifest = installedManifest(root, folder, identity.package);
+    // The launcher must be the one npm names by the identity's `bin` (review round 1): a `bin`
+    // string names the command after the package, whatever launcher it points to.
+    if (manifest === null || manifest['name'] !== identity.package) return unbound('unreadable');
+    if (!namesBin(manifest, identity.package, identity.bin)) return unbound('bin_mismatch');
+    if (found.outcome !== 'found') return unbound('unreadable');
     if (found.version !== baseVersion(identity.version)) return unbound('version_mismatch');
     installed ??= (() => {
       try {
@@ -200,6 +214,13 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
       }
     })();
     if (installed.outcome !== 'read') return unbound('unreadable');
+    // pnpm's record of what it installed for this importer (review round 1): the same version, so
+    // the package entry read next is the one this importer installed, and its integrity.
+    if (
+      installed.lockfile.importers.get(identity.importer)?.get(identity.package) !==
+      identity.version
+    )
+      return unbound('integrity_mismatch');
     const recorded = installed.lockfile.packages.get(
       `${identity.package}@${baseVersion(identity.version)}`,
     );

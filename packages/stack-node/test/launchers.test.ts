@@ -327,3 +327,70 @@ test('the run binds a planned tool only to the installed package the plan names;
   });
   assert.equal(outcome(moved), 'unreadable');
 });
+
+test('review round 1: a specifier outside the form, a bin string, another importer record bind nothing', (t) => {
+  // A specifier outside the value form makes the lockfile unknown; its twins read.
+  const base = written();
+  for (const value of ['*missing', '{ a: b }', '[7.0.2]', '&anchor 7.0.2'])
+    assert.equal(gap(base.replace('specifier: 7.0.2', `specifier: ${value}`)), 'syntax', value);
+  for (const value of ['^7.0.2', "'>=7.0.0 <8.0.0'", "'catalog:'"])
+    assert.equal(gap(base.replace('specifier: 7.0.2', `specifier: ${value}`)), 'read', value);
+
+  const lock = written('7.0.2');
+  const plan = typecheckId(
+    project(t, { 'package.json': '{}', 'tsconfig.json': '{}', 'pnpm-lock.yaml': lock }),
+  );
+  const outcome = (files: Record<string, string>) =>
+    bindLaunchers(
+      project(t, { 'package.json': '{}', 'tsconfig.json': '{}', 'pnpm-lock.yaml': lock, ...files }),
+      [plan.tool],
+    )[0]!.outcome;
+  // A bin string names the command after the package: TypeScript's would be `typescript`, never
+  // `tsc`, whatever file it points to. Its twin, the object form, binds.
+  assert.equal(
+    outcome({
+      'node_modules/typescript/package.json': manifest('typescript', '7.0.2', './bin/tsc'),
+      'node_modules/typescript/bin/tsc': '',
+      'node_modules/.pnpm/lock.yaml': lock,
+    }),
+    'bin_mismatch',
+  );
+  assert.equal(outcome({ ...typescript('7.0.2'), 'node_modules/.pnpm/lock.yaml': lock }), 'bound');
+  // pnpm's record names another version for the root importer (a file: package of the same name and
+  // version), while another importer keeps the registry entry with the plan's integrity: no binding.
+  const otherRecord = lockfileOf({
+    'packages/x/node_modules/typescript/package.json': manifest('typescript', '7.0.2', {
+      tsc: './bin/tsc',
+    }),
+  }).replace(
+    '  .: {}',
+    '  .:\n    devDependencies:\n      typescript:\n        specifier: file:vendor/typescript\n        version: file:vendor/typescript',
+  );
+  assert.equal(
+    outcome({ ...typescript('7.0.2'), 'node_modules/.pnpm/lock.yaml': otherRecord }),
+    'integrity_mismatch',
+  );
+});
+
+test('a bin string binds where it names the command after the package, as Prettier writes it', (t) => {
+  const prettier = {
+    'node_modules/prettier/package.json': manifest('prettier', '3.10.1', './bin/prettier.cjs'),
+    'node_modules/prettier/bin/prettier.cjs': '',
+  };
+  const lock = lockfileOf(prettier);
+  const root = project(t, { 'package.json': '{}', 'pnpm-lock.yaml': lock });
+  const found = checkSteps({
+    root,
+    required: ['format'],
+    workspaces: { outcome: 'found', folders: [] },
+  });
+  assert.equal(found.outcome, 'found');
+  const tool = found.outcome === 'found' ? found.steps[0]!.command.tool : '';
+  const installed = project(t, {
+    'package.json': '{}',
+    'pnpm-lock.yaml': lock,
+    ...prettier,
+    'node_modules/.pnpm/lock.yaml': lock,
+  });
+  assert.equal(bindLaunchers(installed, [tool])[0]!.outcome, 'bound');
+});

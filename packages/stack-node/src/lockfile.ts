@@ -10,8 +10,8 @@
 // starting with `@`) or single-quoted (`''` for a quote). Items are passed over with their block. The top level holds each key once. `importers` holds the
 // importers (the root `.` and the workspace folders), each once, each `key:` with a block below or
 // `key: {}`; under an importer, `dependencies`, `devDependencies` and `optionalDependencies` hold
-// packages, each once in the block, each with exactly `specifier:` and `version:` below and nothing
-// deeper; any other field of an importer is passed over with its block. `packages` holds the
+// packages, each once in the block, each with exactly `specifier:` and `version:` below, both values,
+// and nothing deeper; any other field of an importer is passed over with its block. `packages` holds the
 // packages by `name@version`, each once; of an entry only `resolution:` is read, an integrity when it
 // is exactly `{integrity: <SRI>}`, and every other field is passed over with its block. Every other
 // top-level section is passed over. A value is a plain scalar (no comment, no `: `, no flow or block
@@ -180,6 +180,9 @@ function readDependencies(
       (at + 3 < to && lines[at + 3]!.indent > 6)
     )
       throw new Gap('syntax', name.number);
+    // Both values must be of the form (review round 1): a specifier outside it is no lockfile this
+    // reader knows, even though only the version names the package.
+    for (const field of fields) valueOf(field.value!, field.number);
     const version = fields.find((field) => field.key === 'version')!;
     declared.set(name.key, valueOf(version.value!, version.number));
     at += 3;
