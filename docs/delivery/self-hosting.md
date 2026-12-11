@@ -1619,6 +1619,96 @@ with `--preceding-tool` naming the `pin-11` clone, which stays on the host for t
 judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
 the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+## Raising the pin to `pin-13`
+
+`pin-13` names `e214407`, the commit of `main` that merged the billing switch at the profile probe
+([pull request 215](https://github.com/temrax/temrax/pull/215)), after job P's subject from Q and B
+([pull request 211](https://github.com/temrax/temrax/pull/211)). Its merge group run passed.
+Beyond `pin-12` the pinned tool holds:
+
+- job P resolves its subject itself: `temrax gate queue-plan --remote` reads Q's queue entry and
+  the published records with G's readers and plans the pull request, the head and the contract G
+  judges ([pull request 211](https://github.com/temrax/temrax/pull/211));
+- router stage 1, complete:
+  - the probe binds adapter, credential and profile, and obeys the job's controls
+    ([pull request 205](https://github.com/temrax/temrax/pull/205));
+  - the early-rejection usage rule follows the real client, so a clean billing rejection
+    classifies as `credit_exhausted` ([pull request 208](https://github.com/temrax/temrax/pull/208));
+  - subscription billing needs a personal host: the host mark
+    ([pull request 209](https://github.com/temrax/temrax/pull/209));
+  - a cancelled WSL request leaves no process and no timer behind
+    ([pull request 210](https://github.com/temrax/temrax/pull/210));
+  - the billing switch is decided at the profile probe
+    ([pull request 215](https://github.com/temrax/temrax/pull/215));
+- the observer's register rows for its second purpose and the collector that reads a source again
+  as the same event ([pull requests 213](https://github.com/temrax/temrax/pull/213) and
+  [214](https://github.com/temrax/temrax/pull/214)).
+
+`pin-12` (`fe45f2a`) stays the last good revision before it. The configuration stays version 5, and
+review, gate and the queue gate stay `observing`. The verdict, decision and router job records keep
+their versions: the job record's `attempts` and `switches` were reserved fields.
+
+**What changes with it.**
+
+- **The host mark is required.** From `pin-13` on every subscription adapter refuses construction
+  on a host without the personal-host mark (`subscription_not_personal`): the Codex subscription
+  route of the pinned review and every Claude subscription route. Before any review uses `pin-13`
+  on this host, the owner marks it once with `pin-13`'s CLI:
+
+  ```text
+  node <the pin-13 clone>/packages/cli/src/main.ts host mark-personal --subscription openai,anthropic
+  ```
+
+  `temrax doctor` then shows `host.personal` with both IDs. Without the mark the pin behaves on the
+  host like a server: `doctor` reports `host.personal` as `unmarked`, and a subscription probe is
+  blocked before any launch. `temrax host unmark` revokes the mark. CI never reads it.
+
+- **The switch at the probe is live.** Under `api-first`, a clean billing rejection of the API probe
+  (`credit_exhausted`, `spending_limit`) switches the job to the same provider's subscription when
+  the adapter declares the reason for the operation and the host mark covers the provider; every
+  other failed probe stops `probe_failed`. So a Codex-authored pull request gets its Claude review
+  on the subscription when the Anthropic API credit is empty. The job record holds the attempts and
+  the switches.
+- **Reviews re-qualify once.** The probe's pass criteria are at version 4 (version 3 in `pin-12`)
+  and the launcher script audit at version 3 (version 2), so the first review of each route
+  through `pin-13` probes once before it reviews; later jobs keep that qualification.
+- **Stage 1b's P runs.** The shadow of row M7.6c can start P with only Q and B.
+- **The records publish five refs**, as with `pin-12`.
+- **The tool.** Reviews and submits on a base that names `pin-13` use the `pin-13` clone. A review
+  or submit whose base still names `pin-12` keeps the `pin-12` clone, which needs no mark.
+
+**The tag before the pull request is ready**, as for `pin-12`: the annotated tag `pin-13` is pushed
+on `e214407` before this pull request is marked ready, and `git ls-remote` shows
+`refs/tags/pin-13^{}` at that commit.
+
+**The clone.** `pin-13` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `e214407`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`. Then the host mark, then the first review
+through it.
+
+### The way back to `pin-12`
+
+Returning to `pin-12` is one rule pull request that sets the pin record back to `pin-12`
+(`fe45f2a`). The configuration and the stage records stay: the loader of `pin-12` reads them. After
+the return:
+
+- the host mark stays on the host; `pin-12` does not read it, and its subscription routes need none;
+- the switch at the probe leaves the pinned tool: under `api-first` an exhausted API credit at the
+  probe stops the job again;
+- the probe's pass criteria return to version 3 and the script audit to version 2, whose remembered
+  qualifications still hold where they were kept;
+- `gate queue-plan` takes the pull request, its head and the contract file again, so the shadow's P
+  plans nothing and G judges verify missing;
+- the records written meanwhile stay readable, since the verdict, decision and router job records
+  keep their versions.
+
+The return is reviewed through `pin-13`, the pin of its base, and submitted through the launcher,
+whose gate only observes. A return that sets only the pin record back belongs to the recovery class
+when the configuration and the launcher's three files are unchanged since this raise: submit it
+with `--preceding-tool` naming the `pin-12` clone, which stays on the host for this, and `pin-12`
+judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
+the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
