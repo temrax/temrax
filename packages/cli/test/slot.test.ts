@@ -162,7 +162,7 @@ test('configuration: versions 3 and 4 give their execution section, versions 1 a
   const none = await slot(world, 'status');
   assert.deepEqual(none.line.configuration, { version: null, execution: 'defaults' });
   assert.equal(none.line.stateDir, 'default');
-  const v1 = await slot(world, 'status', '--config-dir', world.repository);
+  const v1 = await slot(world, 'status', '--config-dir', project(world, { schemaVersion: 1 }));
   assert.deepEqual(v1.line.configuration, { version: 1, execution: 'defaults' });
   const v2 = await slot(world, 'status', '--config-dir', project(world, { schemaVersion: 2 }));
   assert.deepEqual(v2.line.configuration, { version: 2, execution: 'defaults' });
