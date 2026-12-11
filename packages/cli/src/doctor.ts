@@ -14,6 +14,7 @@ import {
   nativeLauncher,
   readProfiles,
   RouterRefusal,
+  Secret,
   wslLauncher,
 } from '@temrax/router';
 import type { ModelProfile, ProviderAdapter } from '@temrax/router';
@@ -1099,23 +1100,18 @@ async function profileProbeOnHost(
   const outcome = await probeAdapter(
     {
       adapters: [adapter],
-      profiles: [
-        {
-          ...doctorProfile(spec, adapter.provider),
-          ...(api === null ? {} : { credentialName: api.keyName }),
-        },
-      ],
       config,
-      credentials: {
-        read: (name) => (api !== null && name === api.keyName ? api.key : undefined),
-      },
       checkoutRoot: work.checkouts,
-      resolvePath: async (_adapter, path) => binding.resolvePath(path),
+      resolvePath: async (_adapter, path, controls) => binding.resolvePath(path, controls),
       folders,
-      deadline: Date.now() + 10 * PROBE_MS,
     },
     adapter,
     profiles,
+    {
+      profile: doctorProfile(spec, adapter.provider),
+      credential: api === null ? null : new Secret(api.key),
+      deadline: Date.now() + 10 * PROBE_MS,
+    },
   );
   if (spec.client !== 'codex') return { outcome, parts: null, keyFileLeftOut };
   // The key of the qualification: the client's version and executable, through the same launcher.

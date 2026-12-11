@@ -44,7 +44,11 @@ import { cliCredentials, configuredKeyNames } from './keys.ts';
 import type { Places } from './places.ts';
 import { nativeSlotSeams, waitForNativeSlot } from './native-slot.ts';
 import { probeFolders } from './probe.ts';
-import { codexQualificationAnswer, qualifiedProbe } from './qualification.ts';
+import {
+  codexQualificationAnswer,
+  hostInstallationDigest,
+  qualifiedProbe,
+} from './qualification.ts';
 import type { JobProbeEntry, PartsSource } from './qualification.ts';
 import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from './providers.ts';
 import type { ClientSettings } from './providers.ts';
@@ -423,9 +427,7 @@ export async function runBoundJob(
             {
               probe: {
                 adapters,
-                profiles: input.profiles,
                 config,
-                credentials,
                 checkoutRoot: places.checkouts,
                 folders,
                 resolvePath: launcherPaths(launchers),
@@ -433,10 +435,12 @@ export async function runBoundJob(
               folder: places.qualifications,
               maxAgeDays: codexJob.maxAgeDays,
               now: Date.now,
-              parts: (adapter, profile) =>
+              parts: (adapter, profile, controls) =>
                 codexQualificationAnswer(
                   partsSource(host, places, settings, launchers, adapter),
                   profile,
+                  hostInstallationDigest,
+                  controls,
                 ),
             },
             (entry) =>
@@ -527,7 +531,7 @@ function partsSource(
     launcher: wsl === undefined ? 'native' : 'wsl',
     distribution: wsl?.distribution ?? null,
     platform: host.platform,
-    run: async (executable, args) => {
+    run: async (executable, args, controls) => {
       if (binding === undefined) throw new Error('the Codex adapter has no launcher');
       return binding.launch({
         executable,
@@ -538,7 +542,9 @@ function partsSource(
           wsl === undefined
             ? cliBaseEnvironment(host.platform, host.environment)
             : linuxEnvironment(wsl.codexHome),
-        deadline: Date.now() + 60_000,
+        // The helper's own limit, never past the job's deadline; the job's abort stops it too.
+        signal: controls?.signal,
+        deadline: Math.min(Date.now() + 60_000, controls?.deadline ?? Number.POSITIVE_INFINITY),
       });
     },
   };

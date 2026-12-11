@@ -73,10 +73,20 @@ export interface ProbeFailure {
 // `ProbeFailure`, or with bare `false` when it has no classifiable report (no adapter, no profile,
 // no credential, no report). A thrown error is no answer: dispatch records it as a probe exception
 // and treats it as no classifiable report. Every answer but `true` stops the job `probe_failed`.
+//
+// The request names the selected adapter by its registry identity (provider and billing, beside its
+// id), the active model profile, and the credential dispatch holds for that profile under API
+// billing (null on the subscription): the probe reads no credential itself. The job's signal and
+// deadline reach every step of the probe.
 export type ProfileProbe = (input: {
   readonly adapter: string;
+  readonly provider: string;
   readonly billing: Billing;
+  readonly profile: ModelProfile;
+  readonly credential: Secret | null;
   readonly profiles: ReadProfiles;
+  readonly signal?: AbortSignal | undefined;
+  readonly deadline?: number | undefined;
 }) => Promise<boolean | ProbeFailure>;
 
 // What CLI attempts need: where fresh checkouts are made, the profile probe that gates every CLI
@@ -321,9 +331,10 @@ export async function dispatch(
   const probeExceptions: ProbeException[] = [];
   // The probe gate: no CLI adapter starts in a job before its profile probe passed. A missing
   // probe, a failed one (classified or not) and an exception all block the start; an exception is
-  // recorded. Only a literal `true` passes.
-  const probeAllows = async (adapter: ProviderAdapter): Promise<boolean> => {
-    const key = `${adapter.provider}/${adapter.billing}`;
+  // recorded. Only a literal `true` passes. A pass is remembered per provider, billing and
+  // profile: another profile of the same adapter is probed with its own model and effort.
+  const probeAllows = async (adapter: ProviderAdapter, profile: ModelProfile): Promise<boolean> => {
+    const key = JSON.stringify([adapter.provider, adapter.billing, profile.id]);
     if (probed.has(key)) return true;
     let passed = false;
     try {
@@ -331,8 +342,13 @@ export async function dispatch(
         context.cli !== undefined &&
         (await context.cli.probe({
           adapter: adapter.id,
+          provider: adapter.provider,
           billing: adapter.billing,
+          profile,
+          credential: adapter.billing === 'api' ? (keys.get(profile.id) ?? null) : null,
           profiles: readProfile,
+          signal: request.signal,
+          deadline: request.deadline,
         })) === true;
     } catch (error) {
       passed = false;
@@ -396,11 +412,25 @@ export async function dispatch(
     }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
-      if (!(await probeAllows(adapter))) return stopped('probe_failed');
+      const allowed = await probeAllows(adapter, profile);
+      // The job's controls first: a halt during the gate, pass or fail, is the halt's own cause.
+      if (request.signal?.aborted) return stopped('aborted');
+      if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+      if (!allowed) return stopped('probe_failed');
       try {
         checkout = await openCheckout(bound.view, context.cli!.checkoutRoot);
       } catch {
         return stopped('checkout_failed');
+      }
+      // Again right before the client starts: a halt while the checkout was opened starts nothing.
+      const halted = request.signal?.aborted
+        ? 'aborted'
+        : request.deadline !== undefined && clock() >= request.deadline
+          ? 'deadline'
+          : null;
+      if (halted !== null) {
+        await checkout.remove().catch(() => undefined);
+        return stopped(halted);
       }
     }
     let reported: AttemptReport;

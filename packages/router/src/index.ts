@@ -84,7 +84,13 @@ export type {
   Transport,
 } from './providers/openai-responses-api.ts';
 
-export { nativeLauncher, PathResolutionStopped, wslLauncher, wslPath } from './launchers/index.ts';
+export {
+  nativeLauncher,
+  PathResolutionStopped,
+  withinPathControls,
+  wslLauncher,
+  wslPath,
+} from './launchers/index.ts';
 export type { Launcher, PathControls } from './launchers/index.ts';
 export type { ExecutionCapabilities } from './types.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';

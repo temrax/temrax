@@ -59,11 +59,27 @@ any launch, and handed to the probe under that name only. A missing key refuses 
 before any launch. The check's detail carries the billing, the class and the diagnostic. Without
 the option the path is unchanged (subscription billing, no key).
 
+## The probe request (M1.A1b)
+
+- Dispatch names the selected adapter by its registry identity (provider and billing, beside its id),
+  the active model profile, and the key it read once for that profile under API billing (null on the
+  subscription). The probe reads no key itself; a source that changes later does not change it.
+- The gate remembers a pass per provider, billing and profile, so a fallback profile is probed with
+  its own model and effort; `qualifiedProbe` looks up, writes and forgets under the active profile.
+- The job's signal and deadline reach the probe's call, path resolution, the key-parts helper,
+  native installation hashing and the Codex model-evidence lookup. A lookup they stop is a halt
+  (`PathResolutionStopped`), never a gap that starts a fresh probe: the gate answers bare `false`
+  and dispatch reads the halt from its own controls.
+- Dispatch rechecks abort and deadline after the gate returns (pass, fail or throw) and again after
+  the bound checkout is opened, removing that checkout: the halt's cause wins over `probe_failed`.
+- An adapter that offers no `review` cannot be probed, and an active profile of another provider is
+  no profile of the adapter.
+- `modelCall` and the probe record are unchanged by this: a halted probe that made a call keeps its
+  call, with unknown usage.
+
 ## Where the next packages attach
 
-- M1.A1b: the probe request (adapter by provider and billing, profile, the credential dispatch
-  holds, the job's signal and deadline), the gate's memory key per profile in `dispatch.ts` and
-  `qualifiedProbe`, and the control checks after the gate. `probeAdapter` still reads its key
-  through `ProbeInput.credentials` until then.
+- M1.A2 attaches the switch at the probe to the request above: the classified failure of the API
+  probe and the subscription probe of the same profile, with its own null credential.
 - M1.A1c2: the entry's `provider` and its model `call`, the job record written by default, and
   the observer adapter that decodes it (`docs/design/router-job-record.md`).

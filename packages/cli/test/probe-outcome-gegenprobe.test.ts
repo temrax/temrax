@@ -344,12 +344,7 @@ function setUp(t: test.TestContext, row: Row) {
   };
   const input: ProbeInput = {
     adapters: [adapter],
-    profiles:
-      row.gate === 'no-profile'
-        ? []
-        : [{ id: 'p', provider: 'invented', family: 'invented', model: MODEL, effort: 'high' }],
     config,
-    credentials: { read: () => undefined },
     checkoutRoot: checkouts,
     folders,
     resolvePath:
@@ -366,9 +361,20 @@ for (const row of ROWS)
     const { input, profiles, billing, adapter } = setUp(t, row);
     const entries: ProbeEntry[] = [];
     const gate = profileProbe(input, (entry) => entries.push(entry));
+    // The request dispatch makes: the active profile (for "no profile", one of another
+    // provider) and no key (the probe's own subscription rows need none).
     const asked = {
       adapter: row.gate === 'no-adapter' ? 'missing-cli' : adapter.id,
+      provider: 'invented',
       billing,
+      profile: {
+        id: 'p',
+        provider: row.gate === 'no-profile' ? 'another' : 'invented',
+        family: 'invented',
+        model: MODEL,
+        effort: 'high',
+      },
+      credential: null,
       profiles,
     } as const;
     if (row.expected === 'throws') {
@@ -397,7 +403,10 @@ test('probe precedence: the unconfirmed end keeps its checkout; every other row 
       () => undefined,
     )({
       adapter: 'invented-cli',
+      provider: 'invented',
       billing: 'subscription',
+      profile: { id: 'p', provider: 'invented', family: 'invented', model: MODEL, effort: 'high' },
+      credential: null,
       profiles,
     }).catch(() => undefined);
     assert.equal(
