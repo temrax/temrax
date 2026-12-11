@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M2.O2","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["docs/design/","docs/glossary.md","packages/cli/src/observe.ts","packages/cli/test/","packages/core/","packages/observer/","packages/telemetry/"],"surfaces":[]}
