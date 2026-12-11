@@ -97,7 +97,11 @@ test(
       'probes',
       'probeExceptions',
       'deny',
+      // Since M1.A2 a job that ran keeps each attempt's billing and its switch chain.
+      'attempts',
+      'switches',
     ]);
+    assert.deepEqual(record.switches, []);
     assert.equal(record.schemaVersion, 2);
     assert.equal(record.readConfinement, 'strict');
     assert.deepEqual(
