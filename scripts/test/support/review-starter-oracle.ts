@@ -15,8 +15,8 @@ type JsonObject = { readonly [key: string]: unknown };
 
 /** "only those two exact texts name the review path" */
 const REVIEW_PATH_STAGES: readonly unknown[] = ['observing', 'required'];
-/** "'Version 5' is the number 5 exactly (a text `"5"` is not)." */
-const REVIEW_CONFIGURATION_VERSION = 5;
+/** "'Version 5 or later' is a whole number from 5, with no upper bound (a text `"5"` is not)" */
+const FIRST_REVIEW_CONFIGURATION_VERSION = 5;
 /** The table's last two rows: `pin-1` to `pin-7` refuse, "`pin-8` or later" takes the review path. */
 const FIRST_REVIEW_PIN = 8;
 /** "`pin-` and a number from 1"; the scenarios pass only this form, as the note says it is checked before. */
@@ -26,7 +26,7 @@ const PIN_FORM = /^pin-([1-9][0-9]*)$/u;
 export function oraclePath(config: unknown, pinTag: string): PathAnswer {
   // "The rows are read in this order."
   if (!REVIEW_PATH_STAGES.includes(lastReviewStage(config))) return { path: 'route' };
-  if (configurationVersion(config) !== REVIEW_CONFIGURATION_VERSION) {
+  if (!isReviewConfigurationVersion(configurationVersion(config))) {
     return { refused: 'review_unconfigured' };
   }
   if (pinNumber(pinTag) < FIRST_REVIEW_PIN) return { refused: 'pin_without_review' };
@@ -47,6 +47,14 @@ function lastReviewStage(config: unknown): unknown {
 /** "A `review` record is an object of the list whose `component` is `review`." */
 function isReviewRecord(entry: unknown): entry is JsonObject {
   return isJsonObject(entry) && entry.component === 'review';
+}
+
+function isReviewConfigurationVersion(version: unknown): boolean {
+  return (
+    typeof version === 'number' &&
+    Number.isInteger(version) &&
+    version >= FIRST_REVIEW_CONFIGURATION_VERSION
+  );
 }
 
 function configurationVersion(config: unknown): unknown {

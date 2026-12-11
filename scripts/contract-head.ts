@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 
 import {
   ConfigRefusal,
+  fromVersion5,
   mergeGovernanceSettings,
   resolveConfig,
 } from '../packages/core/src/config.ts';
@@ -99,7 +100,10 @@ function gitOption(value: string | undefined): string {
   return value;
 }
 
-/** The effective configuration at the base; it must be version 5, which names the contract store. */
+/**
+ * The effective configuration at the base; it must be version 5 or later, which names the contract
+ * store.
+ */
 export function baseConfig(git: string, repository: string): EffectiveConfig {
   let base: string | null;
   try {
@@ -125,7 +129,7 @@ export function baseConfig(git: string, repository: string): EffectiveConfig {
       throw new HeadRefusal('config_unreadable', `${CONFIG_PATH} at the base cannot be read`);
     throw error;
   }
-  if (config.schemaVersion !== 5)
+  if (!fromVersion5(config))
     throw new HeadRefusal(
       'contract_store_unconfigured',
       'the configuration at the base is older than version 5 and names no contract store',

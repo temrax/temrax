@@ -18,18 +18,19 @@ The inputs are read at `--base`, exactly, as before: the pin tag of `temrax.pin.
 `schemaVersion` of `temrax.config.json`, and the last `review` record of its stage plan
 (`delivery.stages`), as the gate launcher reads the last `gate` record.
 
-| `review` stage at the base             | configuration | pin tag           | path                                          |
-| -------------------------------------- | ------------- | ----------------- | --------------------------------------------- |
-| none, `built`, `accepted`, `suspended` | any           | any               | route: the checks and argument list as before |
-| `observing` or `required`              | not version 5 | any               | refused `review_unconfigured`                 |
-| `observing` or `required`              | version 5     | `pin-1` … `pin-7` | refused `pin_without_review`                  |
-| `observing` or `required`              | version 5     | `pin-8` or later  | review                                        |
+| `review` stage at the base             | configuration        | pin tag           | path                                          |
+| -------------------------------------- | -------------------- | ----------------- | --------------------------------------------- |
+| none, `built`, `accepted`, `suspended` | any                  | any               | route: the checks and argument list as before |
+| `observing` or `required`              | older than version 5 | any               | refused `review_unconfigured`                 |
+| `observing` or `required`              | version 5 or later   | `pin-1` … `pin-7` | refused `pin_without_review`                  |
+| `observing` or `required`              | version 5 or later   | `pin-8` or later  | review                                        |
 
 The rows are read in this order. A `review` record is an object of the list whose `component` is
 `review`. "None" also covers a configuration or `delivery` that is no object, a stage plan that is
 no list, a last `review` record whose `stage` is no text, and any text other than `observing` and
 `required`: only those two exact texts name the review path. Records of other components and
-earlier `review` records do not count. "Version 5" is the number 5 exactly (a text `"5"` is not).
+earlier `review` records do not count. "Version 5 or later" is a whole number from 5, with no upper bound (a text `"5"` is not; a version
+the pin cannot read is refused later by the pin's own reader).
 The pin tag has the pin form (`pin-` and a number from 1, checked before); its number decides.
 
 Both paths keep the router-stage check, the slots stage and every check of the tool checkout. The
