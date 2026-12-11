@@ -557,7 +557,43 @@ run, admitted the switch by part 2, since the shadow's run on B reported a decis
 Version 3 became the required wrapper from the next group onward. Version 2's files remained in
 place while the switch was judged. M7.W removed them after the switch.
 
-## Switching the required set
+## The wrapper, version 4 (row M7.6c)
+
+Version 4 runs the merge queue run of stage 1b as three jobs of one workflow, so that verify can be
+judged on the server: P plans, V runs, G judges. It runs first as the shadow
+(`.github/workflows/queue-gate-shadow.yml`) beside the required version 3, records only, and changes
+no rule; the switch is a later row. All three jobs start the one launcher
+`scripts/queue-gate/v4/main.ts`: without an argument it is G, with `plan` P, with `verify` V. Each
+takes the pin the way G takes it, the pin at S or the preceding pin of the recovery class, so the
+plan, the run and the judgement name one pin, and each prepares that pin's tool before anything
+else.
+
+- **P**, trusted, `contents: read` and `actions: read`: the wrapper's checkout of S, Q and `main`
+  as Git objects only, the pinned `temrax gate queue-plan --remote`, which reads Q's queue entry and
+  the published records with G's readers and resolves the pull request, its head and the contract
+  itself (row M7.6e), with the workflow ref and commit and the pin. P's folder becomes the artifact
+  `temrax-plan-<attempt>`. P's job outputs are `planned` and `manifest`, the digest of the
+  manifest's bytes, which the wrapper computes from the file itself. A pin without `--remote` or
+  any refusal of the tool leaves `planned: false`; P stays green either way, G decides.
+- **V**, untrusted from its first candidate step on, `contents: read` and `actions: read`, no
+  token in any step's environment, no secret, no cache, no environment: its first step ends the job
+  unless P planned (every later step names that step's answer). The workflow checks Q out into its
+  own folder with Git's user and system configuration switched off (`GIT_CONFIG_NOSYSTEM`,
+  `GIT_CONFIG_GLOBAL=/dev/null`), so no line-end conversion changes the work tree, and downloads
+  P's artifact. The wrapper prepares the pinned tool, then installs Q's dependencies in that
+  checkout and runs `temrax verify queue-run` there with only `PATH` and `HOME`; its folder becomes
+  `temrax-verify-<attempt>`. V runs on the same runner image as P.
+- **G**, trusted, needs P and V and runs always in a merge group run: version 3's judgement, now
+  with the stage 1b options when P's output names a digest (`--plan-digest`, `--history-out`, the
+  workflow ref and commit, the pin), and without them otherwise, so verify stays missing. G uploads
+  `queue-gate-attempt-<n>` and `temrax-history-<attempt>`.
+
+**The required version 3 checks the shadow.** At every commit under test version 3's would-run
+check reads the shadow file in its one form (both triggers, every job with a runner and steps, every
+action pinned, exactly one launcher step whose `run` is the launcher alone). Version 4 keeps that
+form: `on` names `pull_request` and `merge_group`, and each job's `if` runs it only in a merge
+group run; only G's step is the bare launcher, P's and V's name their job. Version 3's wholeness
+check of the launcher's import graph therefore covers every file of version 4.
 
 1. **Only with an empty queue.** The architect holds every submit and waits until the queue is
    empty; the owner changes the entry and reads it back; then submits resume (fact 8). The read-back

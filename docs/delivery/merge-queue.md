@@ -166,3 +166,9 @@ queue gate's wrapper (`scripts/queue-gate/v3/`), which judges each merge-group c
 pinned gate while the stage is `observing`, so it turns red only when the wrapper itself fails or
 its would-run check names a reason. [`docs/design/queue-gate.md`](../design/queue-gate.md) holds
 the design and the way back for a broken wrapper.
+
+Since row M7.6c the repository workflow `.github/workflows/queue-gate-shadow.yml` runs version 4
+of the wrapper beside it in every merge group run, as three jobs: P plans the group commit's verify
+obligations with the pinned tool, V runs them in a checkout of the group commit without a token,
+and G judges with V's run. It records only: no rule requires it, and its result does not hold the
+queue. Its green runs are the evidence a later switch of the required file reads.
