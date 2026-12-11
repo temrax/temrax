@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import { attemptCost, bundledCatalog, priceEntry } from '@temrax/pricing';
 import type { Usage } from '@temrax/pricing';
-import type { ProbeException } from '@temrax/router';
+import type { JobAttempt, ProbeException, Switch } from '@temrax/router';
 import type {
   JobRecordCall,
   JobRecordProbe,
@@ -93,9 +93,16 @@ export interface JobRecordInput {
   readonly probes: readonly JobProbeEntry[];
   readonly probeExceptions: readonly ProbeException[];
   readonly deny: DenyEvidence;
+  // Per attempt of the result, in order, its profile, channel and billing; and the job's switch
+  // chain as dispatch recorded it. Absent for a run without a job (`doctor`).
+  readonly attempts?: readonly JobAttempt[];
+  readonly switches?: readonly Switch[];
 }
 
-/** The job record of one job. It holds no `attempts` or `switches`: those are reserved for later. */
+/**
+ * The job record of one job: its probes, and for a job that ran, each attempt's billing and the
+ * switch chain, every value closed (identifiers, channel names, billing and outcome classes).
+ */
 export function jobRecord(input: JobRecordInput): RouterJobRecord {
   return {
     schemaVersion: 2,
@@ -111,7 +118,39 @@ export function jobRecord(input: JobRecordInput): RouterJobRecord {
       message,
     })),
     deny: { leftOut: [...input.deny.leftOut], missing: [...input.deny.missing] },
+    ...(input.attempts === undefined
+      ? {}
+      : {
+          attempts: input.attempts.map(({ profile, channel, billing }) => ({
+            profile,
+            channel,
+            billing,
+          })),
+        }),
+    ...switchChain(input.switches),
   };
+}
+
+// The reasons a switch can have: dispatch records no other. A chain with any other reason is left
+// out (unknown) rather than written wrong; writing the record never decides the job (claim 7).
+const SWITCH_REASONS = ['unavailable', 'credit_exhausted', 'spending_limit'] as const;
+type SwitchReason = (typeof SWITCH_REASONS)[number];
+const isSwitchReason = (reason: string): reason is SwitchReason =>
+  (SWITCH_REASONS as readonly string[]).includes(reason);
+
+function switchChain(switches: readonly Switch[] | undefined): Pick<RouterJobRecord, 'switches'> {
+  if (switches === undefined) return {};
+  const chain: NonNullable<RouterJobRecord['switches']>[number][] = [];
+  for (const { kind, reason, from, to } of switches) {
+    if (!isSwitchReason(reason)) return {};
+    chain.push({
+      kind,
+      reason,
+      from: { profile: from.profile, billing: from.billing },
+      to: { profile: to.profile, billing: to.billing },
+    });
+  }
+  return { switches: chain };
 }
 
 export const jobRecordText = (record: RouterJobRecord): string =>

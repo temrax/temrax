@@ -68,11 +68,36 @@ function reviewOutcome(result: Result, digest: string): ReviewOutcomePayload {
   };
 }
 
+/** One attempt's channel and billing as the job record beside the result keeps them. */
+export interface AttemptBilling {
+  readonly channel: string;
+  readonly billing: 'api' | 'subscription';
+}
+
+// The billings of the job record, when they belong to these attempts: as many, in order, each on
+// the attempt's own channel. Anything else is no knowledge, and each attempt keeps its own rule.
+function alignedBillings(
+  attempts: readonly Attempt[],
+  billings: readonly AttemptBilling[] | null,
+): readonly AttemptBilling[] | null {
+  return billings !== null &&
+    billings.length === attempts.length &&
+    billings.every((entry, index) => entry.channel === attempts[index]!.channel)
+    ? billings
+    : null;
+}
+
 // Result version 1 has input and output totals only; the parts stay unknown, never zero.
-function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attempt, index: number) {
+function attemptLines(
+  frame: RecordFrame,
+  route: Result['route'],
+  attempt: Attempt,
+  index: number,
+  known: AttemptBilling | null,
+) {
   const lines: string[] = [];
   const place = `attempt-${index}`;
-  const billing = billingOf(route, attempt.channel);
+  const billing = known?.billing ?? billingOf(route, attempt.channel);
   const amountPaid = amountPaidOf(billing, attempt);
   if (attempt.usage === null)
     lines.push(
@@ -123,48 +148,60 @@ function attemptLines(frame: RecordFrame, route: Result['route'], attempt: Attem
   return lines;
 }
 
-function decodeResult(
-  record: TelemetryRecord,
-  formatVersion: string,
-  telemetry: TelemetryContext,
-): string[] {
-  if (formatVersion !== '1') throw new TelemetryRecordRefusal();
-  const { text } = readJsonObject(record, maximumResultBytes);
-  let result: Result;
-  try {
-    result = parseResult(text);
-  } catch (error) {
-    if (error instanceof ResultRefusal) throw new TelemetryRecordRefusal();
-    throw error;
-  }
-  const digest = sha256(record.bytes);
-  const frame: RecordFrame = {
-    adapter,
-    adapterVersion,
-    formatVersion,
-    recordDigest: digest,
-    telemetry,
-    client: 'router',
+const decodeResultWith =
+  (billings: readonly AttemptBilling[] | null) =>
+  (record: TelemetryRecord, formatVersion: string, telemetry: TelemetryContext): string[] => {
+    if (formatVersion !== '1') throw new TelemetryRecordRefusal();
+    const { text } = readJsonObject(record, maximumResultBytes);
+    let result: Result;
+    try {
+      result = parseResult(text);
+    } catch (error) {
+      if (error instanceof ResultRefusal) throw new TelemetryRecordRefusal();
+      throw error;
+    }
+    const digest = sha256(record.bytes);
+    const frame: RecordFrame = {
+      adapter,
+      adapterVersion,
+      formatVersion,
+      recordDigest: digest,
+      telemetry,
+      client: 'router',
+    };
+    const known = alignedBillings(result.attempts, billings);
+    return [
+      eventLine(frame, 'review_outcome', 'outcome', reviewOutcome(result, digest)),
+      ...result.attempts.flatMap((attempt, index) =>
+        attemptLines(frame, result.route, attempt, index, known?.[index] ?? null),
+      ),
+    ];
   };
-  return [
-    eventLine(frame, 'review_outcome', 'outcome', reviewOutcome(result, digest)),
-    ...result.attempts.flatMap((attempt, index) =>
-      attemptLines(frame, result.route, attempt, index),
-    ),
-  ];
-}
 
 /**
  * The router's `result.json` (result schema version 1) as telemetry: the outcome, and per attempt
  * its usage and cost, or a gap where the result has none; an unknown amount paid is a gap beside a
  * known API equivalent. The job id, the binding's evidence and the cause text are not carried; the result has no time, so `occurredAt` is `null`.
  */
-export const routerResultSource: VersionedTelemetrySource = Object.freeze({
-  adapter,
-  adapterVersion,
-  reading: 'versioned',
-  formatVersions: Object.freeze(['1']),
-  observeVersion: (record: TelemetryRecord) =>
-    schemaVersionOf(readJsonObject(record, maximumResultBytes)),
-  decode: decodeResult,
-});
+export const routerResultSource: VersionedTelemetrySource = routerResultSourceFor(null);
+
+/**
+ * The same source for a result whose job record was collected with it: each attempt's billing comes
+ * from the record (`attempts`) when the record's attempts are the result's, as many and on the same
+ * channels; otherwise the result's own rule applies. A result should be collected together with its
+ * record: one journaled earlier without it keeps its first events, and a later run that adds the
+ * record discloses the difference instead of changing a figure.
+ */
+export function routerResultSourceFor(
+  billings: readonly AttemptBilling[] | null,
+): VersionedTelemetrySource {
+  return Object.freeze({
+    adapter,
+    adapterVersion,
+    reading: 'versioned',
+    formatVersions: Object.freeze(['1']),
+    observeVersion: (record: TelemetryRecord) =>
+      schemaVersionOf(readJsonObject(record, maximumResultBytes)),
+    decode: decodeResultWith(billings),
+  });
+}

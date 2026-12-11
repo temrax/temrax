@@ -275,8 +275,67 @@ export function rejectedBeforeInference(run: ProcessOutcome): boolean {
   if (classifyClaude(run).outcome !== 'credit_exhausted') return false;
   const events = jsonLines(run.stdout);
   if (events === null) return false;
-  const usage = usageForm(events.findLast((event) => event.type === 'result'));
+  const usage = writtenUsage(
+    run.stdout,
+    events.findLast((event) => event.type === 'result'),
+  );
   return streamProgress(events) === 'none' && (usage === 'absent' || usage === 'zero');
+}
+
+// A count as the client wrote it: digits only, no sign, no fraction, no exponent.
+const PLAIN_COUNT = /^(?:0|[1-9][0-9]*)$/u;
+
+// Every object inside a value, itself included.
+const holders = (value: unknown): object[] =>
+  value !== null && typeof value === 'object'
+    ? [value, ...Object.values(value).flatMap(holders)]
+    : [];
+
+// Whether every number inside the usage field of the stream's last result is written as a plain
+// count. Reading JSON loses the text: `1e-400`, `-1e-400` and `-0` read as 0, `0.0` as 0. So that
+// line is read again with each number's source text; a line that cannot be read again, or a
+// reader without the source text, proves nothing.
+function usageWrittenPlain(stdout: string): boolean {
+  const last = stdout.split(/\r?\n/u).findLast((line) => {
+    try {
+      const value: unknown = JSON.parse(line);
+      return value !== null && typeof value === 'object' && (value as Event).type === 'result';
+    } catch {
+      return false;
+    }
+  });
+  if (last === undefined) return true;
+  const unplain = new Set<object>();
+  let sourced = true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      last,
+      function (
+        this: object,
+        _key: string,
+        value: unknown,
+        context?: { readonly source?: string },
+      ) {
+        if (typeof value === 'number') {
+          if (typeof context?.source !== 'string') sourced = false;
+          else if (!PLAIN_COUNT.test(context.source)) unplain.add(this);
+        }
+        return value;
+      },
+    );
+  } catch {
+    return false;
+  }
+  if (!sourced) return false;
+  return holders((parsed as Event).usage).every((holder) => !unplain.has(holder));
+}
+
+// The usage form of the stream's last result, read losslessly: a usage field holding a number that
+// is not written as a plain count cannot be read, whatever value it parses to.
+function writtenUsage(stdout: string, result: Event | undefined): ProbeDiagnostic['usage'] {
+  const form = usageForm(result);
+  return form === 'absent' || form === 'unknown' || usageWrittenPlain(stdout) ? form : 'invalid';
 }
 
 // The diagnostic of one attempt in closed values: the authentication check, then the run when it
@@ -309,7 +368,12 @@ export function claudeDiagnostic(
           : 'other',
     progress: events === null ? 'unknown' : streamProgress(events),
     usage:
-      events === null ? 'unknown' : usageForm(events.findLast((event) => event.type === 'result')),
+      events === null
+        ? 'unknown'
+        : writtenUsage(
+            run.stdout,
+            events.findLast((event) => event.type === 'result'),
+          ),
   };
 }
 

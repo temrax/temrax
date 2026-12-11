@@ -288,6 +288,38 @@ test(
 );
 
 test(
+  'A2-5: a missing key stops the job before any probe or launch; the output line names the key and the excluded switch; its twin with the key runs',
+  compiledToyOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    const exit = await run(routeArgs(world, stub.executable), world.host);
+    assert.equal(exit, EXIT.jobBlocked);
+    const result = resultOf(world);
+    assert.equal(result.status === 'blocked' && result.cause, 'key_missing');
+    // No probe and no launch: the stub was never started.
+    assert.deepEqual(stub.calls(), []);
+    const line = JSON.parse(world.lines.at(-1)!) as {
+      cause: string;
+      message?: string;
+      probes: unknown[];
+    };
+    assert.equal(line.cause, 'key_missing');
+    assert.deepEqual(line.probes, []);
+    assert.match(line.message ?? '', new RegExp(KEY_NAME, 'u'));
+    assert.match(line.message ?? '', /does not switch to the subscription/u);
+    // Twin: the key in the environment; the job runs, and the line carries no message.
+    const twin = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    const host = {
+      ...twin.world.host,
+      environment: { ...twin.world.host.environment, [KEY_NAME]: KEY_VALUE },
+    };
+    assert.equal(await run(routeArgs(twin.world, twin.stub.executable), host), EXIT.passed);
+    const twinLine = JSON.parse(twin.world.lines.at(-1)!) as { message?: string };
+    assert.equal(twinLine.message, undefined);
+  },
+);
+
+test(
   'the configured key name in the environment is read (twin of the refused places)',
   compiledToyOptions(),
   async (t) => {
