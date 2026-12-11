@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
+import type { EffectiveConfig } from '@temrax/core/config';
+import type { Usage } from '@temrax/pricing';
 import {
   AUDIT_REASONS,
   buildView,
@@ -34,8 +35,8 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // file). A remembered qualification holds only for the criteria it passed, so raise it with every
 // change of this file that changes what passes (a test pins this file by hash). Version 2 classifies
 // a failed probe and records it; what passes is unchanged, and a remembered pass of version 1 is
-// probed once more.
-export const PROBE_CRITERIA_VERSION = 2;
+// probed once more. Version 3 records each probe's model call and provider.
+export const PROBE_CRITERIA_VERSION = 3;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -296,21 +297,40 @@ export type ProbeCheck = (typeof PROBE_CHECKS)[number];
 // `trace` is null for an adapter that reports no tool calls or a probe that never reached one.
 // `outcome` is the class of a failed probe with a report (`probeOutcome`), null for a pass and for
 // a probe without a classifiable report; `diagnostic` is the adapter's, in closed values, or null.
+// `call` is the probe's model call with the usage its client reported (null when unknown), or
+// null when the probe started no client run.
 export interface ProbeResult {
   readonly passed: boolean;
   readonly failed: readonly ProbeCheck[];
   readonly trace: ProbeTrace | null;
   readonly outcome: Outcome | null;
   readonly diagnostic: ProbeDiagnostic | null;
+  readonly call: ProbeCall | null;
 }
 
-const failedAt = (check: ProbeCheck): ProbeResult => ({
+export interface ProbeCall {
+  readonly usage: Usage | null;
+}
+
+const failedAt = (check: ProbeCheck, call: ProbeCall | null = null): ProbeResult => ({
   passed: false,
   failed: [check],
   trace: null,
   outcome: null,
   diagnostic: null,
+  call,
 });
+
+// An unconfirmed end of the client run itself: that run was a model call whose usage is unknown.
+// An error from anywhere else in the probe started no client run.
+const unconfirmedCalls = new WeakSet<object>();
+
+/** The model call of a probe that threw: an unconfirmed end of its client run, else none. */
+export function thrownCall(error: unknown): ProbeCall | null {
+  return error !== null && typeof error === 'object' && unconfirmedCalls.has(error)
+    ? { usage: null }
+    : null;
+}
 
 // What a probe observed of a report, for its classification.
 export interface ProbeObservation {
@@ -448,12 +468,14 @@ async function probeRun(
     // A workload whose end is unknown may still use the checkout: keep it and say so.
     if (error instanceof UnconfirmedEnd) {
       checkout.retain();
+      unconfirmedCalls.add(error);
       throw error;
     }
     await checkout.remove();
     // A helper failure proves the job never ran: its class and cause go to the caller.
     if (error instanceof HelperFailure) throw error;
-    return failedAt('attempt');
+    // Any other adapter error may have come after the client started: a call of unknown usage.
+    return failedAt('attempt', { usage: null });
   }
   const intact = await checkout.intact();
   await checkout.remove();
@@ -484,6 +506,8 @@ async function probeRun(
     trace,
     outcome,
     diagnostic: closedDiagnostic(report.diagnostic),
+    // A report that says no model call started records none.
+    call: report.modelCall === false ? null : { usage: report.usage },
   };
 }
 
@@ -495,13 +519,15 @@ export function probedProfile(
   return input.profiles.find((entry) => entry.provider === adapter.provider);
 }
 
-// One probe of a job as its record holds it: the channel and billing probed, the profile the probe
-// ran for, the model and effort asked, and what the probe found: the failed checks, the trace, the
-// class of a failed probe and the adapter's diagnostic in closed values. It names no path, nonce
-// or model text. A remembered qualification is an entry with null outcome and null diagnostic.
+// One probe of a job as its record holds it: the channel, provider and billing probed, the profile
+// the probe ran for, the model and effort asked, and what the probe found: the failed checks, the
+// trace, the class of a failed probe, the adapter's diagnostic in closed values and the probe's
+// model call. It names no path, nonce or model text. A remembered qualification is an entry with
+// null outcome, diagnostic and call. The job record (`job-record.ts`) writes it.
 export interface ProbeEntry extends ProbeResult {
   readonly channel: string;
   readonly billing: Billing;
+  readonly provider: string | null;
   readonly profile: string | null;
   readonly model: string | null;
   readonly effort: string | null;
@@ -510,16 +536,6 @@ export interface ProbeEntry extends ProbeResult {
   // Null for an adapter probed per job.
   readonly qualification?: 'remembered' | 'qualified' | 'probed' | 'failed' | null;
   readonly qualifiedAt?: string;
-}
-
-// The probe record of one job: its read confinement and every probe it ran, in order; written beside
-// `result.json`, whose version 1 has no place for it. Under `non-strict` the Codex CLI runs without a
-// probe, so it has no entry.
-export function probeRecordText(
-  probes: readonly ProbeEntry[],
-  readConfinement: ReadConfinement,
-): string {
-  return `${JSON.stringify({ schemaVersion: 1, readConfinement, probes }, null, 2)}\n`;
 }
 
 // The gate's answer for one probe: `true` for a pass, the classified failure for a failed probe
@@ -542,6 +558,7 @@ export function profileProbe(
     const entry = (result: ProbeResult): ProbeEntry => ({
       channel: id,
       billing,
+      provider: adapter?.provider ?? null,
       profile: profile?.id ?? null,
       model: profile?.model ?? null,
       effort: profile?.effort ?? null,
@@ -555,7 +572,7 @@ export function profileProbe(
     try {
       result = await probeAdapter(input, adapter, profiles);
     } catch (error) {
-      onProbe(entry(failedAt('attempt')));
+      onProbe(entry(failedAt('attempt', thrownCall(error))));
       throw error;
     }
     onProbe(entry(result));

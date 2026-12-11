@@ -352,7 +352,18 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   if (!binding) throw invalid('launcher binding required');
   if (binding.modelEvidence !== options.modelEvidence) throw invalid('launcher evidence binding');
   if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
+  // Every report says whether the client's run started: before it, no model call was made.
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
+    let ran = false;
+    const reported = await attemptRun(request, () => {
+      ran = true;
+    });
+    return ran ? { ...reported, modelCall: true } : { ...reported, modelCall: false };
+  };
+  const attemptRun = async (
+    request: AttemptRequest,
+    started: () => void,
+  ): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
     if (request.credential !== null)
@@ -428,6 +439,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       signal: request.signal,
       deadline: request.deadline,
     });
+    if (run.started) started();
     const { report: classified, thread } = classifyCodex(run);
     if (thread === null) return classified;
     const evidence = await options.modelEvidence(thread);

@@ -22,6 +22,8 @@
     "./config-v5.schema.json": "./config-v5.schema.json",
     "./observer-event": "./src/observer-event.ts",
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
+    "./router-job-record": "./src/router-job-record.ts",
+    "./router-job-record-v2.schema.json": "./router-job-record-v2.schema.json",
     "./slot-state": "./src/slot-state.ts",
     "./slot-state-v1.schema.json": "./slot-state-v1.schema.json",
     "./verify": "./src/verify.ts",
@@ -84,6 +86,11 @@
         "default": "./dist/src/observer-event.js"
       },
       "./observer-event-v1.schema.json": "./dist/observer-event-v1.schema.json",
+      "./router-job-record": {
+        "types": "./dist/src/router-job-record.d.ts",
+        "default": "./dist/src/router-job-record.js"
+      },
+      "./router-job-record-v2.schema.json": "./dist/router-job-record-v2.schema.json",
       "./slot-state": {
         "types": "./dist/src/slot-state.d.ts",
         "default": "./dist/src/slot-state.js"

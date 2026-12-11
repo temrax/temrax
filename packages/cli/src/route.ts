@@ -6,6 +6,7 @@ import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import { ROUTES, routerLimits, writeResultFile } from '@temrax/router';
 import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
+import type { JobRecordProbe, RouterJobRecord } from '@temrax/schema/router-job-record';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
 import type { DenyEvidence } from './job-run.ts';
@@ -13,8 +14,8 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { probeRecordText } from './probe.ts';
 import type { JobProbeEntry } from './qualification.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
@@ -211,7 +212,8 @@ function summary(
   result: Result,
   request: RouteRequest,
   answerWritten: boolean,
-  probes: readonly JobProbeEntry[],
+  jobRecordFile: string | null,
+  probes: readonly JobRecordProbe[],
   probeExceptions: readonly ProbeException[],
   deny: DenyEvidence,
 ) {
@@ -229,43 +231,39 @@ function summary(
       : {}),
     result: request.resultFile,
     answer: answerWritten ? request.answerFile : null,
-    probeRecord: request.probeRecordFile,
+    probeRecord: jobRecordFile,
     probes,
     probeExceptions,
     deny,
   };
 }
 
-// The probe record of a job: the probe record of `probeRecordText` with every probe that threw
-// instead of answering, with its message, after the probes, and the deny paths that did not exist
-// as the job started, by role.
-export function jobProbeRecordText(
-  probes: readonly JobProbeEntry[],
-  readConfinement: ReadConfinement,
-  probeExceptions: readonly ProbeException[],
-  deny: DenyEvidence,
-): string {
-  const record = JSON.parse(probeRecordText(probes, readConfinement)) as Record<string, unknown>;
-  return `${JSON.stringify({ ...record, probeExceptions, deny }, null, 2)}\n`;
-}
-
-// Writes the probe record of a job to a new file. `route` and `review run` share it, so both give
-// one form. A file that appeared after the output files were checked is never replaced: the write
-// throws instead.
-export function writeJobProbeRecord(
-  file: string,
+// Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
+// the result. `route` and `review run` share it, so both give one form. It answers the file, or null
+// when the record could not be written; the job's result and exit stay as they are (claim 7).
+export function writeJobRecordOf(
+  jobId: string,
+  resultFile: string,
+  resultText: string,
+  named: string | null,
   job: {
     readonly probes: readonly JobProbeEntry[];
     readonly probeExceptions: readonly ProbeException[];
     readonly deny: DenyEvidence;
   },
   readConfinement: ReadConfinement,
-): void {
-  writeFileSync(
-    file,
-    jobProbeRecordText(job.probes, readConfinement, job.probeExceptions, job.deny),
-    { flag: 'wx' },
-  );
+): { readonly file: string | null; readonly record: RouterJobRecord } {
+  // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
+  const record = jobRecord({
+    job: jobId,
+    result: resultDigest(resultText),
+    readConfinement,
+    probes: job.probes,
+    probeExceptions: job.probeExceptions,
+    deny: job.deny,
+  });
+  const file = jobRecordPath(resultFile, named);
+  return { file: writeJobRecord(file, record) ? file : null, record };
 }
 
 // Runs one router job standalone and writes its `result.json`.
@@ -318,20 +316,32 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       configDir: request.configDir,
     },
   );
-  writeResultFile(request.resultFile, result);
+  const resultText = writeResultFile(request.resultFile, result);
   let answerWritten = false;
   if (request.answerFile !== null && text !== null) {
     writeFileSync(request.answerFile, text, { flag: 'wx' });
     answerWritten = true;
   }
-  if (request.probeRecordFile !== null)
-    writeJobProbeRecord(
-      request.probeRecordFile,
-      { probes, probeExceptions, deny },
-      codexJob.confinement.kind,
-    );
+  const written = writeJobRecordOf(
+    result.job,
+    request.resultFile,
+    resultText,
+    request.probeRecordFile,
+    { probes, probeExceptions, deny },
+    codexJob.confinement.kind,
+  );
   host.write(
-    JSON.stringify(summary(result, request, answerWritten, probes, probeExceptions, deny)),
+    JSON.stringify(
+      summary(
+        result,
+        request,
+        answerWritten,
+        written.file,
+        written.record.probes,
+        probeExceptions,
+        deny,
+      ),
+    ),
   );
   return resultExit(result);
 }

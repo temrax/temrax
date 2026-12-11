@@ -1,10 +1,12 @@
 // `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
 // an invented Claude CLI. No network, no listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseResult } from '@temrax/schema';
+import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
@@ -80,7 +82,8 @@ test(
     const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
     assert.equal(summary.exit, EXIT.passed);
     assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
-    assert.equal(summary.probeRecord, null);
+    // Without --probe-record the job record is written beside the result.
+    assert.equal(summary.probeRecord, join(world.root, 'job-record.json'));
     assert.deepEqual(
       (summary.probes as { channel: string; passed: boolean; failed: string[] }[]).map(
         ({ channel, passed, failed }) => [channel, passed, failed],
@@ -117,7 +120,7 @@ test(
           failed: string[];
         }[];
       };
-      assert.equal(record.schemaVersion, 1);
+      assert.equal(record.schemaVersion, 2);
       assert.equal(record.readConfinement, 'strict');
       assert.deepEqual(
         record.probes.map(({ channel, billing, model, passed }) => [
@@ -129,6 +132,11 @@ test(
         [['claude-cli', 'subscription', MODEL, !leaky]],
       );
       assert.equal(record.probes[0]!.failed.includes('answer'), leaky);
+      // A1c-3: also a job stopped at the gate keeps its probe's model call, with the usage the
+      // client reported.
+      const read = parseRouterJobRecord(readFileSync(file, 'utf8'));
+      assert.deepEqual(read.probes[0]!.call?.usage, { inputTokens: 100, outputTokens: 50 });
+      assert.equal(read.probes[0]!.provider, 'anthropic');
       const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
       assert.equal(summary.probeRecord, file);
       assert.deepEqual(summary.probes, record.probes);
@@ -342,6 +350,42 @@ test(
       // test's starter program adds the system's own variables, so only the refused names are checked.
       if (process.platform !== 'win32')
         for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
+    }
+  },
+);
+
+test(
+  'A1c-5 and A1c-6: the job record is written beside the result without an option; an unwritable record leaves the result and the exit as they are; a job writes nothing to the observation namespace',
+  compiledToyOptions(),
+  async (t) => {
+    for (const unwritable of [false, true]) {
+      const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+      const record = join(world.root, 'job-record.json');
+      // A folder at the record's place: the record cannot be written there.
+      if (unwritable) mkdirSync(record);
+      const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+      assert.equal(exit, EXIT.passed, String(unwritable));
+      const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+      assert.equal(summary.exit, EXIT.passed);
+      assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
+      const resultFile = join(world.root, 'result.json');
+      assert.equal(parseResult(readFileSync(resultFile, 'utf8')).status, 'finished');
+      assert.equal(summary.probeRecord, unwritable ? null : record);
+      if (!unwritable) {
+        const read = parseRouterJobRecord(readFileSync(record, 'utf8'));
+        assert.equal(
+          read.result,
+          createHash('sha256').update(readFileSync(resultFile)).digest('hex'),
+        );
+        assert.deepEqual(read.probes[0]!.call?.usage, { inputTokens: 100, outputTokens: 50 });
+      }
+      // The router never writes to the observer: no file of the job lies in an observation folder.
+      for (const folder of [world.root, world.home])
+        assert.ok(
+          world.listing(folder).every((path) => !path.split(/[\\/]/u).includes('observation')),
+          folder,
+        );
+      assert.equal(existsSync(join(world.repository, '.temrax')), false);
     }
   },
 );

@@ -879,3 +879,16 @@ test('claude-cli: an assistant answer from another model than the session starte
   // The CLI's synthetic error message is no model evidence.
   assert.equal(classifyClaude(ran(stream('<synthetic>'))).evidencedModel, 'example-claude-large');
 });
+
+test('codex-cli: a report says whether its run started; an attempt refused before the run made no model call', async () => {
+  const h = launcher([]);
+  const adapter = codexCliProvider({
+    executable: EXECUTABLE,
+    environment: {},
+    launch: h.launch,
+    modelEvidence: async () => null,
+  });
+  const refused = await adapter.attempt(request({ model: 'Not A Model' }));
+  assert.equal(refused.modelCall, false);
+  assert.equal(h.commands.length, 0);
+});

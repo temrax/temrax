@@ -493,6 +493,7 @@ export function qualifiedProbe(
         onProbe({
           channel: request.adapter,
           billing: request.billing,
+          provider: adapter.provider,
           profile: profile.id,
           model: profile.model,
           effort: profile.effort,
@@ -501,6 +502,7 @@ export function qualifiedProbe(
           trace: null,
           outcome: null,
           diagnostic: null,
+          call: null,
           qualification: 'remembered',
           qualifiedAt: stored.record.qualifiedAt,
         });

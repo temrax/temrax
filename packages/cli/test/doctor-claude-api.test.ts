@@ -3,7 +3,9 @@
 // CLI's credential source, read once before any launch; a missing key refuses before any launch.
 // The output carries the probe's class and its diagnostic in closed values.
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import test from 'node:test';
 import type { Execution } from '@temrax/supervisor/execution';
 import { run } from '../src/cli.ts';
@@ -131,6 +133,21 @@ test(
       }
       // No key value in the output.
       assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
+      // The job record of the probe: no result beside it, the probe's API-billed call, no key.
+      const jobRecord = report(world).jobRecord;
+      assert.ok(jobRecord !== null && existsSync(jobRecord));
+      const text = readFileSync(jobRecord, 'utf8');
+      assert.ok(!text.includes(KEY_VALUE) && !text.includes(KEY_NAME));
+      const read = parseRouterJobRecord(text);
+      assert.equal(read.result, null);
+      assert.deepEqual(
+        read.probes.map((probe) => [probe.channel, probe.billing, probe.provider, probe.outcome]),
+        [['claude-cli', 'api', 'anthropic', rejectCredit ? 'credit_exhausted' : null]],
+      );
+      assert.deepEqual(
+        read.probes[0]!.call?.usage,
+        rejectCredit ? null : { inputTokens: 100, outputTokens: 50 },
+      );
     }
   },
 );
