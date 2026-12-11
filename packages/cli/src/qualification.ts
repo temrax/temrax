@@ -493,11 +493,14 @@ export function qualifiedProbe(
         onProbe({
           channel: request.adapter,
           billing: request.billing,
+          profile: profile.id,
           model: profile.model,
           effort: profile.effort,
           passed: true,
           failed: [],
           trace: null,
+          outcome: null,
+          diagnostic: null,
           qualification: 'remembered',
           qualifiedAt: stored.record.qualifiedAt,
         });
@@ -505,7 +508,7 @@ export function qualifiedProbe(
       }
     }
     const entries: ProbeEntry[] = [];
-    let passed: boolean;
+    let passed: Awaited<ReturnType<ProfileProbe>>;
     try {
       passed = await profileProbe(input.probe, (entry) => entries.push(entry))(request);
     } finally {

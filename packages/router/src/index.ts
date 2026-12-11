@@ -15,6 +15,7 @@ export type {
   DispatchRequest,
   DispatchResult,
   ProbeException,
+  ProbeFailure,
   ProfileProbe,
   Switch,
   WorkspaceGuard,
@@ -24,7 +25,7 @@ export type { RouterRefusalCode } from './refusal.ts';
 export { ProviderRegistry } from './registry.ts';
 export { Secret, redactor } from './secret.ts';
 export type { Redactor } from './secret.ts';
-export { AUDIT_REASONS, OPERATIONS, OUTCOMES, ROUTES } from './types.ts';
+export { AUDIT_REASONS, OPERATIONS, OUTCOMES, PROBE_DIAGNOSTIC, ROUTES } from './types.ts';
 export { AUDIT_VERSION } from './launchers/script-audit.ts';
 export type {
   AttemptRelease,
@@ -35,6 +36,7 @@ export type {
   ModelProfile,
   Operation,
   Outcome,
+  ProbeDiagnostic,
   ProviderAdapter,
   ReadConfinementSpec,
   Route,

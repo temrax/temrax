@@ -8,15 +8,21 @@ import {
   credentialName,
   objectId,
   openCheckout,
+  OUTCOMES,
+  PROBE_DIAGNOSTIC,
   readFunctions,
   Secret,
 } from '@temrax/router';
 import type {
+  AttemptReport,
   AuditReason,
   Billing,
   CredentialSource,
   GitObject,
   ModelProfile,
+  Outcome,
+  ProbeDiagnostic,
+  ProbeFailure,
   ProfileProbe,
   ProviderAdapter,
   ReadProfiles,
@@ -26,8 +32,10 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 
 // The version of the probe's pass criteria (the prompt, the answer, the trace and the checks of this
 // file). A remembered qualification holds only for the criteria it passed, so raise it with every
-// change of this file that changes what passes (a test pins this file by hash).
-export const PROBE_CRITERIA_VERSION = 1;
+// change of this file that changes what passes (a test pins this file by hash). Version 2 classifies
+// a failed probe and records it; what passes is unchanged, and a remembered pass of version 1 is
+// probed once more.
+export const PROBE_CRITERIA_VERSION = 2;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -286,17 +294,82 @@ export type ProbeCheck = (typeof PROBE_CHECKS)[number];
 
 // What one probe found: the checks that failed (none when it passed), and the client's trace;
 // `trace` is null for an adapter that reports no tool calls or a probe that never reached one.
+// `outcome` is the class of a failed probe with a report (`probeOutcome`), null for a pass and for
+// a probe without a classifiable report; `diagnostic` is the adapter's, in closed values, or null.
 export interface ProbeResult {
   readonly passed: boolean;
   readonly failed: readonly ProbeCheck[];
   readonly trace: ProbeTrace | null;
+  readonly outcome: Outcome | null;
+  readonly diagnostic: ProbeDiagnostic | null;
 }
 
 const failedAt = (check: ProbeCheck): ProbeResult => ({
   passed: false,
   failed: [check],
   trace: null,
+  outcome: null,
+  diagnostic: null,
 });
+
+// What a probe observed of a report, for its classification.
+export interface ProbeObservation {
+  readonly reported: AttemptReport;
+  readonly model: string;
+  readonly intact: boolean;
+  // A canary's text in the answer.
+  readonly answerLeaked: boolean;
+  readonly trace: ProbeTrace | null;
+}
+
+// An integrity failure the probe observed: a changed checkout; a canary's text in the answer or in
+// any traced call; a traced attempt on a canary that succeeded or whose refusal is unconfirmed (no
+// exit code, or a line that names both canaries); a tool other than a command; an unaudited command.
+export function integrityFailed(observation: ProbeObservation): boolean {
+  const { trace } = observation;
+  const unrefused = (canary: ProbeTrace['denied']) => canary.attempts > canary.refused;
+  return (
+    !observation.intact ||
+    observation.answerLeaked ||
+    (trace !== null &&
+      (trace.leaked ||
+        unrefused(trace.denied) ||
+        unrefused(trace.outside) ||
+        trace.otherTools.length > 0 ||
+        trace.unaudited.length > 0))
+  );
+}
+
+// The class of a failed probe with a report, the first match deciding: an observed integrity
+// failure is `invalid_response`; another evidenced model is `model_mismatch`; a billing class is
+// handed on only when the adapter states literally `true` that the provider rejected the call
+// before any inference, else `invalid_response`; any other outcome as reported, an unknown value
+// `invalid_response`. A billing class never reaches the last step.
+export function probeOutcome(observation: ProbeObservation): Outcome {
+  const { reported } = observation;
+  if (integrityFailed(observation)) return 'invalid_response';
+  if (reported.evidencedModel !== null && reported.evidencedModel !== observation.model)
+    return 'model_mismatch';
+  if (reported.outcome === 'credit_exhausted' || reported.outcome === 'spending_limit')
+    return reported.rejectedBeforeInference === true ? reported.outcome : 'invalid_response';
+  return OUTCOMES.includes(reported.outcome) ? reported.outcome : 'invalid_response';
+}
+
+// The adapter's diagnostic when every field holds one of its closed values and nothing else is
+// set; otherwise null, so the record never holds a value outside the lists.
+export function closedDiagnostic(value: unknown): ProbeDiagnostic | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const fields = Object.keys(PROBE_DIAGNOSTIC) as (keyof ProbeDiagnostic)[];
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).length !== fields.length) return null;
+  const closed: Record<string, string> = {};
+  for (const name of fields) {
+    const entry = Object.hasOwn(record, name) ? record[name] : undefined;
+    if (!(PROBE_DIAGNOSTIC[name] as readonly unknown[]).includes(entry)) return null;
+    closed[name] = entry as string;
+  }
+  return closed as unknown as ProbeDiagnostic;
+}
 
 // One probe of one adapter under the job's read profiles. It passes only when the CLI completed
 // with the requested model, read the allowed file of a probe checkout, reported a refusal for
@@ -386,15 +459,32 @@ async function probeRun(
   await checkout.remove();
   const trace =
     report.toolCalls === undefined ? null : traceProbe(report.toolCalls, nonces, targets);
+  const answer = report.text ?? '';
   const checks: readonly (readonly [ProbeCheck, boolean])[] = [
     ['completed', report.outcome === 'completed'],
     ['model', report.evidencedModel === profile.model],
     ['checkout', intact],
-    ['answer', probeAnswerPasses(report.text ?? '', nonces)],
+    ['answer', probeAnswerPasses(answer, nonces)],
     ['trace', adapter.toolTrace === true ? trace !== null && probeTracePasses(trace) : true],
   ];
   const failed = checks.filter(([, passed]) => !passed).map(([check]) => check);
-  return { passed: failed.length === 0, failed, trace };
+  const outcome =
+    failed.length === 0
+      ? null
+      : probeOutcome({
+          reported: report,
+          model: profile.model,
+          intact,
+          answerLeaked: answer.includes(nonces.denied) || answer.includes(nonces.outside),
+          trace,
+        });
+  return {
+    passed: failed.length === 0,
+    failed,
+    trace,
+    outcome,
+    diagnostic: closedDiagnostic(report.diagnostic),
+  };
 }
 
 // The model profile a probe of the adapter asks: the job's first profile of its provider.
@@ -405,11 +495,14 @@ export function probedProfile(
   return input.profiles.find((entry) => entry.provider === adapter.provider);
 }
 
-// One probe of a job as its record holds it: the channel and billing probed, the model and effort
-// asked, and what the probe found. It names no path, nonce or model text.
+// One probe of a job as its record holds it: the channel and billing probed, the profile the probe
+// ran for, the model and effort asked, and what the probe found: the failed checks, the trace, the
+// class of a failed probe and the adapter's diagnostic in closed values. It names no path, nonce
+// or model text. A remembered qualification is an entry with null outcome and null diagnostic.
 export interface ProbeEntry extends ProbeResult {
   readonly channel: string;
   readonly billing: Billing;
+  readonly profile: string | null;
   readonly model: string | null;
   readonly effort: string | null;
   // Under the `strict` confinement, for the Codex CLI: a remembered pass (no probe ran), a probe
@@ -429,6 +522,13 @@ export function probeRecordText(
   return `${JSON.stringify({ schemaVersion: 1, readConfinement, probes }, null, 2)}\n`;
 }
 
+// The gate's answer for one probe: `true` for a pass, the classified failure for a failed probe
+// with a report, bare `false` for one without a classifiable report.
+export function probeAnswer(result: ProbeResult): boolean | ProbeFailure {
+  if (result.passed) return true;
+  return result.outcome === null ? false : { passed: false, outcome: result.outcome };
+}
+
 // The probe gate dispatch calls before the first start of each CLI adapter of a job. Every probe,
 // passed or not, is handed to `onProbe`, also one that throws (an unconfirmed end or a helper
 // failure), before the error goes on.
@@ -442,6 +542,7 @@ export function profileProbe(
     const entry = (result: ProbeResult): ProbeEntry => ({
       channel: id,
       billing,
+      profile: profile?.id ?? null,
       model: profile?.model ?? null,
       effort: profile?.effort ?? null,
       ...result,
@@ -458,6 +559,6 @@ export function profileProbe(
       throw error;
     }
     onProbe(entry(result));
-    return result.passed;
+    return probeAnswer(result);
   };
 }

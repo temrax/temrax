@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 1, source: 'd4ca1b7a4003c7d480610619e14c97313744bf78209ca76642f4d99d4d89d12a' },
+    { version: 2, source: '819c95ecc09111327bc9a2d7d63a7b1f0eb8eddefa32918b38afd58afadff280' },
   );
 });
 
@@ -473,6 +473,11 @@ test('strict: the first job probes and remembers the pass; the next one starts w
     [second[0]!.qualification, second[0]!.passed, second[0]!.trace, second[0]!.qualifiedAt],
     ['remembered', true, null, '2026-12-06T12:00:00.000Z'],
   );
+  // A remembered qualification made no call: its entry names the profile, no class, no diagnostic.
+  assert.deepEqual(
+    [second[0]!.profile, second[0]!.outcome, second[0]!.diagnostic],
+    ['p', null, null],
+  );
   // After the maximum age, or for another key, the probe runs again.
   assert.equal(await s.gate([], PARTS, NOW + 8 * DAY)(s.ask), true);
   assert.equal(s.attempts(), 2);
@@ -488,10 +493,12 @@ test('strict: a failed probe blocks, is never remembered, and forgets the pass o
   // The pass expires, the next probe fails: the record is gone, not left to read as expired.
   s.fail();
   const entries: JobProbeEntry[] = [];
-  assert.equal(await s.gate(entries, PARTS, NOW + 8 * DAY)(s.ask), false);
+  // The client completed with a wrong answer and no integrity failure: the class is its outcome.
+  const failedAnswer = { passed: false, outcome: 'completed' };
+  assert.deepEqual(await s.gate(entries, PARTS, NOW + 8 * DAY)(s.ask), failedAnswer);
   assert.deepEqual([entries[0]!.qualification, entries[0]!.failed], ['failed', ['answer']]);
   assert.equal((await readQualification(s.store, key, NOW + 8 * DAY, 7)).state, 'missing');
-  assert.equal(await s.gate([], PARTS, NOW + 8 * DAY)(s.ask), false);
+  assert.deepEqual(await s.gate([], PARTS, NOW + 8 * DAY)(s.ask), failedAnswer);
   assert.equal(s.attempts(), 3);
   // A key that cannot be learned probes every job and remembers nothing.
   const unknown = scene(t);

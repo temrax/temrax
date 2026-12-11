@@ -71,11 +71,14 @@ test('a recorded message is redacted before it is cut, and withheld when the key
 const ENTRY: JobProbeEntry = {
   channel: 'codex-cli',
   billing: 'subscription',
+  profile: 'example-profile',
   model: 'example-model',
   effort: 'xhigh',
   passed: false,
   failed: ['attempt'],
   trace: null,
+  outcome: null,
+  diagnostic: null,
   qualification: 'failed',
   gap: { reason: 'version_call_failed', message: 'UnconfirmedEnd: end-unconfirmed' },
 };
