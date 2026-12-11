@@ -78,9 +78,16 @@ effective configuration.
 `@temrax/core/observation`, types and one pure function, dependency row 2 only, so adapters (row 3)
 and the observer (row 10) both import it and never each other:
 
-- `TelemetrySource`: `adapter`, `adapterVersion`, exact `formatVersions`, `observeVersion(record)`,
-  `decode(record, context)` returning candidate events that the caller validates with
-  `parseObserverEvent`; an unobserved or unlisted version yields a `gap`, never a decode.
+- `TelemetrySource`: `adapter`, `adapterVersion` and a `reading`, returning candidate events
+  that the caller validates with `parseObserverEvent`:
+  - `versioned`, for a record format Temrax writes and versions itself: exact `formatVersions`,
+    `observeVersion(record)`, `decode(record, version, context)`; an unobserved or unlisted
+    version yields a `gap` `unknown_format_version`, never a decode;
+  - `structure`, for a client's own format (REQ-OBS-018): no version is listed or compared;
+    `decode(record, context, outside)` reads each line by a closed reading of its members. A line
+    outside it is a counted `invalid_record` gap, never zero, and `outside` learns the names of
+    its unknown members, never a value. The client version is an attribute of each event, the
+    version of the line that wrote it, in `source.formatVersion` while event schema 1 holds it.
 - `ObservationDestination`: `kind`, `append(line)` and `lines()` raw lines for validation on
   read; no update or delete. Owner and resumption path per record 0008 decision 2.
 - `observationNamespace(settings)`: the declaration verification excludes (record 0013 decision 3):

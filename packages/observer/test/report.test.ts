@@ -600,7 +600,14 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
   const run = {
     collect: 'collected',
     sources: [
-      { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] },
+      {
+        adapter: 'claude-transcript',
+        read: 1,
+        refused: 0,
+        lines: 0,
+        outside: 0,
+        outsideMembers: [],
+      },
     ],
     sessions: { placed: 1, unplaced: 0 },
     merges: { delivered: 2, unregistered: 0 },
@@ -623,6 +630,7 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
     sources: [
       {
         ...run.sources[0],
+        lines: 40,
         outside: 3,
         outsideMembers: ['message.example_part', 'toolLimits', '(other)'].sort(),
       },
@@ -638,7 +646,9 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
   const text = renderReport(shown);
   assert.ok(text.includes('older readings kept 2'));
   assert.ok(
-    text.includes('outside the reading 3 (`(other)`, `message.example_part`, `toolLimits`)'),
+    text.includes(
+      'outside the reading 3 of 40 lines (`(other)`, `message.example_part`, `toolLimits`)',
+    ),
   );
   const twins: [string, unknown, unknown][] = [
     ['older readings kept as text', analysis, { ...run, olderReadingKept: '1' }],
@@ -648,7 +658,9 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
       analysis,
       {
         ...run,
-        sources: [{ ...run.sources[0], outside: 1, outsideMembers: ['note=hello there'] }],
+        sources: [
+          { ...run.sources[0], lines: 1, outside: 1, outsideMembers: ['note=hello there'] },
+        ],
       },
     ],
     [
@@ -656,13 +668,33 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
       analysis,
       {
         ...run,
-        sources: [{ ...run.sources[0], outside: 2, outsideMembers: ['toolLimits', 'message.x'] }],
+        sources: [
+          { ...run.sources[0], lines: 5, outside: 2, outsideMembers: ['toolLimits', 'message.x'] },
+        ],
       },
     ],
     [
       'a member name twice',
       analysis,
-      { ...run, sources: [{ ...run.sources[0], outside: 2, outsideMembers: ['a', 'a'] }] },
+      {
+        ...run,
+        sources: [{ ...run.sources[0], lines: 5, outside: 2, outsideMembers: ['a', 'a'] }],
+      },
+    ],
+    [
+      'more lines outside than judged',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: 1, outside: 2, outsideMembers: ['a'] }] },
+    ],
+    [
+      'member names without a line outside',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: 1, outside: 0, outsideMembers: ['a'] }] },
+    ],
+    [
+      'a judged line count as text',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], lines: '1' }] },
     ],
     [
       'an outside count as text',

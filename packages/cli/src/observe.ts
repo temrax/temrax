@@ -298,7 +298,8 @@ const claudeFolderName = (host: Host, folder: string) => {
 interface SourceTally {
   read: number;
   refused: number;
-  /** Lines outside a structure reading, and the member names that put them there. */
+  /** Lines a structure reading judged; those outside it, and the member names that put them there. */
+  lines: number;
   outside: number;
   readonly outsideMembers: Set<string>;
 }
@@ -314,7 +315,7 @@ function tally(collected: Collected, adapter: string): SourceTally {
   if (entry === undefined)
     collected.tallies.set(
       adapter,
-      (entry = { read: 0, refused: 0, outside: 0, outsideMembers: new Set() }),
+      (entry = { read: 0, refused: 0, lines: 0, outside: 0, outsideMembers: new Set() }),
     );
   return entry;
 }
@@ -344,6 +345,8 @@ function readClientRecord(
   // A line outside a structure reading is a gap in the journal; here only its count and the names
   // of the members that put it there are kept, never a value.
   const outside = (members: readonly string[]) => {
+    counts.lines += 1;
+    if (members.length === 0) return;
     counts.outside += 1;
     for (const name of members) counts.outsideMembers.add(name);
   };
@@ -800,6 +803,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
         adapter,
         read: counts.read,
         refused: counts.refused,
+        lines: counts.lines,
         outside: counts.outside,
         outsideMembers: [...counts.outsideMembers].sort(),
       }))

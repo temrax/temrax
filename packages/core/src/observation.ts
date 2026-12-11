@@ -50,13 +50,16 @@ export interface VersionedTelemetrySource extends TelemetrySourceBase {
   /** Returns observer events of schema version 1 as JSON text, one line per event. */
   decode(record: TelemetryRecord, formatVersion: string, context: TelemetryContext): string[];
 }
-/** Where a structure reading reports a line outside it: the names of the members, never values. */
+/**
+ * Where a structure reading reports each line it judged: the names of the members that put the
+ * line outside the reading, never values; an empty list for a line inside it.
+ */
 export type OutsideReading = (members: readonly string[]) => void;
 export interface StructureTelemetrySource extends TelemetrySourceBase {
   readonly reading: 'structure';
   /**
    * Returns observer events of schema version 1 as JSON text, one line per event, and calls
-   * `outside` once for every line outside the reading.
+   * `outside` once for every line the reading judged.
    */
   decode(record: TelemetryRecord, context: TelemetryContext, outside: OutsideReading): string[];
 }

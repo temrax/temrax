@@ -14,14 +14,16 @@ const session = sha256('claude-session\nexample-session-1');
 const unattributed = { ...telemetry, context: { delivery: 'example-delivery-7' } };
 const read = (text: string, context: TelemetryContext = unattributed) =>
   readTelemetryRecord(claudeTranscriptSource, recordOf(text), context);
-// The member names of every line outside the reading, as the reader reports them.
-const outsideOf = (text: string) => {
+// The member names of every line outside the reading, as the reader reports them; a line inside
+// the reading is reported with no member.
+const judged = (text: string) => {
   const names: (readonly string[])[] = [];
   readTelemetryRecord(claudeTranscriptSource, recordOf(text), unattributed, (members) =>
     names.push(members),
   );
   return names;
 };
+const outsideOf = (text: string) => judged(text).filter((members) => members.length > 0);
 const rows = () =>
   fixtureText(name)
     .trimEnd()
@@ -192,8 +194,10 @@ test('claim 8 and 13: a line outside the reading is a counted gap, never read; i
   assert.deepEqual(kindsOf(lines), ['usage', 'gap']);
   assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
   assert.deepEqual(outsideOf(textOf(outside)), [['exampleMember', 'message.example_part']]);
-  // Twin: the recorded lines are inside the reading.
+  // Twin: the recorded lines are inside the reading; each assistant line is judged once.
   assert.deepEqual(outsideOf(fixtureText(name)), []);
+  assert.equal(judged(fixtureText(name)).length, 3);
+  assert.equal(judged(textOf(outside)).length, 3);
   // A member name of another form is named as one placeholder, never as written.
   const named = rows();
   named[4] = { ...named[4], 'example key/1': 1 };

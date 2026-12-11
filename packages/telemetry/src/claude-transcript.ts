@@ -302,12 +302,10 @@ function decodeTranscript(
 ): string[] {
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   const session = sessionOf(lines);
-  // Every assistant line that carries a member the reading does not name is outside it.
+  // The reading judges every assistant line; one that carries a member it does not name is outside.
   for (const line of lines) {
     const document = line.json?.document;
-    if (document?.type !== 'assistant') continue;
-    const names = outsideOf(document);
-    if (names.length > 0) outside(names);
+    if (document?.type === 'assistant') outside(outsideOf(document));
   }
   const readings = lines.map(readLine);
   const assistant = readings.filter((reading) => reading.kind !== 'skip');

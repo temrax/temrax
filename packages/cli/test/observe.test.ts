@@ -91,9 +91,9 @@ test('observe journals the project and writes its report below the namespace onl
   const report = reportOf(project.repository, line);
   assert.equal(report.stream, 'operational');
   assert.deepEqual(report.run!.sources, [
-    { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] },
-    { adapter: 'codex-rollout', read: 1, refused: 0, outside: 0, outsideMembers: [] },
-    { adapter: 'router-result', read: 3, refused: 0, outside: 0, outsideMembers: [] },
+    { adapter: 'claude-transcript', read: 1, refused: 0, lines: 3, outside: 0, outsideMembers: [] },
+    { adapter: 'codex-rollout', read: 1, refused: 0, lines: 8, outside: 0, outsideMembers: [] },
+    { adapter: 'router-result', read: 3, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
   ]);
   assert.deepEqual(report.run!.sessions, { placed: 2, unplaced: 0 });
   assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0 });
@@ -350,6 +350,7 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
     adapter: 'claude-transcript',
     read: 1,
     refused: 0,
+    lines: 3,
     outside: 0,
     outsideMembers: [],
   });
@@ -357,6 +358,7 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
     adapter: 'codex-rollout',
     read: 1,
     refused: 0,
+    lines: 8,
     outside: 0,
     outsideMembers: [],
   });
@@ -412,6 +414,7 @@ test('a transcript is read only when the folder it records is a worktree; a link
     adapter: 'claude-transcript',
     read: 1,
     refused: 1,
+    lines: 3,
     outside: 0,
     outsideMembers: [],
   });
@@ -438,6 +441,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
     adapter: 'codex-rollout',
     read: 0,
     refused: 1,
+    lines: 0,
     outside: 0,
     outsideMembers: [],
   });
@@ -451,6 +455,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
     adapter: 'claude-transcript',
     read: 0,
     refused: 1,
+    lines: 0,
     outside: 0,
     outsideMembers: [],
   });
@@ -519,7 +524,7 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   const report = reportOf(project.repository, line);
   assert.deepEqual(
     report.run!.sources.find((source) => source.adapter === 'verify-result'),
-    { adapter: 'verify-result', read: 5, refused: 0, outside: 0, outsideMembers: [] },
+    { adapter: 'verify-result', read: 5, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
   );
   const [toy] = report.deliveries;
   assert.equal(toy!.delivery, 'TOY.1');
@@ -586,6 +591,7 @@ test('REQ-OBS-018: a transcript of any client version is read; the run facts nam
     adapter: 'claude-transcript',
     read: 1,
     refused: 0,
+    lines: 3,
     outside: 1,
     outsideMembers: ['exampleMember'],
   });

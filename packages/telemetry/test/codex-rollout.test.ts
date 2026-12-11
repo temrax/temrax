@@ -18,14 +18,16 @@ const unattributed = {
 };
 const read = (text: string) =>
   readTelemetryRecord(codexRolloutSource, recordOf(text), unattributed);
-// The member names of every line outside the reading, as the reader reports them.
-const outsideOf = (text: string) => {
+// The member names of every line outside the reading, as the reader reports them; a line inside
+// the reading is reported with no member.
+const judged = (text: string) => {
   const names: (readonly string[])[] = [];
   readTelemetryRecord(codexRolloutSource, recordOf(text), unattributed, (members) =>
     names.push(members),
   );
   return names;
 };
+const outsideOf = (text: string) => judged(text).filter((members) => members.length > 0);
 const withoutVersion = (lines: readonly string[]) =>
   eventsOf(lines).map((event) => ({ ...event, source: { ...event.source, formatVersion: null } }));
 const rows = () =>
@@ -194,6 +196,9 @@ test('the reading names the members measured on recorded lines; none of them is 
     ordinal: 6,
   });
   assert.deepEqual(outsideOf(textOf(widened)), []);
+  // The session start, the turn context, the token counts and the turn edges are judged; messages
+  // and lines of a type free of counts are not.
+  assert.equal(judged(fixtureText(name)).length, 8);
   const lines = read(textOf(widened));
   assert.deepEqual(gapsOf(lines), []);
   assert.deepEqual(

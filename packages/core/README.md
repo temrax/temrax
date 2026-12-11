@@ -18,7 +18,7 @@ Both canonical and requested names are checked. Missing final Markdown files are
 
 ## Observation seams
 
-`@temrax/core/observation` holds the shared-kernel side of observation, so telemetry adapters and the observer both depend on core and never on each other. `TelemetrySource` names an adapter, its version and the exact external format versions it decodes; the caller observes the version first, decodes only a listed one and validates every returned line with `parseObserverEvent`, turning an unknown version, a decoder failure or a refused line into a `gap` event. `ObservationDestination` is the replaceable journal storage: `append(line)` and `lines()`, no update and no delete; the collector owns it and resumes after the last valid sequence. `observationSettings` and `observationNamespace` are described in the [configuration loader](CONFIGURATION.md).
+`@temrax/core/observation` holds the shared-kernel side of observation, so telemetry adapters and the observer both depend on core and never on each other. `TelemetrySource` names an adapter, its version and its reading. A `versioned` source, for a record format Temrax writes itself, lists the exact external format versions it decodes; the caller observes the version first and decodes only a listed one. A `structure` source, for a client's own format (REQ-OBS-018), lists no version: it reads each line by a closed reading of its members, gives each event the client version of the line that wrote it as an attribute only, and names the members of each line outside the reading to the caller (`OutsideReading`, names, never values). The caller validates every returned line with `parseObserverEvent`, turning an unknown version of an own format, a decoder failure, a line outside a reading or a refused line into a `gap` event. `ObservationDestination` is the replaceable journal storage: `append(line)` and `lines()`, no update and no delete; the collector owns it and resumes after the last valid sequence. `observationSettings` and `observationNamespace` are described in the [configuration loader](CONFIGURATION.md).
 
 ## Execution seams
 
@@ -73,13 +73,13 @@ all. The form is in [the runner note](../../docs/design/stack-runners.md).
 
 ## Acceptance map
 
-| Requirements                             | Evidence                                                                                                                                                                    |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| REQ-CORE-001, REQ-CORE-008               | Existing compiler-backed direction test: core imports only schema; forbidden direction fixture still fails.                                                                 |
-| REQ-CORE-002, REQ-CORE-003, REQ-CORE-004 | Claim 8 twins at both result readers: supported, malformed, invalid, unknown version, exact decimal tokens; old result examples still read.                                 |
-| REQ-CORE-009                             | Serialized native access observations and Windows evidence replay; fixed probe clock/runner trace replays identically without external effects.                             |
-| REQ-CORE-010                             | Observed qualified/unqualified client twins; all completed probes report in input order after failures. CLI and real client qualification follow downstream.                |
-| REQ-CORE-011                             | Exact external version dispatch, refused unknown version before decoder use, and embedded schema marker validation. Actual provider recordings follow downstream.           |
-| REQ-CORE-013                             | Native allowed/blocked paths, directory links/junctions, hard links, configured key/metadata identity aliases, canonical Markdown names, denied lookups and missing leaves. |
+| Requirements                             | Evidence                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REQ-CORE-001, REQ-CORE-008               | Existing compiler-backed direction test: core imports only schema; forbidden direction fixture still fails.                                                                     |
+| REQ-CORE-002, REQ-CORE-003, REQ-CORE-004 | Claim 8 twins at both result readers: supported, malformed, invalid, unknown version, exact decimal tokens; old result examples still read.                                     |
+| REQ-CORE-009                             | Serialized native access observations and Windows evidence replay; fixed probe clock/runner trace replays identically without external effects.                                 |
+| REQ-CORE-010                             | Observed qualified/unqualified client twins; all completed probes report in input order after failures. CLI and real client qualification follow downstream.                    |
+| REQ-CORE-011                             | Exact external version dispatch for own formats, refused unknown version before decoder use, embedded schema marker validation; client formats read by structure (REQ-OBS-018). |
+| REQ-CORE-013                             | Native allowed/blocked paths, directory links/junctions, hard links, configured key/metadata identity aliases, canonical Markdown names, denied lookups and missing leaves.     |
 
 File symlink tests run on POSIX; Windows uses directory junctions without requiring file-symlink privileges. The package's packing test installs core and schema tarballs into an offline temporary consumer and checks JavaScript, declarations and runtime schema validation. All test files live under each test's own temporary directory.

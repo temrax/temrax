@@ -47,6 +47,8 @@ export interface RunFacts {
     readonly adapter: string;
     readonly read: number;
     readonly refused: number;
+    /** Lines a structure reading judged, and of these the lines outside it. */
+    readonly lines: number;
     readonly outside: number;
     /** Sorted and unique; a name of another form than the reading's is `(other)`. */
     readonly outsideMembers: readonly string[];
@@ -525,9 +527,12 @@ function money(
 }
 const sourceText = (source: RunFacts['sources'][number]) =>
   `\`${source.adapter}\` read ${source.read}, refused ${source.refused}` +
-  (source.outside === 0
+  (source.lines === 0
     ? ''
-    : `, outside the reading ${source.outside} (${source.outsideMembers.map((name) => `\`${name}\``).join(', ') || 'no member named'})`);
+    : `, outside the reading ${source.outside} of ${source.lines} lines` +
+      (source.outside === 0
+        ? ''
+        : ` (${source.outsideMembers.map((name) => `\`${name}\``).join(', ') || 'no member named'})`));
 
 const gapList = (gaps: Readonly<Record<string, number>>) => {
   const entries = Object.entries(gaps).filter(([, count]) => count > 0);

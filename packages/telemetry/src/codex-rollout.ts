@@ -335,8 +335,9 @@ function readTurnContext(
 }
 
 // The members of a line this adapter reads that its closed reading does not name, at every level
-// it reads; an unread line of a type not known to be free of counts is named by its type.
-function outsideOf(document: Record<string, unknown>, first: boolean): string[] {
+// it reads; an unread line of a type not known to be free of counts is named by its type. `null`
+// for a line the reading does not judge.
+function outsideOf(document: Record<string, unknown>, first: boolean): string[] | null {
   const payload = isPlainObject(document.payload) ? document.payload : null;
   const type = document.type;
   const read = (allowed: ReadonlySet<string>, prefix: string) => [
@@ -361,11 +362,11 @@ function outsideOf(document: Record<string, unknown>, first: boolean): string[] 
       const edge = payload.type as keyof typeof turnEdges;
       return read(turnEdgeKeys[edge], `${edge}.`);
     }
-    return [];
+    return null;
   }
   if (typeof type === 'string' && type !== 'token_usage_record' && !countFree.has(type))
     return [`type.${memberName(type)}`];
-  return [];
+  return null;
 }
 
 function decodeRollout(
@@ -378,7 +379,7 @@ function decodeRollout(
     const document = line.json?.document;
     if (document === undefined) continue;
     const names = outsideOf(document, line === lines[0]);
-    if (names.length > 0) outside(names);
+    if (names !== null) outside(names);
   }
   const meta = metaOf(lines);
   const thread = textOf(meta, 'id');

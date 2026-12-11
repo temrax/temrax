@@ -470,7 +470,11 @@ export function copyRun(value: unknown): RunFacts | null {
   const sources = list(
     run.sources,
     (item, at) => {
-      const source = object(item, ['adapter', 'read', 'refused', 'outside', 'outsideMembers'], at);
+      const source = object(
+        item,
+        ['adapter', 'read', 'refused', 'lines', 'outside', 'outsideMembers'],
+        at,
+      );
       const members = list(
         source.outsideMembers,
         (name, where) => text(name, MEMBER, where),
@@ -478,10 +482,17 @@ export function copyRun(value: unknown): RunFacts | null {
       );
       if (members.some((name, index) => index > 0 && !(members[index - 1]! < name)))
         fail(`${at}.outsideMembers`);
+      // Members are named only for lines outside the reading, and those lie within the lines judged.
+      if (
+        (source.outside as number) > (source.lines as number) ||
+        (members.length > 0 && source.outside === 0)
+      )
+        fail(`${at}.outside`);
       return {
         adapter: text(source.adapter, ADAPTER_ID, `${at}.adapter`),
         read: count(source.read, `${at}.read`),
         refused: count(source.refused, `${at}.refused`),
+        lines: count(source.lines, `${at}.lines`),
         outside: count(source.outside, `${at}.outside`),
         outsideMembers: members,
       };
