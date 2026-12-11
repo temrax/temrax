@@ -168,6 +168,18 @@ test('usage forms: absent, zero, positive, invalid, unknown', () => {
   assert.equal(usageForm(undefined), 'unknown');
   assert.equal(usageForm(result()), 'absent');
   assert.equal(usageForm(result({ input_tokens: 0, output_tokens: 0 })), 'zero');
+  // The service tier's name is the one value that is no counter; every other value must be a count.
+  assert.equal(
+    usageForm(
+      result({
+        input_tokens: 0,
+        output_tokens: 0,
+        server_tool_use: { web_search_requests: 0 },
+        service_tier: 'standard',
+      }),
+    ),
+    'zero',
+  );
   // A field beside the counters counts too: any number above zero is work.
   assert.equal(
     usageForm(
@@ -194,6 +206,13 @@ test('usage forms: absent, zero, positive, invalid, unknown', () => {
     { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 'x' },
     { input_tokens: 0, output_tokens: 0, cache_creation: 'x' },
     { input_tokens: 0, output_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: -1 } },
+    { input_tokens: 0, output_tokens: 0, cache_creation: null },
+    { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 'unreadable' } },
+    { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: -1 } },
+    { input_tokens: 0, output_tokens: 0, server_tool_use: [0, 'x'] },
+    { input_tokens: 0, output_tokens: 0, service_tier: 1.5 },
+    { input_tokens: 0, output_tokens: 0, nested: { service_tier: 'standard' } },
+    { input_tokens: 0, output_tokens: 0, speed: 'fast' },
   ])
     assert.equal(usageForm(result(invalid)), 'invalid', JSON.stringify(invalid));
 });

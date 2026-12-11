@@ -193,37 +193,33 @@ function streamProgress(events: readonly Event[]): ProbeDiagnostic['progress'] {
   return kinds.includes('unlisted') ? 'unknown' : 'none';
 }
 
-// Any number above zero anywhere in a usage value: every counter, cache counters included.
-function anyAboveZero(value: unknown): boolean {
-  if (typeof value === 'number') return value > 0;
-  if (value && typeof value === 'object') return Object.values(value).some(anyAboveZero);
-  return false;
+// The one value of a usage field that is no counter: the service tier's name, a direct field.
+const USAGE_LABELS: ReadonlySet<string> = new Set(['service_tier']);
+
+// Every value inside a nested object or array of a usage field; the containers themselves are none.
+function leaves(value: unknown): unknown[] {
+  return value !== null && typeof value === 'object'
+    ? Object.values(value).flatMap(leaves)
+    : [value];
 }
 
-// The usage on the result: no usage field, valid counters that are all zero, any counter above
-// zero, or a usage field that cannot be read (`claudeUsage` refuses it, or a cache counter it
-// would pass over is no count). `unknown` without a result.
+// The usage on the result: no usage field; valid counters that are all zero, cache counters
+// included; any counter above zero; or a usage field that cannot be read: `claudeUsage` refuses it,
+// or a value in it is neither a count (a whole number of zero or more) nor, as a direct field, the
+// service tier's name. `unknown` without a result.
 export function usageForm(result: Event | undefined): ProbeDiagnostic['usage'] {
   if (result === undefined) return 'unknown';
   if (!Object.hasOwn(result, 'usage')) return 'absent';
   const native = result.usage;
-  if (claudeUsage(native) === null) return 'invalid';
-  const present = (value: unknown, name: string) =>
-    value !== null && typeof value === 'object' && Object.hasOwn(value, name);
-  const counters = (value: unknown, names: readonly string[]) =>
-    names.every((name) => !present(value, name) || count(field(value, name)) !== undefined);
-  if (!counters(native, ['cache_read_input_tokens', 'cache_creation_input_tokens']))
+  if (claudeUsage(native) === null || native === null || typeof native !== 'object')
     return 'invalid';
-  if (present(native, 'cache_creation')) {
-    const tiers = field(native, 'cache_creation');
-    if (
-      tiers === null ||
-      typeof tiers !== 'object' ||
-      !counters(tiers, ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'])
-    )
-      return 'invalid';
+  const counters: unknown[] = [];
+  for (const [name, value] of Object.entries(native)) {
+    if (USAGE_LABELS.has(name) && typeof value === 'string') continue;
+    counters.push(...leaves(value));
   }
-  return anyAboveZero(native) ? 'positive' : 'zero';
+  if (counters.some((value) => count(value) === undefined)) return 'invalid';
+  return counters.some((value) => (value as number) > 0) ? 'positive' : 'zero';
 }
 
 // The statement that the provider rejected the call before any inference. True only when all of

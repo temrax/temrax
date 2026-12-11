@@ -123,6 +123,61 @@ const ROWS: readonly Row[] = [
     events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({})],
     expected: false,
   },
+  // Round 1: every counter the usage field carries must be valid, not only the token counters.
+  {
+    name: 'zero tokens and a nested counter that is no count',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, server_tool_use: { web_search_requests: 'unreadable' } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a negative nested counter',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, server_tool_use: { web_search_requests: -1 } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a fractional nested counter',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, server_tool_use: { web_search_requests: 0.5 } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a nested counter above zero',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, server_tool_use: { web_search_requests: 1 } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a top-level value that is no count',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, iterations: true })],
+    expected: false,
+  },
+  {
+    name: 'zero tokens, zero nested counters and the service tier name',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({
+        ...ZERO,
+        server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+        service_tier: 'standard',
+      }),
+    ],
+    expected: true,
+  },
   // Events outside the allow-list.
   {
     name: 'a streamed text delta',
