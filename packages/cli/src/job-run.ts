@@ -58,6 +58,10 @@ import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from
 import type { ClientSettings } from './providers.ts';
 import { viewFailureOf, type ViewCause } from './view-failure.ts';
 
+// A job uses only these resolved sections. Its settings and its release may come from
+// configurations of different versions.
+export type JobConfig = Pick<EffectiveConfig, 'router' | 'models' | 'credentials' | 'security'>;
+
 /** The commits of one job and where they are read from. */
 export interface JobCommits {
   readonly repository: string;
@@ -76,7 +80,7 @@ export type JobView =
  * global rules; the router refuses to send for a provider the release does not name. Without a
  * provider, the global rules (a plan or a gate's view of a pair).
  */
-export function jobSecurity(config: EffectiveConfig, provider: string | null): SecurityRules {
+export function jobSecurity(config: JobConfig, provider: string | null): SecurityRules {
   const release =
     provider === null
       ? undefined
@@ -91,7 +95,7 @@ export async function readJobView(
   host: Host,
   places: Places,
   commits: JobCommits,
-  config: EffectiveConfig,
+  config: JobConfig,
   deadline: number,
   provider: string | null = null,
 ): Promise<JobView> {
@@ -280,7 +284,7 @@ export async function runBoundJob(
   host: Host,
   places: Places,
   settings: ClientSettings,
-  config: EffectiveConfig,
+  config: JobConfig,
   input: JobRunInput,
 ): Promise<JobRun> {
   const { head, bound } = input;
@@ -534,7 +538,7 @@ export function credentialFiles(home: string, places: Places, settings: ClientSe
 // The read confinement of the Codex CLI in a job and how long a remembered pass holds: from the
 // resolved configuration (the base commit's, or the installation folder's, with the per-run layer).
 export function codexJobSettings(
-  config: EffectiveConfig,
+  config: JobConfig,
   home: string,
   places: Places,
   settings: ClientSettings,
