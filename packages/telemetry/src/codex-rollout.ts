@@ -1,4 +1,9 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  OutsideReading,
+  StructureTelemetrySource,
+  TelemetryContext,
+  TelemetryRecord,
+} from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
@@ -10,12 +15,13 @@ import {
   type JsonLine,
   type JsonRecord,
 } from './record.ts';
+import { clientVersionOf, memberName, outsideMembers } from './structure.ts';
 
 const adapter = 'codex-rollout';
 const adapterVersion = 1;
-// A rollout names the client version that wrote it in its first line; these are the versions this
-// adapter version decodes, and the member names below are those their lines carry.
-const cliVersions = Object.freeze(['0.171.0-alpha.13.2']);
+// A rollout names the client version that wrote it in its first line; that version is an attribute
+// of every event read from the rollout and never decides what is read. The member names below are
+// the closed reading of the lines this adapter reads.
 const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
 const keys = (...names: string[]): ReadonlySet<string> => new Set(names);
@@ -44,6 +50,10 @@ const sessionMetaKeys = keys(
   'context_window',
   'git',
   'subagent_history_start_ordinal',
+  // Measured on recorded lines: names, a path and a thread id; none carries a count.
+  'agent_nickname',
+  'agent_path',
+  'forked_from_id',
 );
 const turnContextKeys = keys(
   'turn_id',
@@ -63,6 +73,8 @@ const turnContextKeys = keys(
   'summary',
   'sandbox_policy',
   'file_system_sandbox_policy',
+  // Measured on recorded lines: a profile id and the one it extends; no count.
+  'active_permission_profile',
 );
 const turnEdgeKeys = {
   task_started: keys(
@@ -85,11 +97,26 @@ const turnEdgeKeys = {
     'time_to_first_token_ms',
     'error',
   ),
-  turn_aborted: keys('type', 'root_turn_id', 'turn_id', 'reason'),
+  // Measured on recorded lines: the turn's times, as task_complete writes them; no token count.
+  turn_aborted: keys(
+    'type',
+    'root_turn_id',
+    'turn_id',
+    'reason',
+    'started_at',
+    'completed_at',
+    'duration_ms',
+  ),
 } as const;
 const turnEdges = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' } as const;
-// Line types this client version writes that never carry a token count.
-const countFree = keys('response_item', 'world_state', 'compacted');
+// Line types that never carry a token count. `inter_agent_communication_metadata` was measured on
+// recorded lines: a line ordinal and one flag, no count.
+const countFree = keys(
+  'response_item',
+  'world_state',
+  'compacted',
+  'inter_agent_communication_metadata',
+);
 const tokenCountKeys = keys('type', 'info', 'rate_limits');
 const infoKeys = keys(
   'total_token_usage',
@@ -118,11 +145,6 @@ function metaOf(lines: readonly JsonLine[]): Record<string, unknown> | null {
   return first && first.type === 'session_meta' && isPlainObject(first.payload)
     ? first.payload
     : null;
-}
-
-function observeVersion(record: TelemetryRecord): string | null {
-  const meta = metaOf(readJsonLines(record, bounds).lines);
-  return meta ? textOf(meta, 'cli_version') : null;
 }
 
 // One cumulative counter set, closed and complete, each count judged by its exact JSON token.
@@ -312,13 +334,52 @@ function readTurnContext(
     );
 }
 
+// The members of a line this adapter reads that its closed reading does not name, at every level
+// it reads; an unread line of a type not known to be free of counts is named by its type.
+function outsideOf(document: Record<string, unknown>, first: boolean): string[] {
+  const payload = isPlainObject(document.payload) ? document.payload : null;
+  const type = document.type;
+  const read = (allowed: ReadonlySet<string>, prefix: string) => [
+    ...outsideMembers(document, lineKeys),
+    ...(payload === null ? [] : outsideMembers(payload, allowed, prefix)),
+  ];
+  if (first && type === 'session_meta') return read(sessionMetaKeys, 'session_meta.');
+  if (type === 'turn_context') return read(turnContextKeys, 'turn_context.');
+  if (type === 'event_msg' && payload !== null && typeof payload.type === 'string') {
+    if (payload.type === 'token_count') {
+      const names = read(tokenCountKeys, 'token_count.');
+      const info = payload.info;
+      if (isPlainObject(info)) {
+        names.push(...outsideMembers(info, infoKeys, 'token_count.info.'));
+        for (const key of ['total_token_usage', 'last_token_usage'])
+          if (isPlainObject(info[key]))
+            names.push(...outsideMembers(info[key], counterKeys, `token_count.info.${key}.`));
+      }
+      return names;
+    }
+    if (Object.hasOwn(turnEdges, payload.type)) {
+      const edge = payload.type as keyof typeof turnEdges;
+      return read(turnEdgeKeys[edge], `${edge}.`);
+    }
+    return [];
+  }
+  if (typeof type === 'string' && type !== 'token_usage_record' && !countFree.has(type))
+    return [`type.${memberName(type)}`];
+  return [];
+}
+
 function decodeRollout(
   record: TelemetryRecord,
-  formatVersion: string,
   telemetry: TelemetryContext,
+  outside: OutsideReading,
 ): string[] {
-  if (!cliVersions.includes(formatVersion)) throw new TelemetryRecordRefusal();
   const { lines, incompleteTail } = readJsonLines(record, bounds);
+  for (const line of lines) {
+    const document = line.json?.document;
+    if (document === undefined) continue;
+    const names = outsideOf(document, line === lines[0]);
+    if (names.length > 0) outside(names);
+  }
   const meta = metaOf(lines);
   const thread = textOf(meta, 'id');
   if (
@@ -332,7 +393,7 @@ function decodeRollout(
   const frame: RecordFrame = {
     adapter,
     adapterVersion,
-    formatVersion,
+    formatVersion: clientVersionOf(meta, 'cli_version'),
     recordDigest: identity,
     telemetry,
     client: 'codex',
@@ -383,15 +444,16 @@ function decodeRollout(
 }
 
 /**
- * A Codex rollout (one JSON line per entry) as usage per response and turn time spans. Read
- * closed: each line the adapter reads may carry only the members this client version writes. Only
- * the client version, the thread id (as a SHA-256 pseudonym), the turn model, the cumulative token
- * totals and the turn start and end are read; messages, reasoning, tool calls and paths are not.
+ * A Codex rollout (one JSON line per entry) as usage per response and turn time spans. Read by
+ * structure, whatever client version wrote it (REQ-OBS-018): each line the adapter reads may carry
+ * only the members the reading names, and a line with another member is outside the reading. Only
+ * the client version (an attribute), the thread id (as a SHA-256 pseudonym), the turn model, the
+ * cumulative token totals and the turn start and end are read; messages, reasoning, tool calls and
+ * paths are not.
  */
-export const codexRolloutSource: TelemetrySource = Object.freeze({
+export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
-  formatVersions: cliVersions,
-  observeVersion,
+  reading: 'structure',
   decode: decodeRollout,
 });

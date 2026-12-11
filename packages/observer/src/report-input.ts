@@ -12,6 +12,9 @@ import type { RunFacts } from './report.ts';
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+// A member name of a client format as a structure reading names it: dotted names, or `(other)`.
+const MEMBER_PART = '(?:[A-Za-z_][A-Za-z0-9_]{0,63}|\\(other\\))';
+const MEMBER = new RegExp(`^${MEMBER_PART}(?:\\.${MEMBER_PART}){0,7}$`, 'u');
 const EVENT_ID = /^[0-9a-f]{64}$/u;
 const GAP_KEY =
   /^(?:usage|cost|time|attribution|source)\/(?:unknown_format_version|invalid_record|missing_usage|missing_cost|missing_price|missing_time|missing_source|missing_cut)$/u;
@@ -454,17 +457,33 @@ export function copyRun(value: unknown): RunFacts | null {
   if (value === null) return null;
   const run = object(
     value,
-    ['collect', 'sources', 'sessions', 'merges', 'routerResultsAwaitingBinding'],
+    [
+      'collect',
+      'sources',
+      'sessions',
+      'merges',
+      'routerResultsAwaitingBinding',
+      'olderReadingKept',
+    ],
     'run',
   );
   const sources = list(
     run.sources,
     (item, at) => {
-      const source = object(item, ['adapter', 'read', 'refused'], at);
+      const source = object(item, ['adapter', 'read', 'refused', 'outside', 'outsideMembers'], at);
+      const members = list(
+        source.outsideMembers,
+        (name, where) => text(name, MEMBER, where),
+        `${at}.outsideMembers`,
+      );
+      if (members.some((name, index) => index > 0 && !(members[index - 1]! < name)))
+        fail(`${at}.outsideMembers`);
       return {
         adapter: text(source.adapter, ADAPTER_ID, `${at}.adapter`),
         read: count(source.read, `${at}.read`),
         refused: count(source.refused, `${at}.refused`),
+        outside: count(source.outside, `${at}.outside`),
+        outsideMembers: members,
       };
     },
     'run.sources',
@@ -487,6 +506,7 @@ export function copyRun(value: unknown): RunFacts | null {
       run.routerResultsAwaitingBinding,
       'run.routerResultsAwaitingBinding',
     ),
+    olderReadingKept: count(run.olderReadingKept, 'run.olderReadingKept'),
   };
 }
 

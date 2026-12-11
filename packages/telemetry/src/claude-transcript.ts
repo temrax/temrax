@@ -1,4 +1,9 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  OutsideReading,
+  StructureTelemetrySource,
+  TelemetryContext,
+  TelemetryRecord,
+} from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
@@ -11,13 +16,13 @@ import {
   type JsonLine,
   type JsonRecord,
 } from './record.ts';
+import { clientVersionOf, outsideMembers } from './structure.ts';
 
 const adapter = 'claude-transcript';
 const adapterVersion = 1;
 // The client writes no format version into a transcript; each line carries the version of the
-// client that wrote it. These are the versions whose transcripts this adapter version decodes, and
-// the member names below are those their assistant lines carry.
-const clientVersions = Object.freeze(['2.1.322', '2.1.330', '2.1.332', '2.1.334']);
+// client that wrote it, which is an attribute of the events read from that line and never decides
+// what is read. The member names below are the closed reading of an assistant line.
 const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
 const lineKeys = new Set([
@@ -56,6 +61,11 @@ const lineKeys = new Set([
   'attributionAgent',
   'staysIfReplyIsCut',
   'slug',
+  // Measured on recorded lines: names, a flag and a list of tool names; none carries a count.
+  'toolLimits',
+  'attributionPlugin',
+  'closesQuietTurn',
+  'isApiErrorMessage',
 ]);
 const messageKeys = new Set([
   'model',
@@ -71,6 +81,8 @@ const messageKeys = new Set([
   'input_transformations',
   'diagnostics',
   'context_management',
+  // Measured on recorded lines: statuses per tool use; no count.
+  'safeguard_results',
 ]);
 const counterKeys = [
   'input_tokens',
@@ -94,13 +106,6 @@ const iterationKeys = new Set([...counterKeys, 'cache_creation', 'type', 'model'
 
 // Pseudonym namespace shared with the hook projection, so both name a session alike.
 export const claudeSessionPseudonym = (sessionId: string) => pseudonym('claude-session', sessionId);
-
-const versionOf = (line: JsonLine) => (line.json ? textOf(line.json.document, 'version') : null);
-
-function observeVersion(record: TelemetryRecord): string | null {
-  const { lines } = readJsonLines(record, bounds);
-  return lines.map(versionOf).findLast((version) => version !== null) ?? null;
-}
 
 const hasOnlyKeys = (holder: Record<string, unknown>, allowed: ReadonlySet<string>) =>
   Object.keys(holder).every((key) => allowed.has(key));
@@ -210,7 +215,7 @@ function exactText(json: JsonRecord, value: unknown): string {
 // is readable only when every member read from it is valid, its time included.
 type Reading =
   | { readonly kind: 'skip' }
-  | { readonly kind: 'invalid' | 'unknown_version'; readonly id: string | null }
+  | { readonly kind: 'invalid'; readonly id: string | null }
   | {
       readonly kind: 'message';
       readonly id: string;
@@ -218,7 +223,33 @@ type Reading =
       readonly identity: string;
       readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
       readonly model: string;
+      /** The client version of the line, an attribute only. */
+      readonly version: string;
     };
+
+// The members of an assistant line the closed reading does not name, at every level it reads.
+function outsideOf(document: Record<string, unknown>): string[] {
+  const names = outsideMembers(document, lineKeys);
+  const message = document.message;
+  if (!isPlainObject(message)) return names;
+  names.push(...outsideMembers(message, messageKeys, 'message.'));
+  const usage = message.usage;
+  if (!isPlainObject(usage)) return names;
+  names.push(...outsideMembers(usage, usageKeys, 'message.usage.'));
+  const nested: [string, readonly string[]][] = [
+    ['cache_creation', cacheCreationKeys],
+    ['output_tokens_details', ['thinking_tokens']],
+    ['server_tool_use', ['web_search_requests', 'web_fetch_requests']],
+  ];
+  for (const [key, allowed] of nested)
+    if (isPlainObject(usage[key]))
+      names.push(...outsideMembers(usage[key], new Set(allowed), `message.usage.${key}.`));
+  if (Array.isArray(usage.iterations))
+    for (const iteration of usage.iterations)
+      if (isPlainObject(iteration))
+        names.push(...outsideMembers(iteration, iterationKeys, 'message.usage.iterations.'));
+  return names;
+}
 
 function readLine(line: JsonLine): Reading {
   if (line.json === null) return { kind: 'invalid', id: null };
@@ -226,8 +257,6 @@ function readLine(line: JsonLine): Reading {
   if (document.type !== 'assistant') return { kind: 'skip' };
   const message = document.message;
   const id = isPlainObject(message) ? textOf(message, 'id') : null;
-  const version = textOf(document, 'version');
-  if (version === null || !clientVersions.includes(version)) return { kind: 'unknown_version', id };
   const model = isPlainObject(message) ? textOf(message, 'model') : null;
   if (
     !hasOnlyKeys(document, lineKeys) ||
@@ -251,6 +280,7 @@ function readLine(line: JsonLine): Reading {
         ? tokensOf(line.json, usage, model)
         : 'invalid_record',
     model,
+    version: clientVersionOf(document, 'version'),
   };
 }
 
@@ -267,21 +297,29 @@ function sessionOf(lines: readonly JsonLine[]): string | null {
 
 function decodeTranscript(
   record: TelemetryRecord,
-  formatVersion: string,
   telemetry: TelemetryContext,
+  outside: OutsideReading,
 ): string[] {
-  if (!clientVersions.includes(formatVersion)) throw new TelemetryRecordRefusal();
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   const session = sessionOf(lines);
+  // Every assistant line that carries a member the reading does not name is outside it.
+  for (const line of lines) {
+    const document = line.json?.document;
+    if (document?.type !== 'assistant') continue;
+    const names = outsideOf(document);
+    if (names.length > 0) outside(names);
+  }
   const readings = lines.map(readLine);
   const assistant = readings.filter((reading) => reading.kind !== 'skip');
   if (session === null && assistant.some((reading) => reading.kind === 'message'))
     throw new TelemetryRecordRefusal();
   const identity = claudeSessionPseudonym(session ?? '');
+  // Gaps that stand for several lines name no client version; an event read from one message
+  // carries the version of the line that wrote it.
   const frame: RecordFrame = {
     adapter,
     adapterVersion,
-    formatVersion,
+    formatVersion: null,
     recordDigest: identity,
     telemetry,
     client: 'claude-code',
@@ -291,7 +329,7 @@ function decodeTranscript(
   const counted = (
     place: string,
     dimension: 'source' | 'usage',
-    reason: 'invalid_record' | 'unknown_format_version',
+    reason: 'invalid_record',
     n: number,
   ) => {
     if (n > 0) out.push(gapLine(frame, place, { dimension, reason, records: n }));
@@ -305,28 +343,16 @@ function decodeTranscript(
     unnamed.filter((reading) => reading.kind === 'invalid').length,
   );
   counted('tail', 'source', 'invalid_record', incompleteTail ? 1 : 0);
-  counted(
-    'lines-unknown-version',
-    'source',
-    'unknown_format_version',
-    unnamed.filter((reading) => reading.kind === 'unknown_version').length,
-  );
   // Each message is written once per content block with the same usage: one usage per message id
-  // when every copy is a readable copy of the same exact text; a message of an unlisted version is
-  // an unknown-version gap; any other mix (a refused copy, a differing copy) is a gap, never one of
-  // its copies.
+  // when every copy is a readable copy of the same exact text, whatever client version wrote each
+  // copy; any other mix (a refused copy, a differing copy) is a gap, never one of its copies.
   const byId = Map.groupBy(
     assistant.filter((reading) => reading.id !== null),
     (reading) => reading.id!,
   );
-  let unknownVersion = 0;
   let refused = 0;
   for (const [id, copies] of byId) {
     const [first] = copies;
-    if (copies.every((copy) => copy.kind === 'unknown_version')) {
-      unknownVersion++;
-      continue;
-    }
     if (
       first!.kind !== 'message' ||
       copies.some((copy) => copy.kind !== 'message' || copy.identity !== first!.identity)
@@ -337,11 +363,12 @@ function decodeTranscript(
     const place = `message
 ${id}`;
     const tokens = first!.tokens;
+    const written = { ...frame, formatVersion: first!.version };
     out.push(
       typeof tokens === 'string'
-        ? gapLine(frame, place, { dimension: 'usage', reason: tokens, records: 1 })
+        ? gapLine(written, place, { dimension: 'usage', reason: tokens, records: 1 })
         : eventLine(
-            frame,
+            written,
             'usage',
             place,
             { provider: 'anthropic', model: first!.model, billing: null, tokens },
@@ -349,22 +376,21 @@ ${id}`;
           ),
     );
   }
-  counted('messages-unknown-version', 'source', 'unknown_format_version', unknownVersion);
   counted('messages-refused', 'usage', 'invalid_record', refused);
   return out;
 }
 
 /**
- * A Claude Code session transcript (one JSON line per entry) as usage per model call. Read closed:
- * an assistant line, its message and its usage may carry only the members these client versions
- * write. Only the client version, the session id (as a SHA-256 pseudonym), and per assistant
- * message its id, time, model and usage counters are read; prompts, answers, tool calls and paths
- * are not.
+ * A Claude Code session transcript (one JSON line per entry) as usage per model call. Read by
+ * structure, whatever client version wrote it (REQ-OBS-018): an assistant line, its message and
+ * its usage may carry only the members the reading names, and a line with another member is
+ * outside the reading and a gap. Only the client version of each line (an attribute), the session
+ * id (as a SHA-256 pseudonym), and per assistant message its id, time, model and usage counters
+ * are read; prompts, answers, tool calls and paths are not.
  */
-export const claudeTranscriptSource: TelemetrySource = Object.freeze({
+export const claudeTranscriptSource: StructureTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
-  formatVersions: clientVersions,
-  observeVersion,
+  reading: 'structure',
   decode: decodeTranscript,
 });

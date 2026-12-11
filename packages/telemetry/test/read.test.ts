@@ -2,7 +2,7 @@
 // gap event, never zero and never a block.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { TelemetryContext, TelemetrySource } from '@temrax/core/observation';
+import type { TelemetryContext, VersionedTelemetrySource } from '@temrax/core/observation';
 import { readTelemetryRecord } from '../src/index.ts';
 import { eventsOf, gapsOf, kindsOf, observedAt, recordOf, session, telemetry } from './support.ts';
 
@@ -29,10 +29,13 @@ function usageLine(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function source(behaviour: Partial<TelemetrySource>): TelemetrySource & { decoded: number } {
+function source(
+  behaviour: Partial<VersionedTelemetrySource>,
+): VersionedTelemetrySource & { decoded: number } {
   const stub = {
     adapter: 'example-source',
     adapterVersion: 3,
+    reading: 'versioned' as const,
     formatVersions: ['7'],
     decoded: 0,
     observeVersion: () => '7',

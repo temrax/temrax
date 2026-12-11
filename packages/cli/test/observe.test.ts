@@ -91,9 +91,9 @@ test('observe journals the project and writes its report below the namespace onl
   const report = reportOf(project.repository, line);
   assert.equal(report.stream, 'operational');
   assert.deepEqual(report.run!.sources, [
-    { adapter: 'claude-transcript', read: 1, refused: 0 },
-    { adapter: 'codex-rollout', read: 1, refused: 0 },
-    { adapter: 'router-result', read: 3, refused: 0 },
+    { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] },
+    { adapter: 'codex-rollout', read: 1, refused: 0, outside: 0, outsideMembers: [] },
+    { adapter: 'router-result', read: 3, refused: 0, outside: 0, outsideMembers: [] },
   ]);
   assert.deepEqual(report.run!.sessions, { placed: 2, unplaced: 0 });
   assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0 });
@@ -346,8 +346,8 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
-  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 0 });
-  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0 });
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] });
+  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0, outside: 0, outsideMembers: [] });
   // The transcript records the merged worktree's folder, so its usage stays with TOY.1.
   assert.equal(report.deliveries[0]!.cost.valued, 3);
 });
@@ -489,7 +489,7 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   const report = reportOf(project.repository, line);
   assert.deepEqual(
     report.run!.sources.find((source) => source.adapter === 'verify-result'),
-    { adapter: 'verify-result', read: 5, refused: 0 },
+    { adapter: 'verify-result', read: 5, refused: 0, outside: 0, outsideMembers: [] },
   );
   const [toy] = report.deliveries;
   assert.equal(toy!.delivery, 'TOY.1');

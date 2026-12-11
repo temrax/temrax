@@ -599,10 +599,13 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
   const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
   const run = {
     collect: 'collected',
-    sources: [{ adapter: 'claude-transcript', read: 1, refused: 0 }],
+    sources: [
+      { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] },
+    ],
     sessions: { placed: 1, unplaced: 0 },
     merges: { delivered: 2, unregistered: 0 },
     routerResultsAwaitingBinding: 0,
+    olderReadingKept: 0,
   } as const;
   const input = {
     analysis,
