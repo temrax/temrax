@@ -8,6 +8,7 @@ import type { CredentialSource } from './credentials.ts';
 import { coversSubscription } from './host.ts';
 import type { PersonalHostAllowance } from './host.ts';
 import { RouterRefusal } from './refusal.ts';
+import { providerDataOf, releasedSecurity, releaseFor } from './release.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
 import { spendLimit } from './spend.ts';
@@ -255,13 +256,35 @@ export async function dispatch(
   context: DispatchContext,
 ): Promise<DispatchResult> {
   checkRequest(request);
-  // The view must have been built under the release rules of the configuration this job runs with.
-  if (request.bound.view.rules !== rulesDigest(context.config.security))
+  const { operation, profiles } = request;
+  // The project's data release (REQ-SEC-003), before anything else: every probe, attempt, billing
+  // switch and model fallback of the job goes to the providers of its profiles, so each of them must
+  // be released for the operation; without a release nothing is sent.
+  const providerData = providerDataOf(context.config.security);
+  const releases = profiles.map((profile) => releaseFor(providerData, profile.provider, operation));
+  for (const [index, answer] of releases.entries())
+    if (!answer.released)
+      throw new RouterRefusal(
+        answer.refusal,
+        answer.refusal === 'provider_data_missing'
+          ? 'the configuration has no data release (security.providerData); the router sends nothing'
+          : `the data release does not allow ${operation} requests to provider ${profiles[index]!.provider}; nothing was called`,
+      );
+  const jobRelease = (releases[0] as Extract<(typeof releases)[number], { released: true }>)
+    .release;
+  if (request.bound.binding.attachments.length > 0 && !jobRelease.attachments)
+    throw new RouterRefusal(
+      'attachments_unreleased',
+      `the data release does not allow attachments to provider ${jobRelease.provider}; nothing was called`,
+    );
+  // The view must have been built under the release rules of this job's provider.
+  if (
+    request.bound.view.rules !== rulesDigest(releasedSecurity(context.config.security, jobRelease))
+  )
     throw new RouterRefusal(
       'view_unbound',
-      'the view was built under other exclusion or secret patterns than the configuration; nothing is sent',
+      "the view was built under other exclusion, secret patterns or sides than the release of the job's provider; nothing is sent",
     );
-  const { operation, profiles } = request;
   const { registry } = context;
   const catalog = context.catalog ?? bundledCatalog;
   const clock = context.clock ?? Date.now;

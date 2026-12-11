@@ -103,12 +103,32 @@ export const sha256 = (text: string | Uint8Array): string =>
 // Names the configured exclusion and secret patterns, so dispatch can refuse a view built under
 // other release rules than the configuration it runs with.
 export function rulesDigest(security: SecurityRules): string {
+  const sides = releasedSides(security);
   return sha256(
     JSON.stringify({
       exclude: [...security.exclude],
       secretPatterns: [...security.secretPatterns],
+      // Named only when narrowed, so a view of both sides keeps the digest it always had.
+      ...(sides.length === SIDES.length ? {} : { sides }),
     }),
   );
+}
+
+// The released sides in view order; both when the rules name none.
+function releasedSides(security: SecurityRules): Side[] {
+  const named = security.sides ?? SIDES;
+  return SIDES.filter((side) => named.includes(side));
+}
+
+// The lines and tokens of a withheld text that a request must not carry.
+function keepWithheldText(withheld: Set<string>, text: string | null): void {
+  if (text === null) return;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.replace(/\s/gu, '').length >= WITHHELD_LINE_CHARACTERS) withheld.add(trimmed);
+    for (const [token] of line.matchAll(TOKEN))
+      if (token.length >= WITHHELD_TOKEN_CHARACTERS) withheld.add(token);
+  }
 }
 
 const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -129,15 +149,7 @@ async function sideUnits(
     if (units.size >= MAX_ENTRIES) throw new ViewRefusal(`more than ${MAX_ENTRIES} entries`);
     units.set(unit.path, unit);
   };
-  const keepWithheld = (text: string | null) => {
-    if (text === null) return;
-    for (const line of text.split('\n')) {
-      const trimmed = line.trim();
-      if (trimmed.replace(/\s/gu, '').length >= WITHHELD_LINE_CHARACTERS) withheld.add(trimmed);
-      for (const [token] of line.matchAll(TOKEN))
-        if (token.length >= WITHHELD_TOKEN_CHARACTERS) withheld.add(token);
-    }
-  };
+  const keepWithheld = (text: string | null) => keepWithheldText(withheld, text);
   // The content of a withheld entry (a blob, or every blob below a withheld directory) is read
   // only to refuse a request that carries it; none of it is released.
   let withheldReads = 0;
@@ -320,7 +332,12 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   const security: SecurityRules = Object.freeze({
     exclude: Object.freeze([...input.security.exclude]),
     secretPatterns: Object.freeze([...input.security.secretPatterns]),
+    ...(input.security.sides === undefined
+      ? {}
+      : { sides: Object.freeze([...input.security.sides]) }),
   });
+  const released = releasedSides(security);
+  if (released.length === 0) throw new ViewRefusal('no commit side is released');
   if (!isObjectId(base) || !isObjectId(candidate) || base.length !== candidate.length)
     throw new ViewRefusal('base and candidate must be full object ids of one format');
   let rules: ReleaseRules;
@@ -341,6 +358,15 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
     if (error instanceof GitObjectError) throw new ViewRefusal(error.message);
     throw new ViewRefusal('the Git objects could not be read');
   }
+  // A side the release leaves out is withheld as excluded: none of its files, and no diff that would
+  // show its lines; its content is kept only to refuse a request that carries it.
+  for (const side of SIDES)
+    if (!released.includes(side))
+      for (const unit of sides[side].values())
+        if (unit.state === 'released') {
+          keepWithheldText(withheld, unit.text);
+          unit.state = 'excluded';
+        }
   const files = { base: releasedFiles(sides.base), candidate: releasedFiles(sides.candidate) };
   const total = [...files.base, ...files.candidate].reduce((sum, file) => sum + file.bytes, 0);
   if (total > MAX_RELEASED_BYTES) throw new ViewRefusal('released content over the size limit');

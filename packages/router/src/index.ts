@@ -103,6 +103,8 @@ export type {
   Transport,
 } from './providers/openai-responses-api.ts';
 
+export { providerDataOf, releasedSecurity, releaseFor } from './release.ts';
+export type { ReleaseAnswer, ReleaseRefusal } from './release.ts';
 export {
   nativeLauncher,
   PathResolutionStopped,

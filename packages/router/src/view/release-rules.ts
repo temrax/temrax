@@ -93,6 +93,9 @@ export interface ReleaseRules {
 export interface SecurityRules {
   readonly exclude: readonly string[];
   readonly secretPatterns: readonly string[];
+  // The commit sides whose files the view releases; both when absent. A side left out is withheld
+  // as excluded (the project's data release, REQ-SEC-003).
+  readonly sides?: readonly ('base' | 'candidate')[];
 }
 
 // The release rules of one view: the fixed exclusions and recognizers, then the configured ones.
