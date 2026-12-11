@@ -12,6 +12,7 @@ import type { WslChild } from '../../supervisor/src/wsl.ts';
 import { dispatch, ProviderRegistry } from '../src/index.ts';
 import type { AttemptRequest } from '../src/index.ts';
 import { anthropicFallback, anthropicPrimary, catalog, config } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { bound, checkoutRoot } from './support/view.ts';
 
 const ID = 'example-request-1';
@@ -88,6 +89,8 @@ for (const answers of [false, true])
           config,
           catalog,
           cli: { checkoutRoot: checkoutRoot(), probe: async () => true },
+          // A host marked personal, so that the subscription route may run (M1.A0).
+          personalHost: personalHost(),
         },
       );
       assert.equal(checkouts.length, 1);

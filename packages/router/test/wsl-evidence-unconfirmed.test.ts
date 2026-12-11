@@ -20,6 +20,7 @@ import {
   ran,
   THREAD,
 } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { bound, checkoutRoot } from './support/view.ts';
 
 const OPTIONS = {
@@ -83,6 +84,8 @@ for (const unconfirmed of [true, false])
           config,
           catalog,
           cli: { checkoutRoot: checkoutRoot(), probe: async () => true },
+          // A host marked personal, so that the subscription route may run (M1.A0).
+          personalHost: personalHost(),
         },
       );
       assert.equal(looked.length, 1);
