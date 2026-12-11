@@ -2,7 +2,7 @@
 // job: the classified failure, the record entry in closed values, and the job's stop. Fixture
 // launchers only: no process, no helper, no network.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,6 +20,7 @@ import type { ProviderAdapter, ReviewView } from '@temrax/router';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { probeFolders, probeRecordText, profileProbe } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
+import { removeAll } from './support/world.ts';
 import {
   ANTHROPIC_KEY,
   ANTHROPIC_KEY_NAME,
@@ -54,7 +55,7 @@ const CLEAN = lines([
 
 function folder(t: test.TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'temrax-probe-claude-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeAll(root));
   return root;
 }
 

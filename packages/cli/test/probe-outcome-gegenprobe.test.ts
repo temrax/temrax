@@ -12,7 +12,14 @@
 // Only a literal `true` passes. The real probe runs against an invented adapter in a folder of
 // the test's own; no process, no helper, no network.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,6 +29,7 @@ import type { AttemptReport, AttemptRequest, ProviderAdapter, ToolCall } from '@
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { probeFolders, profileProbe } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
+import { removeAll } from './support/world.ts';
 
 const MODEL = 'invented-model';
 const KEY_NAME = 'TEMRAX_EXAMPLE_PROBE_KEY';
@@ -301,8 +309,11 @@ function adapterFor(facts: Facts, billing: 'api' | 'subscription'): ProviderAdap
     async attempt(request) {
       if (facts.adapterThrows === 'ordinary') throw new Error('invented adapter error');
       if (facts.adapterThrows === 'unconfirmed') throw new UnconfirmedEnd();
-      if (facts.changeCheckout === true)
-        writeFileSync(join(request.release.checkout!, 'candidate', 'added.txt'), 'added\n');
+      // The checkout is read-only: the change comes from a process that makes it writable first.
+      if (facts.changeCheckout === true) {
+        chmodSync(request.release.checkout!, 0o755);
+        writeFileSync(join(request.release.checkout!, 'planted.txt'), 'planted\n');
+      }
       const report = {
         outcome: facts.outcome ?? 'credit_exhausted',
         evidencedModel:
@@ -320,7 +331,7 @@ function adapterFor(facts: Facts, billing: 'api' | 'subscription'): ProviderAdap
 
 function setUp(t: test.TestContext, row: Row) {
   const root = mkdtempSync(join(tmpdir(), 'temrax-probe-oracle-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeAll(root));
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts);
   const folders = probeFolders(join(root, 'probe'));
