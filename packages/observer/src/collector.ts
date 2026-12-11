@@ -118,8 +118,14 @@ function readInbox(
   observedAt: string,
 ): InboxRead {
   const { settings, stream } = options;
+  // A journal entry is compared as the current settings would keep it, like every inbox record:
+  // free text switched off since it was written must not make the same reading differ.
+  const asKept = (event: ObserverEvent): ObserverEvent => {
+    const kept = filterStored(event, settings);
+    return kept.status === 'kept' ? kept.event : event;
+  };
   const known = new Map(
-    journal.entries.map((entry) => [entry.event.eventId, comparableContent(entry.event)]),
+    journal.entries.map((entry) => [entry.event.eventId, comparableContent(asKept(entry.event))]),
   );
   const read: InboxRead = {
     events: [],

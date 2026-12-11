@@ -12,6 +12,30 @@ const kinds = ['file', 'git-ref'] as const;
 
 type Candidate = Record<string, unknown>;
 
+/** A copy whose objects hold their keys in sorted order; JSON.stringify keeps that order. */
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys);
+  if (typeof value !== 'object' || value === null) return value;
+  const record = value as Candidate;
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, sortedKeys(record[key])]),
+  );
+}
+
+/** The same object with its keys in reverse order, at every depth. */
+function reversedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(reversedKeys);
+  if (typeof value !== 'object' || value === null) return value;
+  const record = value as Candidate;
+  return Object.fromEntries(
+    Object.keys(record)
+      .reverse()
+      .map((key) => [key, reversedKeys(record[key])]),
+  );
+}
+
 /** The same candidate read by another adapter or format version, observed at another time. */
 function reading(
   candidate: Candidate,
@@ -161,13 +185,16 @@ test('an event emitted by hand with a known id and other content is refused and 
   );
   assert.deepEqual((entries[0]!.payload as Candidate).tokens, (payload as Candidate).tokens);
   // The disclosure's id is the event id and the compared content, never the inbox file: the
-  // oracle builds it here from the documented parts, apart from the collector's code.
-  const compared = JSON.stringify({
-    ...byHand,
-    schemaVersion: null,
-    observedAt: null,
-    source: { adapter: 'toy-adapter', adapterVersion: null, formatVersion: null },
-  });
+  // oracle builds it here from the documented parts, apart from the collector's code: the event
+  // without observation time and versions, every object's keys in sorted order.
+  const compared = JSON.stringify(
+    sortedKeys({
+      ...byHand,
+      schemaVersion: null,
+      observedAt: null,
+      source: { adapter: 'toy-adapter', adapterVersion: null, formatVersion: null },
+    }),
+  );
   const digest = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
   assert.equal(
     entries[1]!.eventId,
@@ -212,4 +239,75 @@ test('the same sources collected twice give no entry and no gap on the second ru
     olderReadingKept: 0,
   });
   assert.equal((await entriesOf(observer)).length, 3);
+});
+
+test('a reading whose fields come in another order is the same event; a refused one is disclosed once', async (t) => {
+  const observer = observation(world(t));
+  const first = usage();
+  observer.emit(first);
+  await observer.collect();
+  observer.emit(reversedKeys(reading(first, { adapterVersion: 2 }, '2026-01-03T00:00:00Z')));
+  assert.deepEqual(facts(await observer.collect()), {
+    status: 'collected',
+    appended: 0,
+    duplicates: 1,
+    refused: 0,
+    olderReadingKept: 0,
+  });
+  // Twin: a changed value, once in source order and once reordered, is one refusal disclosed once.
+  const payload = first.payload as Candidate;
+  const tokens = { input: 12, cachedInput: null, cacheWrite: null, output: 2, reasoning: null };
+  const changed = { ...first, payload: { ...payload, tokens } };
+  observer.emit(changed);
+  const refusedOnce = await observer.collect();
+  observer.emit(reversedKeys(changed));
+  const refusedAgain = await observer.collect();
+  assert.deepEqual(
+    [facts(refusedOnce), facts(refusedAgain)],
+    [
+      { status: 'collected', appended: 1, duplicates: 0, refused: 1, olderReadingKept: 1 },
+      { status: 'collected', appended: 0, duplicates: 0, refused: 1, olderReadingKept: 1 },
+    ],
+  );
+  assert.deepEqual(
+    (await entriesOf(observer)).map((event) => event.kind),
+    ['usage', 'gap'],
+  );
+});
+
+test('free text switched off after a note was journaled: a newer reading is still the same event', async (t) => {
+  const root = world(t);
+  const withNotes = observation(root, { freeText: true });
+  const first = intervention({ note: 'asked about the toy rule' });
+  withNotes.emit(first);
+  await withNotes.collect();
+  assert.equal(
+    ((await entriesOf(withNotes))[0]!.payload as Candidate).note,
+    'asked about the toy rule',
+  );
+  const without = observation(root, { freeText: false });
+  for (const run of [1, 2]) {
+    without.emit(reading(first, { adapterVersion: 2 }, `2026-01-0${run + 2}T00:00:00Z`));
+    assert.deepEqual(
+      facts(await without.collect()),
+      { status: 'collected', appended: 0, duplicates: 1, refused: 0, olderReadingKept: 0 },
+      `run ${run}`,
+    );
+  }
+  // Twin: a changed value beside the dropped note is still a refusal, disclosed once.
+  without.emit({ ...first, payload: { class: 'clarification', count: 5, note: 'asked again' } });
+  assert.deepEqual(facts(await without.collect()), {
+    status: 'collected',
+    appended: 1,
+    duplicates: 0,
+    refused: 1,
+    olderReadingKept: 1,
+  });
+  const entries = await entriesOf(without);
+  assert.deepEqual(
+    entries.map((event) => event.kind),
+    ['intervention', 'gap'],
+  );
+  // The journal keeps the first reading, note included.
+  assert.equal((entries[0]!.payload as Candidate).note, 'asked about the toy rule');
 });
