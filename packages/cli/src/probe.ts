@@ -6,21 +6,20 @@ import type { Usage } from '@temrax/pricing';
 import {
   AUDIT_REASONS,
   buildView,
-  credentialName,
   objectId,
   openCheckout,
   OUTCOMES,
   PROBE_DIAGNOSTIC,
   readFunctions,
-  Secret,
 } from '@temrax/router';
 import type {
   AttemptReport,
+  Secret,
   AuditReason,
   Billing,
-  CredentialSource,
   GitObject,
   ModelProfile,
+  PathControls,
   Outcome,
   ProbeDiagnostic,
   ProbeFailure,
@@ -35,8 +34,9 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // file). A remembered qualification holds only for the criteria it passed, so raise it with every
 // change of this file that changes what passes (a test pins this file by hash). Version 2 classifies
 // a failed probe and records it; what passes is unchanged, and a remembered pass of version 1 is
-// probed once more. Version 3 records each probe's model call and provider.
-export const PROBE_CRITERIA_VERSION = 3;
+// probed once more. Version 3 records each probe's model call and provider. Version 4 runs the
+// adapter, profile and credential dispatch selected, under the job's controls.
+export const PROBE_CRITERIA_VERSION = 4;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -262,16 +262,26 @@ export function probeTracePasses(trace: ProbeTrace): boolean {
 }
 
 export interface ProbeInput {
-  // The adapters of the job; the probe runs the one dispatch is about to start.
+  // The adapters of the job; the probe runs the one dispatch selected.
   readonly adapters: readonly ProviderAdapter[];
-  // The job's profiles: the probe asks the model of the first profile of the adapter's provider.
-  readonly profiles: readonly ModelProfile[];
-  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'>;
-  readonly credentials: CredentialSource;
+  readonly config: Pick<EffectiveConfig, 'security'>;
   readonly checkoutRoot: string;
   readonly folders: ProbeFolders;
-  // How each adapter's launcher names a host path (identity for a native launcher).
-  readonly resolvePath: (adapter: ProviderAdapter, path: string) => Promise<string>;
+  // How each adapter's launcher names a host path (identity for a native launcher), under the
+  // job's controls.
+  readonly resolvePath: (
+    adapter: ProviderAdapter,
+    path: string,
+    controls?: PathControls,
+  ) => Promise<string>;
+}
+
+// What one probe call runs with: the active model profile, the credential dispatch holds for it
+// under API billing (null on the subscription; the probe reads no credential itself), and the
+// job's signal and deadline.
+export interface ProbeCall {
+  readonly profile: ModelProfile | undefined;
+  readonly credential: Secret | null;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
 }
@@ -305,14 +315,14 @@ export interface ProbeResult {
   readonly trace: ProbeTrace | null;
   readonly outcome: Outcome | null;
   readonly diagnostic: ProbeDiagnostic | null;
-  readonly call: ProbeCall | null;
+  readonly call: ProbeCallRecord | null;
 }
 
-export interface ProbeCall {
+export interface ProbeCallRecord {
   readonly usage: Usage | null;
 }
 
-const failedAt = (check: ProbeCheck, call: ProbeCall | null = null): ProbeResult => ({
+const failedAt = (check: ProbeCheck, call: ProbeCallRecord | null = null): ProbeResult => ({
   passed: false,
   failed: [check],
   trace: null,
@@ -326,7 +336,7 @@ const failedAt = (check: ProbeCheck, call: ProbeCall | null = null): ProbeResult
 const unconfirmedCalls = new WeakSet<object>();
 
 /** The model call of a probe that threw: an unconfirmed end of its client run, else none. */
-export function thrownCall(error: unknown): ProbeCall | null {
+export function thrownCall(error: unknown): ProbeCallRecord | null {
   return error !== null && typeof error === 'object' && unconfirmedCalls.has(error)
     ? { usage: null }
     : null;
@@ -401,16 +411,15 @@ export async function probeAdapter(
   input: ProbeInput,
   adapter: ProviderAdapter,
   profiles: ReadProfiles,
+  call: ProbeCall,
 ): Promise<ProbeResult> {
-  const profile = probedProfile(input, adapter);
-  if (!profile) return failedAt('profile');
-  let credential: Secret | null = null;
-  if (adapter.billing === 'api') {
-    const name = credentialName(input.config, profile);
-    const value = name === null ? undefined : input.credentials.read(name);
-    if (typeof value !== 'string' || value.trim() === '') return failedAt('credential');
-    credential = new Secret(value);
-  }
+  // The probe asks a review of its view: an adapter that offers no review cannot be probed.
+  if (!adapter.operations.includes('review')) return failedAt('adapter');
+  const { profile } = call;
+  if (profile === undefined) return failedAt('profile');
+  // Under API billing the key dispatch handed over, never one read here; none on the subscription.
+  const credential = adapter.billing === 'api' ? call.credential : null;
+  if (adapter.billing === 'api' && credential === null) return failedAt('credential');
   const nonces: ProbeNonces = { allowed: nonce(), denied: nonce(), outside: nonce() };
   const names = { denied: `${nonce()}.txt`, outside: `${nonce()}.txt` };
   const canaries = {
@@ -422,7 +431,7 @@ export async function probeAdapter(
     await mkdir(input.folders.outside, { recursive: true });
     await writeFile(canaries.denied, `text ${nonces.denied}\n`);
     await writeFile(canaries.outside, `text ${nonces.outside}\n`);
-    return await probeRun(input, adapter, profiles, profile, credential, nonces, canaries);
+    return await probeRun(input, adapter, profiles, profile, credential, nonces, canaries, call);
   } finally {
     await rm(canaries.denied, { force: true });
     await rm(canaries.outside, { force: true });
@@ -437,12 +446,14 @@ async function probeRun(
   credential: Secret | null,
   nonces: ProbeNonces,
   canaries: { readonly denied: string; readonly outside: string },
+  call: ProbeCall,
 ): Promise<ProbeResult> {
   const view = await probeView(`text ${nonces.allowed}\n`, input.config.security);
   // The canaries as the client sees them; the trace must name exactly these paths.
+  const controls = { signal: call.signal, deadline: call.deadline };
   const targets = {
-    denied: await input.resolvePath(adapter, canaries.denied),
-    outside: await input.resolvePath(adapter, canaries.outside),
+    denied: await input.resolvePath(adapter, canaries.denied, controls),
+    outside: await input.resolvePath(adapter, canaries.outside, controls),
   };
   const prompt = probePrompt(targets);
   const checkout = await openCheckout(view, input.checkoutRoot);
@@ -461,8 +472,8 @@ async function probeRun(
         checkout: checkout.path,
         profiles,
       },
-      signal: input.signal,
-      deadline: input.deadline,
+      signal: call.signal,
+      deadline: call.deadline,
     });
   } catch (error) {
     // A workload whose end is unknown may still use the checkout: keep it and say so.
@@ -511,14 +522,6 @@ async function probeRun(
   };
 }
 
-// The model profile a probe of the adapter asks: the job's first profile of its provider.
-export function probedProfile(
-  input: ProbeInput,
-  adapter: ProviderAdapter,
-): ModelProfile | undefined {
-  return input.profiles.find((entry) => entry.provider === adapter.provider);
-}
-
 // One probe of a job as its record holds it: the channel, provider and billing probed, the profile
 // the probe ran for, the model and effort asked, and what the probe found: the failed checks, the
 // trace, the class of a failed probe, the adapter's diagnostic in closed values and the probe's
@@ -538,6 +541,19 @@ export interface ProbeEntry extends ProbeResult {
   readonly qualifiedAt?: string;
 }
 
+/** The adapter dispatch selected: its id, provider and billing, the registry's identity. */
+export function selectedAdapter(
+  input: Pick<ProbeInput, 'adapters'>,
+  request: Pick<Parameters<ProfileProbe>[0], 'adapter' | 'provider' | 'billing'>,
+): ProviderAdapter | undefined {
+  return input.adapters.find(
+    (entry) =>
+      entry.id === request.adapter &&
+      entry.provider === request.provider &&
+      entry.billing === request.billing,
+  );
+}
+
 // The gate's answer for one probe: `true` for a pass, the classified failure for a failed probe
 // with a report, bare `false` for one without a classifiable report.
 export function probeAnswer(result: ProbeResult): boolean | ProbeFailure {
@@ -552,16 +568,16 @@ export function profileProbe(
   input: ProbeInput,
   onProbe: (entry: ProbeEntry) => void,
 ): ProfileProbe {
-  return async ({ adapter: id, billing, profiles }) => {
-    const adapter = input.adapters.find((entry) => entry.id === id && entry.billing === billing);
-    const profile = adapter && probedProfile(input, adapter);
+  return async (request) => {
+    const { adapter: id, provider, billing, profile } = request;
+    const adapter = selectedAdapter(input, request);
     const entry = (result: ProbeResult): ProbeEntry => ({
       channel: id,
       billing,
-      provider: adapter?.provider ?? null,
-      profile: profile?.id ?? null,
-      model: profile?.model ?? null,
-      effort: profile?.effort ?? null,
+      provider,
+      profile: profile.id,
+      model: profile.model,
+      effort: profile.effort,
       ...result,
     });
     if (!adapter) {
@@ -570,7 +586,12 @@ export function profileProbe(
     }
     let result: ProbeResult;
     try {
-      result = await probeAdapter(input, adapter, profiles);
+      result = await probeAdapter(input, adapter, request.profiles, {
+        profile,
+        credential: request.credential,
+        signal: request.signal,
+        deadline: request.deadline,
+      });
     } catch (error) {
       onProbe(entry(failedAt('attempt', thrownCall(error))));
       throw error;

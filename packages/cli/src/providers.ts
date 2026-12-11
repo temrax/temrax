@@ -12,6 +12,7 @@ import type {
   ModelProfile,
   ProviderAdapter,
   Transport,
+  PathControls,
 } from '@temrax/router';
 import type { WslOptions } from '@temrax/supervisor/execution';
 
@@ -169,9 +170,9 @@ export function jobAdapters(input: AdapterInput): Adapters {
 // adapter without one.
 export function launcherPaths(
   launchers: ReadonlyMap<ProviderAdapter, Launcher>,
-): (adapter: ProviderAdapter, path: string) => Promise<string> {
-  return async (adapter, path) => {
+): (adapter: ProviderAdapter, path: string, controls?: PathControls) => Promise<string> {
+  return async (adapter, path, controls) => {
     const binding = launchers.get(adapter);
-    return binding ? binding.resolvePath(path) : path;
+    return binding ? binding.resolvePath(path, controls) : path;
   };
 }

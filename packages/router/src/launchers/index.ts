@@ -22,7 +22,11 @@ export interface Launcher {
   readonly launch: ProcessLauncher;
   readonly location: 'native' | 'wsl';
   readonly resolvePath: (path: string, controls?: PathControls) => Promise<string>;
-  readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
+  // The job's controls stop the lookup: a stopped lookup throws `PathResolutionStopped`.
+  readonly modelEvidence: (
+    thread: string,
+    controls?: PathControls,
+  ) => Promise<ModelEvidence | null>;
 }
 const bindings = new WeakMap<ProcessLauncher, Launcher>();
 // Internal construction seam; not part of the package's public exports.
@@ -50,7 +54,12 @@ export function nativeLauncher(options: {
       return path;
     },
     launch: nativeExecution(options.slot, { CODEX_HOME: options.codexHome }),
-    modelEvidence: (thread) => nativeModelEvidence(options.codexHome, thread),
+    modelEvidence: async (thread, controls = {}) => {
+      checkPathControls(controls);
+      const evidence = await nativeModelEvidence(options.codexHome, thread);
+      checkPathControls(controls);
+      return evidence;
+    },
   };
   return registerLauncher(binding);
 }
@@ -72,20 +81,23 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
       return wslPath(options, path, controls);
     },
     launch: wslExecution(options, { CODEX_HOME: options.codexHome }),
-    async modelEvidence(thread) {
+    async modelEvidence(thread, controls = {}) {
+      checkPathControls(controls);
       if (!THREAD.test(thread)) return null;
+      let records: unknown;
       try {
-        const records = await wslRequest(options, {
+        records = await wslRequest(options, {
           operation: 'records',
           directory: posix.join(options.codexHome, 'sessions'),
           suffix: thread + '.jsonl',
         });
-        return Array.isArray(records) && records.every((value) => typeof value === 'string')
-          ? sessionEvidence(thread, records, 'posix')
-          : null;
       } catch {
-        return null;
+        records = null;
       }
+      checkPathControls(controls);
+      return Array.isArray(records) && records.every((value) => typeof value === 'string')
+        ? sessionEvidence(thread, records, 'posix')
+        : null;
     },
   };
   return registerLauncher(binding);
