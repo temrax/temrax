@@ -162,8 +162,8 @@ request may name a released file's path even when a withheld file also contains 
 that only a withheld file holds is still refused. It also refuses an `operation` whose `required` items are
 withheld (`view_incomplete`, which carries the binding with its omissions for the gate). `dispatch`
 refuses a request that is not bound, whose view changed, or whose view was built under other
-exclusion or secret patterns than the configuration it runs with (`view_unbound`; the view
-records their digest), and a profile whose `endpoint` is not the one its API adapter sends to
+release rules than the job provider's release of the configuration it runs with (`view_unbound`;
+the view records their digest), and a profile whose `endpoint` is not the one its API adapter sends to
 (`endpoint_mismatch`), all before any call. Content of a withheld entry, also below a withheld
 directory, is read only for the request check and never released. The binding
 (`viewSha256`, `requestSha256`, attachment digests, omissions with `requiredForOperation`) is in
