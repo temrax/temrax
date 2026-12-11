@@ -3,13 +3,27 @@
 // So windows and results keep their delivery after the branch is deleted and when the merge queue
 // lands the head on a moved base, where no tree of the main line equals the head's.
 import { createHash } from 'node:crypto';
-import {
-  GovernanceRecordRefusal,
-  governanceRefs,
-  parseGovernanceRecord,
-} from '@temrax/schema/governance';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
-import { commitsOffMain, GitReadFailure, recordBlob, recordStore, refName } from './local-git.ts';
+import {
+  commitsOffMain,
+  fullId,
+  GitReadFailure,
+  recordBlob,
+  recordStore,
+  refName,
+} from './local-git.ts';
+
+/** The local store of gate decision records (`governanceRefs['gate-decision']` of the schema). */
+export const DECISION_STORE = 'refs/temrax/decisions';
+
+/**
+ * The exact reader of a gate decision record, given by the caller (the entry layer holds the
+ * schema's governance reader): the pull request and head the record names, or `null` for a record
+ * it refuses.
+ */
+export type DecisionReader = (
+  text: string,
+) => { readonly pullRequest: number; readonly head: string } | null;
 
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -29,8 +43,13 @@ export interface DecisionCommits {
  */
 export async function readDecisionCommits(
   repository: string,
-  input: { readonly merges: readonly DeliveryMerge[]; readonly main: string },
+  input: {
+    readonly merges: readonly DeliveryMerge[];
+    readonly main: string;
+    readonly read: DecisionReader;
+  },
 ): Promise<DecisionCommits> {
+  if (typeof input?.read !== 'function') throw new TypeError('read must be a decision reader');
   if (typeof input?.main !== 'string' || !refName.test(input.main))
     throw new TypeError('main must be a branch ref');
   const byPull = new Map(
@@ -38,7 +57,7 @@ export async function readDecisionCommits(
   );
   let listing: string;
   try {
-    listing = await recordStore(repository, governanceRefs['gate-decision']);
+    listing = await recordStore(repository, DECISION_STORE);
   } catch (error) {
     if (error instanceof GitReadFailure) return { commits: new Map(), refused: 0 };
     throw error;
@@ -53,21 +72,17 @@ export async function readDecisionCommits(
       continue;
     }
     const text = await recordBlob(repository, entry[1]!);
-    let record;
-    try {
-      // A record is read only under its own digest, by the exact reader of its kind.
-      if (sha256(text) !== entry[2]) throw new GovernanceRecordRefusal('invalid_document');
-      record = parseGovernanceRecord(text, 'gate-decision');
-    } catch (error) {
-      if (!(error instanceof GovernanceRecordRefusal)) throw error;
+    // A record is read only under its own digest, by the exact reader of its kind.
+    const record = sha256(text) === entry[2] ? input.read(text) : null;
+    if (record === null || !fullId.test(record.head)) {
       refused += 1;
       continue;
     }
-    const delivery = byPull.get(record.subject.pullRequest);
+    const delivery = byPull.get(record.pullRequest);
     if (delivery === undefined) continue;
-    const deliveries = heads.get(record.subject.head) ?? new Set<string>();
+    const deliveries = heads.get(record.head) ?? new Set<string>();
     deliveries.add(delivery);
-    heads.set(record.subject.head, deliveries);
+    heads.set(record.head, deliveries);
   }
   const bound = new Map<string, Set<string>>();
   const bind = (commit: string, deliveries: ReadonlySet<string>) => {

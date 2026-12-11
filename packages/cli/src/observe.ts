@@ -14,6 +14,7 @@ import {
   collect,
   openDestination,
   predicateById,
+  DECISION_STORE,
   measurementLine,
   readCommitDeliveries,
   readDecisionCommits,
@@ -31,6 +32,11 @@ import {
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
+import {
+  GovernanceRecordRefusal,
+  governanceRefs,
+  parseGovernanceRecord,
+} from '@temrax/schema/governance';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import {
   parseRouterJobRecord,
@@ -739,6 +745,19 @@ function readJobRecords(
   return awaiting;
 }
 
+// The gate decision record's exact reader (claim 8): the pull request and the head it names.
+const readDecision = (text: string) => {
+  try {
+    const { subject } = parseGovernanceRecord(text, 'gate-decision');
+    return { pullRequest: subject.pullRequest, head: subject.head };
+  } catch (error) {
+    if (error instanceof GovernanceRecordRefusal) return null;
+    throw error;
+  }
+};
+// The store the observer reads is the schema's store of gate decisions.
+if (governanceRefs['gate-decision'] !== DECISION_STORE) throw new Error('decision store moved');
+
 /** The staleness line: one line of facts, times and counts only. */
 export const stalenessLineOf = (staleness: {
   readonly collectedAt: string;
@@ -797,7 +816,11 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   let decided: ReadonlyMap<string, string>;
   try {
     decided = (
-      await readDecisionCommits(request.repository, { merges: merges.merges, main: request.main })
+      await readDecisionCommits(request.repository, {
+        merges: merges.merges,
+        main: request.main,
+        read: readDecision,
+      })
     ).commits;
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
