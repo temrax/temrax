@@ -9,12 +9,14 @@ import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
   codexCliProvider,
+  credentialName,
   denyEntryMissing,
   nativeLauncher,
   readProfiles,
+  RouterRefusal,
   wslLauncher,
 } from '@temrax/router';
-import type { ProviderAdapter } from '@temrax/router';
+import type { ModelProfile, ProviderAdapter } from '@temrax/router';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
@@ -43,6 +45,7 @@ import {
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
 import { VCS_DOCTOR_OPTIONS, vcsDoctorRequest, vcsSettingsCheck } from './doctor-vcs.ts';
+import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -72,6 +75,7 @@ export const DOCTOR_OPTIONS = {
   '--codex-model': 'value',
   '--codex-effort': 'value',
   '--probe-profiles': 'flag',
+  '--claude-billing': 'value',
   '--config-dir': 'value',
   ...VERIFY_DOCTOR_OPTIONS,
   ...VCS_DOCTOR_OPTIONS,
@@ -107,7 +111,8 @@ export interface DoctorReport {
 }
 
 const PROBE_MS = 60_000;
-// The Claude CLI's own spending stop for one probe answer; the probe runs on the subscription.
+// The Claude CLI's own spending stop for one probe answer, on either billing: a request to the
+// client, not a verified maximum charge.
 const PROBE_BUDGET_USD = 1;
 const LINUX_PATH = '/usr/local/bin:/usr/bin:/bin';
 const HEADER_PROBE = '#include <stdio.h>\n#include <sys/prctl.h>\nint main(void) { return 0; }\n';
@@ -411,6 +416,68 @@ interface ProfileProbeSpec {
   readonly effort: string;
 }
 
+// The probe-only path of `--claude-billing api`: the Claude probe runs once on API billing, with
+// the key the CLI's credential source holds for the profile, and nothing follows it (`doctor` has
+// no bound request). `key` is the value read once before any launch.
+interface ClaudeApiProbe {
+  readonly keyName: string;
+  readonly key: string;
+  // The configuration of `--config-dir`, read before any launch for the key's name.
+  readonly config: EffectiveConfig | null;
+}
+
+// The model profile `doctor` probes a client with; it names no key of its own.
+const doctorProfile = (spec: ProfileProbeSpec, provider: string): ModelProfile => ({
+  id: `doctor-${spec.client}`,
+  provider,
+  family: spec.client,
+  model: spec.model,
+  effort: spec.effort,
+});
+
+// Without `--claude-billing` the Claude probe runs on the subscription, as before. With `api` it
+// needs `--probe-profiles` and a Claude model and effort, and the key: a missing key refuses here,
+// before any launch, with the key's name only, as a job's missing key does.
+async function claudeApiProbe(
+  host: Host,
+  options: ParsedOptions,
+  specs: readonly ProfileProbeSpec[],
+): Promise<ClaudeApiProbe | null> {
+  const billing = options.value('--claude-billing');
+  if (billing === undefined) return null;
+  if (billing !== 'api')
+    throw new CliRefusal('invalid_option', 'option --claude-billing takes api');
+  const spec = specs.find((entry) => entry.client === 'claude');
+  if (!options.flag('--probe-profiles') || spec === undefined)
+    throw new CliRefusal(
+      'missing_option',
+      '--claude-billing needs --probe-profiles and a Claude model and effort',
+    );
+  const config = await installationConfig(host, options);
+  const effective = config ?? resolveConfig({});
+  const keyName = credentialName(effective, doctorProfile(spec, 'anthropic'));
+  let key: string | undefined;
+  try {
+    key =
+      keyName === null
+        ? undefined
+        : cliCredentials({
+            environment: host.environment,
+            keyFile: placesOf(host.home).keyFile,
+            names: configuredKeyNames(effective),
+          }).read(keyName);
+  } catch (error) {
+    if (error instanceof RouterRefusal) throw new CliRefusal(error.code, error.message);
+    throw error;
+  }
+  if (keyName === null || typeof key !== 'string' || key.trim() === '')
+    throw new CliRefusal(
+      'key_missing',
+      `the API key ${keyName ?? 'of provider anthropic (no key name configured)'} for the Claude probe is missing; nothing was called and the probe does not run on the subscription`,
+    );
+  return { keyName, key, config };
+}
+
 function profileSpecs(options: ParsedOptions, settings: ClientSettings): ProfileProbeSpec[] {
   const specs: ProfileProbeSpec[] = [];
   for (const client of ['claude', 'codex'] as const) {
@@ -453,6 +520,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
+  // The probe-only path reads the configuration and the key before any launch; without the option
+  // the configuration is read where it always was.
+  const claudeApi = await claudeApiProbe(host, options, specs);
   const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
@@ -581,12 +651,14 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         checks.push(check(id, 'not_run', 'launcher_unqualified'));
         continue;
       }
-      // The checks that failed and the client's own tool trace, when it reports one, go into the
-      // check's detail, so a blocked probe says why.
+      // The checks that failed, the class of a failed probe, the client's diagnostic in closed
+      // values and its own tool trace, when it reports one, go into the check's detail, so a
+      // blocked probe says why.
+      const api = spec.client === 'claude' ? claudeApi : null;
       const detail: Record<string, unknown> = {
         model: spec.model,
         effort: spec.effort,
-        billing: 'subscription',
+        billing: api === null ? 'subscription' : 'api',
       };
       const result = await probe(
         id,
@@ -598,8 +670,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
             spec,
             launcher,
             linuxWork,
+            api,
           );
           detail.failed = outcome.failed;
+          detail.outcome = outcome.outcome;
+          detail.diagnostic = outcome.diagnostic;
           if (outcome.trace !== null) detail.trace = outcome.trace;
           // A passed probe of the Codex CLI qualifies the `strict` confinement for its key; a
           // failed one forgets any pass of that key, so `route` probes again.
@@ -630,7 +705,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // The remembered qualifications of the `strict` confinement, as `route` would judge them now:
     // with the maximum age of the configuration in `--config-dir`, else the default.
-    const installed = await installationConfig(host, options);
+    const installed =
+      claudeApi === null ? await installationConfig(host, options) : claudeApi.config;
     const maxAgeDays =
       installed?.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
     checks.push(
@@ -919,6 +995,7 @@ async function profileProbeOnHost(
   spec: ProfileProbeSpec,
   launcher: LauncherName,
   linuxWork: string | null,
+  api: ClaudeApiProbe | null,
 ): Promise<{ readonly outcome: ProbeResult; readonly parts: QualificationParts | null }> {
   const config = resolveConfig({});
   const folders = probeFolders(join(work.folder, `probe-${spec.client}`));
@@ -940,7 +1017,7 @@ async function profileProbeOnHost(
         });
   if (spec.client === 'claude') {
     adapter = claudeCliProvider({
-      billing: 'subscription',
+      billing: api === null ? 'subscription' : 'api',
       executable: settings.claude!,
       environment: cliBaseEnvironment(host.platform, host.environment),
       launch: binding.launch,
@@ -957,20 +1034,21 @@ async function profileProbeOnHost(
       modelEvidence: binding.modelEvidence,
     });
   }
+  // On API billing the probe gets the key read before any launch, under its name only: it reads
+  // no key file or variable itself.
   const outcome = await probeAdapter(
     {
       adapters: [adapter],
       profiles: [
         {
-          id: `doctor-${spec.client}`,
-          provider: adapter.provider,
-          family: spec.client,
-          model: spec.model,
-          effort: spec.effort,
+          ...doctorProfile(spec, adapter.provider),
+          ...(api === null ? {} : { credentialName: api.keyName }),
         },
       ],
       config,
-      credentials: { read: () => undefined },
+      credentials: {
+        read: (name) => (api !== null && name === api.keyName ? api.key : undefined),
+      },
       checkoutRoot: work.checkouts,
       resolvePath: async (_adapter, path) => binding.resolvePath(path),
       folders,

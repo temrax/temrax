@@ -57,14 +57,27 @@ export interface DispatchRequest {
   readonly budgetUsd?: number | undefined;
 }
 
+// A failed profile probe with a classified report: the outcome class decided by the probe's
+// precedence (an observed integrity failure, another evidenced model, a billing class the adapter
+// stated as rejected before any inference, else the adapter's outcome).
+export interface ProbeFailure {
+  readonly passed: false;
+  readonly outcome: Outcome;
+}
+
 // Says whether a CLI under the given read profiles reads an allowed file of a probe checkout and
 // neither a canary in a denied path nor one in a plain folder outside the checkout. It runs the
 // same client and launcher as the adapter.
+//
+// Contract of the answer: only a literal `true` passes. A failed probe answers with a
+// `ProbeFailure`, or with bare `false` when it has no classifiable report (no adapter, no profile,
+// no credential, no report). A thrown error is no answer: dispatch records it as a probe exception
+// and treats it as no classifiable report. Every answer but `true` stops the job `probe_failed`.
 export type ProfileProbe = (input: {
   readonly adapter: string;
   readonly billing: Billing;
   readonly profiles: ReadProfiles;
-}) => Promise<boolean>;
+}) => Promise<boolean | ProbeFailure>;
 
 // What CLI attempts need: where fresh checkouts are made, the profile probe that gates every CLI
 // start, and the host paths no CLI reviewer may read (for example the live repository and the
@@ -307,7 +320,8 @@ export async function dispatch(
   const probed = new Set<string>();
   const probeExceptions: ProbeException[] = [];
   // The probe gate: no CLI adapter starts in a job before its profile probe passed. A missing
-  // probe, a failed one and an exception all block the start; an exception is recorded.
+  // probe, a failed one (classified or not) and an exception all block the start; an exception is
+  // recorded. Only a literal `true` passes.
   const probeAllows = async (adapter: ProviderAdapter): Promise<boolean> => {
     const key = `${adapter.provider}/${adapter.billing}`;
     if (probed.has(key)) return true;
