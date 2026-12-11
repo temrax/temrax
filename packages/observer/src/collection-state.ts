@@ -25,7 +25,12 @@ function names(
 ) {
   const layout = streamLayout(root, settings, stream);
   try {
-    return readdirSync(namespaceFolder(layout, below(layout.streamLevels), false));
+    // Regular files only, by the entry's own type: a folder or a link is no report and no record.
+    return readdirSync(namespaceFolder(layout, below(layout.streamLevels), false), {
+      withFileTypes: true,
+    })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
   } catch (error) {
     if (error instanceof ObservationPathError) return error.code === 'missing' ? [] : null;
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -45,6 +50,10 @@ export function readCollectionState(
     if (match === null) continue;
     const [, year, month, day, hour, minute, second, fraction] = match;
     const at = `${year}-${month}-${day}T${hour}:${minute}:${second}${fraction ? `.${fraction}` : ''}Z`;
+    // Only a real calendar time names a report: no 25th hour, no 30th of February.
+    const date = new Date(`${at.slice(0, 19)}Z`);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19) !== at.slice(0, 19))
+      continue;
     if (lastReport === null || at > lastReport) lastReport = at;
   }
   const inbox = names(root, settings, stream, () =>
