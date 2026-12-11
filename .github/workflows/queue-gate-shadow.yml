@@ -14,6 +14,7 @@
       "timeout-minutes": 20,
       "permissions": { "contents": "read", "actions": "read" },
       "outputs": {
+        "artifact": "${{ steps.plan.outputs.artifact }}",
         "manifest": "${{ steps.plan.outputs.manifest }}",
         "planned": "${{ steps.plan.outputs.planned }}"
       },
@@ -64,7 +65,7 @@
       "if": "${{ github.event_name == 'merge_group' }}",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 30,
-      "permissions": { "contents": "read", "actions": "read" },
+      "permissions": {},
       "steps": [
         {
           "id": "planned",
@@ -74,9 +75,10 @@
           "run": "if [ \"$PLANNED\" = true ]; then echo run=true >> \"$GITHUB_OUTPUT\"; else echo run=false >> \"$GITHUB_OUTPUT\"; fi"
         },
         {
+          "name": "Fetch the workflow's own commit without a token",
           "if": "${{ steps.planned.outputs.run == 'true' }}",
-          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-          "with": { "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": false }
+          "shell": "bash",
+          "run": "git init --quiet . && git remote add origin \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" && git fetch --quiet --no-tags origin \"$GITHUB_WORKFLOW_SHA\" && git checkout --quiet --detach FETCH_HEAD"
         },
         {
           "name": "Verify the checked-out commit is the workflow's own commit",
@@ -104,16 +106,16 @@
           "if": "${{ steps.planned.outputs.run == 'true' }}",
           "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
           "with": {
-            "name": "temrax-plan-${{ github.run_attempt }}",
+            "name": "${{ needs.plan.outputs.artifact }}",
             "path": "${{ runner.temp }}/queue-gate-plan"
           }
         },
         {
-          "name": "Check out the group commit without user or system Git configuration",
+          "name": "Check out the group commit without Git configuration or attributes that change bytes",
           "if": "${{ steps.planned.outputs.run == 'true' }}",
           "shell": "bash",
           "env": { "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null" },
-          "run": "git init --quiet \"$RUNNER_TEMP/queue-gate-q\" && git -C \"$RUNNER_TEMP/queue-gate-q\" fetch --quiet --no-tags \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" \"$GITHUB_SHA\" && git -C \"$RUNNER_TEMP/queue-gate-q\" checkout --quiet --detach FETCH_HEAD && test \"$(git -C \"$RUNNER_TEMP/queue-gate-q\" rev-parse HEAD)\" = \"$GITHUB_SHA\""
+          "run": "git init --quiet \"$RUNNER_TEMP/queue-gate-q\" && mkdir -p \"$RUNNER_TEMP/queue-gate-q/.git/info\" && printf '* -text !eol -working-tree-encoding -filter -ident\\n' > \"$RUNNER_TEMP/queue-gate-q/.git/info/attributes\" && git -C \"$RUNNER_TEMP/queue-gate-q\" fetch --quiet --no-tags \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" \"$GITHUB_SHA\" && git -C \"$RUNNER_TEMP/queue-gate-q\" checkout --quiet --detach FETCH_HEAD && test \"$(git -C \"$RUNNER_TEMP/queue-gate-q\" rev-parse HEAD)\" = \"$GITHUB_SHA\""
         },
         {
           "name": "Run P's obligations with the pinned tool",

@@ -634,6 +634,8 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
       `- pin ${pin.tag} at ${pin.commit}; P exit ${ran.exit ?? 'none'}; planned: ${manifest === '' ? 'no' : `yes, manifest ${manifest}`}`,
     );
   }
+  // The artifact's name as this attempt uploads it: a rerun of V alone keeps P's attempt.
+  sources.output('artifact', `temrax-plan-${target.attempt}`);
   sources.output('planned', manifest === '' ? 'false' : 'true');
   sources.output('manifest', manifest);
   return { lines };

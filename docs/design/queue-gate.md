@@ -573,16 +573,28 @@ else.
   the published records with G's readers and resolves the pull request, its head and the contract
   itself (row M7.6e), with the workflow ref and commit and the pin. P's folder becomes the artifact
   `temrax-plan-<attempt>`. P's job outputs are `planned` and `manifest`, the digest of the
-  manifest's bytes, which the wrapper computes from the file itself. A pin without `--remote` or
-  any refusal of the tool leaves `planned: false`; P stays green either way, G decides.
-- **V**, untrusted from its first candidate step on, `contents: read` and `actions: read`, no
-  token in any step's environment, no secret, no cache, no environment: its first step ends the job
-  unless P planned (every later step names that step's answer). The workflow checks Q out into its
-  own folder with Git's user and system configuration switched off (`GIT_CONFIG_NOSYSTEM`,
-  `GIT_CONFIG_GLOBAL=/dev/null`), so no line-end conversion changes the work tree, and downloads
-  P's artifact. The wrapper prepares the pinned tool, then installs Q's dependencies in that
-  checkout and runs `temrax verify queue-run` there with only `PATH` and `HOME`; its folder becomes
-  `temrax-verify-<attempt>`. V runs on the same runner image as P.
+  manifest's bytes, which the wrapper computes from the file itself, and `artifact`, the name its
+  attempt uploaded the plan under, so a rerun of the failed jobs, which keeps P's run, downloads
+  P's plan by the name P used. A pin without `--remote` or any refusal of the tool leaves
+  `planned: false`; P stays green either way, G decides.
+- **V**, untrusted from its first candidate step on: no permission at all (`permissions: {}`), no
+  token in any step's environment, no secret, no cache, no environment, and no checkout action: its
+  first step ends the job unless P planned (every later step names that step's answer). The
+  workflow fetches S and Q from the public repository with plain Git and no token, so no action
+  that runs after candidate code holds a checkout token. Q goes into its own folder with Git's user
+  and system configuration switched off (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`) and
+  with `.git/info/attributes` unsetting `text`, `eol`, `working-tree-encoding`, `filter` and
+  `ident` for every path before the checkout; those attributes take precedence over Q's own
+  `.gitattributes`, so no line-end conversion, re-encoding or filter changes the bytes V runs from
+  the bytes P planned. V downloads P's artifact by the name P's output gives. The wrapper prepares
+  the pinned tool, then installs Q's dependencies in that checkout and runs
+  `temrax verify queue-run` there with only `PATH` and `HOME`; its folder becomes
+  `temrax-verify-<attempt>`. V runs on the same runner image as P. **The residual:** candidate code
+  shares the runner with the steps that follow it in V (the upload of V's artifact and the post
+  steps of the setup actions), and can change their files or read what they receive: the job
+  token, which has no permission, and the run's artifact runtime token, with which it can upload
+  or replace artifacts of this run. G trusts none of it: it takes P's plan only by the digest of
+  P's job output, and admits V's artifact only bound to run, attempt, Q and that plan.
 - **G**, trusted, needs P and V and runs always in a merge group run: version 3's judgement, now
   with the stage 1b options when P's output names a digest (`--plan-digest`, `--history-out`, the
   workflow ref and commit, the pin), and without them otherwise, so verify stays missing. G uploads
@@ -594,6 +606,8 @@ action pinned, exactly one launcher step whose `run` is the launcher alone). Ver
 form: `on` names `pull_request` and `merge_group`, and each job's `if` runs it only in a merge
 group run; only G's step is the bare launcher, P's and V's name their job. Version 3's wholeness
 check of the launcher's import graph therefore covers every file of version 4.
+
+## Switching the required set
 
 1. **Only with an empty queue.** The architect holds every submit and waits until the queue is
    empty; the owner changes the entry and reads it back; then submits resume (fact 8). The read-back

@@ -78,6 +78,7 @@ test('shadow: three jobs, each only in a merge group run; G after P and V, alway
   for (const job of Object.values(jobs)) assert.equal(job['runs-on'], 'ubuntu-latest');
   // P hands G the digest of its manifest and V whether it planned.
   assert.deepEqual(jobs.plan!.outputs, {
+    artifact: '${{ steps.plan.outputs.artifact }}',
     manifest: '${{ steps.plan.outputs.manifest }}',
     planned: '${{ steps.plan.outputs.planned }}',
   });
@@ -89,7 +90,8 @@ test('shadow: the trust split: P and G read with the token; V gets no token, sec
     assert.ok(!text.includes(forbidden), forbidden);
   const jobs = shadow().jobs as Record<string, Workflow>;
   assert.deepEqual(jobs.plan!.permissions, { contents: 'read', actions: 'read' });
-  assert.deepEqual(jobs.verify!.permissions, { contents: 'read', actions: 'read' });
+  // V holds no permission at all: whatever candidate code reads from a later step is worth nothing.
+  assert.deepEqual(jobs.verify!.permissions, {});
   assert.deepEqual(jobs.gate!.permissions, {
     contents: 'read',
     actions: 'read',
@@ -110,6 +112,9 @@ test('shadow: the trust split: P and G read with the token; V gets no token, sec
   });
   // No step of V names the token, and every checkout keeps no credential.
   assert.ok(!JSON.stringify(jobs.verify).includes('github.token'));
+  // V uses no checkout action, so no step after candidate code holds a checkout token.
+  for (const step of jobs.verify!.steps as Workflow[])
+    assert.ok(!String(step.uses ?? '').startsWith('actions/checkout@'), step.name);
   for (const job of Object.values(jobs))
     for (const step of job.steps as Workflow[])
       if (String(step.uses ?? '').startsWith('actions/checkout@'))
@@ -126,12 +131,26 @@ test('shadow: V ends at its first step unless P planned; Q is checked out withou
   const checkout = rest.find((step) => String(step.name).startsWith('Check out the group commit'))!;
   assert.deepEqual(checkout.env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   assert.match(checkout.run, /git init --quiet "\$RUNNER_TEMP\/queue-gate-q"/u);
+  // Q's own .gitattributes change no byte: the repository's info/attributes unset every attribute
+  // that converts, re-encodes or filters, before the checkout.
+  const attributes = checkout.run.indexOf(
+    'printf \'* -text !eol -working-tree-encoding -filter -ident\\n\' > "$RUNNER_TEMP/queue-gate-q/.git/info/attributes"',
+  );
+  assert.ok(attributes > 0, checkout.run);
+  assert.ok(attributes < checkout.run.indexOf('checkout --quiet --detach FETCH_HEAD'));
+  // S comes without a token as well.
+  const fetchS = rest.find(
+    (step) => step.name === "Fetch the workflow's own commit without a token",
+  )!;
+  assert.match(fetchS.run, /git fetch --quiet --no-tags origin "\$GITHUB_WORKFLOW_SHA"/u);
+  assert.equal(fetchS.env, undefined);
   assert.match(
     checkout.run,
     /test "\$\(git -C "\$RUNNER_TEMP\/queue-gate-q" rev-parse HEAD\)" = "\$GITHUB_SHA"/u,
   );
   const take = rest.find((step) => step.name === "Take P's plan")!;
-  assert.equal(take.with.name, 'temrax-plan-${{ github.run_attempt }}');
+  // The plan by the name P's attempt gave it: a rerun of V alone still finds P's plan.
+  assert.equal(take.with.name, '${{ needs.plan.outputs.artifact }}');
   // The checkout of Q, the plan and the outputs lie where the wrapper's places name them.
   const places = placesOf('/runner/temp');
   assert.equal(places.checkout, '/runner/temp/queue-gate-q');
@@ -424,6 +443,7 @@ test('P: the pinned tool plans Q from Q and B with the token; the outputs name t
   assert.equal(plan.env.GH_TOKEN, world.token);
   assert.deepEqual(Object.keys(plan.env).sort(), ['GH_TOKEN', 'HOME', 'PATH']);
   assert.deepEqual(world.outputs, [
+    ['artifact', 'temrax-plan-1'],
     ['planned', 'true'],
     ['manifest', createHash('sha256').update(MANIFEST).digest('hex')],
   ]);
@@ -435,6 +455,7 @@ test('P: a tool that plans nothing, or no pin, outputs no plan; P itself stays g
     const ran = await run(world, 'plan');
     assert.equal(ran.exitCode, 0, JSON.stringify(options));
     assert.deepEqual(world.outputs, [
+      ['artifact', 'temrax-plan-1'],
       ['planned', 'false'],
       ['manifest', ''],
     ]);
