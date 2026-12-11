@@ -22,7 +22,6 @@ import {
   QueueRunSeamRefusal,
   recordTipsOf,
   type EntryRead,
-  type GateInput,
   type QueueRunAnswer,
   type QueueRunInput,
   type QueueSubjectInput,
@@ -50,7 +49,6 @@ import {
   recordDigest,
   refTips,
   VerifyRefusal,
-  type BaseConfiguration,
   type GitRepository,
   type History,
   type OwnEntry,
@@ -63,7 +61,6 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import type { Places } from './places.ts';
 import {
   fetchCommit,
   fetchPublishedRecords,
@@ -493,20 +490,6 @@ async function seam<T>(step: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The views of the record pairs, under the base configuration read once on first use. */
-function lazyViews(
-  host: Host,
-  places: Places,
-  git: GitRepository,
-  base: string,
-): GateInput['viewOf'] {
-  let configuration: Promise<BaseConfiguration> | null = null;
-  return async (pair) => {
-    configuration ??= baseConfiguration(git, base);
-    return pairViews(host, places, git, await configuration)(pair);
-  };
-}
-
 const shown = (value: unknown) => `\`${String(value)}\``;
 
 function verifyText(verify: QueueRunAnswer['verify']): string {
@@ -640,7 +623,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       }),
       enforcing: run.enforcing,
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
-      viewOf: lazyViews(host, places, git, run.base),
+      viewOf: pairViews(host, places, git),
       ...(run.verify === null
         ? {}
         : {

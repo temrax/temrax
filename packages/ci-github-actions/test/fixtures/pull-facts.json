@@ -1,0 +1,68 @@
+{
+  "timeline": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "toy-owner/toy-repo",
+        "pullRequest": {
+          "number": 11,
+          "createdAt": "2030-01-02T01:00:00Z",
+          "isDraft": false,
+          "mergedAt": "2030-01-02T01:44:00Z",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "mergeCommit": { "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+          "timelineItems": {
+            "pageInfo": { "hasNextPage": false },
+            "nodes": [
+              { "kind": "ReadyForReviewEvent", "createdAt": "2030-01-02T01:10:00Z" },
+              { "kind": "ConvertToDraftEvent", "createdAt": "2030-01-02T01:15:00Z" },
+              { "kind": "ReadyForReviewEvent", "createdAt": "2030-01-02T01:20:00Z" },
+              { "kind": "AddedToMergeQueueEvent", "createdAt": "2030-01-02T01:28:00Z" },
+              { "kind": "RemovedFromMergeQueueEvent", "createdAt": "2030-01-02T01:30:00Z" },
+              { "kind": "AddedToMergeQueueEvent", "createdAt": "2030-01-02T01:34:00Z" }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "ci": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "id": 47000000001,
+        "run_attempt": 2,
+        "event": "pull_request",
+        "repository": { "full_name": "toy-owner/toy-repo" },
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "head_branch": "toy/work",
+        "path": ".github/workflows/test.yml",
+        "pull_requests": [{ "number": 11 }],
+        "status": "completed",
+        "conclusion": "success",
+        "display_title": "Invented workflow title",
+        "run_started_at": "2030-01-02T01:20:00Z",
+        "updated_at": "2030-01-02T01:25:00Z"
+      }
+    ]
+  },
+  "group": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "id": 47000000002,
+        "run_attempt": 1,
+        "event": "merge_group",
+        "repository": { "full_name": "toy-owner/toy-repo" },
+        "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head_branch": "gh-readonly-queue/main/pr-11-example",
+        "path": ".github/workflows/test.yml",
+        "pull_requests": [],
+        "status": "completed",
+        "conclusion": "success",
+        "display_title": "Invented group title",
+        "run_started_at": "2030-01-02T01:35:00Z",
+        "updated_at": "2030-01-02T01:43:00Z"
+      }
+    ]
+  }
+}

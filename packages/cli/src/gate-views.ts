@@ -1,36 +1,62 @@
-// The router's view of a record's pair, as both modes of `temrax gate` judge a record's validity:
-// built from the repository's Git objects under today's release rules, with the router's job time
-// limit of the base configuration.
-import { ValidityFailureError, type GateInput, type PairView } from '@temrax/gate';
+// The view of a stored verdict or role result, shared by every gate and both review commands.
+import type { EffectiveConfig } from '@temrax/core/config';
+import { ValidityFailureError, type GateInput, type RecordPair } from '@temrax/gate';
 import { releasedPaths } from '@temrax/review';
-import { routerLimits } from '@temrax/router';
-import type { BaseConfiguration, GitRepository } from '@temrax/verify';
+import {
+  providerDataOf,
+  releasedSecurity,
+  releaseFor,
+  routerLimits,
+  rulesDigest,
+  type ReviewView,
+  type SecurityRules,
+} from '@temrax/router';
+import type { GitRepository } from '@temrax/verify';
 import type { Host } from './host.ts';
-import { readJobView } from './job-run.ts';
+import { readView } from './job-run.ts';
 import type { Places } from './places.ts';
 
-/**
- * The router's view of a pair under today's release rules. A view that cannot be built throws
- * `ValidityFailureError` with its failure in closed fields, which the gate names in its answer.
- */
+/** Only a released operation has a view to compare, even when the global hash would match. */
+export function recordViews(
+  read: (pair: RecordPair, security: SecurityRules, config: EffectiveConfig) => Promise<ReviewView>,
+): GateInput['viewOf'] {
+  return async (pair, config) => {
+    const answer = releaseFor(providerDataOf(config.security), pair.provider, pair.operation);
+    if (!answer.released)
+      throw new ValidityFailureError({
+        cause: 'view_refused',
+        class: 'other',
+        operation: null,
+        helper: null,
+      });
+    const view = await read(pair, releasedSecurity(config.security, answer.release), config);
+    return { sha256: view.sha256, paths: releasedPaths(view) };
+  };
+}
+
+/** A review plan may already have read exactly this pair under exactly these rules. */
 export function pairViews(
   host: Host,
   places: Places,
   repository: GitRepository,
-  configuration: BaseConfiguration,
+  current?: { readonly view: ReviewView; readonly deadline: number },
 ): GateInput['viewOf'] {
-  const { config } = configuration;
-  const limit = routerLimits(config.router).limits.jobTimeoutMs;
-  return async ({ base, head }): Promise<PairView> => {
-    const deadline = Date.now() + limit;
-    const read = await readJobView(
+  return recordViews(async ({ base, head }, security, config) => {
+    if (
+      current !== undefined &&
+      current.view.base === base &&
+      current.view.candidate === head &&
+      current.view.rules === rulesDigest(security)
+    )
+      return current.view;
+    const read = await readView(
       host,
       places,
       { repository: repository.repository, base, candidate: head, git: repository.git },
-      config,
-      deadline,
+      security,
+      current?.deadline ?? Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
     );
     if ('cause' in read) throw new ValidityFailureError(read.failure);
-    return { sha256: read.view.sha256, paths: releasedPaths(read.view) };
-  };
+    return read.view;
+  });
 }

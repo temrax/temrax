@@ -460,6 +460,7 @@ test('no force switch exists', () => {
     'reasonClasses',
     'reasonCodes',
     'recordTipsOf',
+    'recordValidity',
     'renderGateReport',
     'resolveQueueSubject',
     'snapshotRefs',

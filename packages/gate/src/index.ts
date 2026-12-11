@@ -13,6 +13,8 @@ export { decisionRecord, diffDigest } from './decision.ts';
 export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
 export { renderGateReport } from './report.ts';
 export { judgeGate, judgePreliminary } from './compose.ts';
+export { recordValidity } from './record-validity.ts';
+export type { PairView, RecordPair } from './record-validity.ts';
 export type { PreliminaryJudged } from './compose.ts';
 export {
   preliminaryAnswer,
@@ -84,7 +86,6 @@ export type {
   GateInput,
   GateRefusalCode,
   GateSubject,
-  PairView,
   RecheckSources,
 } from './compose.ts';
 export { reasonCodes } from './types.ts';

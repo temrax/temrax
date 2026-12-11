@@ -114,8 +114,8 @@ interface Platform {
   validity(record: Verdict): Promise<ReturnType<typeof verdictValidity>>;
 }
 
-function onPlatform(t: TestContext): Platform {
-  const world = makeWorld(t, { config: CONFIG });
+function onPlatform(t: TestContext, config = CONFIG): Platform {
+  const world = makeWorld(t, { config });
   const api = { requests: 0 };
   const state: { tip: string } = { tip: world.base };
   const github = platform({
@@ -147,7 +147,7 @@ function onPlatform(t: TestContext): Platform {
   const records = { repository: world.repository, git: gitPath() };
   let count = 0;
   // The view of a pair under the release rules of the configuration at the tip, as the gate reads.
-  const viewOf = async (base: string, head: string): Promise<ReviewView> => {
+  const viewOf = async (base: string, head: string, provider: string): Promise<ReviewView> => {
     const config = await loadConfig({
       source: {
         kind: 'base',
@@ -162,6 +162,7 @@ function onPlatform(t: TestContext): Platform {
       { repository: world.repository, base, candidate: head, git: gitPath() },
       config,
       Date.now() + 60000,
+      provider,
     );
     if ('cause' in read) throw new Error(read.cause);
     return read.view;
@@ -250,7 +251,7 @@ function onPlatform(t: TestContext): Platform {
     },
     async validity(record) {
       const { binding } = record;
-      const view = await viewOf(binding.base, binding.head);
+      const view = await viewOf(binding.base, binding.head, record.profile.used.provider);
       return verdictValidity(record, {
         head: world.candidate,
         base: state.tip,
@@ -316,6 +317,43 @@ test('review on GitHub: the record binds the merge base and the head; main movin
   assert.equal(p.last().refusal, 'base_moved_in_view');
   assert.equal(p.api.requests, 1);
   assert.equal(p.verdicts().length, 1);
+});
+
+test('review checks a stored verdict before the global movement check for a new round', async (t) => {
+  const file = 'temrax.config.json';
+  const config = {
+    ...CONFIG,
+    security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [file] })) },
+  };
+  const p = onPlatform(t, config);
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  const record = p.verdicts()[0]!;
+  assert.ok(!record.binding.view.paths.includes(file));
+  // Only the excluded file changes. The global planning view would refuse this move.
+  p.tip = p.commitOn(p.world.base, { [file]: JSON.stringify(config) });
+  assert.deepEqual(await p.validity(record), { status: 'effective' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'current');
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+
+  p.tip = p.commitOn(p.tip, { 'example.ts': 'export const example = 3;\n' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'base_moved_in_view');
+  assert.equal(p.api.requests, 1);
+});
+
+test('review cannot reuse a full view after the base withdraws the provider', async (t) => {
+  const p = onPlatform(t);
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  p.tip = p.commitOn(p.world.base, {
+    'temrax.config.json': JSON.stringify({ ...CONFIG, security: { providerData: [] } }),
+  });
+  for (const command of ['status', 'run'] as const) {
+    assert.equal(await run(p.args(command), p.host), EXIT.jobBlocked);
+    assert.equal(p.last().cause, 'view_refused');
+  }
+  assert.equal(p.api.requests, 1);
 });
 
 test('review on GitHub: main having changed a path of the view refuses before any job; a head that contains the tip reviews from the tip', async (t) => {
