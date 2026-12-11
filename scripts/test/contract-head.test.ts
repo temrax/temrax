@@ -56,16 +56,18 @@ function git(directory: string, ...args: string[]): string {
 }
 
 /**
- * This repository's file as version 5, with an invented approver: from version 6 on the file holds
- * the project's data release, which version 5 does not know.
+ * This repository's file as version 5, with an invented approver. Remove sections and fields
+ * added in later versions.
  */
 function versionFive(): string {
   const own = JSON.parse(readFileSync(join(ROOT, 'temrax.config.json'), 'utf8'));
   assert.ok(own.schemaVersion >= 5);
   const { providerData: _release, ...security } = own.security ?? {};
-  const { security: _security, ...rest } = own;
+  const { measurementLine: _line, ...observation } = own.observation;
+  const { security: _security, work: _work, ...rest } = own;
   const five = {
     ...rest,
+    observation,
     ...(Object.keys(security).length === 0 ? {} : { security }),
     schemaVersion: 5,
     mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] },

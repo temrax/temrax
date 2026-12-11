@@ -4,6 +4,7 @@ import schemaV3 from '../config-v3.schema.json' with { type: 'json' };
 import schemaV4 from '../config-v4.schema.json' with { type: 'json' };
 import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
 import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
+import schemaV7 from '../config-v7.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -13,8 +14,11 @@ import {
   type ExecutionSettings,
   type MergeGovernanceSettings,
   type ObservationSettings,
+  type ObservationSettingsV7,
   type OperationSettings,
+  type ProviderRelease,
   type ReviewSettings,
+  type WorkSettings,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
@@ -26,7 +30,7 @@ export {
   fixedSecretPatterns,
 } from './config-secrets.ts';
 
-// The reader picks the schema by the exact integer version; versions 1 to 4 stay frozen beside 5.
+// Only the exact integer version selects a schema. Older schemas stay frozen.
 const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [1, compileResultSchema(schemaV1)],
   [2, compileResultSchema(schemaV2)],
@@ -34,35 +38,46 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [4, compileResultSchema(schemaV4)],
   [5, compileResultSchema(schemaV5)],
   [6, compileResultSchema(schemaV6)],
+  [7, compileResultSchema(schemaV7)],
 ]);
-const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5, 6];
+const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
-/** Variable names with this prefix belong to observation; credentials cannot use them. */
+
 // A layer or an effective configuration: what the version guards need.
 type Versioned = { readonly schemaVersion: number };
 
 // Version guards: whether a configuration has the sections of a version or of a later one. Every
 // later version keeps every section of the earlier ones, so a check is "this version or later" and
 // never names one version; a new version is added here, not at each check.
+/** Versions 2 and later: the observation section. */
+export const fromVersion2 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 }> => config.schemaVersion >= 2;
 /** Versions 3 and later: the execution section. */
 export const fromVersion3 = <T extends Versioned>(
   config: T,
-): config is Extract<T, { readonly schemaVersion: 3 | 4 | 5 | 6 }> => config.schemaVersion >= 3;
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 }> => config.schemaVersion >= 3;
 /** Versions 4 and later: the evidence section. */
 export const fromVersion4 = <T extends Versioned>(
   config: T,
-): config is Extract<T, { readonly schemaVersion: 4 | 5 | 6 }> => config.schemaVersion >= 4;
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 }> => config.schemaVersion >= 4;
 /** Versions 5 and later: the operation, review and merge governance sections, the contract store. */
 export const fromVersion5 = <T extends Versioned>(
   config: T,
-): config is Extract<T, { readonly schemaVersion: 5 | 6 }> => config.schemaVersion >= 5;
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 }> => config.schemaVersion >= 5;
 /** Versions 6 and later: the project's data release (`security.providerData`). */
 export const fromVersion6 = <T extends Versioned>(
   config: T,
-): config is Extract<T, { readonly schemaVersion: 6 }> => config.schemaVersion >= 6;
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 }> => config.schemaVersion >= 6;
+/** Versions 7 and later: work settings and the measurement line switch. */
+export const fromVersion7 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 }> =>
+  config.schemaVersion >= 7;
 
+/** Variable names with this prefix belong to observation. Credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
-/** Layer 1 of the observation section: versions 2 to 5, and observers of version 1. */
+/** Observation defaults through version 6, including observers of version 1. */
 export const observationDefaults: ObservationSettings = Object.freeze({
   destination: 'file',
   namespace: 'observation',
@@ -70,10 +85,19 @@ export const observationDefaults: ObservationSettings = Object.freeze({
   paths: 'pseudonymize',
   predicate: 'default',
 });
+export const observationDefaultsV7: ObservationSettingsV7 = Object.freeze({
+  ...observationDefaults,
+  measurementLine: false,
+});
+export const workDefaults: WorkSettings = Object.freeze({
+  roles: Object.freeze([]),
+  timeoutMs: 3600000,
+  maxConcurrentTurns: 1,
+});
 
 /**
  * What an absent `router.readConfinement` and `router.qualificationMaxAgeDays` mean: the `strict`
- * read confinement, and a remembered qualification valid for 7 days. Versions 4 and 5 may state them; no
+ * read confinement, and a remembered qualification valid for 7 days. Versions from 4 may state them; no
  * version fills them in.
  */
 export const routerReadDefaults = Object.freeze({
@@ -81,7 +105,7 @@ export const routerReadDefaults = Object.freeze({
   qualificationMaxAgeDays: 7,
 } as const);
 
-/** Layer 1 of the execution section: versions 3 to 5, and slots of versions 1 and 2. */
+/** Layer 1 of the execution section from version 3, and slots of versions 1 and 2. */
 export const executionDefaults: ExecutionSettings = Object.freeze({
   slots: Object.freeze({
     load: 2,
@@ -96,7 +120,7 @@ export const executionDefaults: ExecutionSettings = Object.freeze({
   resources: Object.freeze([]),
 });
 
-/** Layer 1 of the evidence section: versions 4 and 5, and verification of versions 1 to 3. */
+/** Layer 1 of the evidence section from version 4, and verification of versions 1 to 3. */
 export const evidenceDefaults: EvidenceSettings = Object.freeze({
   verify: Object.freeze({ unknown: 'broad', growthApproval: 20, effectLevel: 'observing' }),
   git: Object.freeze({ approvalRef: 'refs/temrax/approvals', markerRef: 'refs/temrax/marker' }),
@@ -104,7 +128,7 @@ export const evidenceDefaults: EvidenceSettings = Object.freeze({
   store: Object.freeze({ destination: 'local' }),
   stack: Object.freeze({ adapter: 'node' }),
 });
-/** Layer 1 of `evidence.git.contractRef`, version 5 only: the ref of the contract store. */
+/** Layer 1 of `evidence.git.contractRef` from version 5, the ref of the contract store. */
 export const contractRefDefault = 'refs/temrax/contracts';
 /** Layer 1 of the operation section: version 5, and the meaning of versions 1 to 4. */
 export const operationDefaults: OperationSettings = Object.freeze({ mode: 'single-user' });
@@ -167,7 +191,14 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   checkUnique((layer.models ?? []).map((model) => model.id));
   checkUnique((layer.credentials?.names ?? []).map((credential) => credential.provider));
   checkUnique((layer.credentials?.names ?? []).map((credential) => credential.name));
-  checkUnique((layer.router?.assignments ?? []).map((assignment) => assignment.role));
+  const assigned = (layer.router?.assignments ?? []).map((assignment) => assignment.role);
+  checkUnique(assigned);
+  if (fromVersion7(layer)) {
+    const roles = layer.work?.roles ?? [];
+    checkUnique(roles);
+    if (roles.some((role) => !assigned.includes(role)))
+      throw new ConfigRefusal('invalid_reference');
+  }
   for (const assignment of layer.router?.assignments ?? []) checkUnique(assignment.profiles);
   for (const model of layer.models ?? []) {
     if (model.endpoint === undefined) continue;
@@ -183,8 +214,8 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   for (const record of layer.delivery?.stages ?? []) {
     if (!isCalendarDate(record.date)) throw new ConfigRefusal('invalid_document');
   }
-  // Versions 2 to 5 reserve the observation prefix; version 1 keeps its meaning.
-  if (layer.schemaVersion !== 1) {
+  // Version 1 predates the reserved observation prefix.
+  if (fromVersion2(layer)) {
     const names = [
       ...(layer.credentials?.names ?? []).map((credential) => credential.name),
       ...(layer.models ?? []).flatMap((model) => model.credentialName ?? []),
@@ -203,7 +234,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   // A required check kind is named once.
   if (fromVersion4(layer)) checkUnique(layer.evidence?.stack?.checks ?? []);
   if (fromVersion5(layer)) checkGovernance(layer);
-  if (fromVersion6(layer)) checkProviderData(layer);
+  if (fromVersion6(layer)) checkProviderData(layer.security?.providerData ?? []);
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
 
@@ -211,8 +242,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
  * The rules of version 6's data release beyond the schema: one entry per provider, and in each entry
  * an operation and a side named once.
  */
-function checkProviderData(layer: Extract<ConfigLayer, { schemaVersion: 6 }>): void {
-  const releases = layer.security?.providerData ?? [];
+function checkProviderData(releases: readonly ProviderRelease[]): void {
   checkUnique(releases.map((release) => release.provider));
   for (const release of releases) {
     checkUnique(release.operations);
@@ -220,8 +250,8 @@ function checkProviderData(layer: Extract<ConfigLayer, { schemaVersion: 6 }>): v
   }
 }
 
-/** The rules of the review and merge governance sections (versions 5 and 6) beyond the schema. */
-function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 | 6 }>): void {
+/** The rules of the review and merge governance sections from version 5 beyond the schema. */
+function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 | 4 }>): void {
   const review = layer.review;
   checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
   checkUnique((review?.required ?? []).map((entry) => entry.role));

@@ -21,7 +21,7 @@ const ROWS: readonly (readonly [string, string, Expect])[] = [
   // The version.
   ['version 6 without a release', '{"schemaVersion":6}', 'accept'],
   ['version 6 with an empty release', doc([]), 'accept'],
-  ['version 7', '{"schemaVersion":7}', 'unsupported_version'],
+  ['version 8', '{"schemaVersion":8}', 'unsupported_version'],
   ['the release in a version-5 layer', doc([entry()], 5), 'invalid_document'],
   // provider
   ['a provider of letters', doc([entry({ provider: 'openai' })]), 'accept'],
