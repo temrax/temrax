@@ -985,21 +985,29 @@ function main(args: readonly string[]): number {
   }
   requireGitleaks();
   const searchList = loadSearchListFromGit();
+  // The launcher's one output line also says whether this run enqueued: only then the gate ran.
+  let written: Record<string, unknown> | null = null;
   const exit = launch(
     input,
     searchList,
     {
       ...hostSeams(searchList),
       runGate: runPinnedGate,
-      line: (value) => process.stdout.write(`${JSON.stringify(value)}\n`),
+      line: (value) => {
+        written = value;
+        process.stdout.write(`${JSON.stringify(value)}\n`);
+      },
     },
     ownFiles(),
   );
+  const said = written as Record<string, unknown> | null;
+  const enqueued = said !== null && said.launcher === 'submitted' && said.gate !== null;
   // After the launcher's own result: the collection starts detached and changes nothing here.
   return afterSubmit(exit, {
     repository: input.repository,
     tool: input.tool,
     pullRequest: Number(input.number),
+    enqueued,
   });
 }
 

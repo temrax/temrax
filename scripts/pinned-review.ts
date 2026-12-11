@@ -1223,12 +1223,21 @@ export function afterResult<T>(
  */
 export function afterSubmit(
   result: number,
-  input: { readonly repository: string; readonly tool: string; readonly pullRequest: number },
+  input: {
+    readonly repository: string;
+    readonly tool: string;
+    readonly pullRequest: number;
+    /**
+     * Whether this run enqueued the pull request (the gate ran on the enqueue path): an exit 0 also
+     * answers a pull request already queued or merged, which this host did not submit.
+     */
+    readonly enqueued: boolean;
+  },
   seams: TriggerSeams = hostTriggerSeams,
 ): number {
   try {
     const host = observationHost(input.repository, seams.environment);
-    if (result === 0 && host.root !== null && host.lineSwitch) {
+    if (result === 0 && input.enqueued && host.root !== null && host.lineSwitch) {
       const marks = marksFolder(input.repository, host.root, seams.environment);
       if (marks !== null) recordSubmitted(marks, input.pullRequest);
     }
@@ -1418,8 +1427,11 @@ export function marksFolder(
   const key = createHash('sha256').update(realpathSync.native(repository)).digest('hex');
   const folder = resolve(base, 'measurement-line', key.slice(0, 32));
   for (const outer of [root, repository]) {
+    // Inside unless the way from the outer folder starts with a `..` segment: a child named
+    // `..state` is inside.
     const inside = relative(resolve(outer), folder);
-    if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) return null;
+    const leaves = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+    if (!leaves) return null;
   }
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });

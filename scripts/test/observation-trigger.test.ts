@@ -154,9 +154,10 @@ test('the starter and the launcher call the trigger after their own result, neve
     starter,
     /const exit = await review\(args\);[\s\S]*afterResult\(exit, \{ repository, tool \}\)/u,
   );
+  assert.match(launcher, /said\.launcher === 'submitted' && said\.gate !== null/u);
   assert.match(
     launcher,
-    /const exit = launch\([\s\S]*?\);\s*\/\/[^\n]*\n\s*return afterSubmit\(exit, \{\s*repository: input\.repository,\s*tool: input\.tool,\s*pullRequest: Number\(input\.number\),?\s*\}\);/u,
+    /const exit = launch\([\s\S]*?\);[\s\S]*?return afterSubmit\(exit, \{\s*repository: input\.repository,\s*tool: input\.tool,\s*pullRequest: Number\(input\.number\),\s*enqueued,?\s*\}\);/u,
   );
 });
 
@@ -410,9 +411,11 @@ test('the launcher records its submit only with the switch on and an enqueue; th
     start() {},
     warn() {},
   });
-  const input = { repository: repo, tool: join(root, 'tool'), pullRequest: 31 };
+  const input = { repository: repo, tool: join(root, 'tool'), pullRequest: 31, enqueued: true };
   assert.equal(afterSubmit(2, input, seams('on')), 2);
   assert.equal(afterSubmit(0, input, seams('off')), 0);
+  // Exit 0 without an enqueue (already queued or merged on another host's submit) records nothing.
+  assert.equal(afterSubmit(0, { ...input, enqueued: false }, seams('on')), 0);
   const marks = marksFolder(repo, root, environment('on'))!;
   assert.equal(existsSync(join(marks, '31.submitted')), false);
   assert.equal(afterSubmit(0, input, seams('on')), 0);
@@ -426,6 +429,9 @@ test('the marks folder is never inside the observation root or the repository, a
   const outside = join(folder(t), 'state');
   assert.ok(marksFolder(repo, root, named(outside)));
   assert.equal(marksFolder(repo, root, named(join(root, 'inside'))), null);
+  // A child whose name begins with two dots is inside too.
+  assert.equal(marksFolder(repo, root, named(join(root, '..state'))), null);
+  assert.equal(marksFolder(repo, join(root, 'store'), named(join(repo, '..state'))), null);
   assert.equal(marksFolder(repo, join(root, 'store'), named(join(repo, 'state'))), null);
   // A link on the way: the named folder is a junction to another place.
   const target = join(folder(t), 'elsewhere');
