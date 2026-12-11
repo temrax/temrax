@@ -78,7 +78,7 @@ export type JobView =
  * The release rules a job's view is built under: the release of the job's provider (its sides and
  * extra exclusions on top of the global rules) when the project's data release names it, else the
  * global rules; the router refuses to send for a provider the release does not name. Without a
- * provider, the global rules (a plan or a gate's view of a pair).
+ * provider, the global rules for planning.
  */
 export function jobSecurity(config: JobConfig, provider: string | null): SecurityRules {
   const release =
@@ -91,13 +91,23 @@ export function jobSecurity(config: JobConfig, provider: string | null): Securit
 // Reads both commits through the supervisor and builds the view, under the release of the job's
 // provider when one is named. A failure is a cause with its failure in closed fields
 // (`viewFailureOf`); nothing has been sent.
-export async function readJobView(
+export function readJobView(
   host: Host,
   places: Places,
   commits: JobCommits,
   config: JobConfig,
   deadline: number,
   provider: string | null = null,
+): Promise<JobView> {
+  return readView(host, places, commits, jobSecurity(config, provider), deadline);
+}
+
+export async function readView(
+  host: Host,
+  places: Places,
+  commits: JobCommits,
+  security: SecurityRules,
+  deadline: number,
 ): Promise<JobView> {
   let read;
   try {
@@ -122,7 +132,7 @@ export async function readJobView(
       objects: read.objects,
       base: commits.base,
       candidate: commits.candidate,
-      security: jobSecurity(config, provider),
+      security,
     });
     return { view, diffSha256: read.diffSha256 };
   } catch (error) {
