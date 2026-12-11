@@ -480,10 +480,22 @@ function spansOf(events: readonly Of<'time_span'>[]) {
   const { closed, open } = closedSpans(events);
   const secondsByPhase = new Map<string, number>();
   const waitSecondsByReason = new Map<string, number>();
+  const ci: { from: number; until: number }[] = [];
   for (const { start, seconds } of closed) {
     add(secondsByPhase, start.payload.phase, seconds);
-    if (start.payload.activity === 'wait')
-      add(waitSecondsByReason, start.payload.waitReason, seconds);
+    if (start.payload.activity !== 'wait') continue;
+    const reason = start.payload.waitReason;
+    if (reason === 'ci' && start.context.session === undefined) {
+      const from = Date.parse(start.occurredAt!);
+      ci.push({ from, until: from + seconds * 1000 });
+    } else add(waitSecondsByReason, reason, seconds);
+  }
+  // Workflows can run in parallel and inside a queue stay. Keep each duration in its phase,
+  // but the delivery waits for CI only once during their overlap. Session waits stay separate.
+  let coveredUntil = -Infinity;
+  for (const { from, until } of ci.sort((a, b) => a.from - b.from)) {
+    add(waitSecondsByReason, 'ci', Math.max(0, until - Math.max(coveredUntil, from)) / 1000);
+    coveredUntil = Math.max(coveredUntil, until);
   }
   return { secondsByPhase, waitSecondsByReason, open };
 }
