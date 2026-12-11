@@ -1,6 +1,7 @@
 // The Codex rollout source against its recorded example: usage as differences of cumulative
-// totals, turn time spans, claim 8 and claim 13 (an unknown client version, an unproven baseline
-// and a response without totals are gaps, never zero).
+// totals, turn time spans, read by structure whatever client version wrote it (REQ-OBS-018), claim
+// 8 and claim 13 (a line outside the reading, an unproven baseline and a response without totals
+// are gaps, never zero).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -17,6 +18,16 @@ const unattributed = {
 };
 const read = (text: string) =>
   readTelemetryRecord(codexRolloutSource, recordOf(text), unattributed);
+// The member names of every line outside the reading, as the reader reports them.
+const outsideOf = (text: string) => {
+  const names: (readonly string[])[] = [];
+  readTelemetryRecord(codexRolloutSource, recordOf(text), unattributed, (members) =>
+    names.push(members),
+  );
+  return names;
+};
+const withoutVersion = (lines: readonly string[]) =>
+  eventsOf(lines).map((event) => ({ ...event, source: { ...event.source, formatVersion: null } }));
 const rows = () =>
   fixtureText(name)
     .trimEnd()
@@ -87,18 +98,117 @@ test('the recorded example gives each response once and the turn as a span', () 
   );
 });
 
-test('claim 8 and 13: an unknown client version or a missing session start is a gap', () => {
-  const unknown = rows();
-  unknown[0].payload.cli_version = '0.999.0';
-  assert.deepEqual(gapsOf(read(textOf(unknown))), [
-    gap('source', 'unknown_format_version', 1, '0.999.0'),
-  ]);
+test('REQ-OBS-018: a rollout of another client version, or none, gives the same events', () => {
+  const recorded = read(fixtureText(name));
+  const other = rows();
+  other[0].payload.cli_version = '9.8.7';
+  const none = rows();
+  delete none[0].payload.cli_version;
+  for (const [label, changed, attribute] of [
+    ['another version', other, '9.8.7'],
+    ['no version', none, 'unversioned'],
+  ] as const) {
+    const lines = read(textOf(changed));
+    assert.deepEqual(withoutVersion(lines), withoutVersion(recorded), label);
+    assert.ok(
+      eventsOf(lines).every((event) => event.source.formatVersion === attribute),
+      label,
+    );
+  }
+});
+
+test('claim 8: a missing session start or thread id is a gap of the record', () => {
   assert.deepEqual(gapsOf(read(textOf(rows().slice(1)))), [
-    gap('source', 'unknown_format_version', 1, null),
+    gap('source', 'invalid_record', 1, null),
   ]);
   const anonymous = rows();
   delete anonymous[0].payload.id;
-  assert.deepEqual(gapsOf(read(textOf(anonymous))), [gap('source', 'invalid_record')]);
+  assert.deepEqual(gapsOf(read(textOf(anonymous))), [gap('source', 'invalid_record', 1, null)]);
+});
+
+// A second turn after the recorded one: its context, start, one response and end.
+function secondTurn(context: Record<string, unknown> = {}) {
+  const lines = rows();
+  const turnContext = structuredClone(lines[1]);
+  turnContext.timestamp = '2030-01-02T04:00:11.000Z';
+  turnContext.payload = { ...turnContext.payload, turn_id: 'example-turn-2', ...context };
+  const started = structuredClone(lines[2]);
+  started.timestamp = '2030-01-02T04:00:11.000Z';
+  started.payload.turn_id = 'example-turn-2';
+  const counted = structuredClone(lines[9]);
+  counted.timestamp = '2030-01-02T04:00:12.000Z';
+  const total = counted.payload.info.total_token_usage;
+  total.input_tokens += 10;
+  total.output_tokens += 1;
+  total.total_tokens += 11;
+  counted.payload.info.last_token_usage = {
+    input_tokens: 10,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: 1,
+    reasoning_output_tokens: 0,
+    total_tokens: 11,
+  };
+  const ended = structuredClone(lines[10]);
+  ended.timestamp = '2030-01-02T04:00:13.000Z';
+  ended.payload.turn_id = 'example-turn-2';
+  return [...lines, turnContext, started, counted, ended];
+}
+
+test('claim 13: one turn context outside the reading leaves that turn a gap; the others are measured', () => {
+  const usageCount = (lines: readonly string[]) =>
+    eventsOf(lines).filter((event) => event.kind === 'usage').length;
+  const outside = textOf(secondTurn({ example_profile: { id: 'example' } }));
+  const lines = read(outside);
+  assert.equal(usageCount(lines), 2);
+  assert.ok(gapsOf(lines).some((entry) => entry.dimension === 'usage'));
+  assert.deepEqual(outsideOf(outside), [['turn_context.example_profile']]);
+  // Twin: the measured member of a turn context is inside the reading; both turns are measured.
+  const inside = textOf(secondTurn({ active_permission_profile: { id: 'example' } }));
+  assert.equal(usageCount(read(inside)), 3);
+  assert.deepEqual(gapsOf(read(inside)), []);
+  assert.deepEqual(outsideOf(inside), []);
+});
+
+test('the reading names the members measured on recorded lines; none of them is read as a count', () => {
+  const widened = rows();
+  widened[0].payload = {
+    ...widened[0].payload,
+    agent_nickname: 'example-agent',
+    agent_path: 'example-path',
+    forked_from_id: 'example-thread-0',
+  };
+  widened[1].payload.active_permission_profile = { id: 'example', extends: 'example-base' };
+  widened[10].payload = {
+    ...widened[10].payload,
+    type: 'turn_aborted',
+    reason: 'interrupted',
+  };
+  for (const key of ['last_agent_message', 'time_to_first_token_ms', 'error'])
+    delete widened[10].payload[key];
+  // Between two totals, a line of the measured type keeps the chain of totals.
+  widened.splice(6, 0, {
+    timestamp: '2030-01-02T04:00:05.000Z',
+    type: 'inter_agent_communication_metadata',
+    payload: { trigger_turn: false },
+    ordinal: 6,
+  });
+  assert.deepEqual(outsideOf(textOf(widened)), []);
+  const lines = read(textOf(widened));
+  assert.deepEqual(gapsOf(lines), []);
+  assert.deepEqual(
+    eventsOf(lines).map((event) => event.kind),
+    ['time_span', 'usage', 'usage', 'time_span'],
+  );
+  // Twin: a line type not measured breaks the chain and is named by its type.
+  const unknown = rows();
+  unknown.splice(6, 0, {
+    timestamp: '2030-01-02T04:00:05.000Z',
+    type: 'example_line',
+    payload: {},
+  });
+  assert.deepEqual(outsideOf(textOf(unknown)), [['type.example_line']]);
+  assert.ok(gapsOf(read(textOf(unknown))).length > 0);
 });
 
 test('claim 13: a total that starts above its last response is an unproven baseline, never zero', () => {
@@ -203,7 +313,8 @@ test('claim 8: an unknown member in a counter, a token count or a turn context i
   assert.deepEqual(gapsOf(read(textOf(message))), []);
   const start = rows();
   start[0].example = 1;
-  assert.deepEqual(gapsOf(read(textOf(start))), [gap('source', 'invalid_record')]);
+  assert.deepEqual(gapsOf(read(textOf(start))), [gap('source', 'invalid_record', 1, null)]);
+  assert.deepEqual(outsideOf(textOf(start)), [['example']]);
 });
 
 test('after a decreasing total the next total only sets a new baseline; nothing is counted twice', () => {

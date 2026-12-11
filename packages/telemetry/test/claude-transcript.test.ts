@@ -1,6 +1,6 @@
-// The Claude Code transcript source against its recorded example: one usage per model call,
-// claim 8 at the line and record level, claim 13 (an unknown client version and a model call
-// without usage are gaps, never zero).
+// The Claude Code transcript source against its recorded example: one usage per model call, read
+// by structure whatever client version wrote it (REQ-OBS-018), claim 8 at the line and record level,
+// claim 13 (a line outside the reading and a model call without usage are gaps, never zero).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -14,17 +14,27 @@ const session = sha256('claude-session\nexample-session-1');
 const unattributed = { ...telemetry, context: { delivery: 'example-delivery-7' } };
 const read = (text: string, context: TelemetryContext = unattributed) =>
   readTelemetryRecord(claudeTranscriptSource, recordOf(text), context);
+// The member names of every line outside the reading, as the reader reports them.
+const outsideOf = (text: string) => {
+  const names: (readonly string[])[] = [];
+  readTelemetryRecord(claudeTranscriptSource, recordOf(text), unattributed, (members) =>
+    names.push(members),
+  );
+  return names;
+};
 const rows = () =>
   fixtureText(name)
     .trimEnd()
     .split('\n')
     .map((line) => JSON.parse(line));
 const textOf = (lines: object[]) => lines.map((line) => JSON.stringify(line)).join('\n') + '\n';
+// A gap that stands for several lines names no client version; one of a message names the
+// version of the line that wrote it.
 const gap = (
   dimension: string,
   reason: string,
   records = 1,
-  formatVersion: string | null = '2.1.334',
+  formatVersion: string | null = null,
 ) => ({
   dimension,
   reason,
@@ -117,21 +127,96 @@ test('claim 8: unreadable lines and an unfinished last line are counted gaps; th
   assert.deepEqual(gapsOf(read(textOf(mixed))), [gap('source', 'invalid_record')]);
 });
 
-test('claim 8 and 13: an unknown client version is a gap, never a usage', () => {
-  const unknown = rows().map((line) => ({ ...line, version: '2.1.999' }));
-  const lines = read(textOf(unknown));
-  assert.deepEqual(gapsOf(lines), [gap('source', 'unknown_format_version', 1, '2.1.999')]);
-  assert.deepEqual(kindsOf(lines), ['gap']);
-  // The newest line decides the record's version; older lines of an unlisted version are a gap.
-  const upgraded = rows();
-  upgraded[1] = { ...upgraded[1], version: '2.1.999' };
-  upgraded[2] = { ...upgraded[2], version: '2.1.999' };
-  const mixed = read(textOf(upgraded));
-  assert.deepEqual(gapsOf(mixed), [gap('source', 'unknown_format_version', 1)]);
-  assert.deepEqual(kindsOf(mixed), ['usage', 'gap']);
-  assert.deepEqual(gapsOf(read(textOf(rows().map(({ version, ...line }) => line)))), [
-    gap('source', 'unknown_format_version', 1, null),
-  ]);
+// Each event with its version attribute set aside: what the reading made of the line.
+const withoutVersion = (lines: readonly string[]) =>
+  eventsOf(lines).map((event) => ({ ...event, source: { ...event.source, formatVersion: null } }));
+
+test('REQ-OBS-018: the same lines under another client version, or none, give the same events', () => {
+  const recorded = read(fixtureText(name));
+  const other = rows().map((line) => ({ ...line, version: '9.8.7' }));
+  const none = rows().map(({ version, ...line }) => line);
+  for (const [label, text, attribute] of [
+    ['another version', textOf(other), '9.8.7'],
+    ['no version', textOf(none), 'unversioned'],
+  ] as const) {
+    const lines = read(text);
+    assert.deepEqual(withoutVersion(lines), withoutVersion(recorded), label);
+    assert.deepEqual(
+      eventsOf(lines).map((event) => event.source.formatVersion),
+      [attribute, attribute],
+      label,
+    );
+  }
+  // A version the event schema cannot hold is kept as no version, never refused.
+  const odd = rows().map((line) => ({ ...line, version: ' 2.1 beta' }));
+  assert.deepEqual(
+    eventsOf(read(textOf(odd))).map((event) => [event.kind, event.source.formatVersion]),
+    [
+      ['usage', 'unversioned'],
+      ['usage', 'unversioned'],
+    ],
+  );
+});
+
+test('REQ-OBS-018: each event carries the version of its own line; a grown transcript keeps them', () => {
+  const lines = rows();
+  lines[4] = { ...lines[4], version: '9.8.7' };
+  const events = eventsOf(read(textOf(lines)));
+  assert.deepEqual(
+    events.map((event) => event.source.formatVersion),
+    ['2.1.334', '9.8.7'],
+  );
+  // Read again after it grew under a newer client, the earlier message is byte-equal.
+  const early = read(textOf(rows().slice(0, 3)));
+  const grown = read(textOf(lines));
+  assert.equal(early.length, 1);
+  assert.equal(grown[0], early[0]);
+  // Two copies of one message written by two client versions are one message, with the version of
+  // the first copy.
+  const copies = rows();
+  copies[2] = { ...copies[2], version: '9.8.7' };
+  assert.deepEqual(
+    eventsOf(read(textOf(copies))).map((event) => [event.kind, event.source.formatVersion]),
+    [
+      ['usage', '2.1.334'],
+      ['usage', '2.1.334'],
+    ],
+  );
+});
+
+test('claim 8 and 13: a line outside the reading is a counted gap, never read; its members are named', () => {
+  const outside = rows();
+  outside[4] = { ...outside[4], exampleMember: true };
+  outside[4].message = { ...outside[4].message, example_part: 1 };
+  const lines = read(textOf(outside));
+  assert.deepEqual(kindsOf(lines), ['usage', 'gap']);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(outsideOf(textOf(outside)), [['exampleMember', 'message.example_part']]);
+  // Twin: the recorded lines are inside the reading.
+  assert.deepEqual(outsideOf(fixtureText(name)), []);
+  // A member name of another form is named as one placeholder, never as written.
+  const named = rows();
+  named[4] = { ...named[4], 'example key/1': 1 };
+  assert.deepEqual(outsideOf(textOf(named)), [['(other)']]);
+});
+
+test('the reading names the members measured on recorded lines; none of them is read as a count', () => {
+  const widened = rows();
+  for (const index of [1, 2, 4]) {
+    widened[index] = {
+      ...widened[index],
+      toolLimits: { tools: ['example-tool'] },
+      attributionPlugin: 'example-plugin',
+      closesQuietTurn: false,
+      isApiErrorMessage: false,
+    };
+    widened[index].message = {
+      ...widened[index].message,
+      safeguard_results: [{ type: 'example', status: { type: 'example', tool_uses: {} } }],
+    };
+  }
+  assert.deepEqual(outsideOf(textOf(widened)), []);
+  assert.deepEqual(withoutVersion(read(textOf(widened))), withoutVersion(read(fixtureText(name))));
 });
 
 test('claim 13: a model call without usage or with an unreadable counter is a gap, never zero', () => {
@@ -139,7 +224,7 @@ test('claim 13: a model call without usage or with an unreadable counter is a ga
   delete withoutUsage[4].message.usage;
   const lines = read(textOf(withoutUsage));
   assert.deepEqual(kindsOf(lines), ['usage', 'gap']);
-  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage', 1, '2.1.334')]);
   for (const change of [
     (usage: any) => (usage.output_tokens = -1),
     (usage: any) => (usage.cache_read_input_tokens = 1.5),
@@ -148,13 +233,13 @@ test('claim 13: a model call without usage or with an unreadable counter is a ga
   ]) {
     const broken = rows();
     change(broken[4].message.usage);
-    assert.deepEqual(gapsOf(read(textOf(broken))), [gap('usage', 'invalid_record')]);
+    assert.deepEqual(gapsOf(read(textOf(broken))), [gap('usage', 'invalid_record', 1, '2.1.334')]);
   }
   const text = fixtureText(name).replace(
     '"output_tokens":60',
     '"output_tokens":59.99999999999999999',
   );
-  assert.deepEqual(gapsOf(read(text)), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(gapsOf(read(text)), [gap('usage', 'invalid_record', 1, '2.1.334')]);
 });
 
 test('a message written twice with different usage is a gap, not two usages and not one of them', () => {
@@ -174,36 +259,36 @@ test('a thinking count above the output is not taken as reasoning', () => {
   assert.equal((usage!.payload as { tokens: { reasoning: unknown } }).tokens.reasoning, null);
 });
 
-test('claim 8: unknown members, a malformed assistant line or a missing line version are gaps', () => {
+test('claim 8: unknown members or a malformed assistant line are gaps', () => {
+  const line = '2.1.334';
   const variants: [string, (lines: any[]) => void, object][] = [
     [
       'usage member',
       (lines) => (lines[4].message.usage.example_tokens = 1),
-      gap('usage', 'invalid_record'),
+      gap('usage', 'invalid_record', 1, line),
     ],
     [
       'nested member',
       (lines) => (lines[4].message.usage.cache_creation.example = 1),
-      gap('usage', 'invalid_record'),
+      gap('usage', 'invalid_record', 1, line),
     ],
     [
       'iteration member',
       (lines) => (lines[4].message.usage.iterations[0].example = 1),
-      gap('usage', 'invalid_record'),
+      gap('usage', 'invalid_record', 1, line),
     ],
     [
       'iteration sum',
       (lines) => (lines[4].message.usage.iterations[0].output_tokens = 59),
-      gap('usage', 'invalid_record'),
+      gap('usage', 'invalid_record', 1, line),
     ],
     ['message member', (lines) => (lines[4].message.example = 1), gap('usage', 'invalid_record')],
     ['line member', (lines) => (lines[4].example = 1), gap('usage', 'invalid_record')],
     ['message id', (lines) => delete lines[4].message.id, gap('source', 'invalid_record')],
-    ['line version', (lines) => delete lines[4].version, gap('source', 'unknown_format_version')],
     [
       'service tier',
       (lines) => (lines[4].message.usage.service_tier = 1),
-      gap('usage', 'invalid_record'),
+      gap('usage', 'invalid_record', 1, line),
     ],
   ];
   for (const [label, change, expected] of variants) {
@@ -239,7 +324,7 @@ test('an iteration of another model is a gap even when the sums still agree', ()
     cache_creation_input_tokens: 0,
     cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
   });
-  assert.deepEqual(gapsOf(read(textOf(advised))), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(gapsOf(read(textOf(advised))), [gap('usage', 'invalid_record', 1, '2.1.334')]);
   const same = rows();
   same[4].message.usage.iterations[0].model = 'example-model-a';
   assert.deepEqual(gapsOf(read(textOf(same))), []);
@@ -258,14 +343,6 @@ test('a refused copy refuses its whole message, even beside a readable copy', ()
       .map((event) => (event.payload as { tokens: { output: number } }).tokens.output),
     [60],
   );
-  // A message whose copies are all of an unlisted version is one unknown-version gap.
-  const upgraded = rows();
-  upgraded[4].version = '2.1.999';
-  assert.deepEqual(gapsOf(read(textOf(upgraded))), [gap('source', 'unknown_format_version')]);
-  // A copy of an unlisted version beside a listed one refuses the message.
-  const mixed = rows();
-  mixed[2].version = '2.1.999';
-  assert.deepEqual(gapsOf(read(textOf(mixed))), [gap('usage', 'invalid_record')]);
 });
 
 test('a copy with an invalid time refuses its message, in either order', () => {

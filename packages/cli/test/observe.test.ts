@@ -346,8 +346,20 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
-  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 0, outside: 0, outsideMembers: [] });
-  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0, outside: 0, outsideMembers: [] });
+  assert.deepEqual(report.run!.sources[0], {
+    adapter: 'claude-transcript',
+    read: 1,
+    refused: 0,
+    outside: 0,
+    outsideMembers: [],
+  });
+  assert.deepEqual(report.run!.sources[1], {
+    adapter: 'codex-rollout',
+    read: 1,
+    refused: 0,
+    outside: 0,
+    outsideMembers: [],
+  });
   // The transcript records the merged worktree's folder, so its usage stays with TOY.1.
   assert.equal(report.deliveries[0]!.cost.valued, 3);
 });
@@ -396,7 +408,13 @@ test('a transcript is read only when the folder it records is a worktree; a link
   symlinkSync(target, join(projects, folder!, 'linked'), 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
-  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 1 });
+  assert.deepEqual(report.run!.sources[0], {
+    adapter: 'claude-transcript',
+    read: 1,
+    refused: 1,
+    outside: 0,
+    outsideMembers: [],
+  });
   assert.ok(
     report.gaps.some(
       (gap) =>
@@ -416,14 +434,26 @@ test('a default telemetry root that is a link is refused and counted; a given on
   symlinkSync(moved, sessions, 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
-  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 0, refused: 1 });
+  assert.deepEqual(report.run!.sources[1], {
+    adapter: 'codex-rollout',
+    read: 0,
+    refused: 1,
+    outside: 0,
+    outsideMembers: [],
+  });
   // The same for the Claude projects root.
   const projects = join(world.home, '.claude', 'projects');
   renameSync(projects, join(world.root, 'projects-elsewhere'));
   symlinkSync(join(world.root, 'projects-elsewhere'), projects, 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const again = reportOf(project.repository, last(world));
-  assert.deepEqual(again.run!.sources[0], { adapter: 'claude-transcript', read: 0, refused: 1 });
+  assert.deepEqual(again.run!.sources[0], {
+    adapter: 'claude-transcript',
+    read: 0,
+    refused: 1,
+    outside: 0,
+    outsideMembers: [],
+  });
   assert.ok(
     report.gaps.some((gap) => gap.id === 'source_refused' && gap.adapter === 'codex-rollout'),
   );
@@ -527,4 +557,48 @@ test('gap 1 closed: under the default predicate a live verify result makes a del
   };
   assert.deepEqual(await deliveryOf(false), ['TOY.1', 'not_checked', ['verification_missing']]);
   assert.deepEqual(await deliveryOf(true), ['TOY.1', 'checked', []]);
+});
+
+test('REQ-OBS-018: a transcript of any client version is read; the run facts name lines outside the reading', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const transcript = join(
+    world.home,
+    '.claude',
+    'projects',
+    project.worktree.replace(/[^A-Za-z0-9]/gu, '-'),
+    `${SESSION_CANARY}.jsonl`,
+  );
+  const recorded = readFileSync(transcript, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const write = (lines: Record<string, any>[]) =>
+    writeFileSync(transcript, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+  // A newer client wrote every line, and its last model call carries a member the reading does
+  // not name.
+  const newer = recorded.map((line) => ({ ...line, version: '9.8.7' }));
+  newer[4] = { ...newer[4], exampleMember: true };
+  write(newer);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[0], {
+    adapter: 'claude-transcript',
+    read: 1,
+    refused: 0,
+    outside: 1,
+    outsideMembers: ['exampleMember'],
+  });
+  assert.equal(report.run!.olderReadingKept, 0);
+  // The first model call is measured under the newer client; the second is a gap, never zero.
+  assert.equal(report.deliveries[0]!.cost.valued, 2);
+  // Read again with a changed count, the journal keeps the older reading and the run says so.
+  const changed = structuredClone(newer);
+  for (const index of [1, 2]) changed[index].message.usage.output_tokens += 1;
+  for (const index of [1, 2]) changed[index].message.usage.iterations[0].output_tokens += 1;
+  write(changed);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const again = reportOf(project.repository, last(world));
+  assert.equal(again.run!.olderReadingKept, 1);
+  assert.equal(again.deliveries[0]!.cost.valued, 2);
 });
