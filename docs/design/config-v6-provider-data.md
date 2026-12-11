@@ -16,8 +16,8 @@ its own file to version 6 only together with a pin whose reader knows it.
 
 ## The release
 
-`security.providerData` is a list of entries, one per provider (the schema compiler accepts no keyed
-map, so the provider is a field, as in `credentials`):
+`security.providerData` is a list of 0 to 256 entries, one per provider, bounded as `credentials.names` is (the schema
+compiler accepts no keyed map, so the provider is a field, as in `credentials`):
 
 | Field         | Form                                                                     | Required  | Meaning                                                                                                                          |
 | ------------- | ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------- |

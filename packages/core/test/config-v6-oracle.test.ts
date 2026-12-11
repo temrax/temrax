@@ -33,6 +33,16 @@ const ROWS: readonly (readonly [string, string, Expect])[] = [
   ['no provider', doc([{ ...entry(), provider: undefined }]), 'invalid_document'],
   ['two entries of one provider', doc([entry(), entry()]), 'invalid_document'],
   ['two entries of two providers', doc([entry(), entry({ provider: 'other' })]), 'accept'],
+  [
+    '256 entries of 256 providers',
+    doc(Array.from({ length: 256 }, (_, i) => entry({ provider: `p${i}` }))),
+    'accept',
+  ],
+  [
+    '257 entries of 257 providers',
+    doc(Array.from({ length: 257 }, (_, i) => entry({ provider: `p${i}` }))),
+    'invalid_document',
+  ],
   // operations
   ['every operation', doc([entry({ operations: ['review', 'qa', 'role'] })]), 'accept'],
   ['no operation', doc([entry({ operations: [] })]), 'invalid_document'],
