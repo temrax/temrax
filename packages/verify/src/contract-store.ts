@@ -313,3 +313,68 @@ export async function checkContract(
     ? { outcome: 'refused', reason: 'contract_superseded' }
     : { outcome: 'refused', reason: 'contract_unauthorized' };
 }
+
+/** Why a carried contract chain cannot stand in for the store (row M7.6f). */
+export type CarriedChainReason =
+  /** The carried heads do not include the bound head, or it is no version-2 head. */
+  | 'chain_missing'
+  /** The carried heads are not the package's authorized chain with the bound head as its latest. */
+  | 'chain_unauthorized'
+  /** The store does not read back exactly the carried chain, or it cannot be read or written. */
+  | 'chain_mismatch';
+
+export type CarriedChain =
+  | { readonly outcome: 'ready'; readonly written: boolean }
+  | { readonly outcome: 'refused'; readonly reason: CarriedChainReason };
+
+/**
+ * Makes a contract store hold the chain the trusted planner carried (row M7.6f): job V's checkout
+ * holds the group commit's objects and no record, so its `checkContract` needs the bound head's
+ * chain. `heads` are the carried contract heads; those of the bound head's package must include
+ * it and be that package's authorized chain under `approvers` with the bound head as the latest
+ * revision. A store without a tip gets them in revision order through `storeContract`; a store with
+ * a tip is not written. Either way the package's chain is read back through `authorizedContract`
+ * and must be exactly the carried one, digest by digest in revision order. `checkContract` then
+ * runs on the store unchanged.
+ */
+export async function installCarriedChain(
+  store: ContractStore,
+  heads: readonly ContractHead[],
+  bound: string,
+  approvers: readonly string[],
+): Promise<CarriedChain> {
+  const boundHead = heads.find((head) => recordDigest(head) === bound);
+  if (boundHead === undefined || boundHead.schemaVersion !== 2)
+    return { outcome: 'refused', reason: 'chain_missing' };
+  // Records travel by digest: a head given twice is one record, not a second head of its revision.
+  const byDigest = new Map<string, ContractHeadV2>();
+  for (const head of heads)
+    if (head.schemaVersion === 2 && head.package === boundHead.package)
+      byDigest.set(recordDigest(head), head);
+  const chain: ContractRevision[] = [...byDigest].map(([digest, head]) => ({ head, digest }));
+  const carried = resolveChain(chain, boundHead.package, approvers);
+  if (carried.outcome !== 'authorized' || carried.latest.digest !== bound)
+    return { outcome: 'refused', reason: 'chain_unauthorized' };
+  let written = false;
+  try {
+    if ((await readPublishedContracts(store)).tip === null) {
+      for (const revision of carried.revisions)
+        await storeContract(store, revision.head as ContractHeadV2, approvers);
+      written = true;
+    }
+    const stored = await authorizedContract(store, boundHead.package, approvers);
+    if (
+      stored.outcome !== 'authorized' ||
+      stored.revisions.length !== carried.revisions.length ||
+      stored.revisions.some(
+        (revision, index) => revision.digest !== carried.revisions[index]!.digest,
+      )
+    )
+      return { outcome: 'refused', reason: 'chain_mismatch' };
+  } catch (error) {
+    if (error instanceof VerifyRefusal || error instanceof PublishedStoreRefusal)
+      return { outcome: 'refused', reason: 'chain_mismatch' };
+    throw error;
+  }
+  return { outcome: 'ready', written };
+}

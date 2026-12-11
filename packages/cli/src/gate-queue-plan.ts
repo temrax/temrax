@@ -507,6 +507,22 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const carriedHistory = carriedBasis(history, basis);
     if (carriedHistory !== null)
       for (const [digest, text] of carriedHistory.texts) texts.set(digest, text);
+    // The contract chain (row M7.6f): every revision of the bound head's package in the published
+    // contract store at B, read exactly. V's checkout holds no record, and its checkContract
+    // resolves the whole chain; no other record of the store travels.
+    const contractRef = configuration.settings.git.contractRef;
+    if (contract.schemaVersion === 2 && contractRef !== undefined) {
+      let revisions: Awaited<ReturnType<typeof readPublishedContracts>>['revisions'];
+      try {
+        ({ revisions } = await readPublishedContracts({ ...target, ref: contractRef }));
+      } catch (error) {
+        if (!(error instanceof PublishedStoreRefusal)) throw error;
+        return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'contract_unreadable' });
+      }
+      for (const revision of revisions)
+        if (revision.head.package === contract.package)
+          texts.set(recordDigest(revision.head), canonicalText(revision.head));
+    }
     const manifest: CiVerifyPlan = {
       schemaVersion: 1,
       kind: 'ci-verify-plan',
