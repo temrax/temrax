@@ -70,18 +70,28 @@ three; only the whole suite gets five parts per Node line. Everything else of th
 ### Local selection before queueing
 
 The merge group is the first CI run that tests the change. From the root of a clean package
-worktree with dependencies installed, run `node scripts/ci/local-selection.ts`. It gives the
-merge group's selector the tracked tree and both sides of renames in the diff from the merge
-base of `origin/main` and `HEAD` to `HEAD`. It reports each selected Linux test file, its local
-result and time or the reason it stays in CI. A failure or timeout makes the command fail.
+worktree with dependencies installed, run `node scripts/ci/local-selection.ts`. The command
+gives the merge group's selector the tracked tree and the diff from the merge base of
+`refs/remotes/origin/main` and `HEAD` to `HEAD`. A rename contributes both paths. The command
+reports each selected Linux test file, its local result and time or the reason it stays in CI.
+A failure or timeout makes the command fail.
+
+The command refuses to run outside the worktree root or with a dirty worktree. It rejects
+non-regular index entries and files marked `assume-unchanged` or `skip-worktree`, since Git
+status can hide edits to those files. It also rejects private names such as `.env` files
+among tracked paths and untracked paths under `scripts/` and `.githooks/` before scanning.
 
 Only explicitly listed files under `scripts/test/` and `packages/core/test/` run locally.
-They check data, configuration, contracts and workflows in process. Only `ci-select.test.ts`
-and `ci-runner.test.ts` need child processes for Git and the real CI planner. Unlisted tests
-stay in CI even when changed, as do tests that start helpers, slots, launchers, the keeper or
-toy executables.
-Each file gets a separate Node process with a 30-second limit and temporary storage under
-`~/.temrax/state/`. The command creates this directory if needed.
+Unlisted tests stay in CI even when changed, as do tests that start helpers, slots, launchers,
+the keeper or toy executables. Each local file gets a separate Node process with a 30-second
+limit. The command creates a temporary folder under `~/.temrax/state/`, creating the parent
+directory if needed. Its Git and Node children inherit only `PATH` and `SystemRoot` and receive
+`TEMP`, `TMP` and `TMPDIR` set to that folder.
+
+For listed in-process tests, Node's permission model allows reads in the worktree and the
+temporary folder, writes only in the temporary folder and no child processes. Two tests run
+without that restriction. `ci-select.test.ts` calls Git and `ci-runner.test.ts` calls Git
+and the real CI planner.
 
 For a concrete selection the command runs every listed file in it. For the whole Linux suite
 it runs every listed file present in the tracked tree, even when the test itself is unchanged.

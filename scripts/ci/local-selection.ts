@@ -1,5 +1,5 @@
 // A local preview of the merge group's Linux files. CI does not use this host policy.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +79,36 @@ export function localPlan(changes: readonly string[], tree: RepositoryTree): Loc
   return partitionTests(selected, tree.files);
 }
 
+/** Resolve the head once so both Git commands use the same commit. */
+export function checkoutArguments(head: string) {
+  return {
+    mergeBase: ['merge-base', 'refs/remotes/origin/main', head],
+    changesFrom: (mergeBase: string) => [
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      mergeBase,
+      head,
+      '--',
+    ],
+    tracked: ['ls-files', '-v', '--stage', '-z'],
+  };
+}
+
+/** Git status can hide edits to skip-worktree (S) and assume-unchanged (lowercase) entries. */
+export function trackedFiles(output: string): string[] {
+  const entries = output.split('\0');
+  if (entries.pop() !== '') throw new Error('incomplete index entry');
+  return entries.map((entry) => {
+    if (/^[a-zS] /u.test(entry))
+      throw new Error('index contains assume-unchanged or skip-worktree files');
+    const path = /^H 100(?:644|755) [a-f0-9]+ 0\t(.+)$/su.exec(entry)?.[1];
+    if (!path) throw new Error('expected regular tracked files');
+    return path;
+  });
+}
+
 function git(env: NodeJS.ProcessEnv, ...args: string[]): string {
   return execFileSync('git', args, {
     env,
@@ -101,46 +131,62 @@ function checkout(env: NodeJS.ProcessEnv) {
   if (git(env, 'rev-parse', '--show-prefix').trim() !== '')
     throw new Error('run at the worktree root');
   const head = git(env, 'rev-parse', 'HEAD').trim();
-  const base = git(env, 'merge-base', 'origin/main', head).trim();
-  const entries = git(env, 'ls-files', '--stage', '-z').split('\0').filter(Boolean);
-  const files = entries.map((entry) => {
-    if (!/^100(?:644|755) [a-f0-9]+ 0\t/u.test(entry))
-      throw new Error('expected regular tracked files');
-    return entry.slice(entry.indexOf('\t') + 1);
-  });
+  const args = checkoutArguments(head);
+  const base = git(env, ...args.mergeBase).trim();
+  const files = trackedFiles(git(env, ...args.tracked));
   checkPaths(files);
   checkPaths(git(env, 'ls-files', '--others', '-z', '--', 'scripts', '.githooks').split('\0'));
   if (git(env, 'status', '--porcelain', '-z') !== '')
     throw new Error('local selection needs a clean worktree');
-  const changes = git(env, 'diff', '--no-renames', '--name-only', '-z', base, head, '--')
+  const changes = git(env, ...args.changesFrom(base))
     .split('\0')
     .filter(Boolean);
   const tree: RepositoryTree = { files, read: (file) => readFileSync(file, 'utf8') };
   return { head, plan: localPlan(changes, tree) };
 }
 
-function runFile(file: string, env: NodeJS.ProcessEnv, temporary: string): boolean {
+export function childEnvironment(
+  source: Readonly<NodeJS.ProcessEnv>,
+  temporary: string,
+): NodeJS.ProcessEnv {
+  return {
+    PATH: source.PATH,
+    SystemRoot: source.SystemRoot,
+    TEMP: temporary,
+    TMP: temporary,
+    TMPDIR: temporary,
+  };
+}
+
+export function testArguments(file: string, worktree: string, temporary: string): string[] {
+  if (ciReason(file)) throw new Error('test is not on the local allowlist');
   const permissions = IN_PROCESS.has(file)
     ? [
         '--permission',
-        `--allow-fs-read=${process.cwd()}`,
+        `--allow-fs-read=${worktree}`,
         `--allow-fs-read=${temporary}`,
         `--allow-fs-write=${temporary}`,
       ]
     : [];
-  const result = spawnSync(
-    process.execPath,
-    [...permissions, '--test', '--test-isolation=none', file],
-    {
-      encoding: 'utf8',
-      env,
-      timeout: TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-    },
-  );
-  if (result.status === 0 && !result.error) return true;
+  return [...permissions, '--test', '--test-isolation=none', file];
+}
+
+export function testPassed(
+  result: Pick<SpawnSyncReturns<string>, 'status' | 'signal' | 'error'>,
+): boolean {
+  return result.status === 0 && result.signal === null && result.error === undefined;
+}
+
+function runFile(file: string, env: NodeJS.ProcessEnv, temporary: string): boolean {
+  const result = spawnSync(process.execPath, testArguments(file, process.cwd(), temporary), {
+    encoding: 'utf8',
+    env,
+    timeout: TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (testPassed(result)) return true;
   console.log(
     result.error?.message ?? result.signal ?? `exit ${result.status}`,
     result.stdout,
@@ -175,13 +221,7 @@ function main(): void {
   mkdirSync(state, { recursive: true });
   const temporary = mkdtempSync(join(state, 'local-selection-'));
   try {
-    const env = {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      TEMP: temporary,
-      TMP: temporary,
-      TMPDIR: temporary,
-    };
+    const env = childEnvironment(process.env, temporary);
     const { head, plan } = checkout(env);
     const failed = runSelection(plan, (file) => runFile(file, env, temporary), console.log);
     console.log(

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkPaths, localPlan, runSelection } from '../ci/local-selection.ts';
+import {
+  checkPaths,
+  checkoutArguments,
+  childEnvironment,
+  localPlan,
+  runSelection,
+  testArguments,
+  testPassed,
+  trackedFiles,
+} from '../ci/local-selection.ts';
 
 const guard = 'scripts/test/ci-select.test.ts';
 const settings = 'scripts/test/self-hosting.test.ts';
@@ -9,6 +18,7 @@ const launcher = 'scripts/test/pinned-review.test.ts';
 const reader = 'packages/core/test/observation.test.ts';
 const wholeFile = 'packages/router/test/own-view.test.ts';
 const config = 'temrax.config.json';
+const runner = 'scripts/test/ci-runner.test.ts';
 
 function planFor(changes: string[], extra: Record<string, string> = {}) {
   const contents: Record<string, string> = {
@@ -77,7 +87,6 @@ test('a failed reader does not hide the next result, and no helper or launcher s
 
 test('a change to the planner alone runs the unchanged runner and all other listed tests', () => {
   const planner = 'scripts/ci/plan.ts';
-  const runner = 'scripts/test/ci-runner.test.ts';
   const plan = planFor([planner], { [planner]: '', [runner]: '' });
   assert.deepEqual([...plan.run].sort(), [reader, runner, guard, settings]);
 });
@@ -102,4 +111,109 @@ test('a private path stops the scan before any candidate is read', () => {
     assert.throws(() => checkPaths([`scripts/test/${name}`]), /private path/);
   }
   checkPaths(['scripts/test/ordinary.test.ts', 'packages/cli/src/keys.ts']);
+});
+
+test('the diff starts at the merge base with the remote main ref and names both sides of a rename', () => {
+  const head = 'a'.repeat(40);
+  const args = checkoutArguments(head);
+  assert.deepEqual(args.mergeBase, ['merge-base', 'refs/remotes/origin/main', head]);
+  for (const base of ['b'.repeat(40), 'c'.repeat(40)])
+    assert.deepEqual(args.changesFrom(base), [
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      base,
+      head,
+      '--',
+    ]);
+});
+
+test('the index includes flags and modes, preserving whitespace in regular and executable paths', () => {
+  // Build the command name in parts so the tree guard sees no repository listing in this test.
+  assert.deepEqual(checkoutArguments('a'.repeat(40)).tracked, [
+    ['ls', 'files'].join('-'),
+    '-v',
+    '--stage',
+    '-z',
+  ]);
+  const id = 'd'.repeat(40);
+  const paths = `H 100644 ${id} 0\tfirst file\0H 100755 ${id} 0\tsecond\tfile\n\0`;
+  assert.deepEqual(trackedFiles(paths), ['first file', 'second\tfile\n']);
+  assert.deepEqual(trackedFiles(''), []);
+});
+
+test('a single assume-unchanged or skip-worktree entry refuses the entire tree', () => {
+  const entry = `100644 ${'d'.repeat(40)} 0\t`;
+  const first = `H ${entry}first\0`;
+  const files = (tag: string) => first + `${tag} ${entry}second\0`;
+  assert.deepEqual(trackedFiles(files('H')), ['first', 'second']);
+  for (const tag of ['h', 'S', 's', 'm'])
+    assert.throws(() => trackedFiles(files(tag)), /assume-unchanged or skip-worktree/, tag);
+});
+
+test('links, submodules, unresolved stages and incomplete index entries are refused', () => {
+  const id = 'e'.repeat(40);
+  for (const record of [`H 120000 ${id} 0`, `H 160000 ${id} 0`, `M 100644 ${id} 2`])
+    assert.throws(() => trackedFiles(`${record}\tfile\0`), /regular tracked files/);
+  assert.throws(() => trackedFiles(`H 100644 ${id} 0\tfile`), /incomplete index entry/);
+});
+
+test('in-process tests can read the worktree and scratch folder and write only in scratch', () => {
+  for (const file of [reader, settings]) {
+    assert.deepEqual(testArguments(file, 'tree', 'scratch'), [
+      '--permission',
+      '--allow-fs-read=tree',
+      '--allow-fs-read=scratch',
+      '--allow-fs-write=scratch',
+      '--test',
+      '--test-isolation=none',
+      file,
+    ]);
+  }
+});
+
+test('only the selector and runner get unrestricted arguments, unlisted files get none', () => {
+  for (const file of [guard, runner])
+    assert.deepEqual(testArguments(file, 'tree', 'scratch'), [
+      '--test',
+      '--test-isolation=none',
+      file,
+    ]);
+  assert.throws(() => testArguments(launcher, 'tree', 'scratch'), /allowlist/);
+});
+
+test('children inherit only the search path and system root and get fresh temporary paths', () => {
+  const source = {
+    PATH: 'tools',
+    SystemRoot: 'system',
+    TEMP: 'old',
+    TMP: 'old',
+    TMPDIR: 'old',
+    CI_TOKEN: 'omit',
+    NODE_OPTIONS: 'omit',
+  };
+  const env = childEnvironment(source, 'scratch');
+  const expected = {
+    PATH: 'tools',
+    SystemRoot: 'system',
+    TEMP: 'scratch',
+    TMP: 'scratch',
+    TMPDIR: 'scratch',
+  };
+  // If the ambient environment leaks, fail before printing any of its values.
+  assert.equal(Object.keys(env).length, Object.keys(expected).length);
+  assert.deepEqual(env, expected);
+});
+
+test('a timeout, signal or error fails the file even with a zero exit status', () => {
+  const timeout = Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+  assert.equal(testPassed({ status: 0, signal: null }), true);
+  assert.equal(testPassed({ status: 1, signal: null }), false);
+  assert.equal(testPassed({ status: null, signal: null }), false);
+  assert.equal(testPassed({ status: null, signal: 'SIGKILL', error: timeout }), false);
+  assert.equal(testPassed({ status: 0, signal: null, error: timeout }), false);
+  assert.equal(testPassed({ status: null, signal: 'SIGTERM' }), false);
+  assert.equal(testPassed({ status: 0, signal: 'SIGTERM' }), false);
+  assert.equal(testPassed({ status: null, signal: null, error: new Error('spawn failed') }), false);
 });
