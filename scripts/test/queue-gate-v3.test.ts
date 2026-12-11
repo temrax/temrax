@@ -486,14 +486,15 @@ test("run: a partial repair and an ordinary group commit are judged by B's pin; 
 
 // ---- The wrapper's own files --------------------------------------------------------------------
 
-test('own files: since the switch the required file starts version 3, whose graph reads whole; no shadow is left', () => {
+test('own files: since the switch the required file starts version 3, whose graph reads whole', () => {
   const required = own(REQUIRED_PATH);
   assert.ok(required);
   assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), V3_FILES);
-  assert.equal(own(SHADOW_PATH), null);
+  // Row M7.6c: the shadow starts version 4 (its tests: queue-gate-v4.test.ts).
+  assert.notEqual(own(SHADOW_PATH), null);
 });
 
 type Workflow = Record<string, unknown>;

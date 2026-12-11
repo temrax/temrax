@@ -481,6 +481,8 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
   'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
   'scripts/test/self-hosting.test.ts': 'lists the package folders, which it names',
+  'scripts/test/queue-gate-v4-gegenprobe.test.ts':
+    'lists scripts/queue-gate/v4/, the wrapper it checks, which it names',
 };
 
 test('guard: every test of the tree that runs the hooks or gitleaks is a gitleaks test, and none is a package test', () => {
