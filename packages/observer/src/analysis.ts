@@ -16,8 +16,6 @@ import {
   type ValuationTotal,
 } from '@temrax/pricing';
 import {
-  ObserverEventRefusal,
-  parseJournalEntry,
   type AmendmentPayload,
   type InterventionClass,
   type ObserverEvent,
@@ -29,8 +27,8 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
-import { comparableContent } from './event-content.ts';
-import { isText, readList } from './read-list.ts';
+import { readEvents } from './event-content.ts';
+import { readList } from './read-list.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -46,7 +44,7 @@ export interface UsageAttribution {
 }
 
 export interface AnalysisInput {
-  /** The journal's lines; each is read with `parseJournalEntry`, a refused one is counted. */
+  /** The journal's lines; each is read with `readJournalEntry`, a refused one is counted. */
   readonly journalLines: readonly string[];
   readonly attribution: UsageAttribution;
   readonly deliveries: readonly DeliveryFacts[];
@@ -216,36 +214,6 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const EVENT_ID = /^[0-9a-f]{64}$/u;
 // An adapter id: lowercase words joined by hyphens, as the adapters name themselves.
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
-
-// Every entry is read with the journal reader; an event repeated with the same content (an emitter
-// that sent it twice, or a source read again under another version) is read once, and an id that
-// names different content apart from the version attributes is left out whole.
-function readEvents(given: readonly string[]) {
-  const lines = readList(given, isText, 'journalLines');
-  const first = new Map<string, { readonly event: ObserverEvent; readonly content: string }>();
-  const conflicting = new Set<string>();
-  let refused = 0;
-  let duplicates = 0;
-  for (const line of lines) {
-    let event: ObserverEvent;
-    try {
-      event = parseJournalEntry(line).event;
-    } catch (error) {
-      if (!(error instanceof ObserverEventRefusal)) throw error;
-      refused += 1;
-      continue;
-    }
-    const content = comparableContent(event);
-    const earlier = first.get(event.eventId);
-    if (earlier === undefined) first.set(event.eventId, { event, content });
-    else if (earlier.content === content) duplicates += 1;
-    else conflicting.add(event.eventId);
-  }
-  const events = [...first.values()]
-    .filter((item) => !conflicting.has(item.event.eventId))
-    .map((item) => item.event);
-  return { events, refused, duplicates, conflicting: conflicting.size };
-}
 
 interface AttributedUnit {
   readonly delivery?: string;

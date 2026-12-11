@@ -38,7 +38,7 @@ import {
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
-import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
+import { readObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import {
   parseRouterJobRecord,
   RouterJobRecordRefusal,
@@ -441,7 +441,7 @@ function readClientRecord(
   };
   for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside)) {
     collected.lines.push(line);
-    const event = parseObserverEvent(line);
+    const event = readObserverEvent(line);
     const session = event.context.session;
     if (worktree === null || session === undefined || event.occurredAt === null) continue;
     const known = collected.sessions.get(session);

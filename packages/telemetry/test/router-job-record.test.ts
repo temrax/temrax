@@ -1,5 +1,5 @@
 // The router-job-record source against its recorded examples: per probe call a usage event and cost
-// events, or gaps, never a zero for a missing value (claim 13); no event for a probe outcome or a
+// events, or gaps, never a zero for a missing value (claim 13); a step for each probe outcome or billing
 // switch; version 1 (pin-11's probe record, never schema'd) and a malformed record are gaps
 // (claim 8); no free text of the record reaches an event (claim 20).
 import assert from 'node:assert/strict';
@@ -17,18 +17,19 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 const idOf = (digest: string, kind: string, place: string) =>
   sha256(['router-job-record', digest, kind, place].join('\n'));
 
-test('the recorded version 2 record: usage and both amounts of the API call, nothing for the remembered qualification, gaps for the call without usage', () => {
+test('the recorded version 2 record: usage and both amounts of the API call, a step for the remembered qualification, gaps for the call without usage', () => {
   const text = fixtureText(V2);
   const record = fixtureObject(V2);
   const events = eventsOf(read(text));
   assert.deepEqual(
     events.map((event) => event.kind),
-    ['usage', 'cost', 'cost', 'gap', 'gap'],
+    ['usage', 'cost', 'cost', 'gap', 'gap', 'router_step', 'router_step', 'router_step'],
   );
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'router-job-record',
-      adapterVersion: 1,
+      adapterVersion: 2,
+      clientVersion: null,
       formatVersion: '2',
     });
     assert.deepEqual(event.context, { ...telemetry.context, client: 'router' });
@@ -39,6 +40,10 @@ test('the recorded version 2 record: usage and both amounts of the API call, not
     provider: 'anthropic',
     model: 'claude-opus-5-5',
     billing: 'api',
+    effort: 'high',
+    contextTokens: null,
+    contextWindow: null,
+    cacheWriteTiers: null,
     tokens: { input: 1000, cachedInput: null, cacheWrite: null, output: 200, reasoning: null },
   });
   assert.deepEqual(apiEquivalent!.payload, {
@@ -54,7 +59,7 @@ test('the recorded version 2 record: usage and both amounts of the API call, not
   assert.deepEqual(usageGap!.payload, { dimension: 'usage', reason: 'missing_usage', records: 1 });
   assert.deepEqual(costGap!.payload, { dimension: 'cost', reason: 'missing_cost', records: 1 });
   // The events are found under the job's result digest, at the probe's place in the record; the
-  // remembered qualification (place 1) has none.
+  // remembered qualification (place 1) has only its step.
   const digest = record.result as string;
   assert.deepEqual(
     events.map((event) => event.eventId),
@@ -64,6 +69,7 @@ test('the recorded version 2 record: usage and both amounts of the API call, not
       idOf(digest, 'cost', 'probe-0-amount-paid'),
       idOf(digest, 'gap', 'probe-2-usage'),
       idOf(digest, 'gap', 'probe-2-cost'),
+      ...[0, 1, 2].map((index) => idOf(digest, 'router_step', 'probe-' + index)),
     ],
   );
 });
@@ -108,6 +114,19 @@ test('A1c-2: a probe call without usage gives a usage gap and a cost gap; its tw
         },
       ],
       ['cost', { basis: 'amount_paid', amountUsd: call.call.amountPaidUsd, priceCatalog: null }],
+      [
+        'router_step',
+        {
+          step: 'probe_outcome',
+          position: 1,
+          result: record.result,
+          channel: call.channel,
+          billing: 'api',
+          passed: true,
+          outcome: null,
+          qualification: null,
+        },
+      ],
     ],
   );
   assert.equal(eventsOf(read({ ...record, probes: [call] }))[0]!.kind, 'usage');
@@ -118,7 +137,7 @@ test('A1c-3: a job that stopped at the gate keeps its probe call; a record witho
   const stopped = { ...record, probes: [record.probes[2]] };
   assert.deepEqual(
     eventsOf(read(stopped)).map((event) => event.kind),
-    ['gap', 'gap'],
+    ['gap', 'gap', 'router_step'],
   );
   const doctor = { ...record, result: null };
   const text = JSON.stringify(doctor);
@@ -132,7 +151,7 @@ test('A1c-3: a job that stopped at the gate keeps its probe call; a record witho
 // Counter-test of the event mapping, written by hand from the rule: per probe that made a call,
 // usage or a usage gap; the API equivalent when known; the amount paid when known, else one cost
 // gap (`missing_price` without a catalogue, else `missing_cost`); a subscription's recorded 0 is
-// unknown; no call, no event.
+// unknown; one more step for every probe, with or without a call.
 const ORACLE: readonly {
   readonly name: string;
   readonly probe: Record<string, unknown>;
@@ -213,7 +232,7 @@ const ORACLE: readonly {
     expected: ['gap:usage/missing_usage', 'gap:cost/missing_cost'],
   },
   {
-    name: 'a failed probe with an outcome and a diagnostic: the call only, no outcome event',
+    name: 'a failed probe with an outcome and a diagnostic: the call and its outcome',
     probe: {
       billing: 'api',
       passed: false,
@@ -248,7 +267,7 @@ for (const row of ORACLE)
               ? `gap:${event.payload.dimension}/${event.payload.reason}`
               : event.kind,
       ),
-      row.expected,
+      [...row.expected, 'router_step'],
     );
   });
 
@@ -279,4 +298,40 @@ test('two runs without a result that recorded the same probes keep distinct even
   assert.ok(ids(first).every((id) => !ids(second).includes(id)));
   // Twin: the same record read again keeps its ids.
   assert.deepEqual(ids(first), ids({ ...first }));
+});
+
+test('probe results include remembered qualifications and billing steps carry no profile text', () => {
+  const job = fixtureObject(V2);
+  const from = { profile: 'first', billing: 'api' };
+  const to = { profile: 'second', billing: 'subscription' };
+  const switches = [
+    { kind: 'model', reason: 'unavailable', from, to: { ...to, billing: 'api' } },
+    { kind: 'billing', reason: 'credit_exhausted', from, to },
+  ];
+  const steps = eventsOf(read({ ...job, switches })).filter(
+    (event) => event.kind === 'router_step',
+  );
+  assert.deepEqual(
+    steps.map((step) => step.payload),
+    [
+      ...job.probes.map((probe: Record<string, unknown>, index: number) => ({
+        step: 'probe_outcome',
+        position: index + 1,
+        result: job.result,
+        channel: probe.channel,
+        billing: probe.billing,
+        passed: probe.passed,
+        qualification: probe.qualification,
+        outcome: probe.outcome,
+      })),
+      {
+        step: 'billing_switch',
+        position: 2,
+        result: job.result,
+        from: 'api',
+        to: 'subscription',
+        reason: 'credit_exhausted',
+      },
+    ],
+  );
 });

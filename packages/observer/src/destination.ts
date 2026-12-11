@@ -1,7 +1,7 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
-  parseJournalEntry,
+  readJournalEntry,
   type JournalEntry,
   type ObservationStream,
 } from '@temrax/schema/observer-event';
@@ -53,7 +53,7 @@ export class JournalLineRefused extends Error {
 }
 
 /**
- * Every line a destination writes is a journal entry `parseJournalEntry` accepts, of the
+ * Every line a destination writes is a journal entry `readJournalEntry` accepts, of the
  * destination's stream, and the lines of one append continue each other.
  */
 export function checkLines(lines: readonly string[], stream: ObservationStream): void {
@@ -63,7 +63,7 @@ export function checkLines(lines: readonly string[], stream: ObservationStream):
       throw new JournalLineRefused();
     let entry: JournalEntry;
     try {
-      entry = parseJournalEntry(line, { freeText: true });
+      entry = readJournalEntry(line, { freeText: true });
     } catch (error) {
       if (error instanceof ObserverEventRefusal) throw new JournalLineRefused();
       throw error;

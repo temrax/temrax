@@ -23,7 +23,7 @@ import {
 } from './structure.ts';
 
 const adapter = 'codex-rollout';
-const adapterVersion = 1;
+const adapterVersion = 2;
 // A rollout names the client version that wrote it in its first line; that version is an attribute
 // of every event read from the rollout and never decides what is read. The member names below are
 // the closed reading of the lines this adapter reads.
@@ -202,6 +202,7 @@ interface Reading {
   readonly thread: string;
   readonly out: string[];
   model: string | null;
+  effort: string | null;
   // The chain of accepted totals: usage is only ever the difference between two accepted totals
   // in a row. `null` before the first total and after any token count that was not accepted (an
   // unreadable, unknown-member or decreasing one); the next accepted total then only starts a new
@@ -229,7 +230,15 @@ function totalsOf(json: JsonRecord, payload: Record<string, unknown>, closed: bo
   const last = countersOf(json, info.last_token_usage);
   if (total === null || last === null || info.last_usage_includes_reasoning !== true)
     return 'refused';
-  return { total, last };
+  const window = info.model_context_window;
+  if (window != null && (!isExactCount(json, info, 'model_context_window') || window === 0))
+    return 'refused';
+  return {
+    total,
+    last,
+    contextWindow: typeof window === 'number' ? window : null,
+    contextTokens: last.input,
+  };
 }
 
 function readTokenCount(
@@ -257,16 +266,22 @@ function readTokenCount(
       return;
     }
     reading.started = true;
-    return emitUsage(reading, place, total, json);
+    return emitUsage(reading, place, total, json, totals);
   }
   const delta = difference(total, previous);
   if (delta === null) return breakChain(reading, place);
   reading.previous = total;
   if (isZero(delta)) return;
-  emitUsage(reading, place, delta, json);
+  emitUsage(reading, place, delta, json, totals);
 }
 
-function emitUsage(reading: Reading, place: string, tokens: Tokens, json: JsonRecord) {
+function emitUsage(
+  reading: Reading,
+  place: string,
+  tokens: Tokens,
+  json: JsonRecord,
+  { contextWindow, contextTokens }: { contextWindow: number | null; contextTokens: number | null },
+) {
   if (reading.model === null) {
     reading.out.push(
       gapLine(reading.frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 }),
@@ -278,7 +293,16 @@ function emitUsage(reading: Reading, place: string, tokens: Tokens, json: JsonRe
       reading.frame,
       'usage',
       place,
-      { provider: 'openai', model: reading.model, billing: null, tokens },
+      {
+        provider: 'openai',
+        model: reading.model,
+        effort: reading.effort,
+        billing: null,
+        tokens,
+        contextWindow,
+        contextTokens,
+        cacheWriteTiers: null,
+      },
       textOf(json.document, 'timestamp'),
     ),
   );
@@ -331,6 +355,7 @@ function readTurnContext(
     closed && payload !== null && isInside(payload, turnContextKeys, turnContextCountFree)
       ? textOf(payload, 'model')
       : null;
+  reading.effort = reading.model === null ? null : textOf(payload, 'effort');
   if (reading.model === null)
     reading.out.push(
       gapLine(reading.frame, `model\n${line.index}`, {
@@ -405,6 +430,7 @@ function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): str
     },
   );
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
     formatVersion: null,
@@ -437,17 +463,27 @@ function decodeRollout(
     return recordGap(lines, telemetry);
   const identity = pseudonym('codex-thread', thread);
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
-    formatVersion: clientVersionOf(meta, 'cli_version'),
+    formatVersion: 'structure-1',
+    clientVersion: clientVersionOf(meta, 'cli_version'),
     recordDigest: identity,
     telemetry,
     client: 'codex',
     session: identity,
   };
   // A gap that stands for several lines names no client version.
-  const several = { ...frame, formatVersion: null };
-  const reading: Reading = { frame, thread, out: [], model: null, previous: null, started: false };
+  const several = { ...frame, clientVersion: null };
+  const reading: Reading = {
+    frame,
+    thread,
+    out: [],
+    model: null,
+    effort: null,
+    previous: null,
+    started: false,
+  };
   const invalid = lines.filter((line) => line.json === null).length + (incompleteTail ? 1 : 0);
   if (invalid > 0)
     reading.out.push(

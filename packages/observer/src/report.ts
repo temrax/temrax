@@ -16,7 +16,7 @@ import {
 } from '@temrax/pricing';
 import {
   ObserverEventRefusal,
-  parseJournalEntry,
+  readJournalEntry,
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -237,7 +237,7 @@ export function selectStream(
   for (const line of readJournalLines(journalLines, 'journalLines')) {
     let event: ObserverEvent;
     try {
-      event = parseJournalEntry(line).event;
+      event = readJournalEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       lines.push(line);
@@ -387,7 +387,7 @@ function readEvents(lines: readonly string[]): ObserverEvent[] {
   const events = new Map<string, ObserverEvent>();
   for (const line of lines) {
     try {
-      const event = parseJournalEntry(line).event;
+      const event = readJournalEntry(line).event;
       if (!events.has(event.eventId)) events.set(event.eventId, event);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;

@@ -11,9 +11,8 @@ import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from 
 type Attempt = Result['attempts'][number];
 
 const adapter = 'router-result';
-// Version 2: an amount paid that is unknown is a gap also beside a known API equivalent, and a
-// recorded paid 0 of an attempt that may have run on a subscription is read as unknown.
-const adapterVersion = 2;
+// Version 3 records effort and explicitly leaves the assignment facts unknown.
+const adapterVersion = 3;
 // A router result is a few kilobytes; a larger file is not one.
 const maximumResultBytes = 1024 * 1024;
 
@@ -108,6 +107,10 @@ function attemptLines(
       eventLine(frame, 'usage', place, {
         provider: providerOf[attempt.channel],
         model: attempt.model,
+        effort: attempt.effort,
+        contextTokens: null,
+        contextWindow: null,
+        cacheWriteTiers: null,
         billing,
         tokens: {
           input: attempt.usage.inputTokens,
@@ -162,6 +165,7 @@ const decodeResultWith =
     }
     const digest = sha256(record.bytes);
     const frame: RecordFrame = {
+      schemaVersion: 2,
       adapter,
       adapterVersion,
       formatVersion,
@@ -171,7 +175,14 @@ const decodeResultWith =
     };
     const known = alignedBillings(result.attempts, billings);
     return [
-      eventLine(frame, 'review_outcome', 'outcome', reviewOutcome(result, digest)),
+      eventLine(frame, 'review_outcome', 'outcome', {
+        ...reviewOutcome(result, digest),
+        record: null,
+        binding: null,
+        round: null,
+        profile: null,
+        roleState: null,
+      }),
       ...result.attempts.flatMap((attempt, index) =>
         attemptLines(frame, result.route, attempt, index, known?.[index] ?? null),
       ),

@@ -6,7 +6,7 @@ import type {
 } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
-  parseObserverEvent,
+  readObserverEvent,
   type EventContext,
   type GapPayload,
   type ObserverEvent,
@@ -21,7 +21,7 @@ const attributionKeys = ['delivery', 'cut', 'run', 'role'] as const;
 function parsed(line: unknown): ObserverEvent | null {
   if (typeof line !== 'string') return null;
   try {
-    return parseObserverEvent(line);
+    return readObserverEvent(line);
   } catch (error) {
     if (error instanceof ObserverEventRefusal) return null;
     throw error;

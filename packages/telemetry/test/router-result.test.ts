@@ -24,6 +24,7 @@ const name = 'router-result-v1.json';
 const read = (value: string | object) =>
   readTelemetryRecord(routerResultSource, recordOf(value), telemetry);
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const unassigned = { record: null, binding: null, round: null, profile: null, roleState: null };
 const gap = (dimension: string, reason: string, formatVersion: string | null = '1') => ({
   dimension,
   reason,
@@ -41,7 +42,8 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'router-result',
-      adapterVersion: 2,
+      adapterVersion: 3,
+      clientVersion: null,
       formatVersion: '1',
     });
     assert.deepEqual(event.context, { ...telemetry.context, client: 'router' });
@@ -55,6 +57,7 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
     verdict: 'request_changes',
     findings: { blocker: 0, major: 2, minor: 1 },
     result: sha256(text),
+    ...unassigned,
   });
   assert.deepEqual(usageGap, { dimension: 'usage', reason: 'missing_usage', records: 1 });
   assert.deepEqual(costGap, { dimension: 'cost', reason: 'missing_cost', records: 1 });
@@ -62,6 +65,10 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
     provider: 'openai',
     model: 'example-model-a',
     billing: 'subscription',
+    effort: 'high',
+    contextTokens: null,
+    contextWindow: null,
+    cacheWriteTiers: null,
     tokens: { input: 4000, cachedInput: null, cacheWrite: null, output: 300, reasoning: null },
   });
   assert.deepEqual(cost, {
@@ -195,6 +202,7 @@ test('blocked, qa and role results give an outcome without verdict or findings',
         verdict: null,
         findings: null,
         result: sha256(JSON.stringify(refused)),
+        ...unassigned,
       },
     ],
   );
@@ -206,7 +214,14 @@ test('blocked, qa and role results give an outcome without verdict or findings',
   const [outcome] = eventsOf(read(qa));
   assert.deepEqual(
     { ...outcome!.payload, result: undefined },
-    { operation: 'qa', status: 'finished', verdict: null, findings: null, result: undefined },
+    {
+      operation: 'qa',
+      status: 'finished',
+      verdict: null,
+      findings: null,
+      result: undefined,
+      ...unassigned,
+    },
   );
   const approve = { ...fixtureObject(name), verdictLine: 'VERDICT: APPROVE' };
   assert.equal((eventsOf(read(approve))[0]!.payload as { verdict: string }).verdict, 'approve');

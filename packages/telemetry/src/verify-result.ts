@@ -15,8 +15,8 @@ import {
 } from './record.ts';
 
 const adapter = 'verify-result';
-// Version 2 reads Temrax's own verify result format version 1 beside the recorded format.
-const adapterVersion = 2;
+// Version 3 projects both verification formats into version 2 of the journal.
+const adapterVersion = 3;
 // The recorded verify-result format carries no version of its own; it is known by its exact key
 // set. A record with a `schemaVersion` names its format by that version: `1` is the verify result
 // format of `@temrax/schema/verify-result`, any other is a format this adapter version does not read.
@@ -82,6 +82,8 @@ interface RecordedVerification {
   readonly gate: boolean | null;
   readonly base_count: number | null;
   readonly candidate: string | null;
+  readonly base_sha: string | null;
+  readonly tree: string | null;
 }
 
 function readRecorded(record: TelemetryRecord): RecordedVerification {
@@ -115,6 +117,7 @@ function decodeVerification(
   if (formatVersion !== recordedFormat && formatVersion !== resultFormat)
     throw new TelemetryRecordRefusal();
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
     formatVersion,
@@ -122,8 +125,17 @@ function decodeVerification(
     telemetry,
     client: 'verify',
   };
+  const missingDelivery = () => [
+    gapLine(frame, 'delivery', { dimension: 'attribution', reason: 'missing_source', records: 1 }),
+  ];
+
   if (formatVersion === resultFormat) {
     const result = readResult(record);
+    if (result.mode === 'observing' && result.gateValid !== null)
+      return [
+        gapLine(frame, 'outcome', { dimension: 'source', reason: 'invalid_record', records: 1 }),
+      ];
+    if (telemetry.context.delivery === undefined) return missingDelivery();
     return [
       eventLine(
         frame,
@@ -137,6 +149,9 @@ function decodeVerification(
           complete: result.plan.bound,
           gateValid: result.gateValid,
           candidate: result.candidate,
+          mode: result.mode,
+          base: result.base,
+          tree: result.tree,
         },
         // When the run ended: the predicate places a verification before or after a merge by it.
         result.timing.endedAt,
@@ -144,6 +159,7 @@ function decodeVerification(
     ];
   }
   const verification = readRecorded(record);
+  if (telemetry.context.delivery === undefined) return missingDelivery();
   // An exit record written without Git context names no candidate and cannot be attributed.
   if (verification.candidate === null)
     return [
@@ -161,6 +177,9 @@ function decodeVerification(
       complete: verification.base_count !== null,
       gateValid: verification.gate,
       candidate: verification.candidate,
+      mode: null,
+      base: verification.base_sha,
+      tree: verification.tree,
     }),
   ];
 }

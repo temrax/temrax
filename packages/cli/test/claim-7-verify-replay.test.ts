@@ -38,7 +38,7 @@ test('claim 7: recorded verification results replayed through the observer stay 
   const context = {
     stream: 'operational' as const,
     observedAt: '2030-01-01T00:00:00.000Z',
-    context: {},
+    context: { delivery: 'TOY.1' },
   };
   const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
     healthy: ['written', 'collected'],

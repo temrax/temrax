@@ -18,7 +18,7 @@ import {
 import { clientVersionOf, isInside, outsideMembers, versionFreeIdentity } from './structure.ts';
 
 const adapter = 'claude-transcript';
-const adapterVersion = 1;
+const adapterVersion = 2;
 // The client writes no format version into a transcript; each line carries the version of the
 // client that wrote it, which is an attribute of the events read from that line and never decides
 // what is read. The member names below are the closed reading of an assistant line.
@@ -228,7 +228,9 @@ type Reading =
       readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
       readonly model: string;
       /** The client version of the line, an attribute only. */
-      readonly version: string;
+      readonly version: string | null;
+      readonly effort: string | null;
+      readonly cacheWriteTiers: { fiveMinutes: number; oneHour: number } | null;
     };
 
 // The members of an assistant line the closed reading does not name, at every level it reads.
@@ -282,11 +284,17 @@ function readLine(line: JsonLine): Reading {
   )
     return { kind: 'invalid', id };
   const usage = message.usage;
+  const effort = textOf(document, 'effort');
+  const cache = isPlainObject(usage) ? usage.cache_creation : null;
+  const fiveMinutes = countOf(line.json, cache, 'ephemeral_5m_input_tokens');
+  const oneHour = countOf(line.json, cache, 'ephemeral_1h_input_tokens');
   return {
+    effort,
+    cacheWriteTiers: fiveMinutes === null || oneHour === null ? null : { fiveMinutes, oneHour },
     kind: 'message',
     id,
     occurredAt: document.timestamp as string,
-    identity: exactText(line.json, [model, usage ?? null]),
+    identity: exactText(line.json, [model, effort, usage ?? null]),
     tokens: !Object.hasOwn(message, 'usage')
       ? 'missing_usage'
       : isPlainObject(usage)
@@ -317,6 +325,7 @@ function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): str
     ({ version, ...rest }) => rest,
   );
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
     formatVersion: null,
@@ -349,9 +358,10 @@ function decodeTranscript(
   // Gaps that stand for several lines name no client version; an event read from one message
   // carries the version of the line that wrote it.
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
-    formatVersion: null,
+    formatVersion: 'structure-1',
     recordDigest: identity,
     telemetry,
     client: 'claude-code',
@@ -395,7 +405,7 @@ function decodeTranscript(
     const place = `message
 ${id}`;
     const tokens = first!.tokens;
-    const written = { ...frame, formatVersion: first!.version };
+    const written = { ...frame, clientVersion: first!.version };
     out.push(
       typeof tokens === 'string'
         ? gapLine(written, place, { dimension: 'usage', reason: tokens, records: 1 })
@@ -403,7 +413,16 @@ ${id}`;
             written,
             'usage',
             place,
-            { provider: 'anthropic', model: first!.model, billing: null, tokens },
+            {
+              provider: 'anthropic',
+              model: first!.model,
+              billing: null,
+              tokens,
+              effort: first!.effort,
+              contextWindow: null,
+              contextTokens: tokens.input,
+              cacheWriteTiers: first!.cacheWriteTiers,
+            },
             first!.occurredAt,
           ),
     );

@@ -363,3 +363,76 @@ test('an inbox file read again unchanged is the same event, even where the filte
     ['intervention', 'usage', 'gap'],
   );
 });
+
+test('mixed versions keep the first usage, ignore the client release and detect a changed measurement', async (t) => {
+  const observer = observation(world(t, { repository: false }));
+  const old: Candidate = {
+    ...usage(),
+    context: { client: 'codex', session: 'a'.repeat(64) },
+    source: { adapter: 'codex-rollout', adapterVersion: 1, formatVersion: 'old' },
+  };
+  const current = {
+    ...old,
+    schemaVersion: 2,
+    source: {
+      adapter: 'codex-rollout',
+      adapterVersion: 2,
+      formatVersion: 'structure-1',
+      clientVersion: 'new',
+    },
+    payload: {
+      ...(old.payload as object),
+      contextWindow: 200,
+      contextTokens: 10,
+      effort: 'high',
+      cacheWriteTiers: null,
+    },
+  };
+  const first = { ...current, eventId: 'c'.repeat(64) };
+  observer.emit(old);
+  observer.emit(first);
+  assert.equal((await observer.collect()).appended, 2);
+  const original = await readJournal(observer.destination);
+  assert.deepEqual(
+    original.entries.map((row) => [row.schemaVersion, row.event.source, row.event.payload]),
+    [
+      [1, old.source, old.payload],
+      [2, first.source, first.payload],
+    ],
+  );
+  observer.emit(current);
+  observer.emit({ ...first, source: { ...first.source, clientVersion: null } });
+  const twice = await observer.collect();
+  assert.deepEqual([twice.duplicates, twice.refused, twice.appended], [2, 0, 0]);
+  const journal = await readJournal(observer.destination);
+  assert.deepEqual(journal, original);
+  observer.emit({ ...first, payload: { ...first.payload, effort: 'low' } });
+  assert.equal((await observer.collect()).olderReadingKept, 1);
+});
+
+test('the old verification stays unchanged when a new reading supplies the mode, base and tree', async (t) => {
+  const observer = observation(world(t, { repository: false }));
+  const old = {
+    ...intervention(),
+    kind: 'verification_outcome',
+    context: { delivery: 'TOY.1', client: 'verify' },
+    source: { adapter: 'verify-result', adapterVersion: 2, formatVersion: '1' },
+    payload: {
+      run: 'c'.repeat(64),
+      candidate: 'd'.repeat(40),
+      status: 'passed',
+      complete: true,
+      gateValid: null,
+    },
+  };
+  observer.emit(old);
+  assert.equal((await observer.collect()).appended, 1);
+  observer.emit({
+    ...old,
+    schemaVersion: 2,
+    source: { ...old.source, adapterVersion: 3, clientVersion: null },
+    payload: { ...old.payload, mode: 'observing', base: 'b'.repeat(40), tree: 'a'.repeat(40) },
+  });
+  assert.equal((await observer.collect()).duplicates, 1);
+  assert.deepEqual(await entriesOf(observer), [old]);
+});

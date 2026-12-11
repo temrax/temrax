@@ -1,11 +1,11 @@
-// The append-only journal (REQ-OBS-002): one `parseJournalEntry` line per event, numbered from 0,
+// The append-only journal (REQ-OBS-002): one `readJournalEntry` line per event, numbered from 0,
 // each naming the SHA-256 of the previous accepted entry's exact line. A line that is not a valid
 // entry is excluded and counted; a valid entry that does not continue the chain means the journal
 // was rewritten or reordered, and nothing after it is accepted.
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
-  parseJournalEntry,
+  readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -47,7 +47,7 @@ export async function readJournal(
   for await (const line of destination.lines()) {
     let entry: JournalEntry;
     try {
-      entry = parseJournalEntry(line, { freeText });
+      entry = readJournalEntry(line, { freeText });
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       invalid++;
@@ -68,7 +68,7 @@ export async function readJournal(
   return { entries, tip, invalid, outOfChain };
 }
 
-/** Builds the entry lines that continue the tip; each line passes `parseJournalEntry` first. */
+/** Builds the entry lines that continue the tip; each line passes `readJournalEntry` first. */
 export function journalLines(
   tip: JournalTip | null,
   events: readonly ObserverEvent[],
@@ -80,9 +80,15 @@ export function journalLines(
   let sequence = tip === null ? 0 : tip.sequence + 1;
   let previous = tip === null ? null : tip.hash;
   for (const event of events) {
-    const line = JSON.stringify({ schemaVersion: 1, sequence, recordedAt, previous, event });
+    const line = JSON.stringify({
+      schemaVersion: event.schemaVersion,
+      sequence,
+      recordedAt,
+      previous,
+      event,
+    });
     try {
-      parseJournalEntry(line, { freeText });
+      readJournalEntry(line, { freeText });
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refused++;
