@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -47,6 +47,22 @@
       {
         "provider": "anthropic",
         "name": "TEMRAX_ANTHROPIC_API_KEY"
+      }
+    ]
+  },
+  "security": {
+    "providerData": [
+      {
+        "provider": "openai",
+        "operations": ["review", "role"],
+        "sides": ["base", "candidate"],
+        "attachments": false
+      },
+      {
+        "provider": "anthropic",
+        "operations": ["review"],
+        "sides": ["base", "candidate"],
+        "attachments": false
       }
     ]
   },

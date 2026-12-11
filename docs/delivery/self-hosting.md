@@ -1709,6 +1709,88 @@ with `--preceding-tool` naming the `pin-12` clone, which stays on the host for t
 judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
 the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+## Raising the pin to `pin-14` and the configuration to version 6
+
+`pin-14` names `cb0c7b4`, the commit of `main` that merged the review starter and the contract-head
+tool reading configuration version 6
+([pull request 223](https://github.com/temrax/temrax/pull/223)). Its merge group run passed. With
+it, [`temrax.config.json`](../../temrax.config.json) moves to version 6 in the same pull request,
+because `pin-13` cannot read version 6 and `pin-14` sends nothing without a data release. Beyond
+`pin-13` the pinned tool holds:
+
+- the project's data release (REQ-SEC-003):
+  - configuration version 6 and its reader, `security.providerData`
+    ([pull request 219](https://github.com/temrax/temrax/pull/219));
+  - the router sends only under it: no release, or a provider or operation it does not name, and
+    nothing is sent; a provider's view is built under its release
+    ([pull request 220](https://github.com/temrax/temrax/pull/220));
+- the review starter and the contract-head tool take version 5 or later
+  ([pull request 223](https://github.com/temrax/temrax/pull/223));
+- the preliminary local judgement and the CLI gate under a required queue gate
+  ([pull request 222](https://github.com/temrax/temrax/pull/222));
+- job V takes the contract's authorization from P's plan
+  ([pull request 224](https://github.com/temrax/temrax/pull/224)), and the shadow's wrapper version
+  4 runs P, V and G in the merge queue run
+  ([pull request 212](https://github.com/temrax/temrax/pull/212));
+- the observer's collection reads everything the project names, and the client sources are read by
+  structure ([pull requests 221](https://github.com/temrax/temrax/pull/221) and
+  [216](https://github.com/temrax/temrax/pull/216)).
+
+`pin-13` (`e214407`) stays the last good revision before it. Review, gate and the queue gate stay
+`observing`. The verdict, decision and router job records keep their versions, and so do the probe's
+pass criteria (version 4) and the launcher script audit (version 3): no route re-qualifies.
+
+**This repository's data release** (the owner's decision of 2026-12-11):
+
+| Provider    | Operations       | Sides               | Attachments | Exclusions of its own |
+| ----------- | ---------------- | ------------------- | ----------- | --------------------- |
+| `openai`    | `review`, `role` | `base`, `candidate` | no          | none                  |
+| `anthropic` | `review`         | `base`, `candidate` | no          | none                  |
+
+Every role of `router.assignments` (`review-of-claude`, `review-of-codex`, `review`) runs a review
+through `openai-review` or `anthropic-review`, so every pair of provider and operation the file uses
+is released; `scripts/test/self-hosting.test.ts` holds both. Google has no entry; it gets one with
+its own packages. The release narrows nothing, so every view and its hash stay what the global
+rules give, and the gate's comparison under the global rules (until M1.S1d) reads no verdict of
+this repository as `view_changed`.
+
+**What changes with it.**
+
+- **Nothing is sent without the release.** A review, a role call or a probe of `pin-14` refuses
+  before any call when the configuration names no release (`provider_data_missing`) or does not
+  release the provider for the operation (`provider_data_unreleased`). `temrax doctor
+--probe-profiles` with `--config-dir` probes only a provider the release names for `review`.
+- **The host mark stays.** It is a host file and carries over from `pin-13`; `temrax doctor` shows
+  `host.personal` with `openai` and `anthropic`.
+- **The tool.** Reviews and submits on a base that names `pin-14` use the `pin-14` clone. A review or
+  submit whose base still names `pin-13` keeps the `pin-13` clone.
+
+**The tag before the pull request is ready**, as for `pin-13`: the annotated tag `pin-14` is pushed
+on `cb0c7b4` before this pull request is marked ready, and `git ls-remote` shows
+`refs/tags/pin-14^{}` at that commit.
+
+**The clone.** `pin-14` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `cb0c7b4`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`. The host mark needs no new step.
+
+### The way back to `pin-13`
+
+`pin-13` cannot read version 6: its loader refuses the file with `unsupported_version`. Returning
+to `pin-13` is therefore one rule pull request that sets the pin record back to `pin-13`
+(`e214407`) **and** `temrax.config.json` back to version 5 without `security.providerData`, in the
+same pull request, as at the raise from `pin-7` to `pin-8`. It was practised once against a scratch
+copy: `pin-13`'s CLI (`temrax slot status --config-dir`) reads the version-5 file of `cb0c7b4` and
+refuses this version-6 file with `config_refused`, `unsupported_version`. After the return:
+
+- `pin-13` sends without a data release check, as before `pin-14`;
+- the starter and the contract-head tool at the base still take version 5 or later;
+- the records written meanwhile stay readable, since the record versions did not change.
+
+The return changes the configuration, so it is not of the recovery class: it is reviewed through
+`pin-14`, the pin of its base, and submitted through the launcher, whose gate only observes. When
+the launcher refuses, the owner adds it to the merge queue on the platform, as for `pin-8`
+([when the gate blocks its own repair](#the-way-back)).
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
