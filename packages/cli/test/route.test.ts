@@ -395,9 +395,13 @@ test(
   compiledToyOptions(),
   async (t) => {
     for (const slow of [true, false]) {
-      // A job time limit of four seconds, from the configuration of the base commit.
+      // A job time limit from the configuration of the base commit: four seconds, or twenty on
+      // Windows, where one whole job with the quick client takes longer than four.
       const world = makeWorld(t, {
-        config: { ...CONFIG, router: { ...CONFIG.router, timeoutMs: 4000 } },
+        config: {
+          ...CONFIG,
+          router: { ...CONFIG.router, timeoutMs: process.platform === 'win32' ? 20_000 : 4000 },
+        },
       });
       const pidFile = join(world.root, 'during.pid');
       // During each model call the client waits for a helper of its own that records its process
@@ -407,7 +411,7 @@ test(
         [
           "const fs = require('node:fs');",
           'fs.writeFileSync(process.argv[2], String(process.pid));',
-          `setTimeout(() => {}, ${slow ? 60_000 : 0});`,
+          `setTimeout(() => {}, ${slow ? 90_000 : 0});`,
         ].join('\n'),
       );
       const stub = claudeStub(join(world.root, 'claude'), {
@@ -431,7 +435,7 @@ test(
           () => process.kill(pid, 0),
           (error: NodeJS.ErrnoException) => error.code === 'ESRCH',
         );
-        assert.ok(Date.now() - started < 50_000);
+        assert.ok(Date.now() - started < 80_000);
       } else {
         assert.equal(exit, EXIT.passed);
         assert.equal(result.status, 'finished');
