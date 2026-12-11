@@ -4,6 +4,8 @@
 // however many runs follow. Every run writes its inbox files anew, as `temrax observe` does.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { readJournal, type CollectResult } from '../src/index.ts';
 import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
@@ -310,4 +312,54 @@ test('free text switched off after a note was journaled: a newer reading is stil
   );
   // The journal keeps the first reading, note included.
   assert.equal((entries[0]!.payload as Candidate).note, 'asked about the toy rule');
+});
+
+let placed = 0;
+/** Writes a record into the inbox as an inbox file, without the emitter's own filter pass. */
+function place(observer: ReturnType<typeof observation>, candidate: Candidate): void {
+  placed += 1;
+  const name = `${String(placed).padStart(16, '0')}-1-${String(placed).padStart(6, '0')}-0123456789abcdef.json`;
+  writeFileSync(join(observer.inbox(), name), `${JSON.stringify(candidate)}\n`);
+}
+
+test('an inbox file read again unchanged is the same event, even where the filter would rewrite its stored form', async (t) => {
+  const observer = observation(world(t));
+  // Two UUID forms overlapping in one identifier: the filter's rewrite leaves another UUID form.
+  // Built here, so no file holds an identifier of that form.
+  const overlapping = [8, 4, 4, 4, 12, 4, 4, 4, 12].map((size) => '1'.repeat(size)).join('-');
+  const first = usage();
+  const record = { ...first, context: { run: overlapping } };
+  observer.emit(intervention());
+  await observer.collect();
+  place(observer, record);
+  assert.equal((await observer.collect()).appended, 1);
+  for (const run of [1, 2]) {
+    place(observer, reading(record, { adapterVersion: 2 }, `2026-01-0${run + 2}T00:00:00Z`));
+    assert.deepEqual(
+      facts(await observer.collect()),
+      { status: 'collected', appended: 0, duplicates: 1, refused: 0, olderReadingKept: 0 },
+      `run ${run}`,
+    );
+  }
+  // Twin: the same file with a changed value is refused and disclosed once.
+  const payload = first.payload as Candidate;
+  const tokens = { input: 13, cachedInput: null, cacheWrite: null, output: 2, reasoning: null };
+  for (const run of [1, 2]) {
+    place(observer, { ...record, payload: { ...payload, tokens } });
+    assert.deepEqual(
+      facts(await observer.collect()),
+      {
+        status: 'collected',
+        appended: run === 1 ? 1 : 0,
+        duplicates: 0,
+        refused: 1,
+        olderReadingKept: 1,
+      },
+      `changed run ${run}`,
+    );
+  }
+  assert.deepEqual(
+    (await entriesOf(observer)).map((event) => event.kind),
+    ['intervention', 'usage', 'gap'],
+  );
 });

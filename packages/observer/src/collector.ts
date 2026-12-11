@@ -118,14 +118,17 @@ function readInbox(
   observedAt: string,
 ): InboxRead {
   const { settings, stream } = options;
-  // A journal entry is compared as the current settings would keep it, like every inbox record:
-  // free text switched off since it was written must not make the same reading differ.
-  const asKept = (event: ObserverEvent): ObserverEvent => {
+  // A journal entry matches a reading in the form it was stored in, which the filter wrote once,
+  // as it writes every inbox record once; or in the form the current settings keep of it, so that
+  // free text switched off since it was written does not make the same reading differ. The filter
+  // is not applied twice to the stored form alone: a second pass may rewrite an identifier again.
+  const forms = (event: ObserverEvent): readonly string[] => {
+    const stored = comparableContent(event);
     const kept = filterStored(event, settings);
-    return kept.status === 'kept' ? kept.event : event;
+    return kept.status === 'kept' ? [stored, comparableContent(kept.event)] : [stored];
   };
-  const known = new Map(
-    journal.entries.map((entry) => [entry.event.eventId, comparableContent(asKept(entry.event))]),
+  const known = new Map<string, readonly string[]>(
+    journal.entries.map((entry) => [entry.event.eventId, forms(entry.event)]),
   );
   const read: InboxRead = {
     events: [],
@@ -141,8 +144,8 @@ function readInbox(
     const content = comparableContent(event);
     if (prior === undefined) {
       read.events.push(event);
-      known.set(event.eventId, content);
-    } else if (prior === content) read.duplicates++;
+      known.set(event.eventId, [content]);
+    } else if (prior.includes(content)) read.duplicates++;
     else return false;
     return true;
   };
