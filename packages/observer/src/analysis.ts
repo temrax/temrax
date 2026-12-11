@@ -301,27 +301,47 @@ const routerProbeGateId = (digest: string) =>
 /**
  * The inferred probe-gate gaps a job record has replaced: for each result whose job record gave
  * events (under the result's digest), the gap `router-probe-gate` inferred for that result. Whether
- * the record or the result was collected first, the probe calls count once.
+ * the record or the result was collected first, the probe calls count once. An id counts only with
+ * the adapter and kind it was computed for: a record's event must be the `router-job-record`
+ * adapter's, and only a `router-probe-gate` gap is replaced, so no other event is ever dropped.
  */
 export function supersededProbeGates(events: readonly ObserverEvent[]): ReadonlySet<string> {
-  const ids = new Set(events.map((event) => event.eventId));
+  const byId = new Map(events.map((event) => [event.eventId, event]));
+  const holds = (id: string, adapter: string, kind: ObserverEvent['kind']) => {
+    const found = byId.get(id);
+    return found !== undefined && found.source.adapter === adapter && found.kind === kind;
+  };
   const superseded = new Set<string>();
   for (const outcome of events) {
     if (outcome.kind !== 'review_outcome' || outcome.source.adapter !== ROUTER) continue;
     const digest = outcome.payload.result;
+    const gate = routerProbeGateId(digest);
+    if (!holds(gate, 'router-probe-gate', 'gap')) continue;
     const recorded = Array.from({ length: MAXIMUM_PROBES }, (_, index) => `probe-${index}`).some(
       (place) =>
-        [
-          adapterEventId(JOB_RECORD, digest, 'usage', place),
-          adapterEventId(JOB_RECORD, digest, 'gap', `${place}-usage`),
-          adapterEventId(JOB_RECORD, digest, 'cost', `${place}-api-equivalent`),
-          adapterEventId(JOB_RECORD, digest, 'cost', `${place}-amount-paid`),
-          adapterEventId(JOB_RECORD, digest, 'gap', `${place}-cost`),
-        ].some((id) => ids.has(id)),
+        (
+          [
+            ['usage', place],
+            ['gap', `${place}-usage`],
+            ['cost', `${place}-api-equivalent`],
+            ['cost', `${place}-amount-paid`],
+            ['gap', `${place}-cost`],
+          ] as const
+        ).some(([kind, at]) =>
+          holds(adapterEventId(JOB_RECORD, digest, kind, at), JOB_RECORD, kind),
+        ),
     );
-    if (recorded) superseded.add(routerProbeGateId(digest));
+    if (recorded) superseded.add(gate);
   }
   return superseded;
+}
+
+/**
+ * The replaced probe-gate gaps of a journal, read as `analyze` reads it (an id with two contents is
+ * left out whole), so that the report and the analysis drop the same gaps.
+ */
+export function replacedProbeGates(journalLines: readonly string[]): ReadonlySet<string> {
+  return supersededProbeGates(readEvents(journalLines).events);
 }
 
 // Router calls by their usage event id, paired with the recorded API-equivalent amount through the

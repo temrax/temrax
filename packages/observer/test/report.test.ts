@@ -1256,3 +1256,85 @@ test('an inferred probe-gate gap is replaced by the job record of its result, in
   assert.equal(gateGaps(alone).length, 1);
   assert.deepEqual(alone.deliveries[0]!.coverage.gapEvents, { 'cost/missing_cost': 1 });
 });
+
+// A result, the gap router-probe-gate infers for it, and events placed at the ids a job record's
+// first probe call would take.
+function gateScene(name: string) {
+  const context = { delivery: 'TOY.1', role: 'review-of-toy' };
+  const digest = sha256(`toy-result-${name}`);
+  const result = routerResult(
+    name,
+    {
+      operation: 'review',
+      status: 'finished',
+      verdict: 'approve',
+      findings: { blocker: 0, major: 0, minor: 0 },
+    },
+    [{ model: 'invented-reviewer', input: 1000, output: 100, recordedUsd: 0.003, paidUsd: 0.003 }],
+    context,
+  );
+  const gateId = sha256(['router-probe-gate', digest, 'gap', 'probe-gate'].join('\n'));
+  const probeId = sha256(['router-job-record', digest, 'usage', 'probe-0'].join('\n'));
+  const usage = (adapter: string, eventId: string, input = 500) =>
+    event(
+      'usage',
+      {
+        provider: 'openai',
+        model: 'invented-reviewer',
+        billing: 'api',
+        tokens: { input, cachedInput: null, cacheWrite: null, output: 50, reasoning: null },
+      },
+      { adapter, context: { ...context, client: 'router' }, eventId },
+    );
+  const gate = event(
+    'gap',
+    { dimension: 'cost', reason: 'missing_cost', records: 1 },
+    { adapter: 'router-probe-gate', context: { ...context, client: 'router' }, eventId: gateId },
+  );
+  return { result, gate, gateId, probeId, usage };
+}
+const gateGapsOf = (report: ReturnType<typeof reportOf>) =>
+  report.gaps.filter((gap) => gap.id === 'probe_gate_cost').length;
+
+test('only a job record event replaces an inferred gate gap: another adapter at the computed id does not; its twin does', () => {
+  const { result, gate, probeId, usage } = gateScene('foreign-at-probe');
+  // Another adapter's event at the id of the record's first probe call: the gap stays.
+  const foreign = reportOf(journal([...result, gate, usage('toy-adapter', probeId)]));
+  assert.equal(gateGapsOf(foreign), 1);
+  assert.deepEqual(foreign.deliveries[0]!.coverage.gapEvents, { 'cost/missing_cost': 1 });
+  // Twin: the record's own event at that id replaces it.
+  const own = reportOf(journal([...result, gate, usage('router-job-record', probeId)]));
+  assert.equal(gateGapsOf(own), 0);
+  assert.equal(own.deliveries[0]!.cost.valued, 2);
+});
+
+test('an event at the gate id that is no probe-gate gap is never dropped, even beside a job record', () => {
+  const { result, gateId, probeId, usage } = gateScene('usage-at-gate');
+  // A usage event that happens to sit at the computed gate id: it is valued, not dropped.
+  const report = reportOf(
+    journal([
+      ...result,
+      usage('router-job-record', probeId),
+      usage('router-job-record', gateId, 700),
+    ]),
+  );
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
+});
+
+test('a probe event written twice with two contents counts for neither the analysis nor the report, and the gap stays in both', () => {
+  const { result, gate, probeId, usage } = gateScene('conflicting-probe');
+  const lines = journal([
+    ...result,
+    gate,
+    usage('router-job-record', probeId, 500),
+    usage('router-job-record', probeId, 600),
+  ]);
+  // The report is built without a refusal, and the gap the analysis keeps is the report's too.
+  const report = reportOf(lines);
+  assert.equal(gateGapsOf(report), 1);
+  assert.deepEqual(report.deliveries[0]!.coverage.gapEvents, { 'cost/missing_cost': 1 });
+  // Twin: one content of the probe event replaces the gap in both.
+  const single = reportOf(journal([...result, gate, usage('router-job-record', probeId, 500)]));
+  assert.equal(gateGapsOf(single), 0);
+  assert.deepEqual(single.deliveries[0]!.coverage.gapEvents, {});
+});
