@@ -108,6 +108,8 @@ For a concrete selection the command runs every listed file in it. For the whole
 it runs every listed file present in the tracked tree, even when the test itself is unchanged.
 This lets a change to `scripts/ci/plan.ts` alone exercise `ci-runner.test.ts` before queueing.
 CI still runs its original plan.
+With [`--wsl <distribution>`](../design/local-selection.md), the command also runs selected
+tests the host left to CI for changed packages and for changes under `scripts/`.
 
 ## Windows parts
 
