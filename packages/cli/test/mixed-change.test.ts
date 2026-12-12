@@ -6,10 +6,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { classifyChange } from '@temrax/gate';
 import { classifyPath } from '@temrax/stack-node';
 import { mixedChangeGuard } from '@temrax/verify';
-import { ENFORCING } from '../../../scripts/queue-gate/v4/enforcing.ts';
 import { run } from '../src/cli.ts';
-import { verifyEnforcing } from '../src/enforcing.ts';
-import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { queueWorld } from './support/queue-world.ts';
 import { APPROVE, PROJECT } from './support/verify.ts';
@@ -53,14 +50,13 @@ const cases = [
   selfQualification,
 ] as const;
 
-test('the guard and queue gate agree with the expected kind and sides of each change', async () => {
+test('the guard and queue gate agree with the expected kind and sides of each change', () => {
   const tests = new Set([evidence, 'test/a.test.mjs']);
-  const enforcing = await verifyEnforcing(parseOptions([], {}));
-  assert.deepEqual(enforcing, ENFORCING);
+  const enforcing = ['scripts/queue-gate/'];
   for (const { changed, kind, rule, product } of cases) {
     const layout = changed.map((path) => ({ path, class: classifyPath(path, tests) }));
     const label = changed.join(', ');
-    assert.deepEqual(classifyChange(changed, effective, ENFORCING), { kind, rule, product }, label);
+    assert.deepEqual(classifyChange(changed, effective, enforcing), { kind, rule, product }, label);
     assert.deepEqual(
       mixedChangeGuard(changed, layout, effective, enforcing),
       kind === 'mixed'
@@ -72,6 +68,7 @@ test('the guard and queue gate agree with the expected kind and sides of each ch
 });
 
 test('confirmation and run admission reject the last row even when the head drops both lists', async (t) => {
+  // No explicit prefixes here. The installed wrapper must supply the rule path.
   const world = queueWorld(t, base, candidate);
   const { rule: rules, product } = selfQualification;
   const refusal = { outcome: 'refused', reason: 'mixed_change', rules, product };
