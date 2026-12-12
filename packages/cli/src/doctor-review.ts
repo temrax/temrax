@@ -1,8 +1,7 @@
 // The review check of `temrax doctor` (REQ-REVIEW-011): the role-list entries the family policy
-// always skips. In configuration version 5 a role names no author family, so the entries skipped
-// for every author set are those of a role of `router.assignments` without a `review.familyPolicy`
-// entry: such a role is blocked (REQ-REVIEW-003). The check only reads the configuration.
-import { fromVersion5 } from '@temrax/core/config';
+// always skips. A missing policy blocks a review role for every author set (REQ-REVIEW-003).
+// Work roles never enter review selection.
+import { fromVersion5, workSettings } from '@temrax/core/config';
 import type { EffectiveConfig, FamilyPolicy } from '@temrax/core/config';
 import type { Check } from './doctor.ts';
 
@@ -21,8 +20,9 @@ export interface SkippedRole {
 export function skippedRoleEntries(config: EffectiveConfig): SkippedRole[] {
   if (!fromVersion5(config)) return [];
   const policies = new Set(config.review.familyPolicy.map((entry) => entry.role));
+  const workers = new Set(workSettings(config).roles);
   return config.router.assignments
-    .filter((assignment) => !policies.has(assignment.role))
+    .filter(({ role }) => !workers.has(role) && !policies.has(role))
     .map((assignment) => ({
       role: assignment.role,
       policy: null,
@@ -48,7 +48,9 @@ export function roleListCheck(id: string, config: EffectiveConfig, steps: string
     steps.push(
       `The role list of ${entry.role} has entries the family policy always skips: review.familyPolicy has no entry for ${entry.role}, so every review of that role is blocked. Add a family policy for the role, or remove its role list from router.assignments.`,
     );
-  return roles.length === 0
-    ? { id, status: 'passed', reason: null, detail: { roles: config.router.assignments.length } }
-    : { id, status: 'blocked', reason: ROLE_ENTRIES_SKIPPED, detail: { roles } };
+  if (roles.length)
+    return { id, status: 'blocked', reason: ROLE_ENTRIES_SKIPPED, detail: { roles } };
+  // The configuration reader requires a distinct assignment for every work role.
+  const count = config.router.assignments.length - workSettings(config).roles.length;
+  return { id, status: 'passed', reason: null, detail: { roles: count } };
 }

@@ -1,7 +1,14 @@
-import type { EffectiveConfig } from '@temrax/core/config';
+import { workSettings, type EffectiveConfig } from '@temrax/core/config';
 import { providerDataOf } from '@temrax/router';
 import { checkConfiguredSecrets, compileSecretPatterns } from '@temrax/schema/config';
 import type { JobConfig } from './job-run.ts';
+import { CliRefusal } from './outcome.ts';
+
+// Check each trusted source before reducing it to job settings, which omit work roles.
+export function requireReadRole(config: EffectiveConfig, role: string): void {
+  if (workSettings(config).roles.includes(role))
+    throw new CliRefusal('role_unassigned', 'this role is reserved for work');
+}
 
 // Both inputs have passed their versioned readers. Take the installation settings by name so
 // its release cannot survive a missing base release, even on an older configuration.

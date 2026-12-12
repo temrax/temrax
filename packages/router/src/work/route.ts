@@ -74,5 +74,6 @@ export async function runCodexWork(command: WorkCommand) {
     },
     ...(cause === null ? {} : { cause }),
   });
-  return { result, text: attempt.text, directory, profile: profile.id };
+  const reason = cause === 'invalid_response' ? attempt.reason : undefined;
+  return { result, text: attempt.text, directory, profile: profile.id, reason };
 }

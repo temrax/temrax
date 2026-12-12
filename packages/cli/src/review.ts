@@ -77,6 +77,7 @@ import {
   utf8File,
 } from './review-input.ts';
 import { checkOutputFiles, writeJobRecordOf } from './route.ts';
+import { requireReadRole } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -283,10 +284,11 @@ async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
-  override: string | undefined,
+  request?: Pick<RunRequest, 'override'>,
 ): Promise<Planned> {
   const { vcs, pull } = await readPull(host, target);
-  const config = await baseConfig(target, pull.base, override);
+  const config = await baseConfig(target, pull.base, request?.override);
+  if (request) requireReadRole(config, target.role);
   const records = await roleRecords(target);
   const newest = records.reduce<StoredGovernanceRecord<Kind> | null>(
     (latest, stored) =>
@@ -432,7 +434,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const target = pullTarget(host, options);
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
-  const planned = await planReview(host, places, target, undefined);
+  const planned = await planReview(host, places, target);
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   host.write(
     JSON.stringify({
@@ -617,7 +619,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
-  const planned = await planReview(host, places, target, request.override);
+  const planned = await planReview(host, places, target, request);
   const { vcs, pull, pair, config, plan, read } = planned;
   const review = reviewSettings(config);
   const effect = mergeGovernanceSettings(config).verdict.effectLevel;
