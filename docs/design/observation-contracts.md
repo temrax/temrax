@@ -235,6 +235,31 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   The platform's version 1 landing remains readable without the additional Git binding.
   It cannot supply that binding for comparison.
 
+### Codex subagent activity
+
+One collection joins the selected rollouts across folders. Only files that pass the reader's
+checks contribute markers or links. The same checks apply to the joined events. A child's
+session metadata identifies its parent through `source.subagent.thread_spawn.parent_thread_id`
+or `parent_thread_id`. Both must agree when present. A lone string field `other` under
+`source.subagent` makes no parent claim. Read only `SubAgentActivity` items in the parent's
+`item_completed` events. Check member names down to the item and the spawn record. Exclude
+inherited ordinals and markers from a fork's previous thread. Keep turn and usage readings
+independent of this projection.
+
+Pair one `started` marker with one distinct `completed` marker for the same child in the same
+parent thread and turn. Order markers by their UTC timestamps across all files. A marker
+before that child's start in the same turn contradicts the pair. A sibling's marker anywhere
+in the interval, including either endpoint, makes the span ambiguous. An interaction in a
+later turn does not start another span. Neither interruption, turn end nor end of file supplies
+a missing completion. For missing, ambiguous or invalid evidence, the child's pseudonym and
+the reason identify one time gap even if only the link is known.
+
+Both version 2 `time_span` events carry the parent's session pseudonym, client `codex`, the
+marker file's client version when available, phase `subagent`, activity `work` and a null
+wait reason. Repeated copies count once and carry a null client version if the copies disagree
+on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
+two event IDs. These observations create no delivery window and imply no session shutdown.
+
 ### What M2.O5 needs from event schema version 2
 
 The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue
