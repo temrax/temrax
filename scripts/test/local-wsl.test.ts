@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { localPlan, planWithTools, runSelection, wslPlan } from '../ci/local-selection.ts';
-import { installedLinks, runWslFiles, wslDistribution, wslTestArguments } from '../ci/local-wsl.ts';
+import { cachedPnpm, runWslFiles, wslDistribution, wslTestArguments } from '../ci/local-wsl.ts';
 
 const script = 'scripts/test/pinned-gate.test.ts';
 const guard = 'scripts/test/ci-select.test.ts';
@@ -65,7 +65,7 @@ test('only selected tool users under a changed root cause a tool probe', (t) => 
   assert.equal(probe.mock.callCount(), 2);
 });
 
-test('the workspace links suffice for unit tests beside the dedicated integration jobs', () => {
+test('only the dedicated Docker job stays out of the frozen workspace', () => {
   const changes = ['packages/bench/package.json', 'packages/core/README.md'];
   const files = [
     'packages/bench/test/resources-docker.test.ts',
@@ -76,11 +76,8 @@ test('the workspace links suffice for unit tests beside the dedicated integratio
   ];
   const deferred = files.map((file) => ({ file, reason: 'host' }));
   const plan = wslPlan(changes, deferred, { gitleaks: true, gh: true });
-  assert.deepEqual(plan.run, files.slice(3));
-  assert.deepEqual(
-    plan.left.map(({ reason }) => reason),
-    ['needs Docker', 'needs Linux TypeScript', 'needs pnpm and Linux TypeScript'],
-  );
+  assert.deepEqual(plan.run, files.slice(1));
+  assert.deepEqual(plan.left, [{ file: files[0], reason: 'needs Docker' }]);
   assert.deepEqual(wslPlan([], deferred, { gitleaks: true, gh: true }).left, deferred);
 });
 
@@ -101,9 +98,10 @@ test('each Linux child gets a fresh environment, a timeout and one literal file 
     '--exec',
     '/usr/bin/env',
     '-i',
-    'PATH=/usr/local/bin:/usr/bin:/bin',
+    'PATH=/tmp/preview/bin:/usr/local/bin:/usr/bin:/bin',
     'HOME=/tmp/preview/home',
     'TMPDIR=/tmp/preview/tmp',
+    'COREPACK_ENABLE_NETWORK=0',
     'timeout',
     '--kill-after=5',
     '1.25s',
@@ -114,29 +112,32 @@ test('each Linux child gets a fresh environment, a timeout and one literal file 
   ]);
 });
 
-test('only verified links to committed members can be reproduced in Linux', () => {
-  const root = 'packages/demo/package.json';
-  const files = [root, 'packages/core/package.json', 'packages/schema/package.json'];
-  const read = (file: string) =>
-    file === root
-      ? JSON.stringify({
-          dependencies: { '@temrax/core': 'workspace:0.4.0' },
-          devDependencies: { '@temrax/schema': 'workspace:0.4.0' },
-        })
-      : '{}';
-  const resolve = (link: string) => link.replace('demo/node_modules/@temrax/', '');
-  assert.deepEqual(installedLinks({ files, read }, resolve), [
-    'packages/demo/node_modules/@temrax/core',
-    'packages/demo/node_modules/@temrax/schema',
-  ]);
-  assert.throws(
-    () => installedLinks({ files, read }, () => 'elsewhere'),
-    /unexpected workspace link/,
+test('only the exact pnpm version in the committed manifest selects a cached CLI', () => {
+  function tree(packageManager: string) {
+    return { files: ['package.json'], read: () => JSON.stringify({ packageManager }) };
+  }
+  const pinned = tree('pnpm@11.0.1');
+  const cli = 'v1\\pnpm\\11.0.1\\bin\\pnpm.mjs';
+  const defaults = { ['LOCALAPPDATA']: 'cache' };
+  assert.equal(cachedPnpm(pinned, defaults), `cache\\node\\corepack\\${cli}`);
+  assert.equal(cachedPnpm(pinned, { COREPACK_HOME: 'custom' }), `custom\\${cli}`);
+  assert.equal(cachedPnpm(pinned, {}), '');
+  for (const value of ['pnpm@latest', 'pnpm@../11.0.1', 'npm@11.0.1'])
+    assert.throws(() => cachedPnpm(tree(value), {}), /exact pnpm version/);
+});
+
+test('a missing compiler leaves the remaining time for unrelated tests', async () => {
+  const counts = await runWslFiles(
+    ['packages/router/test/readme-example.test.ts', router],
+    async (file, remaining) => {
+      assert.equal(file, router);
+      assert.equal(remaining, 598_000);
+      return false;
+    },
+    () => {},
+    { now: () => 2000, deadline: 600_000, missing: '@typescript/typescript-linux-arm64' },
   );
-  assert.throws(
-    () => installedLinks({ files: files.slice(0, 2), read }, resolve),
-    /workspace dependency/,
-  );
+  assert.deepEqual(counts, { run: 1, failed: 1, left: 1 });
 });
 
 test('three workers share one queue and a failed file does not hide a later result', async () => {
@@ -156,9 +157,9 @@ test('three workers share one queue and a failed file does not hide a later resu
       return file !== 'two';
     },
     (line) => lines.push(line),
-    () => 0,
+    { now: () => 0 },
   );
-  assert.deepEqual(counts, { run: 5, failed: 1 });
+  assert.deepEqual(counts, { run: 5, failed: 1, left: 0 });
   assert.equal(peak, 3);
   assert.deepEqual(started, files);
   assert.ok(lines.includes('failed in WSL: two (0.00 s)'));
@@ -176,9 +177,9 @@ test('the deadline applies to the whole WSL part and names each file still waiti
       return true;
     },
     (line) => lines.push(line),
-    () => time,
+    { now: () => time },
   );
-  assert.deepEqual(counts, { run: 1, failed: 1 });
+  assert.deepEqual(counts, { run: 1, failed: 1, left: 0 });
   assert.deepEqual(lines.sort(), [
     'failed in WSL: second (part timed out)',
     'passed in WSL: first (600.00 s)',

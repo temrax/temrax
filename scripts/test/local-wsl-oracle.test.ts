@@ -1,8 +1,12 @@
 // Expected partitions from the local selection rules, before the implementation.
 // The selector, host list, repository contents and installed tools play no part in the oracle.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { selectionSummary, wslPlan } from '../ci/local-selection.ts';
+import { missingCompiler, runWslFiles } from '../ci/local-wsl.ts';
 
 const router = 'packages/router/test/router.test.ts';
 const other = 'packages/router-extra/test/router.test.ts';
@@ -96,6 +100,55 @@ test('a WSL failure alone changes a successful command to a failure, as does a h
   });
   assert.equal(selectionSummary({ ...result, wsl: { ...wsl, failed: 1 } }).exitCode, 1);
   assert.equal(selectionSummary({ ...result, host: { ...host, failed: 1 } }).exitCode, 1);
+});
+
+test('a missing Linux compiler leaves each selected consumer to CI without a pass', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'compiler-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const compiler = `@typescript/typescript-linux-${process.arch}`;
+  function install(root: string, name: string) {
+    const folder = join(root, 'node_modules', name);
+    mkdirSync(join(folder, 'lib'), { recursive: true });
+    writeFileSync(join(folder, 'package.json'), '{}');
+    writeFileSync(join(folder, 'lib', 'tsc'), '');
+  }
+  install(scratch, compiler);
+  const absent = join(scratch, 'absent');
+  const present = join(scratch, 'present');
+  for (const root of [absent, present]) install(root, 'typescript');
+  install(present, compiler);
+  for (const file of [
+    'packages/router/test/readme-example.test.ts',
+    'packages/bench/test/directions.test.ts',
+    'packages/core/test/packed.test.ts',
+    'packages/stack-node/test/checks.test.ts',
+  ]) {
+    const left = [deferred(file)];
+    const plan = wslPlan([file], left, tools);
+    assert.deepEqual(plan, { run: [file], left: [] });
+    for (const root of [absent, present]) {
+      const started: string[] = [];
+      const lines: string[] = [];
+      const counts = await runWslFiles(
+        plan.run,
+        async (name) => {
+          started.push(name);
+          return true;
+        },
+        (line) => lines.push(line),
+        { missing: missingCompiler(root), now: () => 0 },
+      );
+      if (root === absent) {
+        assert.deepEqual(counts, { run: 0, failed: 0, left: 1 });
+        assert.deepEqual(started, []);
+        assert.deepEqual(lines, [`left to CI: ${file} (needs ${compiler})`]);
+      } else {
+        assert.deepEqual(counts, { run: 1, failed: 0, left: 0 });
+        assert.deepEqual(started, [file]);
+        assert.deepEqual(lines, [`passed in WSL: ${file} (0.00 s)`]);
+      }
+    }
+  }
 });
 
 test('without WSL the original line and exit status apply on success and failure', () => {
