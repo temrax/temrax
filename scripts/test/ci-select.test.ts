@@ -348,6 +348,8 @@ test('Windows matrix oracle: follow the installer inputs, independent of its cal
 
   assert.equal(matrix([caller], comment), false);
   assert.equal(matrix([caller], comment + dependency), true);
+  assert.equal(matrix([caller], "log('//'); /* scripts/release.ts */"), false);
+  assert.equal(matrix([caller], "log('//'); read('scripts/release.ts');"), true);
   assert.equal(matrix(settings, comment), false);
   assert.equal(matrix([...settings, keeper], comment), true);
   // Give the checker a real path to the installer to isolate the pattern from the comment.

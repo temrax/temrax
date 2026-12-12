@@ -321,16 +321,33 @@ function isCandidate(file: string): boolean {
 /** A pattern such as /\bsecrets\./ ends in an escaped dot and delimiter, not a folder word. */
 const WORD_DOT_PATTERN = /\/\\b\w+\\\.\//g;
 
+// Consume quoted strings whole. At a template or a possible regular expression keep the
+// rest verbatim: mistaking literal text for a comment could hide a real input.
+const STRING_OR_COMMENT =
+  /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\/\/[^\r\n\u2028\u2029]*|\/\*.*?\*\/|[`/]/gsu;
+
+function withoutKnownComments(code: string): string {
+  let start = 0;
+  let result = '';
+  for (const { 0: token, index } of code.matchAll(STRING_OR_COMMENT)) {
+    if (token.length === 1) break;
+    if (!token.startsWith('/')) continue;
+    result += code.slice(start, index) + ' ';
+    start = index + token.length;
+  }
+  return result + code.slice(start);
+}
+
 function runtimeReferences(file: string, text: string): Reference[] | undefined {
   if (!/\.[cm]?[jt]s$/.test(file)) return undefined;
   let code: string;
   try {
-    // Node removes comments without treating comment markers in strings as comments.
-    code = stripTypeScriptTypes(text, { mode: 'transform' });
+    // Both supported Node lines can strip types. Node 26 no longer offers transform mode.
+    code = stripTypeScriptTypes(text);
   } catch {
     return undefined;
   }
-  return referencesOf(file, code.replace(WORD_DOT_PATTERN, ' '));
+  return referencesOf(file, withoutKnownComments(code).replace(WORD_DOT_PATTERN, ' '));
 }
 
 /** Who reads what: the candidates of the search with the paths they name. */
