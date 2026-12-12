@@ -26,7 +26,7 @@
 // under test, as every workflow of a pull request does; changes to them are reviewed.
 import { appendFileSync } from 'node:fs';
 
-import { MAX_PARTS, PACKAGE_TEST } from './windows-parts.ts';
+import { MAX_PARTS, isSuiteFile, type Platform } from './test-parts.ts';
 
 /** The jobs of `ci.yml` the plan decides and the gate checks, by job id. */
 export const OBLIGATIONS = [
@@ -49,7 +49,7 @@ export interface Admission {
 
 /** What the plan job promises for one run; written by scripts/ci/plan.ts. */
 export interface Contract {
-  readonly version: 4;
+  readonly version: 5;
   readonly event: PlannedEvent;
   /** The commit of the run (`github.sha`): the merge commit of a pull request, the group head. */
   readonly sha: string;
@@ -58,6 +58,8 @@ export interface Contract {
   readonly jobs: Readonly<Record<Obligation, boolean>>;
   /** The Linux test files `test-part` runs; null for the whole suite or when it does not run. */
   readonly linuxTests: readonly string[] | null;
+  /** Shared by both Node lines. Null requests Node sharding when Linux runs. */
+  readonly linuxParts: readonly (readonly string[])[] | null;
   /** The package test files of each `windows-test-part` part; null when it does not run. */
   readonly windowsParts: readonly (readonly string[])[] | null;
   /** Whether `static` runs the full type check; false only for a change of Markdown alone. */
@@ -81,6 +83,7 @@ const CONTRACT_KEYS = [
   'admission',
   'jobs',
   'linuxTests',
+  'linuxParts',
   'windowsParts',
   'typecheck',
   'reasons',
@@ -97,16 +100,8 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
 
 /** The Node lines of the Linux tests; ci.yml maps each to its exact version. */
 export const NODE_LINES = ['24.12', '26'] as const;
-/**
- * The parts of the whole Linux suite per Node line. Node's `--test-shard` deals files by count, so
- * the parts differ by the files they get (the slowest of three took 1.18 times the mean in run
- * 47786175368); five end well before the Windows parts at 4 vCPU.
- */
-export const WHOLE_SUITE_PARTS = 5;
-/** The most parts a selection of test files gets per Node line: a small change set stays small. */
-export const SELECTION_MAX_PARTS = 3;
-/** At most this many selected test files share one part of a Node line. */
-const TESTS_PER_PART = 15;
+/** Preserve the full five-shard run if the Linux measurements cannot be read. */
+export const FALLBACK_SHARDS = 5;
 const TEST_FILE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*\.test\.(?:ts|mjs)$/;
 
 /** Whether a path may stand in the Linux tests of a contract: a test file of plain words. */
@@ -132,10 +127,9 @@ function linuxTestsProblem(linuxTests: unknown): string | undefined {
   return undefined;
 }
 
-/** The parts of one Node line for a selection of Linux tests (null: the whole suite). */
-export function linuxPartsOf(linuxTests: readonly string[] | null): number {
-  if (linuxTests === null) return WHOLE_SUITE_PARTS;
-  return Math.min(SELECTION_MAX_PARTS, Math.max(1, Math.ceil(linuxTests.length / TESTS_PER_PART)));
+/** The same part count drives the matrix and the runner's check. */
+export function linuxPartCount(contract: Contract): number {
+  return contract.linuxParts?.length ?? FALLBACK_SHARDS;
 }
 
 /** The job output `test-files`: the selected files as JSON, empty for the whole suite. */
@@ -173,20 +167,18 @@ export function testGitleaksOutput(contract: Contract): string {
   );
 }
 
-/**
- * Why the Windows parts of a contract are not 1 to MAX_PARTS non-empty, sorted, disjoint lists of
- * package test files, or undefined when they are (or are null). That every package test file is
- * in a part is proven on the runner, against the checkout (scripts/ci/windows-parts.ts).
- */
-function windowsPartsProblem(parts: unknown): string | undefined {
+/** Each runner also proves coverage against its own checkout. */
+function partsProblem(platform: Platform, parts: unknown): string | undefined {
   if (parts === null) return undefined;
-  const problem = 'the Windows parts of the plan contract are not a partition into sorted lists';
-  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS) return problem;
+  const name = platform === 'linux' ? 'Linux' : 'Windows';
+  const problem = `the ${name} parts of the plan contract are not a partition into sorted lists`;
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS[platform])
+    return problem;
   const seen = new Set<string>();
   for (const part of parts) {
     if (!Array.isArray(part) || part.length === 0) return problem;
     for (const [at, file] of part.entries()) {
-      if (typeof file !== 'string' || !isContractTestPath(file) || !PACKAGE_TEST.test(file))
+      if (typeof file !== 'string' || !isContractTestPath(file) || !isSuiteFile(platform, file))
         return problem;
       const before: unknown = part[at - 1];
       if (seen.has(file) || (at > 0 && !(typeof before === 'string' && before < file)))
@@ -204,7 +196,7 @@ export function windowsPartsOutput(contract: Contract): string {
 
 /** The job output `windows-matrix`: the strategy matrix of `windows-test-part`. */
 export function windowsMatrixOutput(contract: Contract): string {
-  const parts = contract.windowsParts?.length ?? MAX_PARTS;
+  const parts = contract.windowsParts?.length ?? MAX_PARTS.windows;
   return JSON.stringify({
     part: Array.from({ length: parts }, (_, at) => at + 1),
     parts: [parts],
@@ -213,7 +205,7 @@ export function windowsMatrixOutput(contract: Contract): string {
 
 /** The job output `test-matrix`: the strategy matrix of `test-part`. */
 export function testMatrixOutput(contract: Contract): string {
-  const parts = linuxPartsOf(contract.linuxTests);
+  const parts = linuxPartCount(contract);
   return JSON.stringify({
     line: NODE_LINES,
     part: Array.from({ length: parts }, (_, at) => at + 1),
@@ -231,8 +223,9 @@ export function readContract(text: string): Contract | string {
   }
   if (!isRecord(value) || !hasExactKeys(value, CONTRACT_KEYS))
     return 'the plan contract does not have exactly the contract fields';
-  if (value.version !== 4) return 'the plan contract has another version';
-  const { event, sha, admission, jobs, linuxTests, windowsParts, typecheck, reasons } = value;
+  if (value.version !== 5) return 'the plan contract has another version';
+  const { event, sha, admission, jobs, linuxTests, linuxParts, windowsParts, typecheck, reasons } =
+    value;
   if (event !== 'pull_request' && event !== 'merge_group')
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
@@ -256,7 +249,7 @@ export function readContract(text: string): Contract | string {
   if (missing !== undefined) return `the plan contract misses the obligation ${missing}`;
   const tests = linuxTestsProblem(linuxTests);
   if (tests !== undefined) return tests;
-  const parts = windowsPartsProblem(windowsParts);
+  const parts = partsProblem('linux', linuxParts) ?? partsProblem('windows', windowsParts);
   if (parts !== undefined) return parts;
   if (typeof typecheck !== 'boolean') return 'the plan contract has no type check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
@@ -276,7 +269,7 @@ export function minimumOf(event: PlannedEvent): readonly Obligation[] {
 function shapeProblem(contract: Contract): string | undefined {
   if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
     return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
-  if (contract.linuxTests !== null && !contract.jobs['test-part'])
+  if ((contract.linuxTests !== null || contract.linuxParts !== null) && !contract.jobs['test-part'])
     return 'the plan names Linux tests but does not require test-part';
   if (contract.typecheck && !contract.jobs.static)
     return 'the plan asks for the type check but does not require static';

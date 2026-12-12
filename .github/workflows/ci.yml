@@ -122,12 +122,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.plan.outputs.typecheck == 'true' }}
         run: pnpm typecheck
 
-  # The package, hook and script tests on Linux, once per supported Node version. The plan gives
-  # the matrix: the whole suite in five parts per version, or the selected test files
-  # (`test-files`) in at most three. Node's own `--test-shard` sorts the files and gives each to
-  # exactly one part. The job runs only on a successful plan, which writes the matrix; the fallback
-  # only keeps the expression readable while the job is skipped, and its part 0 of 0 would fail.
-  # `ci-gate` reads the result of all parts.
+  # Both Node lines run the same measured parts, or five Node shards without usable weights.
+  # Part 0 of 0 only keeps the skipped job readable and would fail the runner's check.
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of ${{ matrix.parts }})
     needs: plan
@@ -165,23 +161,19 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Run this part of the test suite
-        # The patterns are those of the `test` script in package.json, which `pnpm test` cannot
-        # shard. The comparison fails the part when that script changes, so a new pattern cannot go
-        # unrun here. A selection runs its listed files instead (a JSON list of repository paths).
+        # Compare all four patterns before checking the partition on this checkout.
+        # A separate command keeps a failed check visible to bash before mapfile runs.
         shell: bash
         env:
-          TEST_FILES: ${{ needs.plan.outputs.test-files }}
+          TEST_PLAN: ${{ needs.plan.outputs.contract }}
         run: |
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
           test "$(node -p 'require("./package.json").scripts.test')" = "$expected"
-          if [ -n "$TEST_FILES" ]; then
-            mapfile -t files < <(node -e 'for (const file of JSON.parse(process.env.TEST_FILES)) console.log(file)')
-          else
-            files=("${patterns[@]}")
-          fi
-          test "${#files[@]}" -gt 0
-          node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "${files[@]}"
+          node scripts/ci/linux-part.ts ${{ matrix.part }} ${{ matrix.parts }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"
+          mapfile -t args < "$RUNNER_TEMP/test-args"
+          test "${#args[@]}" -gt 0
+          node --test --test-concurrency=3 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout "${args[@]}"
 
       - name: Trace the offline mechanics suite
         # Runs once, in the first part of the Node 26 line, with the whole suite.
@@ -307,7 +299,7 @@ jobs:
 
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The plan
-  # balances the test files over the parts by their measured times (scripts/ci/windows-parts.ts);
+  # balances the test files over the parts by their measured times (scripts/ci/test-parts.ts);
   # each part first proves on its checkout that every package test file is in exactly one part, then
   # runs its files TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
   # successful plan, which writes the parts; the matrix fallback only keeps the expression readable
