@@ -7,8 +7,10 @@ import {
   readPersonalHost,
   RouterRefusal,
   runCodexWork,
+  workGitExecutable,
   writeResultFile,
 } from '@temrax/router';
+import { commonDirectory, resolveCommit, VerifyRefusal } from '@temrax/verify';
 import { personalHostPlace, type Host } from './host.ts';
 import { jobRecordPath } from './job-record.ts';
 import { PRICE_CATALOG } from './job-run.ts';
@@ -86,7 +88,7 @@ function inputs(argv: readonly string[], host: Host) {
   }
   return {
     repository: path('--repository'),
-    git: gitExecutable(host, options),
+    git: workGitExecutable(worktree, gitExecutable(host, options)),
     base: requiredValue(options, '--base'),
     worktree,
     role: requiredValue(options, '--role'),
@@ -100,20 +102,35 @@ function inputs(argv: readonly string[], host: Host) {
   };
 }
 
+async function baseProject(request: ReturnType<typeof inputs>) {
+  const { repository, base, git } = request;
+  try {
+    return await loadConfig({
+      source: { kind: 'base', repository, commit: base, gitExecutable: git },
+    });
+  } catch (error) {
+    if (!(error instanceof ConfigRefusal)) throw error;
+    // The loader reports the same refusal for a missing commit and a missing file.
+    if (
+      error.code === 'source_unavailable' &&
+      (await resolveCommit({ repository, git }, base)) !== base
+    )
+      throw new CliRefusal('base_unrelated', 'the base commit is missing');
+    throw new CliRefusal(
+      'config_refused',
+      'the base must contain a readable project configuration',
+    );
+  }
+}
+
 async function execute(
   argv: readonly string[],
   host: Host,
   signal: AbortSignal,
 ): Promise<ExitCode> {
-  const { resultFile, answerFile, ...request } = inputs(argv, host);
-  const project = await loadConfig({
-    source: {
-      kind: 'base',
-      repository: request.repository,
-      commit: request.base,
-      gitExecutable: request.git,
-    },
-  });
+  const input = inputs(argv, host);
+  const project = await baseProject(input);
+  const { resultFile, answerFile, ...request } = input;
   if (!fromVersion7(project))
     throw new CliRefusal('role_unassigned', 'this project version has no eligible work roles');
   const { state } = placesOf(host.home);
@@ -121,6 +138,7 @@ async function execute(
   const job = randomUUID();
   const { result, text, directory, profile } = await runCodexWork({
     ...request,
+    common: realpathSync.native(await commonDirectory(request)),
     project,
     state,
     signal,
@@ -174,11 +192,8 @@ export async function workRoute(argv: readonly string[], host: Host): Promise<Ex
     if (error instanceof RouterRefusal) throw new CliRefusal(error.code, error.message);
     if (error instanceof ProfileRefusal)
       throw new CliRefusal('route_unsupported', 'unsupported work read profile');
-    if (error instanceof ConfigRefusal)
-      throw new CliRefusal(
-        error.code === 'source_unavailable' ? 'provider_data_missing' : 'config_refused',
-        'the base project could not authorize work',
-      );
+    if (error instanceof VerifyRefusal)
+      throw new CliRefusal('worktree_invalid', 'the Git repository could not be identified');
     throw error;
   } finally {
     process.off('SIGINT', cancel);

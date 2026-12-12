@@ -14,7 +14,7 @@ import { releaseRules } from '../view/release-rules.ts';
 import { carriesRawDiff } from '../view/request.ts';
 import { openWorkJob, writePrivate, type Progress, type Stage } from './files.ts';
 import { stopped, type WorkAttempt } from './stream.ts';
-import { workGit, type WorkTree } from './tree.ts';
+import { workGit, workGitExecutable, type WorkTree } from './tree.ts';
 
 export interface WorkerInput {
   readonly tree: string;
@@ -124,24 +124,34 @@ async function saveChanges(
 ) {
   const unknown = { head: start.head, clean: false, findings: [] };
   if (reason === 'end_unconfirmed') return { ...unknown, cause: reason };
+  let cause: string;
+  if (reason) cause = reason;
+  else {
+    try {
+      return await git.commit(start, delivery);
+    } catch (error) {
+      if (error instanceof UnconfirmedEnd) return { ...unknown, cause: 'end_unconfirmed' as const };
+      cause = error instanceof RouterRefusal ? error.code : 'commit_refused';
+    }
+  }
+  // The ref may already have advanced when a cancelled commit reports failure.
   try {
-    if (reason) return { ...(await git.status()), cause: reason, findings: [] };
-    return await git.commit(start, delivery);
+    return { ...(await git.status()), cause, findings: [] };
   } catch (error) {
-    if (error instanceof UnconfirmedEnd) return { ...unknown, cause: 'end_unconfirmed' as const };
-    const cause = error instanceof RouterRefusal ? error.code : ('commit_refused' as const);
-    return { ...unknown, cause: reason ?? cause };
+    return { ...unknown, cause: error instanceof UnconfirmedEnd ? 'end_unconfirmed' : cause };
   }
 }
 
-async function runWorker(adapter: WorkAdapter, input: WorkerInput): Promise<WorkAttempt> {
-  try {
-    return await adapter.run(input);
-  } catch (error) {
-    if (error instanceof RouterRefusal || error instanceof HelperFailure) throw error;
-    // No answer from a writer is no proof of end. Recovery owns any reservation.
-    return stopped('end_unconfirmed');
+function workerFailure(error: unknown, stage: Stage): WorkAttempt {
+  if (error instanceof RouterRefusal) throw error;
+  if (stage === 'git' || error instanceof HelperFailure)
+    throw new RouterRefusal('launch_failed', 'the worker could not start');
+  if (stage === 'login') {
+    if (error instanceof UnconfirmedEnd) throw error;
+    throw new RouterRefusal('authentication_failed', 'the subscription login check failed');
   }
+  // A missing response after launch cannot prove the client ended.
+  return stopped('end_unconfirmed');
 }
 
 export async function runWorkTurn(request: WorkRequest) {
@@ -153,17 +163,22 @@ export async function runWorkTurn(request: WorkRequest) {
   } catch {
     throw new RouterRefusal('worktree_invalid', 'the worktree must exist');
   }
-  if (contains(tree, state) || contains(state, tree))
+  const executable = workGitExecutable(tree, request.git);
+  if (
+    contains(tree, state) ||
+    contains(state, tree) ||
+    contains(tree, realpathSync.native(request.common))
+  )
     throw new RouterRefusal('worktree_invalid', 'job files must be outside the worktree');
-  const job = openWorkJob(state, request.job, tree);
+  const job = openWorkJob(state, request.job, tree, request.common);
   let stage: Stage = 'git';
   let uncertain: Stage | undefined;
   let status: 'blocked' | 'finished' = 'blocked';
   try {
     request.onStart?.();
-    const git = workGit({ ...request, worktree: tree }, job.directory);
+    const git = workGit({ ...request, git: executable, worktree: tree }, job.directory);
     const checkpoint = await git.inspect();
-    const binding = job.reserve(checkpoint.common, request.maxConcurrentTurns, [
+    const binding = job.reserve(request.maxConcurrentTurns, [
       checkpoint.branch,
       request.delivery,
       ...request.adapter.client,
@@ -172,23 +187,27 @@ export async function runWorkTurn(request: WorkRequest) {
     writePrivate(job.directory, 'head', checkpoint.head + '\n');
     if (request.signal?.aborted || Date.now() >= request.deadline)
       throw new RouterRefusal('invalid_request', 'the turn stopped before launch');
-    stage = 'client';
-    let attempt = await runWorker(request.adapter, {
-      directory: job.directory,
-      scratch: job.scratch,
-      progress: job.progress,
-      tree,
-      model: request.model,
-      effort: request.effort,
-      conversation: request.conversation,
-      brief: request.brief,
-      signal: request.signal,
-      deadline: request.deadline,
-      profile,
-      starting: (next) => {
-        stage = next;
-      },
-    });
+    let attempt: WorkAttempt;
+    try {
+      attempt = await request.adapter.run({
+        directory: job.directory,
+        scratch: job.scratch,
+        progress: job.progress,
+        tree,
+        model: request.model,
+        effort: request.effort,
+        conversation: request.conversation,
+        brief: request.brief,
+        signal: request.signal,
+        deadline: request.deadline,
+        profile,
+        starting: (next) => {
+          stage = next;
+        },
+      });
+    } catch (error) {
+      attempt = workerFailure(error, stage);
+    }
     if (attempt.conversation !== null && request.conversation === null) {
       try {
         if (!THREAD.test(attempt.conversation)) throw new Error();
@@ -219,7 +238,10 @@ export async function runWorkTurn(request: WorkRequest) {
       directory: job.directory,
     };
   } catch (error) {
-    if (error instanceof UnconfirmedEnd) uncertain = stage;
+    if (error instanceof UnconfirmedEnd) {
+      uncertain = stage;
+      throw new RouterRefusal('end_unconfirmed', 'a preflight process needs recovery');
+    }
     throw error;
   } finally {
     job.close(status, uncertain);

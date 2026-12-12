@@ -8,7 +8,6 @@ import { codexWorkArgs, denyPathMissing, LOGIN_STATUS } from '../providers/codex
 import { childEnvironment } from '../providers/process.ts';
 import { RouterRefusal } from '../refusal.ts';
 import { runNativeWork } from './native.ts';
-import { stopped } from './stream.ts';
 import type { WorkAdapter } from './turn.ts';
 
 function clientPath(path: string): string {
@@ -77,9 +76,10 @@ export function codexWorker(options: {
         input: '',
       });
       if (!login.confirmedEnd) throw new UnconfirmedEnd();
-      if (login.aborted || login.expired) return stopped(login.aborted ? 'aborted' : 'deadline');
-      if (!login.started || login.code !== 0) return stopped('authentication_failed');
-      input.starting('client');
+      if (login.aborted || login.expired)
+        throw new RouterRefusal(login.aborted ? 'aborted' : 'deadline', 'login was interrupted');
+      if (!login.started || login.code !== 0)
+        throw new RouterRefusal('authentication_failed', 'the subscription login check failed');
       const result = await runNativeWork(
         join(input.directory, 'client'),
         {
@@ -88,6 +88,7 @@ export function codexWorker(options: {
           input: input.brief,
         },
         input.progress,
+        () => input.starting('client'),
       );
       const thread = result.conversation;
       if (input.conversation && thread !== input.conversation)

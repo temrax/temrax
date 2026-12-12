@@ -1,18 +1,21 @@
-import { readWorkStatus, reapWork } from '@temrax/router';
+import { readWorkStatus, reapWork, workGitExecutable } from '@temrax/router';
+import { commonDirectory } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { hostPath } from './settings.ts';
+import { gitExecutable, hostPath } from './settings.ts';
 
-export function workControl(
+export async function workControl(
   action: 'status' | 'reap',
   argv: readonly string[],
   host: Host,
-): ExitCode {
+): Promise<ExitCode> {
   const options = parseOptions(
     argv,
-    action === 'status' ? { '--job': 'value' } : { '--job': 'value', '--worktree': 'value' },
+    action === 'status'
+      ? { '--job': 'value' }
+      : { '--job': 'value', '--worktree': 'value', '--git': 'value' },
   );
   const job = requiredValue(options, '--job');
   const { state } = placesOf(host.home);
@@ -23,7 +26,14 @@ export function workControl(
     return EXIT.passed;
   }
   const tree = hostPath(host, requiredValue(options, '--worktree'), '--worktree');
-  const released = reapWork(state, tree, job);
+  let released = false;
+  try {
+    const git = workGitExecutable(tree, gitExecutable(host, options));
+    const common = await commonDirectory({ repository: tree, git });
+    released = reapWork(state, tree, job, common);
+  } catch {
+    // Without the common Git directory there is no reservation to release.
+  }
   host.write(JSON.stringify({ released }));
   return released ? EXIT.passed : EXIT.jobBlocked;
 }

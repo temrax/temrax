@@ -31,6 +31,8 @@ starts. Restoring that fact must admit one turn.
 | Main checkout, unregistered tree or foreign repository               | `worktree_invalid`          |
 | Detached head or branch outside `refs/heads/codex/` for this client  | `branch_invalid`            |
 | Base is missing or outside the history of the current head           | `base_unrelated`            |
+| The base commit has no readable project configuration                | `config_refused`            |
+| The selected Git executable resolves inside the worker tree          | `invalid_request`           |
 | Git selects another hooks folder, or a hook cannot run               | `hooks_invalid`             |
 | Same physical worktree already held, including through an alias      | `worktree_busy`             |
 | All project slots held by active turns or pending recovery           | `work_limit`                |
@@ -40,7 +42,8 @@ starts. Restoring that fact must admit one turn.
 
 The repository's first worktree identifies the main checkout. Match Git's NUL-delimited
 registration against the worktree root, common Git directory, symbolic branch and actual
-head. Ask Git for ancestry with replacement objects disabled. The expected hooks live in
+head. Resolve the Git executable outside the worker tree before reading the base.
+Ask Git for ancestry with replacement objects disabled. The expected hooks live in
 the main checkout's `.githooks`. Compare directories by filesystem identity, check all
 configured values and the effective path, and require executable entries as in
 `bootstrap-hooks.ts --check`. The tool never repairs a checkout. Before granting project
@@ -50,9 +53,11 @@ behaviour of a hook or of programs it invokes.
 
 ## Execution and recovery
 
-Use the CLI's private state directory. Exclusive directory creation keyed by the tree's
-device and file number serializes starts across processes, independently of the selected
-job ID, output location and spelling of the tree. Hold it through the final Git inspection.
+Keep the lock, project slots and conversation index in `temrax/work/v1` below Git's
+common directory. Check that directory against the registered tree before starting.
+Exclusive directory creation keyed by the tree's device and file number serializes starts
+across processes even with different homes, job IDs and spellings of the tree. Hold the
+lock through the final Git inspection. Job files stay in the CLI's private state directory.
 A job has a fresh UUID, its own supervisor records, an empty scratch directory and private
 outputs. Git's starting head is the checkpoint. A continuation can repair a partial turn
 in that same package tree, including staged changes left by a hook refusal. The caller
@@ -64,7 +69,7 @@ identify the project across linked trees. Keep the job's name in the slot and it
 slot reference in the tree lock. An uncertain end retains both reservations. Only
 the same recovery proof releases them. With one slot freed another tree can start.
 
-Index a new conversation once in private state by the UUID the client returned.
+Index a new conversation once by a digest of the UUID the client returned.
 The index leads to the originating job. Its empty marker binds the conversation to
 the physical project and tree, full branch ref, delivery, client channel, executable
 and subscription home by digest. Before login, match the new turn against that
@@ -75,7 +80,8 @@ The native supervisor runs Git and the client. Pass the deadline to the keeper a
 the tree on interruption. A signal, CLI exit or closed output alone cannot authorize a
 commit. Wait for the supervisor's end proof. An uncertain end produces `end_unconfirmed`
 and hands the lock to recovery. Only `reap` for that job's native directory can release
-it after terminal proof. Run `temrax route reap --job <uuid> --worktree <path>` for that
+it after terminal proof. The handoff identifies the original job directory by device and
+file number. Run `temrax route reap --job <uuid> --worktree <path>` from the same home for that
 handoff. A missing record, another job ID and a still-running tree cannot
 release it. An interrupted coordinator that left no handoff needs operator inspection.
 Never reclaim by age.
@@ -92,7 +98,9 @@ prove an end or change a result.
 
 Use the dedicated subscription home and check login before inference. Run `codex exec`
 in the tree. Give the exact worktree command-line trust, enable project hooks and allow
-normal project instructions including `AGENTS.md`. Keep approvals at `never`, web search
+normal project instructions including `AGENTS.md`. More specific read-only entries protect
+`.codex`, `.agents`, `AGENTS.md` and `AGENTS.override.md` for the entire turn. A rule pull
+request that changes this layer needs a direct worker session. Keep approvals at `never`, web search
 off, and network disabled in the permission profile. Grant writes only in this tree and
 the job's scratch directory, minimal runtime reads and the configured denials including
 Git metadata and credentials. Keep the review builder read-only and untrusted. Project
@@ -105,7 +113,10 @@ model and effort. Take the last completed agent message for the private answer f
 the turn summary for usage. A missing completion, malformed stream or mismatched evidence
 blocks technical success. A stub demonstrates arguments, resumption, event handling and
 the supervision boundary. Only a live qualification can demonstrate what the installed
-client loads and which operations the platform sandbox enforces.
+client loads and which operations the platform sandbox enforces. A failed login, a
+cancelled start and a proven launch failure produce a refusal without a result or job
+record. A crash after launch blocks the attempt and retains any measured usage and
+conversation. An exception before a reservation needs no recovery handoff.
 
 ## Saving and reporting
 
@@ -113,7 +124,9 @@ On a completed, confirmed attempt, check the same tree, branch, head and hooks a
 Stage additions, edits and deletions. Commit once with the main checkout's hooks, skipping
 an empty diff. A failed commit gives `commit_refused`. Keep the index and files and write
 the hook's finding lines to a separate private file. A stopped attempt leaves its changes
-in place. No worker turn pushes, manages a pull request, starts a review or submits a merge.
+in place. If saving throws after a confirmed end, a separate bounded status read
+observes the final head and cleanliness even after cancellation. No worker turn pushes,
+manages a pull request, starts a review or submits a merge.
 
 The result writer uses version 2 only for `work`. Record the delivery, base, observed final
 head and cleanliness, conversation, one attempt, usage, catalog and API equivalent. The

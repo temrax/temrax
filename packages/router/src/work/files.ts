@@ -41,8 +41,16 @@ function jobPath(state: string, job: string): string {
   return join(state, 'work', 'v1', 'jobs', job);
 }
 
-function lockPath(state: string, tree: string): string {
-  return join(state, 'work', 'v1', 'locks', folderId(tree));
+function workRoot(common: string): string {
+  return join(common, 'temrax', 'work', 'v1');
+}
+
+function lockPath(root: string, tree: string): string {
+  return join(root, 'locks', folderId(tree));
+}
+
+function recoveryOwner(stage: string, job: string, directory: string) {
+  return 'reap-' + stage + '-' + job + '-' + folderId(directory);
 }
 
 // One empty entry, renamed in place. Its name holds only closed labels and counts. Its
@@ -92,12 +100,13 @@ function release(root: string, lock: string, owner: string, job: string): void {
   rmdirSync(lock);
 }
 
-export function openWorkJob(state: string, job: string, tree: string) {
+export function openWorkJob(state: string, job: string, tree: string, common: string) {
   const directory = jobPath(state, job);
-  const lock = lockPath(state, tree);
-  const root = join(state, 'work', 'v1');
+  const root = workRoot(common);
+  const lock = lockPath(root, tree);
   mkdirSync(join(root, 'locks'), { recursive: true, mode: 0o700 });
-  mkdirSync(join(root, 'jobs'), { recursive: true, mode: 0o700 });
+  const jobs = join(state, 'work', 'v1', 'jobs');
+  mkdirSync(jobs, { recursive: true, mode: 0o700 });
   try {
     mkdirSync(lock, { mode: 0o700 });
   } catch (error) {
@@ -139,10 +148,10 @@ export function openWorkJob(state: string, job: string, tree: string) {
   return {
     directory,
     scratch,
-    reserve(common: string, limit: number, context: readonly string[]) {
+    reserve(limit: number, context: readonly string[]) {
       const project = folderId(common);
       reserveSlot(root, join(lock, job), job, project, limit);
-      return conversationBinding(root, [project, folderId(tree), ...context]);
+      return conversationBinding(root, jobs, [project, folderId(tree), ...context]);
     },
     progress(next: Progress) {
       if (!closed) publish('running', next);
@@ -153,7 +162,8 @@ export function openWorkJob(state: string, job: string, tree: string) {
         writePrivate(directory, 'ended', '');
         publish(uncertain ? 'end_unconfirmed' : state, current);
       } finally {
-        if (uncertain) renameSync(join(lock, job), join(lock, 'reap-' + uncertain + '-' + job));
+        if (uncertain)
+          renameSync(join(lock, job), join(lock, recoveryOwner(uncertain, job, directory)));
         else release(root, lock, job, job);
       }
     },
@@ -162,19 +172,20 @@ export function openWorkJob(state: string, job: string, tree: string) {
 
 // Only a handed-off job can be reaped. Each stage has a dedicated supervisor slot in
 // this fresh job directory, so a different turn's receipt cannot prove its end.
-export function reapWork(state: string, tree: string, job: string): boolean {
+export function reapWork(state: string, tree: string, job: string, common: string): boolean {
   try {
     const directory = jobPath(state, job);
-    const lock = lockPath(state, tree);
+    const root = workRoot(common);
+    const lock = lockPath(root, tree);
     const supervisor = process.platform === 'win32' ? windows : posix;
     for (const stage of ['client', 'login', 'git']) {
-      const owner = 'reap-' + stage + '-' + job;
+      const owner = recoveryOwner(stage, job, directory);
       if (!lstatSync(join(lock, owner), { throwIfNoEntry: false })?.isDirectory()) continue;
       const ticket = supervisor.recover(join(directory, stage));
       if (!ticket) return false;
       const result = supervisor.reap(ticket);
       if (!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(result.state)) return false;
-      release(join(state, 'work', 'v1'), lock, owner, job);
+      release(root, lock, owner, job);
       return true;
     }
   } catch {

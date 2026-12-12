@@ -81,6 +81,8 @@ test(
     for (const folder of [f.tree, call.scratch])
       assert.ok(permissions.includes(JSON.stringify(folder) + '="write"'));
     assert.equal(permissions.match(/="write"/gu)?.length, 2);
+    for (const path of ['.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'])
+      assert.ok(permissions.includes(JSON.stringify(join(f.tree, path)) + '="read"'));
     for (const name of ['.git', '.env*', '*.key'])
       assert.ok(permissions.includes('"**/' + name + '"="deny"'));
     const conversation = result.attempt.conversation!;

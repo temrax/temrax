@@ -1,20 +1,38 @@
-import { accessSync, constants, lstatSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { RouterRefusal } from '../refusal.ts';
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const HOOKS = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'];
-const PROJECT_FILES = ['.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'];
+export const PROJECT_FILES = ['.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'] as const;
 
 export interface WorkTree {
   readonly repository: string;
+  readonly common: string;
   readonly worktree: string;
   readonly base: string;
   readonly git: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly deadline: number;
   readonly signal?: AbortSignal;
+}
+
+// Resolve this before even the base configuration read. A link from the tree
+// to a trusted executable must not be looked up again after the worker runs.
+export function workGitExecutable(tree: string, executable: string): string {
+  try {
+    const path = realpathSync.native(executable);
+    const part = relative(realpathSync.native(tree), path);
+    if (
+      isAbsolute(executable) &&
+      (isAbsolute(part) || part === '..' || part.startsWith('..' + sep))
+    )
+      return path;
+  } catch {
+    // A missing executable cannot establish a trusted path either.
+  }
+  throw new RouterRefusal('invalid_request', 'the Git executable must be outside the worker tree');
 }
 
 function sameFolder(left: string, right: string): boolean {
@@ -172,6 +190,7 @@ export function workGit(input: WorkTree, directory: string) {
       !head ||
       extra.length ||
       !sameFolder(shared, common) ||
+      !sameFolder(common, input.common) ||
       !sameFolder(tree, root) ||
       !sameFolder(dirname(admin), join(common, 'worktrees')) ||
       !COMMIT.test(head) ||
@@ -190,7 +209,7 @@ export function workGit(input: WorkTree, directory: string) {
       !COMMIT.test(input.base) ||
       input.base.length !== head.length ||
       lstatSync(join(common, 'info', 'grafts'), { throwIfNoEntry: false }) ||
-      (await required(tree, 'cat-file', '-t', input.base)) !== 'commit' ||
+      (await git(tree, 'cat-file', '-t', input.base)).stdout.trim() !== 'commit' ||
       (await git(tree, 'merge-base', '--is-ancestor', input.base, head)).code !== 0
     )
       throw new RouterRefusal(

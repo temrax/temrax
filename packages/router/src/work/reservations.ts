@@ -62,31 +62,34 @@ export function freeSlot(root: string, owner: string, job: string) {
 
 // A conversation belongs to its originating job forever. A caller can name the
 // conversation but only the job's private files supply the comparison value.
-export function conversationBinding(root: string, context: readonly string[]) {
+export function conversationBinding(root: string, jobs: string, context: readonly string[]) {
   const index = join(root, 'conversations');
+  const entry = (id: string) => join(index, createHash('sha256').update(id).digest('hex'));
   function marker(path: string) {
     const info = lstatSync(path);
     return info.isFile() && info.size === 0;
   }
-  const proof = (id: string, job: string) => {
+  // The shared index pins both the original private folder and the context.
+  // A second home cannot supply its own marker for the same job ID.
+  function proof(id: string, job: string) {
+    const directory = join(jobs, job);
     const digest = createHash('sha256')
-      .update(JSON.stringify([id, ...context]))
+      .update(JSON.stringify([id, folderId(directory), ...context]))
       .digest('hex');
-    return join(root, 'jobs', job, 'conversation-' + digest);
-  };
+    return {
+      local: join(directory, 'conversation-' + digest),
+      shared: join(entry(id), job, digest),
+    };
+  }
   return {
     check(id: string) {
       try {
-        const entries = readdirSync(join(index, id));
+        const entries = readdirSync(entry(id));
         const job = entries[0];
-        if (
-          entries.length === 1 &&
-          job &&
-          THREAD.test(job) &&
-          marker(join(index, id, job)) &&
-          marker(proof(id, job))
-        )
-          return;
+        if (entries.length === 1 && job && THREAD.test(job)) {
+          const { local, shared } = proof(id, job);
+          if (marker(local) && marker(shared)) return;
+        }
       } catch {
         // Missing or incomplete records give no authority.
       }
@@ -94,9 +97,11 @@ export function conversationBinding(root: string, context: readonly string[]) {
     },
     remember(id: string, job: string) {
       mkdirSync(index, { recursive: true, mode: 0o700 });
-      mkdirSync(join(index, id), { mode: 0o700 });
-      writeFileSync(proof(id, job), '', { flag: 'wx', mode: 0o600 });
-      writeFileSync(join(index, id, job), '', { flag: 'wx', mode: 0o600 });
+      mkdirSync(entry(id), { mode: 0o700 });
+      mkdirSync(join(entry(id), job), { mode: 0o700 });
+      const { local, shared } = proof(id, job);
+      writeFileSync(local, '', { flag: 'wx', mode: 0o600 });
+      writeFileSync(shared, '', { flag: 'wx', mode: 0o600 });
     },
   };
 }

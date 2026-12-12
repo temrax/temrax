@@ -3,7 +3,8 @@ import { launcherBinding, checkPathControls, PathResolutionStopped } from '../la
 import type { PathControls } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
 import { lstat, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { PROJECT_FILES } from '../work/tree.ts';
 import { coversSubscription } from '../host.ts';
 import type { PersonalHostAllowance } from '../host.ts';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
@@ -256,6 +257,7 @@ export function codexWorkArgs(input: {
     ['glob_scan_max_depth', String(GLOB_DEPTH)],
     [tree, '"write"'],
     [scratch, '"write"'],
+    ...PROJECT_FILES.map((name) => [join(tree, name), '"read"'] as const),
     [':workspace_roots', inline(names.map((name) => [name, '"deny"'] as const))],
     ...profile.deny.map((path) => [path, '"deny"'] as const),
   ]);

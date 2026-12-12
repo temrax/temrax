@@ -97,6 +97,39 @@ test('a different branch or disabled hooks at the end prevent staging', async (t
   }
 });
 
+test('a throwing commit inspection still observes the advanced head and clean tree', async (t) => {
+  const f = workFixture(t);
+  f.onStart = () => {
+    f.git('commit', '--allow-empty', '-m', 'Concurrent advance');
+    renameSync(join(f.main, '.githooks', 'commit-msg'), join(f.main, 'removed'));
+  };
+  const turn = await runWorkTurn(f.request());
+  assert.equal(turn.cause, 'hooks_invalid');
+  assert.notEqual(turn.head, f.base);
+  assert.equal(turn.head, f.git('rev-parse', 'HEAD'));
+  assert.equal(turn.clean, true);
+});
+
+test('a preflight exception releases both reservations without a receipt', async (t) => {
+  const f = workFixture(t);
+  const request = f.request();
+  await assert.rejects(
+    runWorkTurn({
+      ...request,
+      adapter: {
+        ...request.adapter,
+        async run() {
+          throw new Error('preflight lookup failed');
+        },
+      },
+    }),
+    { code: 'launch_failed' },
+  );
+  assert.equal(readWorkStatus(f.state, request.job)?.state, 'blocked');
+  assert.equal(f.starts, 0);
+  assert.equal((await runWorkTurn(f.request())).cause, null);
+});
+
 test('an alias has the same lock and a foreign worktree never qualifies', async (t) => {
   const f = workFixture(t);
   const other = workFixture(t);
@@ -140,24 +173,38 @@ test('unconfirmed end retains changes and lock until reap proves this job ended'
       deadline: input.deadline,
     });
     assert.equal(result.confirmedEnd, true);
-    assert.equal(reapWork(f.state, f.tree, request.job), false);
+    assert.equal(reapWork(f.state, f.tree, request.job, request.common), false);
     throw new UnconfirmedEnd();
   };
   const result = await runWorkTurn(request);
   assert.equal(result.cause, 'end_unconfirmed');
   assert.equal(f.git('show', ':original'), 'before');
   assert.equal(readWorkStatus(f.state, request.job)?.state, 'end_unconfirmed');
-  assert.equal(reapWork(f.state, f.tree, randomUUID()), false);
-  await assert.rejects(runWorkTurn(f.request()), { code: 'worktree_busy' });
+  assert.equal(reapWork(f.state, f.tree, randomUUID(), request.common), false);
+  const state = join(f.root, 'alternate');
+  const copy = join(state, 'work', 'v1', 'jobs', request.job);
+  mkdirSync(copy, { recursive: true, mode: 0o700 });
+  await nativeExecution(join(copy, 'client'))({
+    executable: process.execPath,
+    args: ['-e', ''],
+    cwd: f.tree,
+    env: request.environment,
+    input: '',
+    deadline: request.deadline,
+  });
+  assert.equal(reapWork(state, f.tree, request.job, request.common), false);
+  await assert.rejects(runWorkTurn({ ...f.request(), state }), { code: 'worktree_busy' });
   const other = join(f.root, 'other');
   f.git('worktree', 'add', '-b', 'codex/other', other);
-  await assert.rejects(runWorkTurn({ ...f.request(), worktree: other }), { code: 'work_limit' });
+  await assert.rejects(runWorkTurn({ ...f.request(), state, worktree: other }), {
+    code: 'work_limit',
+  });
   assert.equal(f.starts, 1);
-  assert.equal(reapWork(f.state, f.tree, request.job), true);
+  assert.equal(reapWork(f.state, f.tree, request.job, request.common), true);
   f.onStart = () => {};
   assert.equal((await runWorkTurn({ ...f.request(), worktree: other })).cause, null);
   assert.equal((await runWorkTurn(f.request())).cause, null);
-  assert.equal(reapWork(f.state, f.tree, request.job), false);
+  assert.equal(reapWork(f.state, f.tree, request.job, request.common), false);
 });
 
 test('no receipt is no release and a new job cannot borrow Git’s receipt', async (t) => {
@@ -168,6 +215,6 @@ test('no receipt is no release and a new job cannot borrow Git’s receipt', asy
   const request = f.request();
   const result = await runWorkTurn(request);
   mkdirSync(join(result.directory, 'client'));
-  assert.equal(reapWork(f.state, f.tree, request.job), false);
+  assert.equal(reapWork(f.state, f.tree, request.job, request.common), false);
   await assert.rejects(runWorkTurn(f.request()), { code: 'worktree_busy' });
 });

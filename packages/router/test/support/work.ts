@@ -84,6 +84,7 @@ export function workFixture(t: TestContext): WorkFixture {
       return {
         state,
         repository: main,
+        common: join(main, '.git'),
         worktree: f.tree,
         base: f.base,
         job: randomUUID(),
@@ -125,6 +126,7 @@ export function workFixture(t: TestContext): WorkFixture {
             workLocation: { kind: f.location, path: null },
           },
           async run(input) {
+            input.starting('client');
             f.starts++;
             await f.onStart(input);
             return { conversation: randomUUID(), usage: null, text: 'finished', cause: null };

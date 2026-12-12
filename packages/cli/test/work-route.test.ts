@@ -2,16 +2,27 @@
 // of the exit and the result. Its expectations come from the admission table.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { writer } from '../../router/test/support/work-client.ts';
+import { runWorkTurn } from '../../router/src/work/turn.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { run } from '../src/cli.ts';
+import { createPrivateFolder, placesOf } from '../src/places.ts';
 import { project, workCommand } from './support/work.ts';
+import { makeWorld } from './support/world.ts';
 
 type Command = ReturnType<typeof workCommand>;
 const base = project();
@@ -28,6 +39,38 @@ const refused: readonly [string, string, object?, ((c: Command) => void)?][] = [
   ['version six', 'role_unassigned', { schemaVersion: 6, work: undefined, security: review }],
   ['role ineligible', 'role_unassigned', { work: { roles: [] } }],
   ['unmarked', 'subscription_not_personal'],
+  [
+    'personal allowance on CI',
+    'subscription_not_personal',
+    {},
+    ({ environment }) => {
+      environment.CI = 'true';
+    },
+  ],
+  [
+    'base missing',
+    'base_unrelated',
+    {},
+    ({ options }) => {
+      options['--base'] = '0'.repeat(40);
+    },
+  ],
+  [
+    'base without configuration',
+    'config_refused',
+    {},
+    ({ options, f }) => {
+      options['--base'] = f.git('rev-parse', 'HEAD^');
+    },
+  ],
+  [
+    'Git inside the tree',
+    'invalid_request',
+    {},
+    ({ options, f }) => {
+      options['--git'] = join(f.tree, 'original');
+    },
+  ],
   [
     'remote launcher',
     'route_unsupported',
@@ -272,6 +315,73 @@ test(
   },
 );
 
+test(
+  'a failed login produces no subscription attempt and releases both reservations',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const flag = join(c.client.home, 'login-fails');
+    writeFileSync(flag, '');
+    const result = join(c.f.root, 'result.json');
+    const refusal = await c.invoke({ '--result': result });
+    assert.equal(refusal.refusal, 'authentication_failed');
+    assert.deepEqual(
+      c.client.calls().map((call) => call.args[0]),
+      ['login'],
+    );
+    for (const folder of [c.f.root, c.jobDirectory(c.announced[0]!)])
+      for (const name of ['result.json', 'job-record.json'])
+        assert.equal(existsSync(join(folder, name)), false);
+    unlinkSync(flag);
+    assert.equal((await c.invoke({ '--result': result })).exit, 0);
+  },
+);
+
+test(
+  'only the original job can reap an uncertain login through the shared Git directory',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const request = c.f.request();
+    const state = placesOf(c.host.home).state;
+    createPrivateFolder(state, c.host.platform, c.host.environment);
+    const other = makeWorld(t, { personal: ['openai'] }).host;
+    const reap = (host: typeof c.host) =>
+      run(
+        ['route', 'reap', '--job', request.job, '--worktree', c.f.tree, '--git', request.git],
+        host,
+      );
+    await assert.rejects(
+      runWorkTurn({
+        ...request,
+        state,
+        adapter: {
+          ...request.adapter,
+          async run(input) {
+            input.starting('login');
+            const proof = await nativeExecution(join(input.directory, 'login'))({
+              executable: process.execPath,
+              args: ['-e', ''],
+              env: request.environment,
+              input: '',
+              cwd: c.f.tree,
+              deadline: input.deadline,
+            });
+            assert.ok(proof.confirmedEnd);
+            throw new UnconfirmedEnd();
+          },
+        },
+      }),
+      { code: 'end_unconfirmed' },
+    );
+    assert.equal(await reap(other), 2);
+    assert.equal((await c.invoke({}, 'write', other)).refusal, 'worktree_busy');
+    assert.equal(c.client.calls().length, 0);
+    assert.equal(await reap(c.host), 0);
+    assert.equal((await c.invoke()).exit, 0);
+  },
+);
+
 async function live(c: Command, running: Promise<unknown>) {
   const until = Date.now() + 60000;
   while (Date.now() < until) {
@@ -337,13 +447,18 @@ for (const sameTree of [true, false]) {
       config.work.maxConcurrentTurns = sameTree ? 2 : 1;
       const c = workCommand(t, config);
       const tree = sameTree ? c.f.tree : c.secondTree();
-      const second = () => c.invoke({ '--worktree': tree, '--repository': tree });
+      const alternate = makeWorld(t, { personal: ['openai'] }).host;
+      assert.notEqual(alternate.home, c.host.home);
+      const second = (caller = c.host) =>
+        c.invoke({ '--worktree': tree, '--repository': tree }, 'write', caller);
       const running = c.invoke({}, 'stop');
       try {
         await live(c, running);
-        const denied = await second();
-        assert.equal(c.client.calls().length, 2);
-        assert.equal(denied.refusal, sameTree ? 'worktree_busy' : 'work_limit');
+        for (const caller of [alternate, c.host]) {
+          const denied = await second(caller);
+          assert.equal(c.client.calls().length, 2);
+          assert.equal(denied.refusal, sameTree ? 'worktree_busy' : 'work_limit');
+        }
       } finally {
         process.emit('SIGINT');
         await running;

@@ -13,7 +13,6 @@ export interface WorkAttempt {
     | 'aborted'
     | 'deadline'
     | 'invalid_response'
-    | 'authentication_failed'
     | 'model_mismatch'
     | 'end_unconfirmed'
     | 'state_missing'

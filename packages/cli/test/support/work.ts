@@ -55,14 +55,21 @@ export function workCommand(t: TestContext, config: unknown = project(), marked 
     '--codex-home': client.home,
   };
   const announced: string[] = [];
-  async function invoke(overrides: Record<string, string> = {}, brief = 'write') {
+  const environment: Record<string, string> = {};
+  async function invoke(overrides: Record<string, string> = {}, brief = 'write', caller = host) {
     const prompt = join(f.root, randomUUID());
     writeFileSync(prompt, brief);
     const args = Object.entries({ ...options, '--prompt-file': prompt, ...overrides }).flat();
     const lines: string[] = [];
     const commandHost: Host = {
-      ...host,
-      environment: { ...host.environment, ...f.request().environment, HOME: host.home },
+      ...caller,
+      environment: {
+        ...caller.environment,
+        ...f.request().environment,
+        HOME: caller.home,
+        USERPROFILE: caller.home,
+        ...environment,
+      },
       write: (line) => lines.push(line),
       output: (_channel, bytes) => announced.push(Buffer.from(bytes).toString('utf8').trim()),
     };
@@ -99,6 +106,7 @@ export function workCommand(t: TestContext, config: unknown = project(), marked 
     host,
     client,
     options,
+    environment,
     invoke,
     result,
     announced,
