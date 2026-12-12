@@ -161,25 +161,13 @@ test('the starter and the launcher call the trigger after their own result, neve
   );
 });
 
-test('the trigger names the namespace prefix, the root and the switch; any other switch value is off', (t) => {
+test('the trigger names the namespace prefix and the root', (t) => {
   const { repo } = repository(t, { observation: { namespace: 'team-a' } });
-  const on = observationHost(repo, {
-    TEMRAX_OBS_TEAM_A_ROOT: '/store',
-    TEMRAX_OBS_TEAM_A_MEASUREMENT_LINE: 'on',
-  });
-  assert.deepEqual(on, {
+  assert.deepEqual(observationHost(repo, { TEMRAX_OBS_TEAM_A_ROOT: '/store' }), {
     namespace: 'team-a',
     prefix: 'TEMRAX_OBS_TEAM_A_',
     root: '/store',
-    lineSwitch: true,
   });
-  for (const value of ['ON', 'yes', '1', 'on ', '']) {
-    const host = observationHost(repo, {
-      TEMRAX_OBS_TEAM_A_ROOT: '/store',
-      TEMRAX_OBS_TEAM_A_MEASUREMENT_LINE: value,
-    });
-    assert.equal(host.lineSwitch, false, value);
-  }
   // A relative root names nothing.
   assert.equal(observationHost(repo, { TEMRAX_OBS_TEAM_A_ROOT: 'store' }).root, null);
 });
@@ -198,7 +186,6 @@ test('the staleness line names the newest real report and the pending inbox, nev
     namespace: 'observation',
     prefix: 'TEMRAX_OBS_OBSERVATION_',
     root: join(root, 'store'),
-    lineSwitch: false,
   };
   assert.equal(
     stalenessLine(host),
@@ -392,7 +379,7 @@ test('a delivery the report does not hold, or a body off the allow-list, is not 
 });
 
 test('the launcher records its submit only with the switch on and an enqueue; the result stays its own', (t) => {
-  const { root, repo } = repository(t);
+  const { root, repo } = repository(t, { schemaVersion: 6 });
   const state = join(folder(t), 'state');
   const environment = (line: string) =>
     process.platform === 'win32'
@@ -411,9 +398,11 @@ test('the launcher records its submit only with the switch on and an enqueue; th
     start() {},
     warn() {},
   });
-  const input = { repository: repo, tool: join(root, 'tool'), pullRequest: 31, enqueued: true };
+  const tool = fileURLToPath(new URL('../../', import.meta.url));
+  const input = { repository: repo, tool, pullRequest: 31, enqueued: true };
   assert.equal(afterSubmit(2, input, seams('on')), 2);
-  assert.equal(afterSubmit(0, input, seams('off')), 0);
+  for (const value of ['off', 'ON', 'yes', '1', 'on ', ''])
+    assert.equal(afterSubmit(0, input, seams(value)), 0, value);
   // Exit 0 without an enqueue (already queued or merged on another host's submit) records nothing.
   assert.equal(afterSubmit(0, { ...input, enqueued: false }, seams('on')), 0);
   const marks = marksFolder(repo, root, environment('on'))!;
