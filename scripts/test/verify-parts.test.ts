@@ -18,6 +18,17 @@ test('the installed runner follows the Linux balance, including unmeasured files
     assert.deepEqual(nodeTestParts(files, text).lists, [files]);
 });
 
+test('the suite and the Docker evidence test pin the same postgres image', () => {
+  const file = 'packages/bench/test/resources-docker.test.ts';
+  const source = readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
+  const image = /process\.env\.TEMRAX_EVIDENCE_IMAGE\s*\?\?\s*'([^']+)'/u.exec(source)?.[1];
+  const { tools } = partRules.tools([file]);
+  assert.equal(tools.length, 1);
+  const [tool] = tools;
+  assert.ok(tool);
+  assert.equal(tool.name + ':' + tool.version + '@sha256:' + tool.digest, image);
+});
+
 test('suite tool identities match the trusted workflow and the locked wheels', () => {
   const files = [
     ...GITLEAKS_TESTS,

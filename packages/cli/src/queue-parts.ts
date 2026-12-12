@@ -99,9 +99,11 @@ export function suiteEnvironment(
 ): Record<string, string> {
   const root = join(home, '.temrax', 'suite');
   const names = new Set(parts.flatMap((part) => part.tools.map((tool) => tool.name)));
+  const bin = join(root, 'bin');
+  const path = environment['PATH'];
   return {
     ...environment,
-    ...(names.has('gitleaks') ? { PATH: join(root, 'bin') + delimiter + environment['PATH'] } : {}),
+    ...(names.has('gitleaks') ? { PATH: path ? bin + delimiter + path : bin } : {}),
     ...(names.has('python') ? { TEMRAX_PYTHON: join(root, 'venv', 'bin', 'python') } : {}),
     ...(names.has('postgres')
       ? {

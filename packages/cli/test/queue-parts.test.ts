@@ -2,28 +2,43 @@
 // the supervisor or the gate to decide the expected answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { judgeServerVerify, type RunArtifact, type RunContext } from '@temrax/gate';
 import { nodeTestCommand, nodePartStep, nodeRunner } from '@temrax/runner-node';
-import type { CiVerifyPlanV2, CiVerifyRunV2 } from '@temrax/schema/ci';
-import type { PlanApprovalV2 } from '@temrax/schema/verify';
+import { parseCiRecord, type CiVerifyPlanV2, type CiVerifyRunV2 } from '@temrax/schema/ci';
+import {
+  parseVerifyRecord,
+  type GreenRecord,
+  type PlanApprovalV2,
+  type StepBody,
+} from '@temrax/schema/verify';
 import {
   basePlan,
   canonicalJson,
   chooseBasis,
   executionParts,
-  nextHistory,
+  environmentProfileDigest,
   planBinding,
   planScaffold,
-  readHistory,
   recordDigest,
   serverApproval,
   sha256,
   unlistedInventory,
   type History,
 } from '@temrax/verify';
-import { BASE, TREE, REPOSITORY, historyArtifact } from '../../verify/test/support/history.ts';
+import { BASE, TREE, REPOSITORY } from '../../verify/test/support/history.ts';
 import { approvalOf } from '../../verify/test/support/approved.ts';
-import { buildStep, testStep, toyContract, toyProfile } from '../../verify/test/support/world.ts';
+import {
+  buildStep,
+  testStep,
+  toyContract,
+  toyProfile,
+  temporaryFolder,
+} from '../../verify/test/support/world.ts';
+import { checkout, partCommand } from './support/queue-part-job.ts';
+import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
 import { partSteps } from '../src/verify-queue-run.ts';
 import { assignment, partRules, suiteEnvironment, checkPartTools } from '../src/queue-parts.ts';
 
@@ -97,6 +112,7 @@ interface Change {
   wrongPath?: boolean;
   wrongCount?: boolean;
   wrongDispatch?: boolean;
+  changeGreen?: (record: GreenRecord) => GreenRecord;
 }
 
 function matrix(history: History | null, change: Change = {}) {
@@ -206,7 +222,7 @@ function matrix(history: History | null, change: Change = {}) {
         },
       });
       const paths = body.members.map((file, index) => ({
-        path: second && change.wrongPath && file === 'd' ? 'e' : file,
+        path: (single || second) && change.wrongPath && file === 'd' ? 'e' : file,
         cases:
           index === 0
             ? total - (body.members.length - 1) + (second && change.wrongCount ? 1 : 0)
@@ -215,8 +231,14 @@ function matrix(history: History | null, change: Change = {}) {
       }));
       return { step, record, files: paths };
     });
+    function addGreen(record: GreenRecord) {
+      const changed = change.changeGreen?.(record) ?? record;
+      // Each variant is a readable green record. Rebind its bytes and the job output
+      // so that only G's comparison with the independently rebuilt fields can refuse it.
+      return add(parseVerifyRecord(canonicalJson(changed), 'green-record'));
+    }
     const green = single
-      ? add({
+      ? addGreen({
           schemaVersion: 1,
           kind: 'green-record',
           binding: bound,
@@ -267,23 +289,65 @@ function matrix(history: History | null, change: Change = {}) {
       { history, threshold: 20 },
     );
   }
-  return { judge, artifacts, digests, plan, digest };
+  return { judge, artifacts, digests, plan, digest, records };
 }
 
-// A real single-part history entry, with 100 cases in the same group and kind, for both bases.
-function donor() {
-  const result = matrix(null, { lists: [members], approved: true }).judge();
-  assert.equal(result.status, 'verified', JSON.stringify(result));
-  const texts = new Map(
-    [...result.files].map(([id, content]) => [id, Buffer.from(content).toString()]),
-  );
-  const own = { ...result, greenDigest: result.digest, run, texts };
-  const next = nextHistory(null, own, { repository: REPOSITORY, recordTips: [], now: at });
-  const artifact = historyArtifact([
-    { entry: next.index.entries[0]!, texts: next.texts, scaffold: result.scaffold },
-  ]);
-  return readHistory(artifact.manifest, artifact.files);
+// The same earlier entry supplies both comparisons. The unlisted suite ran 100 cases.
+function donor(): History {
+  const scaffoldId = recordDigest(scaffold);
+  const entry = {
+    package: contract.package,
+    scaffold: scaffoldId,
+    basePlan: binding.basePlan,
+    green: 'f'.repeat(64),
+    finishedAt: '2026-12-10T10:00:00.000Z',
+    run: { id: '4700', attempt: 1 },
+    steps: ids.map((step) => ({
+      step,
+      record: sha256('record ' + step),
+      dispatch: sha256('dispatch ' + step),
+      cases: step === node.id ? 100 : null,
+    })),
+  };
+  return {
+    manifest: null,
+    index: {
+      schemaVersion: 1,
+      kind: 'history-index',
+      repository: REPOSITORY,
+      entries: [entry],
+      recordTips: [],
+    },
+    scaffolds: new Map([[scaffoldId, scaffold]]),
+    plans: new Map([[binding.basePlan, original]]),
+    texts: new Map(),
+    greens: new Map(),
+    steps: new Map(),
+  };
 }
+
+test('a single v2 job must supply exactly the green record G reconstructs', () => {
+  const single = { lists: [members], approved: true };
+  assert.equal(matrix(null, single).judge().status, 'verified');
+  const changes: Record<string, (record: GreenRecord) => GreenRecord> = {
+    steps: (green) => ({ ...green, steps: green.steps.slice(1) }),
+    binding: (green) => ({ ...green, binding: { ...green.binding, tree: '9'.repeat(40) } }),
+    scaffold: (green) => ({ ...green, scaffold: '8'.repeat(64) }),
+    run: (green) => ({ ...green, run: '7'.repeat(32) }),
+    mode: (green) => ({ ...green, mode: 'observing' }),
+  };
+  for (const [field, changeGreen] of Object.entries(changes)) {
+    assert.deepEqual(
+      matrix(null, { ...single, changeGreen }).judge(),
+      { status: 'refused', code: 'green_unbound' },
+      field,
+    );
+  }
+  assert.deepEqual(matrix(null, { ...single, wrongPath: true }).judge(), {
+    status: 'refused',
+    code: 'receipt_unbound',
+  });
+});
 
 test('the join requires both jobs once and counts both before green', () => {
   const history = donor();
@@ -336,6 +400,154 @@ test('the join requires both jobs once and counts both before green', () => {
   });
   assert.equal(matrix(history, { extraCase: true, approved: true }).judge().status, 'verified');
   assert.equal(matrix(null).judge().status, 'growth_blocked');
+});
+
+test('V admits the full selection, checks growth, then dispatches just its part without green', async (t) => {
+  const root = temporaryFolder(t, 'part-job');
+  const tool = join(root, 'tool');
+  writeFileSync(tool, 'example tool for profile hashing');
+  const environment = { PATH: root };
+  const profile = environmentProfileDigest(
+    environment,
+    new Map([['node', { executable: tool, args: [] }]]),
+  );
+  const command = await partCommand();
+  function prepare(approved: boolean) {
+    const { plan, records } = matrix(null, { approved });
+    const planFolder = join(root, plan.confirmation);
+    const evidence = join(planFolder, 'evidence');
+    mkdirSync(evidence, { recursive: true });
+    for (const [id, content] of records) writeFileSync(join(evidence, id), content);
+    return { plan, planFolder };
+  }
+  const approved = prepare(true);
+  const unapproved = prepare(false);
+
+  // The oracle names the original fixed checks and members. It never asks V which steps to expect.
+  const first = ordered([...fixed.map((step) => step.label), 'a,b']);
+  const second = ['c,d'];
+  const all = ordered([...first, ...second]);
+  const labels = (steps: readonly StepBody[]) =>
+    ordered(steps.map((step) => (step.class === 'test' ? step.members.join(',') : step.label)));
+  interface JobChange {
+    attempt?: number;
+    foreignPartition?: boolean;
+    extraTool?: boolean;
+    otherEnvironment?: boolean;
+    replan?: boolean;
+    omitFormat?: boolean;
+    noGrowthApproval?: boolean;
+  }
+  const rows: [JobChange, number, string, string[]][] = [
+    [{ attempt: 1 }, 2, 'plan_unreadable', []],
+    [{ foreignPartition: true }, 2, 'plan_unreadable', []],
+    [{ extraTool: true }, 2, 'plan_unreadable', []],
+    [{ otherEnvironment: true }, 2, 'environment_mismatch', []],
+    [{ replan: true }, 2, 'plan_mismatch', []],
+    [{ omitFormat: true }, 2, 'verification_blocked', []],
+    [{ noGrowthApproval: true }, 2, 'verification_blocked', []],
+    [{}, 1, 'ran', first],
+    [{}, 2, 'ran', second],
+    [{ attempt: 3 }, 2, 'ran', second],
+  ];
+  for (const [row, [change, index, expected, dispatched]] of rows.entries()) {
+    const name = JSON.stringify({ index, ...change });
+    const { plan, planFolder } = change.noGrowthApproval ? unapproved : approved;
+    const parts = plan.parts.map((part) =>
+      change.foreignPartition && part.index === index ? { ...part, files: '0'.repeat(64) } : part,
+    );
+    const text = canonicalJson({
+      ...plan,
+      run: { ...run, attempt: 2 },
+      parts,
+      binding: { ...binding, profile },
+    });
+    writeFileSync(join(planFolder, 'manifest.json'), text);
+    const home = join(root, 'job-' + row);
+    const out = join(home, 'out');
+    const lines: string[] = [];
+    const unexpected = (): never => {
+      throw Error('unexpected process or network call');
+    };
+    const host: Host = {
+      home,
+      temporary: root,
+      node: tool,
+      platform: process.platform,
+      environment: change.otherEnvironment ? { PATH: home } : environment,
+      write: (line) => lines.push(line),
+      transport: unexpected,
+      execution: () => unexpected,
+      wslExecution: unexpected,
+      wslShell: unexpected,
+      output: unexpected,
+    };
+    let starts = 0;
+    const job = checkout({
+      group: subject.group,
+      replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
+      incomplete: change.omitFormat ?? false,
+      onDispatch({ admission, obligations }) {
+        starts++;
+        assert.deepEqual(labels(admission.steps), dispatched, name);
+        assert.deepEqual(labels(obligations.map(({ step }) => step)), dispatched, name);
+      },
+    });
+    const attempt = change.attempt ?? 2;
+    const argv = [
+      'queue-run',
+      '--repository',
+      root,
+      '--git',
+      tool,
+      '--plan',
+      planFolder,
+      '--out',
+      out,
+      '--attempt',
+      String(attempt),
+      '--plan-digest',
+      sha256(text),
+      '--part',
+      String(index),
+      '--parts',
+      '2',
+    ];
+    if (change.extraTool) argv.push('--part-tool', 'python@3.14.10:' + BASE);
+    if (expected === 'plan_unreadable' || expected === 'environment_mismatch') {
+      await assert.rejects(command(argv, host), { name: 'CliRefusal', code: expected }, name);
+    } else {
+      const exit = await command(argv, host);
+      assert.equal(exit, expected === 'ran' ? EXIT.passed : EXIT.domainBlocked, name);
+      const line = JSON.parse(lines.at(-1)!);
+      assert.equal(line.reason ?? line.outcome, expected, name);
+      const manifest = parseCiRecord(
+        readFileSync(join(out, 'manifest.json'), 'utf8'),
+        'ci-verify-run',
+      );
+      assert.equal(manifest.schemaVersion, 2);
+      assert.equal(manifest.complete, expected === 'ran', name);
+      assert.equal(manifest.green, null, name);
+      assert.equal(manifest.part.index, index, name);
+      assert.equal(manifest.run.attempt, attempt, name);
+      assert.deepEqual(
+        manifest.steps.flatMap((row) => row.files.map((file) => file.path)).sort(),
+        expected === 'ran' ? (index === 1 ? ['a', 'b'] : ['c', 'd']) : [],
+        name,
+      );
+    }
+    assert.equal(starts, expected === 'ran' ? 1 : 0, name);
+    assert.deepEqual(
+      labels(job.submitted),
+      expected === 'ran' || expected === 'verification_blocked' ? all : [],
+      name,
+    );
+    assert.deepEqual(
+      job.writes,
+      dispatched.flatMap(() => ['dispatch', 'step-record']),
+      name,
+    );
+  }
 });
 
 test('a subset is qualified only with its literal members, fixed concurrency and distinct report', () => {
@@ -400,6 +612,20 @@ test('a failed execution retains its last receipt and the paths and counts from 
     ],
   });
   assert.deepEqual(result, [{ step: node.id, record: toyProfile, files }]);
+});
+
+test('the suite bin directory stands alone when PATH is absent or empty', () => {
+  const part = {
+    ...matrix(null).plan.parts[0]!,
+    ...partRules.tools(['scripts/test/checked-gh.test.ts']),
+  };
+  const bin = join('home', '.temrax', 'suite', 'bin');
+  assert.equal(suiteEnvironment('home', {}, [part])['PATH'], bin);
+  assert.equal(suiteEnvironment('home', { PATH: '' }, [part])['PATH'], bin);
+  assert.equal(
+    suiteEnvironment('home', { PATH: 'tools' }, [part])['PATH'],
+    bin + delimiter + 'tools',
+  );
 });
 
 test('V checks its matrix entry and installed tools against the bound profile', () => {
