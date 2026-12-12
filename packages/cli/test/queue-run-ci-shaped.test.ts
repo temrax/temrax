@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { before, type TestContext } from 'node:test';
 import { writeContractChoice } from '@temrax/gate';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { parseVerifyRecord, type ContractHeadV2 } from '@temrax/schema/verify';
@@ -20,7 +20,8 @@ import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
-import { APPROVE, verifyWorld } from './support/verify.ts';
+import { queueWorld } from './support/queue-world.ts';
+import { APPROVE } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
@@ -64,9 +65,9 @@ function heads(): { one: ContractHeadV2; two: ContractHeadV2 } {
 }
 
 async function ciWorld(t: TestContext) {
-  const world = verifyWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
+  const world = queueWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
   const records = { repository: world.repository, git: gitPath() };
-  const head = git(world.repository, 'rev-parse', 'HEAD');
+  const head = world.candidate;
   const base = world.base;
   const tree = git(world.repository, 'merge-tree', '--write-tree', base, head).split('\n')[0]!;
   const group = execFileSync(
@@ -173,12 +174,14 @@ async function ciWorld(t: TestContext) {
   assert.equal(world.line().outcome, 'planned');
   const planDigest = world.line().manifest as string;
   /** V's checkout as the workflow makes it: a new repository with the group commit alone. */
+  const pristine = join(world.root, 'checkout');
+  mkdirSync(pristine);
+  git(pristine, 'init', '--quiet');
+  git(pristine, 'fetch', '--quiet', '--no-tags', world.repository, group);
+  git(pristine, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
   const checkout = (name: string) => {
     const folder = join(world.root, name);
-    mkdirSync(folder);
-    git(folder, 'init', '--quiet');
-    git(folder, 'fetch', '--quiet', '--no-tags', world.repository, group);
-    git(folder, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
+    cpSync(pristine, folder, { recursive: true });
     return folder;
   };
   const vRun = (repository: string, planAt: string, out: string) => [
@@ -195,7 +198,18 @@ async function ciWorld(t: TestContext) {
     '--git',
     gitPath(),
   ];
+  // G reads the successful run's artifact unchanged. The refusal cases use
+  // independent copies of the pristine checkout and run their own valid twin.
+  const runGreen = async () => {
+    const fresh = checkout('v');
+    assert.equal(git(fresh, 'for-each-ref', 'refs/temrax/'), '');
+    const out = join(world.root, 'v-out');
+    const exit = await run(vRun(fresh, planFolder, out), world.host);
+    return { fresh, out, exit, answer: world.line() };
+  };
+  let green: ReturnType<typeof runGreen> | undefined;
   return {
+    greenRun: () => (green ??= runGreen()),
     world,
     base,
     head,
@@ -214,6 +228,11 @@ async function ciWorld(t: TestContext) {
 }
 
 type CiWorld = Awaited<ReturnType<typeof ciWorld>>;
+let w: CiWorld;
+before(async (t) => {
+  assert.ok('after' in t);
+  w = await ciWorld(t);
+});
 
 /** A copy of P's plan with `change` applied to its manifest and evidence folder. */
 function planCopy(
@@ -230,8 +249,7 @@ function planCopy(
   return folder;
 }
 
-test('the CI-shaped world: P carries the chain, V on a checkout with Q alone runs green; as pin-13 did, it refuses', async (t) => {
-  const w = await ciWorld(t);
+test('the CI-shaped world: P carries the chain, V on a checkout with Q alone runs green; as pin-13 did, it refuses', async () => {
   // P carries both revisions of the package, and nothing else of the contract store.
   const manifest = parseCiRecord(
     readFileSync(join(w.planFolder, 'manifest.json'), 'utf8'),
@@ -241,9 +259,6 @@ test('the CI-shaped world: P carries the chain, V on a checkout with Q alone run
   assert.ok(manifest.records.includes(recordDigest(w.two)));
   assert.equal(manifest.binding.contract, w.bound);
   assert.ok(!manifest.records.includes(recordDigest(w.elsewhere)), 'no other package travels');
-  // V's checkout holds no record at all.
-  const fresh = w.checkout('v');
-  assert.equal(git(fresh, 'for-each-ref', 'refs/temrax/'), '');
   // The twin first, pin-13's path: planning in that checkout without the carried chain.
   const old = w.checkout('v-old');
   const plain = [
@@ -261,13 +276,9 @@ test('the CI-shaped world: P carries the chain, V on a checkout with Q alone run
   assert.equal(await run(plain, w.world.host), EXIT.domainBlocked);
   assert.equal(w.world.line().reason, 'contract_unauthorized', JSON.stringify(w.world.line()));
   // V with the carried chain: it installs the chain, counts, runs and writes a green manifest.
-  const out = join(w.world.root, 'v-out');
-  assert.equal(
-    await run(w.vRun(fresh, w.planFolder, out), w.world.host),
-    EXIT.passed,
-    JSON.stringify(w.world.line()),
-  );
-  assert.equal(w.world.line().outcome, 'ran');
+  const { fresh, out, exit, answer } = await w.greenRun();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'ran');
   const ranManifest = parseCiRecord(
     readFileSync(join(out, 'manifest.json'), 'utf8'),
     'ci-verify-run',
@@ -278,8 +289,7 @@ test('the CI-shaped world: P carries the chain, V on a checkout with Q alone run
   assert.notEqual(git(fresh, 'for-each-ref', CONTRACTS), '');
 });
 
-test('a plan without the full chain, a superseded bound head and an altered record refuse before anything runs', async (t) => {
-  const w = await ciWorld(t);
+test('a plan without the full chain, a superseded bound head and an altered record refuse before anything runs', async () => {
   const refused = async (planAt: string, name: string) => {
     const out = join(w.world.root, `out-${name}`);
     assert.equal(await run(w.vRun(w.checkout(name), planAt, out), w.world.host), EXIT.refused);
@@ -330,15 +340,10 @@ const zipOf = (folder: string) =>
     })),
   ]);
 
-test('G admits the green artifact V wrote in the CI-shaped world; one bound to another contract is refused', async (t) => {
-  const w = await ciWorld(t);
-  const out = join(w.world.root, 'v-out');
-  assert.equal(
-    await run(w.vRun(w.checkout('v'), w.planFolder, out), w.world.host),
-    EXIT.passed,
-    JSON.stringify(w.world.line()),
-  );
-  const green = w.world.line().green as string;
+test('G admits the green artifact V wrote in the CI-shaped world; one bound to another contract is refused', async () => {
+  const { out, exit, answer } = await w.greenRun();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  const green = answer.green as string;
   const g = async (verify: string, name: string) => {
     const archives: Record<string, Uint8Array> = { '11': zipOf(w.planFolder), '12': zipOf(verify) };
     const listed = (artifact: string, id: string) => ({

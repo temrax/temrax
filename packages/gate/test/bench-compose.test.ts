@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { before, describe, test, type TestContext } from 'node:test';
 import type { StackAdapter } from '@temrax/core/evidence';
 import {
   canonicalGovernanceText,
@@ -26,7 +26,7 @@ import {
 import { gitGovernanceStore, localEvidenceStore } from '@temrax/verify';
 import { judgeGate } from '../src/index.ts';
 import type { GateInput } from '../src/index.ts';
-import { authorizeContract, gateRepository } from './support/repository.ts';
+import { authorizeContract, copyRepository, gateRepository } from './support/repository.ts';
 import type { GateRepository } from './support/repository.ts';
 import { contractHead, digestOf, verdict } from './support/world.ts';
 import type { ConfigOptions, VerdictOptions } from './support/world.ts';
@@ -79,6 +79,7 @@ interface Context {
   readonly repository: GateRepository;
   /** The base the common world's pull request starts from. */
   readonly root: string;
+  readonly delivery: Placed;
 }
 interface Setup {
   readonly subject: Placed;
@@ -101,8 +102,7 @@ interface Scenario {
 }
 
 /** The pull request on `base`: the head that changes the three files, and their merge. */
-function place(context: Context, base: string): Placed {
-  const { repository } = context;
+function place(repository: GateRepository, base: string): Placed {
   const head = repository.commitOn(base, delivery, 'Delivery');
   return { base, head, merge: repository.mergeOf(base, head) };
 }
@@ -122,7 +122,7 @@ function reviewed(
 const ordinary =
   (records: (bound: Bound) => Readonly<Record<string, Verdict>>) =>
   (context: Context): Setup => {
-    const subject = place(context, context.root);
+    const subject = context.delivery;
     return { subject, records: records({ base: subject.base, head: subject.head }) };
   };
 
@@ -139,7 +139,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: 'bind-head-moved: the candidate changed after the verdict',
     setup: (context) => {
-      const subject = place(context, context.root);
+      const subject = context.delivery;
       const earlier = context.repository.commitOn(
         context.root,
         { ...delivery, 'app/one.ts': 'one other\n' },
@@ -152,7 +152,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: 'bind-head-moved-no-file-change: a new head with the same files is stale as well',
     setup: (context) => {
-      const subject = place(context, context.root);
+      const subject = context.delivery;
       const earlier = context.repository.commitOn(context.root, delivery, 'Earlier head');
       return { subject, records: { V1: reviewed({ base: subject.base, head: earlier }) } };
     },
@@ -166,7 +166,7 @@ const scenarios: readonly Scenario[] = [
         { 'app/two.ts': 'two moved\n' },
         'Base moved',
       );
-      const subject = place(context, moved);
+      const subject = place(context.repository, moved);
       return { subject, records: { V1: reviewed({ base: context.root, head: subject.head }) } };
     },
     expected: { decision: 'block', reasons: stale('V1'), disclosures: [], counted: [] },
@@ -179,7 +179,7 @@ const scenarios: readonly Scenario[] = [
         { 'tools/other.txt': 'other 1\n' },
         'Base moved',
       );
-      const subject = place(context, moved);
+      const subject = place(context.repository, moved);
       return { subject, records: { V1: reviewed({ base: context.root, head: subject.head }) } };
     },
     expected: { decision: 'merge', reasons: none, disclosures: [], counted: ['V1'] },
@@ -425,16 +425,38 @@ const scenarios: readonly Scenario[] = [
   },
 ];
 
-async function world(t: TestContext, scenario: Scenario) {
-  const repository = gateRepository(t, { config: { ...commonConfig, ...scenario.config } });
-  const root = repository.commitOn(repository.base, rootFiles, 'Base 0');
+async function template(t: TestContext, scenario: Scenario) {
+  const repository = gateRepository(t, {
+    config: { ...commonConfig, ...scenario.config },
+    baseFiles: rootFiles,
+    delivery,
+  });
+  const { base, head, merge } = repository;
   const contract = await authorizeContract(
     repository,
     contractHead({ risks: scenario.risks ?? [], surfaces: [] }),
   );
+  return { repository, root: base, contract, delivery: { base, head, merge } };
+}
+
+// Cases with the same base configuration and contract start at the same delivery.
+// Each writes verdicts and decisions only in its own repository.
+const templates = new Map<string, ReturnType<typeof template>>();
+let lifetime: TestContext;
+before((t) => {
+  assert.ok('after' in t);
+  lifetime = t;
+});
+
+async function world(t: TestContext, scenario: Scenario) {
+  const key = JSON.stringify([scenario.config, scenario.risks ?? []]);
+  if (!templates.has(key)) templates.set(key, template(lifetime, scenario));
+  const source = await templates.get(key)!;
+  const { root, contract, delivery } = source;
+  const repository = copyRepository(t, source.repository);
   const folder = mkdtempSync(join(tmpdir(), 'temrax-gate-bench-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const setup = scenario.setup({ repository, root });
+  const setup = scenario.setup({ repository, root, delivery });
   const store = gitGovernanceStore(repository.git, 'verdict');
   const labels = new Map<string, string>();
   for (const [label, record] of Object.entries(setup.records)) {
@@ -451,7 +473,11 @@ async function world(t: TestContext, scenario: Scenario) {
   return { repository, input, labels };
 }
 
-for (const scenario of scenarios) {
+describe('gate composition', { concurrency: 3 }, () => {
+  for (const scenario of scenarios) benchCase(scenario);
+});
+
+function benchCase(scenario: Scenario) {
   test(`bench: ${scenario.name}`, async (t) => {
     const { input, labels } = await world(t, scenario);
     const answer = await judgeGate(input);
