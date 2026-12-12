@@ -439,6 +439,16 @@ test(
   },
 );
 
+// In a shared process the test runner also listens for termination signals.
+// Deliver the signal only to the handler registered by this invocation.
+function waitingTurn(c: Command, signal: 'SIGINT' | 'SIGTERM') {
+  const prior = new Set(process.listeners(signal));
+  const running = c.invoke({}, 'stop');
+  const added = process.listeners(signal).filter((listener) => !prior.has(listener));
+  assert.equal(added.length, 1);
+  return { running, cancel: () => added[0]!(signal) };
+}
+
 async function live(c: Command, running: Promise<unknown>) {
   const until = Date.now() + 60000;
   while (Date.now() < until) {
@@ -470,9 +480,9 @@ test(
     const config = project();
     config.work.timeoutMs = 45000;
     const c = workCommand(t, { ...config, router: { ...config.router, timeoutMs: 1 } });
-    const running = c.invoke({}, 'stop');
+    const { running, cancel } = waitingTurn(c, 'SIGTERM');
     const now = Date.now;
-    const guard = setTimeout(() => process.emit('SIGTERM'), 60000);
+    const guard = setTimeout(cancel, 60000);
     try {
       await live(c, running);
       // Advance only the coordinator's clock. The supervisor still needs a real
@@ -487,7 +497,7 @@ test(
     } finally {
       clearTimeout(guard);
       t.mock.restoreAll();
-      process.emit('SIGTERM');
+      cancel();
       await running;
     }
   },
@@ -508,7 +518,7 @@ for (const sameTree of [true, false]) {
       assert.notEqual(alternate.home, c.host.home);
       const second = (caller = c.host) =>
         c.invoke({ '--worktree': tree, '--repository': tree }, 'write', caller);
-      const running = c.invoke({}, 'stop');
+      const { running, cancel } = waitingTurn(c, 'SIGINT');
       try {
         await live(c, running);
         for (const caller of [alternate, c.host]) {
@@ -517,7 +527,7 @@ for (const sameTree of [true, false]) {
           assert.equal(denied.refusal, sameTree ? 'worktree_busy' : 'work_limit');
         }
       } finally {
-        process.emit('SIGINT');
+        cancel();
         await running;
       }
       const summary = await running;
