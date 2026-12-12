@@ -1137,8 +1137,10 @@ function lineEnabled(
     const load = createRequire(import.meta.url);
     const core = resolve(tool, 'packages', 'core', 'src');
     const configCode = load(join(core, 'config.ts')) as { resolveConfig: typeof resolveConfig };
+    const file = resolve(repository, CONFIG_PATH);
+    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return false;
     const project = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      readFileSync(join(repository, CONFIG_PATH)),
+      readFileSync(file),
     );
     const config = configCode.resolveConfig({ project });
     const observation = load(join(core, 'observation.ts')) as {

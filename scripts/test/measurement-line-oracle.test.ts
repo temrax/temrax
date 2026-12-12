@@ -2,17 +2,22 @@
 // is needed at each end, so give the collector a prior submission even when today's check says no.
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { loadConfig } from '../../packages/core/src/config.ts';
 import {
   afterResult,
   afterSubmit,
@@ -73,15 +78,21 @@ function fixture(t: TestContext, teamSwitch?: string) {
   return { folder, root, environment, tool };
 }
 
-async function check(
-  { folder, root, environment }: ReturnType<typeof fixture>,
-  tool: string,
-  project: string,
-  enabled: boolean,
-) {
-  const repository = mkdtempSync(join(folder, 'repo-'));
+function check(world: ReturnType<typeof fixture>, tool: string, project: string, enabled: boolean) {
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
   write(join(repository, 'temrax.config.json'), project);
   const namespace = JSON.parse(project).observation?.namespace ?? 'observation';
+  return checkFile(world, tool, repository, enabled ? 'on' : 'off', namespace);
+}
+
+async function checkFile(
+  { root, environment }: ReturnType<typeof fixture>,
+  tool: string,
+  repository: string,
+  expected: 'on' | 'off' | 'no root',
+  namespace = 'observation',
+) {
+  const enabled = expected === 'on';
   const reportJson = `.temrax/${namespace}/operational/reports/20300102T030405123Z.json`;
   write(join(root, reportJson), '{}');
   const marks = marksFolder(repository, root, environment)!;
@@ -98,7 +109,7 @@ async function check(
   assert.equal(afterSubmit(2, input, trigger), 2);
   assert.ok(!existsSync(join(marks, '11.submitted')));
   assert.equal(afterSubmit(0, input, trigger), 0);
-  assert.equal(starts, 3, 'the root still starts collection');
+  assert.equal(starts, expected === 'no root' ? 0 : 3, 'the root still decides collection');
   assert.equal(existsSync(join(marks, '11.submitted')), enabled, 'submission mark');
 
   // A different pull request landed. Its submission is independent of the mark just tested.
@@ -126,7 +137,8 @@ async function check(
     },
   });
   assert.equal(exit, 0);
-  assert.deepEqual(calls, enabled ? ['observe', 'log', 'comments', 'post'] : ['observe']);
+  const collection = expected === 'no root' ? [] : ['observe'];
+  assert.deepEqual(calls, enabled ? [...collection, 'log', 'comments', 'post'] : collection);
   assert.equal(existsSync(join(marks, '12.mark')), enabled, 'landing mark');
 }
 
@@ -155,6 +167,97 @@ for (const [schemaVersion, measurementLine, current, legacy] of permissions) {
       });
     }
   }
+}
+
+// Each file case has the same tool, environment and permitted document as its regular-file twin.
+// The namespace reader still finds a root through a link. Neither line decision may follow it.
+const optedInProject = JSON.stringify({
+  schemaVersion: 7,
+  observation: { measurementLine: true },
+  security: { exclude: ['example'] },
+});
+
+for (const [name, project, observation] of [
+  ['v6 host opt-in', '{"schemaVersion":6}', 'export {};'],
+  ['v7 project opt-in', optedInProject, decision],
+] as const) {
+  test(`line oracle: a linked file cannot grant the ${name}`, async (t) => {
+    const world = fixture(t);
+    const pin = world.tool('tool', observation);
+    const repository = mkdtempSync(join(world.folder, 'repo-'));
+    const file = join(repository, 'temrax.config.json');
+    const target = join(world.folder, 'target');
+    write(target, project);
+    try {
+      symlinkSync(target, file, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM')
+        return t.skip('file symlink privilege unavailable');
+      throw error;
+    }
+    await checkFile(world, pin, repository, 'off');
+    unlinkSync(file);
+    renameSync(target, file);
+    await checkFile(world, pin, repository, 'on');
+  });
+}
+
+for (const [name, expected] of [
+  ['linked parent', 'off'],
+  ['directory', 'no root'],
+  ['missing file', 'no root'],
+  ['unreadable file', 'no root'],
+  ['invalid UTF-8', 'off'],
+  ['foreign JSON document', 'off'],
+  ['leading byte order mark', 'no root'],
+] as const) {
+  test(`line oracle: ${name} disables marking and posting, a regular configuration enables both`, async (t) => {
+    const world = fixture(t);
+    const pin = world.tool('current', decision);
+    const repository = join(world.folder, 'repository');
+    const file = join(repository, 'temrax.config.json');
+    const target = join(world.folder, 'target');
+    mkdirSync(repository);
+    switch (name) {
+      case 'linked parent':
+        write(file, optedInProject);
+        symlinkSync(repository, target, 'junction');
+        await checkFile(world, pin, target, expected);
+        await checkFile(world, pin, repository, 'on');
+        return;
+      case 'directory':
+        mkdirSync(file);
+        break;
+      case 'missing file':
+        break;
+      case 'unreadable file':
+        if (process.platform === 'win32' || process.getuid?.() === 0)
+          return t.skip('mode bits cannot deny this process a read');
+        write(file, optedInProject);
+        chmodSync(file, 0);
+        assert.throws(() => readFileSync(file), { code: 'EACCES' });
+        break;
+      case 'invalid UTF-8': {
+        // A permissive decoder would substitute a character in an otherwise valid string.
+        const bytes = Buffer.from(optedInProject);
+        bytes[bytes.indexOf('example')] = 0xff;
+        writeFileSync(file, bytes);
+        break;
+      }
+      case 'foreign JSON document':
+        write(file, '{"kind":"report","observation":{"measurementLine":true}}');
+        break;
+      case 'leading byte order mark':
+        write(file, '\ufeff' + optedInProject);
+        await assert.rejects(
+          loadConfig({ source: { kind: 'installation', directory: repository } }),
+          { code: 'invalid_json' },
+        );
+        break;
+    }
+    await checkFile(world, pin, repository, expected);
+    await check(world, pin, optedInProject, true);
+  });
 }
 
 test('a throwing tool reader or decision disables marking and posting even with both switches on', async (t) => {
