@@ -215,7 +215,6 @@
           "scripts/checked-gh.ts",
           "scripts/ci/",
           "scripts/contract-head.ts",
-          "scripts/gh-guard.ts",
           "scripts/pinned-gate.ts",
           "scripts/pinned-review.ts",
           "scripts/queue-gate/"

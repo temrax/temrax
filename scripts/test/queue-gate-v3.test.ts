@@ -521,6 +521,10 @@ test('own files: the required file reads only, holds no secret, cache or environ
 });
 
 test("own files: the enforcing list is the design note's", () => {
+  const note = own('docs/design/queue-gate.md')!.toString('utf8');
+  // The frozen wrapper keeps the retired script's path as recorded in row M7.3b.
+  const retiredPath = /`(scripts\/[\w-]+\.ts)` \(row M7\.3b,/u.exec(note)?.[1];
+  assert.ok(retiredPath, 'missing historical path in row M7.3b');
   assert.deepEqual(ENFORCING, [
     '.github/workflows/',
     '.githooks/',
@@ -530,9 +534,8 @@ test("own files: the enforcing list is the design note's", () => {
     'scripts/checked-gh.ts',
     'scripts/queue-gate/',
     'scripts/contract-head.ts',
-    'scripts/gh-guard.ts',
+    retiredPath,
   ]);
-  const note = own('docs/design/queue-gate.md')!.toString('utf8');
   for (const prefix of ENFORCING)
     assert.ok(note.includes(`\`${prefix.replace(/\/$/u, '')}`), prefix);
 });

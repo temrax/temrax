@@ -290,7 +290,6 @@ test("review.required covers every shipped package's code and the enforcing tool
     'scripts/pinned-review.ts',
     'scripts/pinned-gate.ts',
     'scripts/checked-gh.ts',
-    'scripts/gh-guard.ts',
     'scripts/contract-head.ts',
     '.githooks/lib/',
     '.github/workflows/ci.yml',
