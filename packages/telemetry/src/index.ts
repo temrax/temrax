@@ -22,6 +22,6 @@ export {
 export { routerProbeGateSource } from './router-probe-gate.ts';
 export { routerResultSource, routerResultSourceFor } from './router-result.ts';
 export type { AttemptBilling } from './router-result.ts';
-export { verifyResultSource } from './verify-result.ts';
+export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';
 export { workResultBinding, workResultSourceFor, type WorkTimes } from './work-result.ts';

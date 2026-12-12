@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { readTelemetryRecord, verifyResultSource } from '../src/index.ts';
+import { readTelemetryRecord, verifyResultSource, verifyTimingSource } from '../src/index.ts';
 import { eventsOf, fixtureObject, fixtureText, gapsOf, recordOf, telemetry } from './support.ts';
 
 const bound = { ...telemetry, context: { delivery: 'example-delivery-7' } };
@@ -178,6 +178,43 @@ test('a router result is not mistaken for a verify result', () => {
 });
 
 const live = 'verify-result-v1.json';
+const timing = (value: string | object) =>
+  readTelemetryRecord(verifyTimingSource, recordOf(value), bound);
+
+test('verification timing follows the run across copies, with one gap for a duration alone', () => {
+  const result = fixtureObject(live);
+  const edges = eventsOf(timing(result));
+  const span = sha256('verify-run\n' + result.run);
+  assert.deepEqual(
+    edges.map((event) => [event.schemaVersion, event.kind, event.occurredAt, event.payload]),
+    (['start', 'end'] as const).map((edge) => [
+      2,
+      'time_span',
+      edge === 'start' ? result.timing.startedAt : result.timing.endedAt,
+      { span, edge, phase: 'verification', activity: 'work', waitReason: null },
+    ]),
+  );
+  assert.deepEqual(eventsOf(timing(fixtureText(live))), edges);
+  const other = eventsOf(timing({ ...result, run: 'b'.repeat(64) }));
+  assert.equal(new Set([...edges, ...other].map((event) => event.eventId)).size, 4);
+
+  const legacy = timing(fixtureText(name));
+  assert.equal(legacy.length, 1);
+  assert.equal(eventsOf(legacy)[0]!.schemaVersion, 2);
+  assert.deepEqual(gapsOf(legacy), [gap('time', 'missing_time', 'recorded-1')]);
+});
+
+test('an invalid or unbound result cannot supply verification seconds', () => {
+  const result = fixtureObject(live);
+  const unbound = readTelemetryRecord(verifyTimingSource, recordOf(result), {
+    ...telemetry,
+    context: {},
+  });
+  assert.deepEqual(gapsOf(unbound), [gap('attribution', 'missing_source', '1')]);
+  result.timing.endedAt = '2026-12-04T09:00:00Z';
+  assert.deepEqual(gapsOf(timing(result)), [gap('source', 'invalid_record', '1')]);
+});
+
 const liveTwin = (change: (record: Record<string, any>) => void) => {
   const record = fixtureObject(live);
   change(record);
