@@ -1,30 +1,28 @@
 # Temrax agent rules
 
-Hand-written start text for every coding agent in this repository. It is the procedure layer and
-the project rules; client files only add their own settings. A change to this file is a rule PR of
-its own.
+This hand-written start text sets the procedure and project rules for all coding agents.
+Client files add only their own settings. Changes here require a dedicated rule PR.
+Keep this file within 800 words (`wc -w`, including Markdown).
 
 ## Language
 
-- Everything stored in the repository is English: code, docs, commit messages, branch names, pull
-  request, issue and review texts.
-- The owner's language is German. Reports to the owner are written in it; state identifiers stay
-  English in files.
+Use English throughout the repository, including code, docs, commit messages, branch names,
+pull requests, issues and reviews. Report to the owner in German. State identifiers
+in files stay in English.
 
 ## Work in a worktree
 
-- One package, one worktree, one branch. Worktrees live outside the repository tree, in a folder
-  named after the package.
-- Create the branch before the first commit: `claude/<topic>` or `codex/<topic>`, after the client
-  that opens the package.
-- Nobody develops in the main checkout; it stays on `main`.
-- Before the first commit in a worktree, run `git var GIT_AUTHOR_IDENT` and
-  `git config --show-origin --get-all core.hooksPath`. The author must be the configured `noreply`
-  address, and every `core.hooksPath` value must point to the hooks set up for this checkout. If
-  either is wrong, stop and report.
-- Never skip a hook (`--no-verify` and similar). A blocked commit or push is fixed, not bypassed.
-- Never use `git stash`: the stash list is shared by every worktree. Set work aside in a commit.
-- Merge `main` into the branch early; never rebase a pushed branch, never force push.
+- Use one worktree and one branch per package. Name the folder after the package and keep it
+  outside the repository tree. Never develop in the main checkout. Keep it on `main`.
+- Before the first commit, create `claude/<topic>` or `codex/<topic>`. Use the prefix of the
+  client that opens the package.
+- Before each worktree's first commit, run `git var GIT_AUTHOR_IDENT` and
+  `git config --show-origin --get-all core.hooksPath`. Stop and report unless the author uses the
+  configured `noreply` address and every `core.hooksPath` value points to the hooks set up
+  for this checkout.
+- Never bypass hooks with `--no-verify` or otherwise. Fix blocked commits and pushes.
+- Set work aside in commits. Never use `git stash` because all worktrees share it.
+- Merge `main` into your branch early. Never rebase a pushed branch or force push.
 - Never read, print or copy `.env*` files, key or identity files, or anything under `.local/`.
 
 ## Local checks
@@ -36,70 +34,65 @@ pnpm typecheck
 pnpm test
 ```
 
-`pnpm check` runs the last three. Node 26 is the reference line and 24.12 the lowest supported
-version; local runs use the Node on `PATH`, and CI runs both lines.
+`pnpm check` runs the last three. Use Node on `PATH` locally. CI runs Node 26 (reference)
+and 24.12 (minimum).
 
-- TypeScript is strict and uses erasable syntax only; tests run on the `.ts` sources with
-  `node --test`, without a build.
-- Tests write files only below a temporary folder of their own and never bind a fixed port.
-- Every dependency is pinned to an exact version, its licence is checked, and the pull request
-  states why it is needed.
-- Source code follows [docs/clean-code.md](docs/clean-code.md).
+- Follow [docs/clean-code.md](docs/clean-code.md). Use strict TypeScript with only erasable syntax.
+- Run `node --test` directly on `.ts` sources without building. Tests write only inside their
+  own temporary directories and never bind fixed ports.
+- Pin each dependency to an exact version, check its licence and justify it in the PR.
 
 ## Delivery
 
-1. **Claim.** Open a draft pull request from the template (CI runs once it is marked ready). Its
-   title starts with the package ID, which the observer reads from the merge subject. Its package
-   head names the order, the requirements the package serves, the acceptance evidence, whether a
-   protective function is touched, and the open architecture points the package closes.
-   One delivery package per pull request; its authorized version-2 contract head exists before the
-   work starts ([contract heads](docs/delivery/contract-heads.md)).
+1. **Claim.** One delivery package per pull request; its authorized version-2
+   [contract head](docs/delivery/contract-heads.md) must exist before work starts.
+   Open a draft PR from the template. Start the title with the package ID and complete the
+   [package head](docs/delivery/contract-heads.md#claiming-a-package). Keep the template's
+   measurement line in every PR. Admission checks run once the PR is ready.
 2. **Build** with tests.
-3. **Review and CI.** The review effort follows the risk of the change. A review comes from a
-   model family other than every author of the package, at the commit pair, with an English
-   contract and English findings. Minor findings are listed in the pull request, not fixed.
-   - Tests, docs, other scripts and CI changes outside the shipped packages: no review; CI decides.
-   - Product code: one review and one round. Blockers and majors are fixed, then the pull request
-     merges on green CI. A second review only when the maintainer asks for it.
+3. **Review and CI.** Match review effort to risk. For each review of the commit pair, choose
+   a reviewer whose model family differs from every package author's. Write the review contract
+   and findings in English. List minor findings in the PR without fixing them. Run a second
+   review only at the maintainer's request.
+   - Tests, docs, other scripts and CI changes outside shipped packages need no review. CI decides.
+   - Product code requires one review and one round. Fix blockers and majors, then merge on green CI.
    - Protective functions (supervision end and abort, slots, router confinement and data release,
-     schema readers) and the tooling that enforces these rules (the review starter, the hooks and
-     the required CI checks) need one review, at most one narrow round over the fixes, and a
-     counter-test with an independently written oracle. A second review only when the maintainer
-     asks for it.
+     schema readers) and tools enforcing these rules (the review starter, hooks and required CI
+     checks) require one review, at most one narrow round over the fixes and a counter-test with an
+     independently written oracle.
 4. **Submit to the merge queue** only when all conditions hold.
    - The PR is ready and has no conflict with `main`.
-   - `node scripts/ci/local-selection.ts` passed on its head in a clean worktree.
-   - Both required PR admission checks (`ci-gate` and `queue-gate`) are green at that exact head.
+   - `node scripts/ci/local-selection.ts` passed at this head in a clean worktree.
+   - Both required admission checks (`ci-gate` and `queue-gate`) are green at this exact head.
    - Required reviews cover the expected base and current head with no open blocker or major.
    - The owner has decided every applicable reservation for this head.
    - Rule paths change only in a rule or tool PR containing nothing else.
 
-   From the main checkout, submit that head through `scripts/pinned-gate.ts`. Never use `--admin`,
-   `--auto` or `[skip ci]`.
+   Submit that head through `scripts/pinned-gate.ts` from the main checkout. Never use `--admin`,
+   `--auto` or `[skip ci]`. Watch the [`merge_group` run](docs/delivery/merge-queue.md#events)
+   directly. Never rely on PR notifications. The queue merges by squash when all required
+   checks pass. If one fails, the queue drops the PR. Push a fix and repeat step 4 for the new head.
 
-   Watch the `merge_group` run itself, the first CI run to test the change. The queue merges by
-   squash when all required checks pass. If one fails, the queue drops the PR. Do not rely on a
-   PR notification. Push a fix and repeat step 4 for the new head.
-
-5. **After the merge**, check `main-audit.yml`. On every push to `main` it scans the full history
-   with gitleaks and the hooks' general search list. It verifies that only the queue can merge
-   into `main`. `ci.yml` has no push trigger. If your merge turns the audit red, fix or revert
-   within 60 minutes. Until then, only the repair may merge.
-
-Every pull request carries the measurement line of the template.
+5. **After the merge**, check [`main-audit.yml`](docs/delivery/merge-queue.md#jobs).
+   If your merge breaks the audit, fix or revert within 60 minutes. Until then, only the repair
+   may merge.
 
 ## Texts outside Git
 
-Agents must use `scripts/checked-gh.ts` for all GitHub writes. It checks public pull request,
-issue, comment and review texts before posting them. Git hooks never see these texts.
-Supply bodies from files.
+Use `scripts/checked-gh.ts` for every GitHub write. Supply bodies from files. The command checks
+public PRs, issues, comments and reviews before posting because Git hooks never see those texts.
 
-- No model name and no co-author line in commits or platform texts.
-- No host path, private name or secret in any file, message or text.
+Keep model names and co-author lines out of commits and platform texts.
+Never include host paths, private names or secrets in any file, message or text.
 
 ## Owner reservations
 
-Ask the owner before: publishing, tagging, releasing or changing visibility; spending money beyond
-the agreed reviews; any change to rules, stages, the role matrix or the pin; deviating from a
-decision the owner confirmed; using the emergency path; adopting code from another repository;
-adding a dependency whose licence is not clearly compatible with Apache-2.0.
+Ask the owner before taking these actions.
+
+- Publishing, tagging, releasing or changing visibility
+- Spending beyond agreed reviews
+- Changing rules, stages, the role matrix or the pin
+- Deviating from an owner-confirmed decision
+- Using the emergency path
+- Adopting code from another repository
+- Adding a dependency unless its licence is clearly compatible with Apache-2.0
