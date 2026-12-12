@@ -3,6 +3,14 @@ import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_proce
 import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isContractTestPath, needsGitleaks } from './gate.ts';
+import {
+  installedLinks,
+  probeWslTools,
+  runWsl,
+  wslDistribution,
+  type WslTools,
+} from './local-wsl.ts';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
 
 const SELECTOR = 'scripts/test/ci-select.test.ts';
@@ -78,6 +86,60 @@ export function localPlan(changes: readonly string[], tree: RepositoryTree): Loc
   const selection = select(changes, tree);
   const selected = selection.jobs['test-part'] ? selection.linuxTests : [];
   return partitionTests(selected, tree.files);
+}
+
+// Dedicated integration jobs and native build tools absent from a workspace-only install.
+const CI_TOOLS = new Map([
+  ['packages/cli/test/synthetic-suite.test.ts', 'pytest'],
+  ['packages/cli/test/stack-adapter.test.ts', 'pytest'],
+  ['packages/runner-pytest/test/real-pytest.test.ts', 'pytest'],
+  ['packages/bench/test/resources-docker.test.ts', 'Docker'],
+  ['packages/bench/test/directions.test.ts', 'Linux TypeScript'],
+  ['packages/core/test/packed.test.ts', 'pnpm and Linux TypeScript'],
+]);
+
+function requiredTool(file: string): keyof WslTools | undefined {
+  if (needsGitleaks(file)) return 'gitleaks';
+  // The starter checks this location even when the pinned command itself is a fixture.
+  if (file === 'scripts/test/pinned-review.test.ts') return 'gh';
+  return undefined;
+}
+
+/** Partition only the selector's remainder. No filesystem discovery can add a test. */
+export function wslPlan(
+  changes: readonly string[],
+  deferred: LocalPlan['left'],
+  tools: WslTools | undefined,
+): LocalPlan {
+  if (!tools) return { run: [], left: deferred };
+  const roots = new Set(changes.map((path) => /^(scripts|packages\/[^/]+)\//u.exec(path)?.[1]));
+  const run: string[] = [];
+  const left = [];
+  for (const row of deferred) {
+    const root = /^(scripts|packages\/[^/]+)\/test\//u.exec(row.file)?.[1];
+    if (!root || !roots.has(root)) {
+      left.push(row);
+      continue;
+    }
+    if (!isContractTestPath(row.file) || !isRunnableTest(row.file))
+      throw new Error(`expected a plain test path for WSL: ${row.file}`);
+    const required = requiredTool(row.file);
+    const tool = required && !tools[required] ? required : CI_TOOLS.get(row.file);
+    if (tool) left.push({ file: row.file, reason: `needs ${tool}` });
+    else run.push(row.file);
+  }
+  return { run, left };
+}
+
+/** Only start a tool probe if its answer could change the plan. */
+export function planWithTools(
+  changes: readonly string[],
+  left: LocalPlan['left'],
+  probe?: () => WslTools,
+): LocalPlan {
+  const plan = wslPlan(changes, left, probe && { gitleaks: true, gh: true });
+  if (probe && plan.run.some(requiredTool)) return wslPlan(changes, left, probe());
+  return plan;
 }
 
 /** Resolve the head once so both Git commands use the same commit. */
@@ -192,7 +254,13 @@ function checkout(env: NodeJS.ProcessEnv) {
     .filter(Boolean);
   const input = entries.map(({ id }) => `${id}\n`).join('');
   const tree = committedTree(entries, gitBytes(env, ['cat-file', '--batch'], input));
-  return { head, plan: localPlan(changes, tree) };
+  return { head, changes, tree, plan: localPlan(changes, tree) };
+}
+
+/** Include the commit and its entire tree, without parents, other refs or checkout files. */
+function headPack(env: NodeJS.ProcessEnv, head: string): Buffer {
+  const ids = git(env, 'rev-list', '--objects', '--no-object-names', '--max-count=1', head);
+  return gitBytes(env, ['pack-objects', '--stdout'], ids);
 }
 
 export function childEnvironment(
@@ -251,9 +319,11 @@ export function runSelection(
   plan: LocalPlan,
   run: (file: string) => boolean,
   line: (message: string) => void,
+  wsl: readonly string[] = [],
 ): number {
-  line(`selected ${plan.run.length + plan.left.length} Linux test files`);
+  line(`selected ${plan.run.length + plan.left.length + wsl.length} Linux test files`);
   for (const { file, reason } of plan.left) line(`left to CI: ${file} (${reason})`);
+  for (const file of wsl) line(`selected for WSL: ${file}`);
   for (const file of plan.run) line(`selected locally: ${file}`);
   let failed = 0;
   for (const file of plan.run) {
@@ -277,17 +347,68 @@ export function removeScratchFolder(folder: string, remove = rmSync): void {
   }
 }
 
-function main(): void {
+interface Counts {
+  readonly run: number;
+  readonly failed: number;
+}
+
+export function selectionSummary(result: {
+  readonly head: string;
+  readonly seconds: string;
+  readonly left: number;
+  readonly host: Counts;
+  readonly wsl?: Counts & { readonly distribution: string; readonly seconds: string };
+}) {
+  const { host, wsl } = result;
+  const local = `local selection: ${host.run} run, ${host.failed} failed`;
+  const linux = wsl
+    ? `; WSL ${wsl.distribution}: ${wsl.run} run, ${wsl.failed} failed in ${wsl.seconds} s;`
+    : ',';
+  return {
+    line: `${local}${linux} ${result.left} left to CI, ${result.seconds} s at ${result.head.slice(0, 7)}`,
+    exitCode: host.failed > 0 || (wsl?.failed ?? 0) > 0 ? 1 : 0,
+  };
+}
+
+async function main(): Promise<void> {
   const start = performance.now();
+  const distribution = wslDistribution(process.argv.slice(2));
   const temporary = createScratchFolder();
   try {
     const env = childEnvironment(process.env, temporary);
-    const { head, plan } = checkout(env);
-    const failed = runSelection(plan, (file) => runFile(file, env, temporary), console.log);
-    console.log(
-      `local selection: ${plan.run.length} run, ${failed} failed, ${plan.left.length} left to CI, ${seconds(start)} s at ${head.slice(0, 7)}`,
+    const { head, changes, tree, plan } = checkout(env);
+    const { run, left } = planWithTools(
+      changes,
+      plan.left,
+      distribution ? () => probeWslTools(distribution, env) : undefined,
     );
-    if (failed > 0) process.exitCode = 1;
+    const failed = runSelection(
+      { run: plan.run, left },
+      (file) => runFile(file, env, temporary),
+      console.log,
+      run,
+    );
+    const wslStart = performance.now();
+    const wslCounts =
+      distribution && run.length
+        ? await runWsl({
+            distribution,
+            env,
+            head,
+            files: run,
+            pack: headPack(env, head),
+            links: installedLinks(tree),
+          })
+        : { run: 0, failed: 0 };
+    const summary = selectionSummary({
+      head,
+      seconds: seconds(start),
+      left: left.length,
+      host: { run: plan.run.length, failed },
+      wsl: distribution ? { distribution, ...wslCounts, seconds: seconds(wslStart) } : undefined,
+    });
+    console.log(summary.line);
+    process.exitCode = summary.exitCode;
   } finally {
     removeScratchFolder(temporary);
   }
@@ -295,7 +416,7 @@ function main(): void {
 
 if (import.meta.main) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error('local selection:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
