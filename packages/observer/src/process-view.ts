@@ -91,23 +91,50 @@ function duration(interval: Interval | null): number | null {
   return interval === null ? null : (interval.to - interval.from) / 1000;
 }
 
-// Intersect before subtracting. Several roles may report the same wait, and a wait
-// spanning readiness must affect the two elapsed intervals by different amounts.
-function withoutOwner(interval: Interval | null, waits: readonly Interval[]): number | null {
-  if (!interval || waits.length === 0) return null;
-  let cursor = interval.from;
-  let waiting = 0;
-  for (const wait of waits) {
-    const end = Math.min(interval.to, wait.to);
-    waiting += Math.max(0, end - Math.max(cursor, wait.from));
+// Count each instant once, even when different sources saw the same interval.
+function coveredMs(intervals: readonly Interval[], within?: Interval): number {
+  let cursor = within?.from ?? -Infinity;
+  let total = 0;
+  for (const interval of intervals.toSorted((a, b) => a.from - b.from)) {
+    const end = Math.min(within?.to ?? Infinity, interval.to);
+    total += Math.max(0, end - Math.max(cursor, interval.from));
     cursor = Math.max(cursor, end);
   }
-  return (interval.to - interval.from - waiting) / 1000;
+  return total;
 }
 
-function times(events: readonly ObserverEvent[], mergedAt: string | null) {
-  const spans = events.filter((event): event is Span => event.kind === 'time_span');
-  const start = deliveryStart(spans);
+// A wait spanning readiness affects the two elapsed intervals by different amounts.
+function withoutOwner(interval: Interval | null, waits: readonly Interval[]): number | null {
+  if (!interval || waits.length === 0) return null;
+  return (interval.to - interval.from - coveredMs(waits, interval)) / 1000;
+}
+
+function ciTime(spans: readonly Span[]) {
+  const edges = spans.filter((event) => event.payload.phase === 'ci');
+  // A local span ID is meaningful only within its source. A queue wait has a different phase.
+  const sources = Map.groupBy(edges, (event) => event.source.adapter);
+  const measured = [...sources.values()].flatMap((group) => closedSpans(group).closed);
+  const seconds = measured.length ? coveredMs(measured.map(intervalOf)) / 1000 : null;
+  const incomplete = edges.length !== measured.length * 2;
+  // A later explicit workflow completion can replace the estimate for that same run attempt.
+  const completed = new Set(
+    measured.flatMap(({ start }) =>
+      start.source.adapter === 'github-pull' ? [`e-${start.payload.span}`] : [],
+    ),
+  );
+  const estimated = spans.some(
+    (event) =>
+      event.payload.phase === 'ci_estimated' &&
+      (event.source.adapter !== 'github-pull' || !completed.has(event.payload.span)),
+  );
+  if (incomplete)
+    return { seconds, gap: estimated ? 'ci_incomplete_and_estimated' : 'ci_incomplete' };
+  if (estimated)
+    return { seconds, gap: seconds === null ? 'ci_estimated_only' : 'ci_partly_estimated' };
+  return { seconds, gap: seconds === null ? 'ci_not_measured' : null };
+}
+
+function times(spans: readonly Span[], start: number | null, mergedAt: string | null) {
   const merge = mergedAt === null ? null : Date.parse(mergedAt);
   const work =
     start !== null && merge !== null && start <= merge ? { from: start, to: merge } : null;
@@ -121,10 +148,7 @@ function times(events: readonly ObserverEvent[], mergedAt: string | null) {
       : null;
   const ownerEdges = spans.filter((event) => event.payload.waitReason === 'owner');
   const owner = closedSpans(ownerEdges);
-  const waits =
-    ownerEdges.length === 2 * owner.closed.length
-      ? owner.closed.map(intervalOf).sort((a, b) => a.from - b.from)
-      : [];
+  const waits = ownerEdges.length === 2 * owner.closed.length ? owner.closed.map(intervalOf) : [];
   const readyToMergeSeconds = duration(ready);
   const readyWithoutOwnerSeconds = withoutOwner(ready, waits);
   const compared = readyWithoutOwnerSeconds ?? readyToMergeSeconds;
@@ -153,10 +177,16 @@ export type ProcessView = ReturnType<typeof processView>;
 export function processView(item: DeliveryAnalysis, events: readonly ObserverEvent[]) {
   const { roles, size, atStart, atMerge, mergedAt } = item.processFacts;
   const { reviewRounds, findings, conflictingRounds, conflictingCounts } = reviews(events);
-  const elapsed = times(events, mergedAt);
+  const spans = events.filter((event): event is Span => event.kind === 'time_span');
+  const start = deliveryStart(spans);
+  const elapsed = times(spans, start, mergedAt);
+  const ci = ciTime(spans);
+  // The older time section retains the per-span sum for version 2 readers.
+  const { ci: _sum, ...otherPhases } = item.secondsByPhase;
+  const secondsByPhase = ci.seconds === null ? otherPhases : { ...otherPhases, ci: ci.seconds };
   const view = {
     roles: roles.length > 0 ? roles : null,
-    secondsByPhase: recorded(item.secondsByPhase),
+    secondsByPhase: recorded(secondsByPhase),
     waitSecondsByReason: recorded(item.waitSecondsByReason),
     reviewRounds,
     findings,
@@ -164,7 +194,7 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
     amendments: amendments(events),
     size,
     ...elapsed,
-    ciSeconds: item.secondsByPhase.ci ?? null,
+    ciSeconds: ci.seconds,
     atStart,
     atMerge,
   };
@@ -188,7 +218,8 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
     gaps['size.deletions'] = 'binary_change';
   }
   if (view.startToMergeSeconds === null)
-    gaps.startToMergeSeconds = mergedAt === null ? 'merge_unknown' : 'start_unknown';
+    gaps.startToMergeSeconds =
+      mergedAt === null ? 'merge_unknown' : start === null ? 'start_unknown' : 'start_after_merge';
   if (view.readyToMergeSeconds === null) {
     gaps.readyToMergeSeconds = 'ready_interval_unknown';
     gaps.targetBasis = gaps.aboveTarget = 'ready_interval_unknown';
@@ -197,7 +228,7 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
     gaps.startWithoutOwnerSeconds = gaps.startToMergeSeconds ?? 'owner_wait_unknown';
   if (view.readyWithoutOwnerSeconds === null)
     gaps.readyWithoutOwnerSeconds = gaps.readyToMergeSeconds ?? 'owner_wait_unknown';
-  if (view.ciSeconds === null) gaps.ciSeconds = 'ci_not_measured';
+  if (ci.gap) gaps.ciSeconds = ci.gap;
   for (const key of ['atStart', 'atMerge'] as const) {
     const state = view[key];
     if (!state) gaps[key] = 'process_state_unavailable';
@@ -205,5 +236,6 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
       for (const [group, digest] of Object.entries(state.groups))
         if (!digest) gaps[`${key}.groups.${group}`] = 'group_empty';
   }
+  if (!atStart && atMerge) gaps.atStart = start === null ? 'start_unknown' : 'landing_time_unknown';
   return { ...view, gaps };
 }

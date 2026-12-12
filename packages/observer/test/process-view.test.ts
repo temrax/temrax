@@ -11,6 +11,7 @@ import {
   renderReport,
   reportJson,
   reportVersion2,
+  type DeliveryMerge,
   type ProcessRevision,
 } from '../src/index.ts';
 import { event, sha256, tokens } from './support/events.ts';
@@ -24,9 +25,10 @@ const head = 'c'.repeat(40);
 const size = { files: 3, additions: 12, deletions: 5 };
 const before = { commit: base, groups: { rules: sha256('earlier') } };
 const after = { commit, groups: { rules: sha256('later') } };
+const merge = { delivery, commit, tree: head, base, pullRequest: 7, mergedAt: time('09:00:00') };
 const history: ProcessRevision[] = [
-  { ...before, at: Date.parse(time('07:00:00')), size: { files: 1, additions: 3, deletions: 0 } },
-  { ...after, at: Date.parse(time('09:00:00')), size },
+  { ...before, size: null },
+  { ...after, size },
 ];
 const session = sha256('session canary');
 const source = (adapter: string) => ({
@@ -119,10 +121,26 @@ function span(phase: string, start: string, end: string, name = phase) {
   );
 }
 
+function landing(id: string, commit: string, clock: string) {
+  return event(
+    'merge',
+    { delivery: id, commit },
+    {
+      adapter: 'github-pull',
+      context: { delivery: id },
+      at: time(clock),
+    },
+  );
+}
+
+const previous = landing('TOY.0', base, '07:00:00');
+const landed = landing(delivery, commit, '09:00:00');
 const work = span('delivery', '08:00:00', '09:00:00');
 const ready = span('ready_to_merge', '08:20:00', '09:00:00');
 const wait = span('owner', '08:30:00', '08:38:00');
 const measured = [
+  previous,
+  landed,
   ...work,
   ...ready,
   ...span('review', '08:40:00', '08:50:00'),
@@ -148,25 +166,29 @@ function linesOf(events: readonly ObserverEvent[]) {
   return lines;
 }
 
-function replay(lines: readonly string[], revisions: readonly ProcessRevision[] = history) {
-  const analysis = analyze({
+function analysisOf(
+  lines: readonly string[],
+  revisions: readonly ProcessRevision[],
+  merges: readonly DeliveryMerge[],
+) {
+  return analyze({
     journalLines: lines,
     attribution: { attributed: [{ eventId: author.eventId, unit: { delivery, role: 'author' } }] },
-    deliveries: [
-      {
-        delivery,
-        merges: [
-          { delivery, commit, tree: head, base, pullRequest: 7, mergedAt: time('09:00:00') },
-        ],
-      },
-    ],
+    deliveries: [{ delivery, merges }],
     history: revisions,
     predicate: mergedWithRouterApprovalPredicate,
     catalog: bundledCatalog,
     expectedSources: [],
   });
+}
+
+function replay(
+  lines: readonly string[],
+  revisions: readonly ProcessRevision[] = history,
+  merges: readonly DeliveryMerge[] = [merge],
+) {
   return buildReport({
-    analysis,
+    analysis: analysisOf(lines, revisions, merges),
     journalLines: lines,
     stream: 'operational',
     observedAt,
@@ -258,8 +280,144 @@ test('a router-only review proves findings, no round or effort, and no timings f
   assert.equal(result.readyToMergeSeconds, null);
   assert.equal(result.aboveTarget, null);
   assert.equal(result.ciSeconds, null);
+  assert.equal(result.gaps.ciSeconds, 'ci_estimated_only');
   assert.equal(result.startToMergeSeconds, null);
   assert.equal(result.atStart, null);
+});
+
+function workflow(span: string, from: string, to: string) {
+  return (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span, phase: 'ci', activity: 'wait', waitReason: 'ci', edge },
+      {
+        adapter: 'github-pull',
+        context: { delivery },
+        at: time(edge === 'start' ? from : to),
+      },
+    ),
+  );
+}
+
+test('a workflow observed by the platform, a role or a session contributes its time once', () => {
+  const run = workflow('first', '08:56:00', '08:58:00');
+  const role = span('ci', '08:56:00', '08:58:00');
+  const client = role.map((edge) =>
+    event('time_span', edge.payload, {
+      adapter: 'toy-client',
+      context: { delivery, session },
+      at: edge.occurredAt,
+    }),
+  );
+  for (const events of [run, role, [...run, ...role], [...client, ...role, ...run]]) {
+    const result = view(events);
+    assert.equal(result.ciSeconds, 120);
+    assert.equal(result.secondsByPhase?.ci, 120);
+    assert.equal(result.gaps.ciSeconds, undefined);
+  }
+  const legacy = reportVersion2(replay(linesOf([...run, ...role])));
+  assert.equal(legacy.deliveries[0]!.time.secondsByPhase.ci, 240);
+});
+
+test('parallel workflows count the union and disjoint workflows count both intervals', () => {
+  const run = workflow('first', '08:40:00', '08:45:00');
+  const parallel = workflow('second', '08:43:00', '08:48:00');
+  const disjoint = workflow('second', '08:46:00', '08:51:00');
+  assert.equal(view([...parallel, ...run]).ciSeconds, 8 * 60);
+  assert.equal(view([...run, ...disjoint]).ciSeconds, 10 * 60);
+  assert.equal(view([...run, ...workflow('inside', '08:41:00', '08:42:00')]).ciSeconds, 5 * 60);
+});
+
+test('coverage distinguishes an estimate, an incomplete workflow and a measured completion', () => {
+  const run = workflow('first', '08:40:00', '08:45:00');
+  const open = workflow('second', '08:44:00', '08:48:00')[0]!;
+  const estimate = span('ci_estimated', '08:46:00', '08:51:00');
+  const partial = replay(linesOf([...run, ...estimate]));
+  assert.equal(partial.deliveries[0]!.process.ciSeconds, 300);
+  assert.equal(partial.deliveries[0]!.process.gaps.ciSeconds, 'ci_partly_estimated');
+  assert.match(renderReport(partial), /Measured CI 300 s .*ci_partly_estimated/u);
+  assert.equal(view([open]).ciSeconds, null);
+  assert.equal(view([...run, open]).gaps.ciSeconds, 'ci_incomplete');
+  assert.equal(view([...run, open, ...estimate]).gaps.ciSeconds, 'ci_incomplete_and_estimated');
+});
+
+test('multiple landings identify no single endpoint, size or merge state', () => {
+  const lines = linesOf(measured);
+  const merges = [
+    merge,
+    { ...merge, commit: head, base: commit, pullRequest: 8, mergedAt: time('09:15:00') },
+  ];
+  const facts = analysisOf(lines, history, merges).deliveries[0]!.processFacts;
+  assert.equal(facts.mergedAt, null);
+  const result = replay(lines, history, merges).deliveries[0]!.process;
+  assert.equal(result.startToMergeSeconds, null);
+  assert.equal(result.gaps.startToMergeSeconds, 'merge_unknown');
+  assert.equal(result.size, null);
+  assert.equal(result.gaps.size, 'git_size_unavailable');
+  assert.equal(result.atMerge, null);
+  assert.equal(result.gaps.atMerge, 'process_state_unavailable');
+});
+
+test('the hand calculation without a merge retains the independent ready and CI evidence', () => {
+  const lines = linesOf([...measured.filter((item) => item !== landed), ...wait]);
+  const result = replay(lines, history, []).deliveries[0]!.process;
+  assert.equal(result.readyToMergeSeconds, 2400);
+  assert.equal(result.readyWithoutOwnerSeconds, 1920);
+  assert.equal(result.ciSeconds, 120);
+  for (const key of ['startToMergeSeconds', 'startWithoutOwnerSeconds'] as const) {
+    assert.equal(result[key], null);
+    assert.equal(result.gaps[key], 'merge_unknown');
+  }
+  assert.equal(result.atMerge, null);
+  assert.equal(result.size, null);
+});
+
+test('a start after landing leaves both start durations and the start state unknown', () => {
+  const result = view([...span('delivery', '09:01:00', '09:02:00'), previous, landed, ...wait]);
+  assert.equal(result.startToMergeSeconds, null);
+  assert.equal(result.startWithoutOwnerSeconds, null);
+  assert.equal(result.gaps.startToMergeSeconds, 'start_after_merge');
+  assert.equal(result.atStart, null);
+  assert.deepEqual(result.atMerge, after);
+});
+
+test('first-parent neighbours must bracket work start by observed landing time', () => {
+  const middle = { commit: head, groups: { rules: sha256('middle') }, size };
+  const revisions = [history[0]!, middle, history[1]!];
+  const committedEarlier: ObserverEvent = {
+    schemaVersion: 2,
+    kind: 'merge',
+    source: { ...source('git-merge'), formatVersion: 'git-1' },
+    stream: 'operational',
+    eventId: sha256('committed earlier'),
+    occurredAt: time('06:00:00'),
+    observedAt,
+    context: { delivery: 'TOY.2' },
+    payload: {
+      delivery: 'TOY.2',
+      commit: head,
+      tree: base,
+      base,
+      pullRequest: 8,
+      repository: null,
+    },
+  };
+  const early = landing('TOY.2', head, '07:30:00');
+  const late = landing('TOY.2', head, '08:30:00');
+  const startState = (...evidence: ObserverEvent[]) =>
+    replay(linesOf([...work, landed, committedEarlier, ...evidence]), revisions).deliveries[0]!
+      .process;
+  assert.deepEqual(startState(late, previous).atStart, before);
+  assert.deepEqual(startState(previous, early).atStart, { commit: head, groups: middle.groups });
+  const pending = replay(linesOf([...work, previous, late]), revisions, []).deliveries[0]!.process;
+  assert.deepEqual(pending.atStart, before);
+  assert.equal(pending.atMerge, null);
+  for (const evidence of [[previous], [late], [previous, early, late]]) {
+    const result = startState(...evidence);
+    assert.equal(result.atStart, null);
+    assert.equal(result.gaps.atStart, 'landing_time_unknown');
+    assert.deepEqual(result.atMerge, after);
+  }
 });
 
 test('missing Git, operation and review evidence has explicit gaps, no count comes from siblings or a cut', () => {

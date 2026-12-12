@@ -44,7 +44,7 @@ export function processMarkdown(delivery: string, view: ProcessView): string[] {
     '',
     `- Start to merge ${seconds(view.startToMergeSeconds)} · excluding owner wait ${seconds(view.startWithoutOwnerSeconds)}`,
     `- Ready to merge ${seconds(view.readyToMergeSeconds)} · excluding owner wait ${seconds(view.readyWithoutOwnerSeconds)} · ${target(view)}`,
-    `- Measured CI ${seconds(view.ciSeconds)}`,
+    `- Measured CI ${seconds(view.ciSeconds)}${gaps.ciSeconds ? ` · ${id(gaps.ciSeconds)}` : ''}`,
     `- Phases · ${breakdown(view.secondsByPhase, ' s')}`,
     `- Waiting · ${breakdown(view.waitSecondsByReason, ' s')}`,
     `- Review rounds ${count(view.reviewRounds)} · findings ${breakdown(view.findings)}`,

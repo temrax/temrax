@@ -29,7 +29,7 @@ import {
 } from './predicates.ts';
 import { readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
-import { gitFacts, roleRuns, type ProcessFacts } from './process-facts.ts';
+import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
 import { copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
@@ -535,7 +535,10 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 export function analyze(input: AnalysisInput): Analysis {
   const { events, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
-  const history = copyHistory(input.history === undefined ? [] : input.history);
+  const history = observedHistory(
+    copyHistory(input.history === undefined ? [] : input.history),
+    events,
+  );
   const facts = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,

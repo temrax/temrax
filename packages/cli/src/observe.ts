@@ -1034,15 +1034,24 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     delivery,
     merges: merges.merges.filter((merge) => merge.delivery === delivery),
   }));
+  const oldest = merges.merges[0];
+  const newest = merges.merges.at(-1);
   const history =
-    request.reportVersion === '2'
+    request.reportVersion === '2' || !oldest || !newest
       ? []
-      : await readProcessHistory(request.repository, request.main, {
-          rules: ['AGENTS.md', '.githooks'],
-          configuration: ['temrax.config.json'],
-          pin: ['temrax.pin.json'],
-          tooling: ['scripts', '.github/workflows'],
-        }).catch((error: unknown) => {
+      : await readProcessHistory(
+          request.repository,
+          {
+            base: oldest.base ?? oldest.commit,
+            tip: newest.commit,
+          },
+          {
+            rules: ['AGENTS.md', '.githooks'],
+            configuration: ['temrax.config.json'],
+            pin: ['temrax.pin.json'],
+            tooling: ['scripts', '.github/workflows'],
+          },
+        ).catch((error: unknown) => {
           if (!(error instanceof GitReadFailure)) throw error;
           return [];
         });

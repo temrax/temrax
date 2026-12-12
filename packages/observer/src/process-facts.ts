@@ -93,12 +93,53 @@ function state(revision: ProcessRevision | undefined): ProcessState | null {
   return revision ? { commit: revision.commit, groups: revision.groups } : null;
 }
 
+interface ObservedRevision extends ProcessRevision {
+  readonly landedAt: number | null;
+}
+
+// A Git merge record carries the committer date. The platform records the actual landing,
+// including the end of a successful queue stay. Other deliveries can bracket this one's start.
+export function observedHistory(
+  history: readonly ProcessRevision[],
+  events: readonly ObserverEvent[],
+): ObservedRevision[] {
+  const times = new Map<string, number | null>();
+  for (const event of events) {
+    if (
+      event.kind !== 'merge' ||
+      event.source.adapter !== 'github-pull' ||
+      event.occurredAt === null ||
+      event.context.delivery !== event.payload.delivery
+    )
+      continue;
+    const { commit } = event.payload;
+    const at = Date.parse(event.occurredAt);
+    const previous = times.get(commit);
+    times.set(commit, previous === undefined || previous === at ? at : null);
+  }
+  return history.map((revision) => ({ ...revision, landedAt: times.get(revision.commit) ?? null }));
+}
+
+function revisionAtStart(history: readonly ObservedRevision[], start: number, end: number) {
+  // Both sides of the boundary must be known. An unobserved commit in between could
+  // have landed on either side of the start, even if its parent is known to have landed.
+  let before = -1;
+  let after = history.length;
+  for (const [index, revision] of history.entries()) {
+    if (revision.landedAt === null) continue;
+    if (revision.landedAt <= start) before = index;
+    else after = Math.min(after, index);
+  }
+  if (after === history.length || (end >= 0 && after > end)) return undefined;
+  return before >= 0 && after === before + 1 ? history[before] : undefined;
+}
+
 export function gitFacts(
   delivery: DeliveryFacts,
   events: readonly ObserverEvent[],
-  history: readonly ProcessRevision[],
+  history: readonly ObservedRevision[],
 ): Omit<ProcessFacts, 'roles'> {
-  // Platform time belongs to the ready interval. Only Git supplies the landing clock here.
+  // Keep the Git endpoint for the elapsed interval separate from observed landing order.
   const merges = new Map<string, Set<number>>();
   const record = (commit: string, at: string) => {
     const instants = merges.get(commit) ?? new Set<number>();
@@ -114,10 +155,7 @@ export function gitFacts(
   const instant = landing?.[1].size === 1 ? [...landing[1]][0]! : null;
   const end = history.findIndex((revision) => revision.commit === landing?.[0]);
   const last = history[end];
-  const first =
-    start === null || (instant !== null && start > instant)
-      ? undefined
-      : history.findLast((revision, index) => (end < 0 || index < end) && revision.at <= start);
+  const first = start === null ? undefined : revisionAtStart(history, start, end);
   return {
     mergedAt: instant === null ? null : new Date(instant).toISOString(),
     size: end > 0 ? last!.size : null,

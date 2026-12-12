@@ -637,9 +637,20 @@ time and run facts. Rendering consults neither the working tree nor the original
 - **Operations.** Sum reported interventions by class. Count amendments and late questions
   by subject and class only for the delivery they name. A cut-only operation remains in
   the cut report, even if only one delivery currently names that cut.
-- **Time.** Phase and wait totals come from closed spans. Measured CI seconds exclude
-  `ci_estimated` and queue stays. Start is the first recorded delivery work start, even
-  when its window remains open. Use the Git landing time for elapsed time from start.
+- **CI time.** In `process`, `ciSeconds` and the `ci` phase measure the union of closed
+  `ci` spans on the delivery timeline. These come from platform workflows with an
+  explicit completion (`github-pull`), `observe emit` and session spans that name the
+  delivery and phase. Pair edges within each source. A second observation of one run
+  counts once, as does the overlap of parallel runs. Queue stays contribute to waiting
+  only. The existing `time.secondsByPhase` retains the per-span totals for version 2.
+  Keep `ci_estimated` separate. With estimates alone `ciSeconds` is `null` and
+  `gaps.ciSeconds` is `ci_estimated_only`. With both kinds report the measured union
+  and `ci_partly_estimated`. An explicit completion supersedes the same platform
+  attempt's estimate for coverage. Incomplete edges give `ci_incomplete` or
+  `ci_incomplete_and_estimated`, with a duration only for the closed portion.
+- **Time.** Phase and wait totals come from closed spans. Start is the first recorded
+  delivery work start, even when its window remains open. The elapsed interval from
+  start ends at the single Git merge record's timestamp. A later start leaves it unknown.
   Readiness requires a closed `ready_to_merge` interval with its own platform endpoints.
   Neither opening a pull request nor collecting the journal establishes start or readiness.
   For each elapsed interval also show the duration after subtracting the union of recorded
@@ -648,18 +659,28 @@ time and run facts. Rendering consults neither the working tree nor the original
   a hint only above 1,800 seconds from ready to merge. Use the adjusted interval when
   available and label an elapsed-only comparison explicitly. Git counts cannot establish
   a planning size class. The hint has no effect on a gate or predicate.
-- **Git.** The CLI takes a local first-parent history snapshot. Size counts changed files
+- **Git.** The CLI reads the tree of the oldest reported delivery's first parent and
+  applies first-parent changes through the newest reported landing. A missing parent
+  makes the oldest available landing the baseline. Both reads share five seconds.
+  On timeout or read failure the report continues with gaps for size and process state.
+  Version 2 and runs without registered landings skip these reads. Size counts changed files
   and added and deleted lines against the first parent, with renames counted as deletion
   and addition. Binary changes leave line totals unknown. A single Git landing identifies
   the merge endpoint. With multiple landing commits the endpoint and size stay unknown.
   A shallow boundary without a preceding tree cannot supply size either.
   Process fingerprints use the
   [process state](../../packages/observer/src/process-state.ts) algorithm on the main line
-  at work start and on the landed revision. They describe the project on that line.
+  at work start and on the landed revision. For the start state, two consecutive
+  first-parent commits must bracket the start. The first must have landed by then
+  and the second afterwards. Match commits to the platform's `merge` events, which
+  also record successful queue landings. A committer date cannot establish this order.
+  Missing or conflicting evidence at that boundary gives `landing_time_unknown`.
+  The fingerprints describe the project on that line.
   They cannot establish the contents of an individual worktree. Keep only commit and
   group identifiers and digests. The CLI groups are `rules` (the start text and hooks),
   `configuration` (the project configuration), `pin` (the pin record) and `tooling`
-  (scripts and workflows). A library caller supplies the path groups to `readProcessHistory`
+  (scripts and workflows). A library caller supplies the baseline and last commit IDs
+  and the path groups to `readProcessHistory(repository, { base, tip }, groups)`
   and passes the returned revisions as `history` to `analyze`. Missing history leaves a gap.
   No event format changes.
 

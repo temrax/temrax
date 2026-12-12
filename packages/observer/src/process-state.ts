@@ -54,14 +54,18 @@ export async function readProcessState(
   groups: ProcessGroups,
 ): Promise<ProcessState> {
   const checked = checkProcessGroups(groups);
+  return stateOf(commit, checked, entries(await treeFiles(repository, commit)));
+}
+
+function entries(tree: string) {
   const files: { readonly path: string; readonly id: string }[] = [];
-  for (const entry of (await treeFiles(repository, commit)).split('\0')) {
+  for (const entry of tree.split('\0')) {
     if (entry === '') continue;
     const match = ENTRY.exec(entry);
-    if (match === null) throw new TypeError('unexpected tree entry');
+    if (match === null) throw new GitReadFailure('tree-files', null);
     files.push({ path: match[3]!, id: match[2]! });
   }
-  return stateOf(commit, checked, files);
+  return files;
 }
 
 function stateOf(
@@ -91,28 +95,43 @@ export interface ChangeSize {
 }
 
 export interface ProcessRevision extends ProcessState {
-  readonly at: number;
-  readonly size: ChangeSize;
+  /** The baseline has a tree but no comparison within the range. */
+  readonly size: ChangeSize | null;
 }
 
-/** The same fingerprints as reading each tree, without starting Git per delivery. */
+/** Seed the oldest delivery's parent tree, then apply only the reported range of diffs. */
 export async function readProcessHistory(
   repository: string,
-  main: string,
+  { base, tip }: { base: string; tip: string },
   groups: ProcessGroups,
 ): Promise<readonly ProcessRevision[]> {
   const checked = checkProcessGroups(groups);
+  if (!fullId.test(base) || !fullId.test(tip)) throw new TypeError('expected full commit ids');
+  const invalid = () => new GitReadFailure('process-history', null);
+  const deadline = performance.now() + 5000;
+  function remaining() {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw invalid();
+    return ms;
+  }
   const paths = Object.values(checked).flat();
   const files = new Map<string, string>();
-  const revisions: ProcessRevision[] = [];
-  const fields = (await processLog(repository, main)).split('\0');
-  const invalid = () => new GitReadFailure('process-history', null);
+  const tree = entries(await treeFiles(repository, base, remaining()));
+  for (const { path, id } of tree)
+    if (paths.some((prefix) => covers(prefix, path))) files.set(path, id);
+  const revisions: ProcessRevision[] = [{ ...stateOf(base, checked, tree), size: null }];
+  if (base === tip) {
+    remaining();
+    return revisions;
+  }
+  const fields = (await processLog(repository, base, tip, remaining())).split('\0');
   if (fields.pop() !== '') throw invalid();
   let index = 0;
   while (index < fields.length) {
-    const header = /^@([a-f0-9]+) (\d+)$/u.exec(fields[index++]!);
-    if (!header || !fullId.test(header[1]!)) throw invalid();
-    const at = Number(header[2]) * 1000;
+    remaining();
+    const header = /^@([a-f0-9]+) ([a-f0-9]+)(?: [a-f0-9]+)*$/u.exec(fields[index++]!);
+    if (!header || !fullId.test(header[1]!) || header[2] !== revisions.at(-1)!.commit)
+      throw invalid();
     let changed = 0;
     let counted = 0;
     let additions = 0;
@@ -141,8 +160,7 @@ export async function readProcessHistory(
         }
       }
     }
-    if (changed !== counted || ![at, additions, deletions].every(Number.isSafeInteger))
-      throw invalid();
+    if (changed !== counted || ![additions, deletions].every(Number.isSafeInteger)) throw invalid();
     const state = stateOf(
       header[1]!,
       checked,
@@ -150,7 +168,6 @@ export async function readProcessHistory(
     );
     revisions.push({
       ...state,
-      at,
       size: {
         files: changed,
         additions: binary ? null : additions,
@@ -158,6 +175,8 @@ export async function readProcessHistory(
       },
     });
   }
+  remaining();
+  if (revisions.at(-1)!.commit !== tip) throw invalid();
   return revisions;
 }
 

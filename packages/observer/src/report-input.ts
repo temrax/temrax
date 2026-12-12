@@ -266,11 +266,10 @@ export function copyHistory(value: unknown): readonly ProcessRevision[] {
   return list(
     value,
     (item, where) => {
-      const entry = object(item, ['commit', 'groups', 'at', 'size'], where);
+      const entry = object(item, ['commit', 'groups', 'size'], where);
       return {
         ...stateFields(entry, where),
-        at: count(entry.at, where),
-        size: copySize(entry.size, where),
+        size: entry.size === null ? null : copySize(entry.size, where),
       };
     },
     'history',

@@ -74,6 +74,21 @@ function project(t: TestContext) {
   return { world, root, commit, calls, answers, observe };
 }
 
+test('a slow process history leaves gaps while collection and the platform report finish', async (t) => {
+  const { observe } = project(t);
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => (elapsed += 6000));
+  const { delivery } = await observe();
+  const { process } = delivery;
+  assert.equal(process.readyToMergeSeconds, 1440);
+  assert.equal(process.size, null);
+  assert.equal(process.gaps.size, 'git_size_unavailable');
+  for (const key of ['atStart', 'atMerge'] as const) {
+    assert.equal(process[key], null);
+    assert.equal(process.gaps[key], 'process_state_unavailable');
+  }
+});
+
 test('the registered source measures 24 ready minutes and the wait for CI only once', async (t) => {
   const { world, root, commit, calls, observe } = project(t);
   const local = await observe([]);
@@ -85,11 +100,13 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   assert.equal(report.format, 'temrax-observation-report/3');
   assert.deepEqual(delivery.process.size, { files: 2, additions: 2, deletions: 0 });
   assert.equal(delivery.process.atMerge?.commit, commit);
-  assert.equal(delivery.process.atStart?.commit, git(root, null, 'rev-parse', MAIN + '^'));
+  // The initial commit has a committer date and no recorded landing.
+  assert.equal(delivery.process.atStart, null);
+  assert.equal(delivery.process.gaps.atStart, 'landing_time_unknown');
   assert.equal(delivery.process.readyToMergeSeconds, 1440);
   assert.equal(delivery.process.aboveTarget, false);
   assert.equal(delivery.process.ciSeconds, null);
-  assert.equal(delivery.process.gaps.ciSeconds, 'ci_not_measured');
+  assert.equal(delivery.process.gaps.ciSeconds, 'ci_estimated_only');
   assert.equal(calls.length, 3);
   assert.deepEqual(gaps, []);
   assert.equal(report.run!.sources.find((item) => item.adapter === adapter)!.read, 3);
@@ -161,8 +178,20 @@ test('an explicit completion measures CI even when the last update was later', a
   assert.deepEqual(gaps, []);
   assert.equal(delivery.time.secondsByPhase.ci, 4 * 60);
   assert.equal(delivery.process.ciSeconds, 4 * 60);
+  assert.equal(delivery.process.gaps.ciSeconds, 'ci_partly_estimated');
   assert.equal(delivery.time.secondsByPhase.ci_estimated, 8 * 60);
   assert.equal(delivery.time.waitSecondsByReason.ci, (4 + 2 + 10) * 60);
+});
+
+test('later measured completions supersede estimates of the same workflow attempts', async (t) => {
+  const { answers, observe } = project(t);
+  assert.equal((await observe()).delivery.process.gaps.ciSeconds, 'ci_estimated_only');
+  answers.ci.workflow_runs[0].completed_at = '2030-01-02T01:24:00Z';
+  answers.group.workflow_runs[0].completed_at = '2030-01-02T01:41:00Z';
+  const { delivery } = await observe();
+  assert.equal(delivery.process.ciSeconds, (4 + 6) * 60);
+  assert.equal(delivery.process.gaps.ciSeconds, undefined);
+  assert.equal(delivery.time.secondsByPhase.ci_estimated, (5 + 8) * 60);
 });
 
 test('a draft at merge has an opening and a merge, but no ready duration', async (t) => {
