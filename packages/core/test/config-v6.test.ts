@@ -14,6 +14,7 @@ import {
 } from '../src/config.ts';
 import { evidenceSettings } from '../src/evidence.ts';
 import { verifyExecutionSettings } from '../src/execution.ts';
+import teamProject from './fixtures/team-project.json' with { type: 'json' };
 
 const release = {
   provider: 'openai',
@@ -50,7 +51,7 @@ test('the team preset applies to version 6 as to version 5', () => {
   const team = (version: number) =>
     mergeGovernanceSettings(
       resolveConfig({
-        project: JSON.stringify({ schemaVersion: version, operation: { mode: 'team' } }),
+        project: JSON.stringify({ schemaVersion: version, ...teamProject }),
       }),
     );
   assert.deepEqual(team(6), team(5));
