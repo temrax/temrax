@@ -2,37 +2,41 @@
 // found below the folders the host or the command names, bound to its delivery through the
 // candidate it names and read by its adapters. A new source is a new entry of `resultSources`;
 // the command reads every entry the same way.
-import type { TelemetrySource } from '@temrax/core/observation';
+import type { TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
 import { parseResult, ResultRefusal } from '@temrax/schema';
 import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import {
   routerProbeGateSource,
   routerResultSource,
   routerResultSourceFor,
+  TelemetryRecordRefusal,
   verifyResultSource,
+  workResultBinding,
+  workResultSourceFor,
 } from '@temrax/telemetry';
-import type { AttemptBilling } from '@temrax/telemetry';
+import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
+
+export interface ResultReading {
+  readonly candidate: string | null;
+  readonly sources: readonly [TelemetrySource, ...TelemetrySource[]];
+  readonly work?: ReturnType<typeof workResultBinding>;
+}
 
 /** How one kind of result file is found, bound to its candidate and read. */
 export interface ResultKind {
   readonly roots: readonly string[];
   readonly file: string;
   readonly bytes: number;
-  /** The adapter whose source counts the files read and refused. */
+  /** The default adapter, also used to count files refused before reading. */
   readonly adapter: string;
-  /** The candidate a result names (`null` for none), or `undefined` when the text is no result. */
-  candidate(text: string): string | null | undefined;
-  /**
-   * The sources that read a result file; `readable` is whether its own reader accepted it, and
-   * `digest` is the SHA-256 of its bytes.
-   */
-  sources(readable: boolean, digest: string): readonly TelemetrySource[];
+  inspect(record: TelemetryRecord, digest: string): ResultReading;
 }
 
 /** What a result source needs to know of one run. */
 export interface ResultSourceInput {
   readonly routerResults: readonly string[];
   readonly verifyResults: readonly string[];
+  readonly workTimes: (job: string) => WorkTimes | null;
   /** The results whose job record is read, with each attempt's billing as the record keeps it. */
   readonly covered: ReadonlyMap<string, readonly AttemptBilling[] | null>;
 }
@@ -43,6 +47,23 @@ export const RESULT_FILE = 'result.json';
 export const VERIFY_RESULT_FILE = 'verify-result.json';
 export const RESULT_BYTES = 1024 * 1024;
 
+function workReading(input: ResultSourceInput, record: TelemetryRecord): ResultReading {
+  try {
+    const work = workResultBinding(record);
+    return {
+      candidate: work.head,
+      work,
+      sources: [workResultSourceFor(input.workTimes(work.job))],
+    };
+  } catch (error) {
+    if (!(error instanceof TelemetryRecordRefusal)) throw error;
+    return { candidate: null, sources: [workResultSourceFor(null)] };
+  }
+}
+
+const textOf = (record: TelemetryRecord) =>
+  new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(record.bytes);
+
 // Router results: a result of another format is one gap of the result source; its probe gates are
 // not known. A result whose job record is read has its probe calls there, so its probe gates are not
 // inferred again.
@@ -51,22 +72,26 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
   file: RESULT_FILE,
   bytes: RESULT_BYTES,
   adapter: routerResultSource.adapter,
-  candidate(text) {
+  inspect(record, digest) {
     try {
-      const result = parseResult(text);
-      return result.binding === null ? null : result.binding.candidate;
+      const version = routerResultSource.observeVersion(record);
+      if (version === '2') return workReading(input, record);
+      if (version !== '1') return { candidate: null, sources: [routerResultSource] };
+      const result = parseResult(textOf(record));
+      const known = input.covered.get(digest);
+      return {
+        candidate: result.binding?.candidate ?? null,
+        sources:
+          known === undefined
+            ? [routerResultSource, routerProbeGateSource]
+            : [routerResultSourceFor(known)],
+      };
     } catch (error) {
-      if (error instanceof ResultRefusal || error instanceof TypeError) return undefined;
+      if (error instanceof ResultRefusal || error instanceof TelemetryRecordRefusal)
+        return { candidate: null, sources: [routerResultSource] };
       throw error;
     }
   },
-  // With its job record, each attempt's events carry the billing the record keeps.
-  sources: (readable, digest) =>
-    !readable
-      ? [routerResultSource]
-      : input.covered.has(digest)
-        ? [routerResultSourceFor(input.covered.get(digest) ?? null)]
-        : [routerResultSource, routerProbeGateSource],
 });
 
 // The live verify result source: the `verify-result` adapter restricted to the verify result format
@@ -84,15 +109,18 @@ const verifyResults = (input: ResultSourceInput): ResultKind => ({
   file: VERIFY_RESULT_FILE,
   bytes: RESULT_BYTES,
   adapter: verifyResultSource.adapter,
-  candidate(text) {
+  inspect(record) {
     try {
-      return parseVerifyResult(text).candidate;
+      return {
+        candidate: parseVerifyResult(textOf(record)).candidate,
+        sources: [liveVerifyResultSource],
+      };
     } catch (error) {
-      if (error instanceof VerifyResultRefusal || error instanceof TypeError) return undefined;
+      if (error instanceof VerifyResultRefusal || error instanceof TypeError)
+        return { candidate: null, sources: [liveVerifyResultSource] };
       throw error;
     }
   },
-  sources: () => [liveVerifyResultSource],
 });
 
 /** Every result source, in the order the command reads them. */

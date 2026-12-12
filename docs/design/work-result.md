@@ -60,6 +60,6 @@ an unlisted model or an unknown price leaves the corresponding fields null. An A
 requires both usage and a catalog. The subscription gives no evidence of the charge for an
 individual turn, so `amountPaidUsd` is required and always null, even beside a known equivalent.
 
-The current telemetry source reads version 1. A version 2 record gives one
-`unknown_format_version` gap with no usage, cost or outcome. Attribution of work to
-deliveries and deduplication with client records follow separately.
+The version 1 telemetry adapter reports a version 2 record as one
+`unknown_format_version` gap with no usage, cost or outcome. The observer selects
+the [work adapter](observing-work.md) for version 2.

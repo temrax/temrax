@@ -107,6 +107,45 @@ test('a run the attribution gives supersedes the router attempt of that run, and
   });
 });
 
+test('a priced turn covers its rollout once in either order and an unpriced one preserves a measured response', () => {
+  const adapter = 'router-work-result';
+  const run = sha256('work-job\ntoy-turn');
+  const response = reviewerResponse({});
+  const attribution = {
+    attributed: [{ eventId: response.eventId, unit: { ...one, run, role: 'author' } }],
+  };
+  for (const priced of [true, false]) {
+    const turn = event(
+      'usage',
+      {
+        provider: 'openai',
+        model: priced ? 'invented-reviewer' : 'invented-unlisted',
+        billing: 'subscription',
+        tokens: tokens(2000, 200),
+      },
+      {
+        adapter,
+        context: { ...one, role: 'author', run, session, client: 'router' },
+        eventId: sha256([adapter, run, 'usage', 'attempt-0'].join('\n')),
+      },
+    );
+    for (const events of [
+      [response, turn],
+      [turn, response],
+    ]) {
+      const analysis = analyze({ ...base, attribution, journalLines: journal(events) });
+      const row = analysis.deliveries[0]!;
+      // At 2 and 10 USD per million, 6,000 micro-USD for the whole turn or 3,000
+      // for just the response that is known. Neither belongs to the review share.
+      assert.equal(row.cost.valued, 1);
+      assert.equal(row.cost.maxNano, priced ? 6_000_000n : 3_000_000n);
+      assert.equal(row.costByPart.review!.valued, 0);
+      assert.equal(row.cost.gaps.model_not_in_catalog, priced ? 0 : 1);
+      assert.equal(analysis.unattributed.valued, 0);
+    }
+  }
+});
+
 test('an event repeated in the journal is valued once; an id with two contents is left out', () => {
   const usage = event(
     'usage',

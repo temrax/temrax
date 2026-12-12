@@ -55,7 +55,7 @@ import {
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '@temrax/telemetry';
-import type { AttemptBilling } from '@temrax/telemetry';
+import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -63,7 +63,13 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
-import { RESULT_BYTES, resultSources, type ResultKind } from './observe-sources.ts';
+import {
+  RESULT_BYTES,
+  resultSources,
+  type ResultKind,
+  type ResultReading,
+} from './observe-sources.ts';
+import { placesOf } from './places.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -608,12 +614,28 @@ function readClients(
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+// Work status uses the modification times of two fixed, empty markers. Nothing else
+// in the job directory is a source, and even a valid result need not have a local clock.
+function workTimes(host: Host, job: string): WorkTimes | null {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(job)) return null;
+  const folder = join(placesOf(host.home).state, 'work', 'v1', 'jobs', job);
+  try {
+    if (rootState(host.platform, folder) !== 'folder') return null;
+    const started = lstatSync(join(folder, 'started'));
+    const ended = lstatSync(join(folder, 'ended'));
+    if (![started, ended].every((entry) => entry.isFile() && entry.nlink === 1 && entry.size === 0))
+      return null;
+    return { job, started: started.mtimeMs, ended: ended.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<string, { readonly delivery: string | null } | 'awaiting'>;
 
-// Result files: each is journaled with the delivery its candidate commit binds to, or without one
-// when it names no candidate; a result whose candidate binds to no delivery yet is left for a
-// later run (its journal entry would otherwise change once the delivery merges) and counted.
+// A candidate awaiting its delivery is counted and retried later. A work job can
+// already disclose the missing binding under its permanent run identifier.
 async function readResults(
   request: ObserveRequest,
   kind: ResultKind,
@@ -623,12 +645,11 @@ async function readResults(
   places: ResultPlaces,
   decided: ReadonlyMap<string, string>,
 ): Promise<number> {
-  const records: {
+  const records: (ResultReading & {
     record: { bytes: Uint8Array };
-    readable: boolean;
-    candidate: string | null;
+    digest: string;
     path: string;
-  }[] = [];
+  })[] = [];
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
     if (rootState(request.platform, root) !== 'folder') {
@@ -648,20 +669,10 @@ async function readResults(
         counts.refused += 1;
         continue;
       }
-      counts.read += 1;
-      let text: string | null;
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(record.bytes);
-      } catch {
-        text = null;
-      }
-      const candidate = text === null ? undefined : kind.candidate(text);
-      records.push({
-        record,
-        readable: candidate !== undefined,
-        candidate: candidate ?? null,
-        path: found.path,
-      });
+      const digest = sha256(record.bytes);
+      const reading = kind.inspect(record, digest);
+      tally(collected, reading.sources[0].adapter).read += 1;
+      records.push({ record, digest, ...reading, path: found.path });
     }
   }
   const candidates = [
@@ -677,18 +688,23 @@ async function readResults(
           decided,
         });
   let awaiting = 0;
-  for (const { record, readable, candidate, path } of records) {
-    const digest = sha256(record.bytes);
-    const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
-    if (candidate !== null && delivery === null) {
+  for (const { record, digest, sources, candidate, work, path } of records) {
+    const resolved = candidate === null ? null : (bound.get(candidate) ?? null);
+    // A contradictory binding cannot give the accompanying probes a delivery either.
+    const delivery = work && resolved !== work.delivery ? null : resolved;
+    if (candidate !== null && resolved === null) {
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
-      continue;
+      if (!work) continue;
+    } else {
+      places.set(digest, { delivery });
     }
-    places.set(digest, { delivery });
-    const context = delivery === null ? {} : { delivery };
-    for (const source of kind.sources(readable, digest))
+    const context = {
+      ...(delivery === null ? {} : { delivery }),
+      ...(work ? { role: 'author', run: work.run } : {}),
+    };
+    for (const source of sources)
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
   }
   return awaiting;
@@ -937,6 +953,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const input = {
     routerResults: request.routerResults,
     verifyResults: request.verifyResults,
+    workTimes: (job: string) => workTimes(host, job),
     covered: coveredResults(jobRecordFiles),
   };
   for (const kind of resultSources.map((source) => source(input))) {

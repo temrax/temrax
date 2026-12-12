@@ -15,4 +15,8 @@ paths name an invented `/work/example-project`. None is derived from a recorded 
 | `router-job-record-v2.json`        | `router-job-record` | `2`                  | written by the job record writer of `packages/cli` (`jobRecord`) from invented probes: an API call with its usage and both amounts, a remembered qualification without a call, a failed subscription call without usage; it passes `parseRouterJobRecord` |
 | `router-job-record-v1-pin-11.json` | `router-job-record` | `1` (unknown)        | written by the probe record writer of `pin-11` (`jobProbeRecordText`) from one invented probe: the form written before the record had a schema, which the adapter reads as an unknown version                                                             |
 
+`router-work-result-v2.json` is the hand-built example for `router-work-result`, format
+`2`. It follows the work result schema and uses the synthetic rollout's conversation
+and token totals. The tests set the job marker times independently.
+
 The tests derive every invalid and unknown-version twin from these files at run time.
