@@ -77,7 +77,7 @@ function checked(condition: boolean): void {
   if (!condition) throw new TypeError('Git read argument not allowed');
 }
 
-/** Commits of the main line, oldest first: id, tree, committer time, subject. */
+/** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
 export function firstParentLog(repository: string, main: string): Promise<string> {
   checked(refName.test(main));
   return run(repository, 'first-parent-log', [
@@ -85,7 +85,7 @@ export function firstParentLog(repository: string, main: string): Promise<string
     '--first-parent',
     '--reverse',
     '--no-show-signature',
-    '--format=%H%x00%T%x00%cI%x00%s',
+    '--format=%H%x00%T%x00%cI%x00%s%x00%P',
     main,
     '--',
   ]);

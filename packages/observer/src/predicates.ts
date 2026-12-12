@@ -92,19 +92,46 @@ function verificationReasons(facts: DeliveryFacts, events: readonly ObserverEven
   return untimedRed ? (['verification_order_unknown'] as const) : [];
 }
 
-function reviewReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
-  const reviews = events.filter(
-    (event): event is Of<'review_outcome'> =>
-      event.kind === 'review_outcome' &&
-      ofDelivery(event, facts.delivery) &&
-      event.payload.operation === 'review',
-  );
-  if (reviews.length === 0) return ['review_missing'] as const;
-  const assignments = new Map<string, Of<'review_outcome'>[]>();
-  for (const review of reviews) {
-    const key = review.context.role ?? '';
-    assignments.set(key, [...(assignments.get(key) ?? []), review]);
+type Review = Of<'review_outcome'>;
+
+// A job can have two projections. Keep the router's original role, time and outcome for
+// the predicate, even if its store record arrived in another collection. Never compare a
+// round number across assignments, or use the order in which records reached the journal.
+function reviewAssignments(delivery: string, events: readonly ObserverEvent[]) {
+  const measured = new Map<string, Review[]>();
+  const routed = new Set<string>();
+  const rounds = new Map<string, { round: number; outcomes: Review[] }>();
+  for (const event of events) {
+    if (event.kind !== 'review_outcome' || !ofDelivery(event, delivery)) continue;
+    if (event.source.adapter === 'router-result') routed.add(event.payload.result);
+    if (event.payload.operation !== 'review') continue;
+    const role = event.context.role ?? '';
+    if (event.schemaVersion === 2 && event.source.adapter === 'review-verdict') {
+      const { binding, round } = event.payload;
+      if (binding === null || round === null) continue;
+      const key = JSON.stringify([binding.repository, binding.pullRequest, binding.head, role]);
+      const last = rounds.get(key);
+      if (!last || last.round < round) rounds.set(key, { round, outcomes: [event] });
+      else if (last.round === round) last.outcomes.push(event);
+    } else {
+      const outcomes = measured.get(role) ?? [];
+      outcomes.push(event);
+      measured.set(role, outcomes);
+    }
   }
+  const assignments = [...measured.values()];
+  for (const { outcomes } of rounds.values()) {
+    // Select the last round before removing its duplicate. Otherwise an older request
+    // for changes could reappear as the last store-only verdict.
+    const own = outcomes.filter((event) => !routed.has(event.payload.result));
+    if (own.length && !measured.has(own[0]!.context.role ?? '')) assignments.push(own);
+  }
+  return assignments;
+}
+
+function reviewReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
+  const assignments = reviewAssignments(facts.delivery, events);
+  if (assignments.length === 0) return ['review_missing'] as const;
   const reasons = new Set<PredicateReason>();
   // A valid approval is finished, approves and leaves no blocker or major finding open.
   const approves = (review: Of<'review_outcome'>) =>
@@ -112,7 +139,7 @@ function reviewReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
     review.payload.verdict === 'approve' &&
     review.payload.findings.blocker === 0 &&
     review.payload.findings.major === 0;
-  for (const outcomes of assignments.values()) {
+  for (const outcomes of assignments) {
     const last = lastByTime(outcomes);
     // Without times the last outcome is known only when every outcome agrees.
     const candidates = last ?? outcomes;

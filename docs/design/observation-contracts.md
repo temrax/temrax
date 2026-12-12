@@ -50,6 +50,126 @@ transcript. Every string is an enum, timestamp, digest, version or identifier
 single-line `note` of at most 256 characters on `intervention` and `amendment`; the parser refuses it
 unless the caller passes `{ freeText: true }`, which the observer derives from the configuration.
 
+## Review, gate and verification records as sources
+
+The collection of `temrax observe` (REQ-OBS-004, REQ-OBS-005) records both gate decisions in
+event version 2. The journal supports the same analysis after a queue artifact expires
+(REQ-OBS-020). The report gives `gateAgreement` per delivery in JSON and a gate agreement
+column in Markdown. Its values are `equal`, `different` and `unknown`.
+
+### Selecting the sources
+
+- `--record-repository <name>` selects local governance stores and first-parent landings.
+  Supply the repository name used by the project, for example `toy-org/toy-repo`. This is
+  independent of the checkout path and requires no platform call.
+- With that name, `--queue-runs <folder>` looks for `queue-run.json` and its sibling
+  `decision.json` below the folder. An accepted pair can bind a result at Q even though
+  Q is already on the main line. Its base and tree must match the landing.
+  The pair establishes the reviewed head H. Alternatively, `--github-repository` can
+  establish H for the selected pull request when the timeline confirms the repository,
+  pull number and merge commit. A title alone cannot bind a governance record.
+- With `--verify-results <folder>`, add `--verify-evidence <folder>` for step detail.
+  Supply the local verification state folder containing `journal` and `evidence`. The
+  collector matches the result's run by hash and follows its `journal/<store>/<run>/green`
+  pointer. With no pointer, a bound gate decision can supply the green digest through
+  `inputs.verify`. In that case the flat or sharded evidence directory alone suffices.
+  An extracted artifact can also supply `green-record.json` and, for a single referenced
+  step, `step-record.json` at its root. For a failed or stopped run, supply an explicit
+  `step-record.json` per folder. The attempt must match the bound result's run.
+
+Both folder options repeat. The corresponding project observation variables are
+`RECORD_REPOSITORY`, `QUEUE_RUNS` and `VERIFY_EVIDENCE` with the namespace's variable prefix.
+Collection never downloads an artifact. Rereading the journal needs none of these options.
+
+### Records and their bindings
+
+The collector supplies bounded bytes, their origin, the stream, observation time and the
+repository's merge facts. Each adapter declares the record versions it reads and uses the exact
+reader of its kind. The adapters need no checkout, clock, environment, network or running tool.
+The same inputs give the same events on a workstation and on a server. Event IDs use the adapter,
+record digest, event kind and place within the record. Collection time and version
+attributes stay out of identity. For an unreadable entry with no bytes, the gap uses a
+hash of its location. Inserting an earlier refusal cannot renumber existing gaps.
+
+- **Reviews.** Read `verdict` from `refs/temrax/verdicts` and `role-result` from
+  `refs/temrax/results`. Check each blob against its digest and use `parseGovernanceRecord`.
+  Bind by repository, pull request and reviewed head. Conflicting head witnesses prevent
+  attribution of reviews, role results and local decisions. Preserve the assignment's role and round,
+  the profile used and the job's result digest. That digest links a router result to its review
+  so a report counts its findings once. A verdict supplies the three severity counts. QA and
+  role results supply a domain state and contribute no approval. A conflicting record for the
+  same kind, pull request, role and round leaves that round unresolved.
+- **Gate.** Read the launcher's `gate-decision` from the local `refs/temrax/decisions` and the
+  queue's `decision.json` from the run artifact. Validate both with `parseGovernanceRecord`.
+  Use distinct adapters for the two origins so identical decisions keep two event IDs.
+  Keep the decision, effect level, structured reasons and canonical digest of each.
+  The decision itself contains neither a group commit nor a timestamp.
+- **Queue.** The accompanying `queue-run.json` supplies the run and attempt, group commit Q
+  and the recorded queue entry. This output has no `schemaVersion`, so the adapter needs a
+  named format for its exact recorded shape, as for the earlier verification format.
+  Both reads must identify the same current entry, pull request and head H for a binding
+  decision. Check the decision digest and subject against the run's repository,
+  pull request, base B, H and tree T. Join Q to the pull request's merge commit and the delivery
+  on the main line. This binds a verification of Q to the delivery reviewed at H while preserving
+  Q as its candidate. A branch name or a title cannot establish this link. See the
+  [queue gate's subject](queue-gate.md#the-subject).
+- **Verification.** Keep the existing `verify-result.json` reading with `parseVerifyResult`.
+  The result contains aggregate counts. For a green run, follow the green record's step digests
+  into the evidence store or supplied run artifact. Only a green record matching the bound
+  result can request those step records. The collector never enumerates the evidence store.
+  Unreferenced output, execution and report blobs stay unread. Check the digests, read the green and step
+  records with `parseVerifyRecord`, and match the binding, run and step IDs before
+  attributing a step. Preserve the outcome and fresh or reused origin. Never infer individual
+  steps from counts or emit a second run for a step.
+
+### What the journal can answer
+
+In version 1, `review_outcome` holds the job result digest, operation, status, verdict and finding
+counts, with the role in `context.role`. A `verification_outcome` holds the pseudonymous run,
+candidate, status, plan binding as `complete` and the recorded `gateValid` at the run's end.
+The default predicate requires the last verification before merge to have passed with
+`complete: true` and `gateValid: true`, plus a last valid approval per observed review assignment
+and at least one such assignment. An observing run with `gateValid: null` fails that test. Only an
+actual landing supplies a `merge` with delivery, commit and merge time. A gate's `would-merge`
+alone supplies no landing. The project predicate stays unchanged.
+
+The default predicate counts a review once by its job result digest. A matching router
+result keeps its original role and time, even when the store is collected in a later run.
+For a role with router measurements the original time ordering still applies. For a
+store-only assignment use the highest recorded round within one repository, pull request,
+reviewed head and role. Collection time never orders reviews. Version 1 journals keep
+their original ordering, including an unknown order when untimed outcomes disagree.
+
+For each landed delivery, pair the local and queue decisions on repository, pull request, B, H
+and T using the queue binding above. Compare their canonical digests for exact agreement as in
+the [queue run](queue-gate.md#the-queue-run-of-temrax-gate). Two `would-block` decisions can
+name different reasons. Their digests then differ even though the decision words agree.
+Retain each side's reasons for the separate stage-specific comparison. A missing or ambiguous
+pair leaves agreement unknown.
+
+The verification's `gateValid` describes one run. The comparison uses only the two decision
+origins, their complete reason lists and the landing in the selected journal stream.
+Its value has no effect on either delivery predicate.
+
+### Gaps and checks
+
+An unlisted record version yields `source/unknown_format_version`. A malformed record, mismatched
+digest or throwing decoder yields `source/invalid_record`. Missing evidence yields
+`source/missing_source`. A valid queue pair or store record awaiting a landing, or a store
+record still awaiting proof of H, counts towards `recordsAwaitingBinding` and stays out of
+the journal. Collection retries it on the next read. A conflicting binding on a known
+landing leaves an attribution gap. A void queue run
+provides no binding decision, even when `entry_landed` preserves a decision for diagnosis.
+Keep unrelated valid events, leave unknown figures unknown and
+use `null` for an absent occurrence time. Only allow-listed fields reach the inbox. No prompt,
+response, raw run ID, path or diagnostic text is needed. The collector never writes evidence or
+changes the outcome of review, gate or verification.
+
+Contract tests pair each recorded input with malformed and unsupported versions and replay
+the journal without the source files. The recorded comparison uses pull request 212.
+Its local and queue decisions have the same canonical digest. Removing one reason from the
+local block changes agreement to `different`. Losing a reason line leaves it `unknown`.
+
 ## Observer event, version 2
 
 [Version 2](../../packages/schema/observer-event-v2.schema.json) adds measurements while keeping
@@ -115,7 +235,7 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   The platform's version 1 landing remains readable without the additional Git binding.
   It cannot supply that binding for comparison.
 
-### Record sources and their bindings
+### What M2.O5 needs from event schema version 2
 
 The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue
 `gate_decision` links it to the reviewed head, and a local `gate_decision` completes the pair.
