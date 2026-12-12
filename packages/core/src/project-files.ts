@@ -14,7 +14,11 @@ import path, { dirname, join, relative, sep } from 'node:path';
 export function isInside(
   root: string,
   target: string,
-  paths: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'> = path,
+  paths: {
+    relative(from: string, to: string): string;
+    isAbsolute(path: string): boolean;
+    readonly sep: '\\' | '/';
+  } = path,
 ): boolean {
   const between = paths.relative(root, target);
   return (

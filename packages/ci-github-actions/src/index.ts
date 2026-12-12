@@ -14,7 +14,7 @@ export {
   type GhAnswer,
   type GhCommandOptions,
   type GhRunner,
-} from './gh.ts';
+} from '@temrax/core';
 export {
   actionsApi,
   type ActionsApi,

@@ -64,9 +64,9 @@ function checkoutsLeft(world: GateWorld): string[] {
   return existsSync(folder) ? readdirSync(folder) : [];
 }
 
-test('an observing gate on GitHub judges the merge commit of the moved main and the head, reports locally', async (t) => {
+test('with CI set to none an observing GitHub gate judges the merge commit and reports locally', async (t) => {
   const { world, moved, github, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
-  assert.equal(await world.run(githubArgs(world), host), EXIT.passed);
+  assert.equal(await world.run(githubArgs(world, ['--ci', 'none']), host), EXIT.passed);
   const line = world.last();
   assert.equal(line.outcome, 'observed');
   assert.equal(line.decision.decision, 'would-block');

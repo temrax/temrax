@@ -1,6 +1,6 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
-import { ghCommand } from '@temrax/ci-github-actions';
+import { ghCommand } from '@temrax/core';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
 import {
@@ -11,17 +11,17 @@ import {
   type QueueSettingsReport,
 } from '@temrax/vcs-github';
 import { openLocalVcs } from '@temrax/vcs-local';
+import { teamCiRequired, type CiChoice } from './ci.ts';
 import type { Check } from './doctor.ts';
 import type { Host } from './host.ts';
 import { hostPath, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
-import { vcsChoice } from './pull-vcs.ts';
+import { VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 
 export const VCS_DOCTOR_OPTIONS = {
-  '--vcs': 'value',
-  '--gh': 'value',
+  ...VCS_OPTIONS,
   '--repository-name': 'value',
   '--repository': 'value',
   '--pull-request': 'value',
@@ -73,6 +73,11 @@ function finding(id: string, reason: string | null, detail: Check['detail']): Ch
     reason,
     detail,
   };
+}
+
+export function ciCheck(ci: CiChoice, configurations: readonly EffectiveConfig[]): Check {
+  const blocked = configurations.some((config) => teamCiRequired(ci, config));
+  return finding('ci.adapter', blocked ? 'team_ci_required' : null, { provider: ci });
 }
 
 /** The first problem gives the reason. The detail retains all findings in order. */

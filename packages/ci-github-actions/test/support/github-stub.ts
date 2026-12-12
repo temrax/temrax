@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CiDispatchRecord, CiShardResult } from '@temrax/core/ci';
-import type { GhAnswer, GhRunner } from '../../src/gh.ts';
+import type { GhAnswer, GhRunner } from '@temrax/core';
 import { artifactEvidenceStore, writeShardResult } from '../../src/artifact-store.ts';
 import { writeZip, type ZipEntry } from './zip.ts';
 

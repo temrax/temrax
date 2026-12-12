@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { ghCommand } from '@temrax/ci-github-actions';
+import { ghCommand } from '@temrax/core';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
@@ -67,6 +67,7 @@ import {
   mergeTree,
   storedConfirmations,
 } from '@temrax/verify';
+import { checkCi, ciChoice } from './ci.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -675,7 +676,21 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     );
   }
   const operation = name as Operation;
+  const ci = ciChoice(options);
   const request = verifyRequest(host, operation, options, enforcing);
+  // Confirmation creates a merge and worktree before normal planning reads the base.
+  if (ci === 'none') {
+    try {
+      const { config } = await readBase(request, request.base);
+      checkCi(ci, config);
+    } catch (error) {
+      if (error instanceof PlanStopped)
+        throw new CliRefusal(error.stop, 'the verification base was refused');
+      if (error instanceof VerifyRefusal)
+        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+      throw error;
+    }
+  }
   if (operation !== 'confirm') return verifyOperation(host, request, null);
   return confirm(host, request, verifyOperation);
 }

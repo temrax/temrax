@@ -16,3 +16,10 @@ export type {
 export { runEnvironmentProbes } from './probes.ts';
 export type * from './probes.ts';
 export { decodeNativePath, isPathText } from './path-encoding.ts';
+export {
+  ghCommand,
+  ghEnvironment,
+  type GhAnswer,
+  type GhCommandOptions,
+  type GhRunner,
+} from './gh.ts';
