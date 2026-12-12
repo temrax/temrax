@@ -34,6 +34,7 @@ starts. Restoring that fact must admit one turn.
 | The base commit has no readable project configuration                | `config_refused`            |
 | The selected Git executable resolves inside the worker tree          | `invalid_request`           |
 | Git selects another hooks folder, or a hook cannot run               | `hooks_invalid`             |
+| Trusted project files differ from the base                           | `project_files_changed`     |
 | Same physical worktree already held, including through an alias      | `worktree_busy`             |
 | All project slots held by active turns or pending recovery           | `work_limit`                |
 | Version 6 or role absent from the project's work roles               | `role_unassigned`           |
@@ -46,10 +47,14 @@ head. Resolve the Git executable outside the worker tree before reading the base
 Ask Git for ancestry with replacement objects disabled. The expected hooks live in
 the main checkout's `.githooks`. Compare directories by filesystem identity, check all
 configured values and the effective path, and require executable entries as in
-`bootstrap-hooks.ts --check`. The tool never repairs a checkout. Before granting project
-trust, compare the root instruction files, `.codex` and `.agents` with the base. A change
-there or an untracked addition refuses the tree. This comparison cannot establish the
-behaviour of a hook or of programs it invokes.
+`bootstrap-hooks.ts --check`. The tool never repairs a checkout.
+
+Before granting project trust, compare the root files `AGENTS.md` and `AGENTS.override.md`
+and everything under the root directories `.codex` and `.agents` with the base. Match
+these names case-insensitively on every platform. Check the branch head, index and
+working copy separately. Reject additions, edits and deletions, including untracked
+and ignored files. Require ordinary tracked files with no hidden index changes.
+The comparison cannot establish the behaviour of a hook or of programs it invokes.
 
 ## Execution and recovery
 
@@ -98,9 +103,12 @@ prove an end or change a result.
 
 Use the dedicated subscription home and check login before inference. Run `codex exec`
 in the tree. Give the exact worktree command-line trust, enable project hooks and allow
-normal project instructions including `AGENTS.md`. More specific read-only entries protect
-`.codex`, `.agents`, `AGENTS.md` and `AGENTS.override.md` for the entire turn. A rule pull
-request that changes this layer needs a direct worker session. Keep approvals at `never`, web search
+normal project instructions including `AGENTS.md`. Request read-only access to the four
+literal project paths above. The profile can restrict an existing path. It cannot
+guarantee that a missing path stays absent or that another spelling is covered during
+the turn. The checks at admission and before commit enforce the base comparison even
+when the profile cannot prevent a write. A rule pull request that changes this layer
+needs a direct worker session. Keep approvals at `never`, web search
 off, and network disabled in the permission profile. Grant writes only in this tree and
 the job's scratch directory, minimal runtime reads and the configured denials including
 Git metadata and credentials. Keep the review builder read-only and untrusted. Project
@@ -113,15 +121,23 @@ model and effort. Take the last completed agent message for the private answer f
 the turn summary for usage. A missing completion, malformed stream or mismatched evidence
 blocks technical success. A stub demonstrates arguments, resumption, event handling and
 the supervision boundary. Only a live qualification can demonstrate what the installed
-client loads and which operations the platform sandbox enforces. A failed login, a
-cancelled start and a proven launch failure produce a refusal without a result or job
-record. A crash after launch blocks the attempt and retains any measured usage and
-conversation. An exception before a reservation needs no recovery handoff.
+client loads and which operations the platform sandbox enforces.
+
+A stop before launch gives `aborted` and an expired deadline gives `deadline`, including
+during Git inspection and after login. A start exception before supervisor reservation
+gives `launch_failed` and releases both the tree lock and the project slot. These
+refusals and a failed login produce no subscription attempt, result or job record.
+After reservation a start exception carries a ticket. Request cancellation and retain
+both reservations for recovery under `end_unconfirmed`. A crash after launch blocks
+the attempt and retains any measured usage and conversation.
 
 ## Saving and reporting
 
 On a completed, confirmed attempt, check the same tree, branch, head and hooks again.
-Stage additions, edits and deletions. Commit once with the main checkout's hooks, skipping
+Repeat the case-insensitive project file comparison before staging. A difference blocks
+the result with `project_files_changed` and leaves the files and index untouched. Otherwise
+stage additions, edits and deletions. Check the staged project files against the base
+once more before committing. Commit once with the main checkout's hooks, skipping
 an empty diff. A failed commit gives `commit_refused`. Keep the index and files and write
 the hook's finding lines to a separate private file. A stopped attempt leaves its changes
 in place. If saving throws after a confirmed end, a separate bounded status read

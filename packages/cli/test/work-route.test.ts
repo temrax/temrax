@@ -228,6 +228,35 @@ test(
   },
 );
 
+for (const path of ['AGENTS.override.md', 'agents.override.md', '.Codex/hooks.json', '.agents/x']) {
+  test(
+    'project file blocks staging and the next login: ' + path,
+    compiledToyOptions(),
+    async (t) => {
+      const c = workCommand(t);
+      const { f } = c;
+      const blocked = c.result(await c.invoke({}, path));
+      assert.equal(blocked.status, 'blocked');
+      assert.equal(blocked.cause, 'project_files_changed');
+      assert.equal(blocked.binding.head, f.base);
+      assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+      assert.equal(f.git('diff', '--cached', '--name-only'), '');
+      assert.equal(readFileSync(join(f.tree, path), 'utf8'), 'added');
+      assert.equal(readFileSync(join(f.tree, 'original'), 'utf8'), 'changed');
+      const resume = { '--conversation': blocked.conversation! };
+      assert.equal((await c.invoke(resume)).refusal, 'project_files_changed');
+      assert.equal(c.client.calls().length, 2);
+
+      unlinkSync(join(f.tree, path));
+      const repaired = c.result(await c.invoke(resume));
+      assert.equal(repaired.status, 'finished');
+      assert.equal(f.git('rev-parse', 'HEAD^'), f.base);
+      assert.equal(f.git('diff', '--name-only', f.base, 'HEAD'), 'original');
+      assert.equal(c.client.calls().length, 4);
+    },
+  );
+}
+
 test(
   'hook refusal leaves the staged change and diagnostics for a repair',
   compiledToyOptions(),
@@ -334,6 +363,34 @@ test(
         assert.equal(existsSync(join(folder, name)), false);
     unlinkSync(flag);
     assert.equal((await c.invoke({ '--result': result })).exit, 0);
+  },
+);
+
+test(
+  'a POSIX executable removed during login fails before reservation without any result or record',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const c = workCommand(t);
+    const once = join(c.client.home, 'once.cjs');
+    writeFileSync(
+      once,
+      '#!' +
+        process.execPath +
+        '\n' +
+        "require('node:fs').unlinkSync(__filename); require('./stub.cjs');\n",
+      { mode: 0o755 },
+    );
+    const output = join(c.f.root, 'result.json');
+    const refusal = await c.invoke({ '--codex': once, '--result': output });
+    assert.equal(refusal.refusal, 'launch_failed');
+    assert.deepEqual(
+      c.client.calls().map((call) => call.args[0]),
+      ['login'],
+    );
+    for (const folder of [c.f.root, c.jobDirectory(c.announced[0]!)])
+      for (const name of ['result.json', 'job-record.json'])
+        assert.equal(existsSync(join(folder, name)), false);
+    assert.equal((await c.invoke({ '--result': output })).exit, 0);
   },
 );
 

@@ -6,6 +6,7 @@ import { RouterRefusal } from '../refusal.ts';
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const HOOKS = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'];
 export const PROJECT_FILES = ['.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'] as const;
+const PROJECT_PATHS = PROJECT_FILES.map((name) => ':(icase,literal)' + name);
 
 export interface WorkTree {
   readonly repository: string;
@@ -101,7 +102,9 @@ export function workGit(input: WorkTree, directory: string) {
       signal: controls.signal,
     });
     if (!result.confirmedEnd) throw new UnconfirmedEnd();
-    if (!result.started || result.aborted || result.expired || result.code === null)
+    if (result.aborted || result.expired)
+      throw new RouterRefusal(result.aborted ? 'aborted' : 'deadline', 'Git inspection stopped');
+    if (!result.started || result.code === null)
       throw new RouterRefusal('worktree_invalid', 'Git inspection stopped');
     return result;
   }
@@ -112,11 +115,33 @@ export function workGit(input: WorkTree, directory: string) {
     return result.stdout.replace(/\r?\n$/u, '');
   }
 
-  // Trust enables project configuration, including hooks. A different project layer
-  // on the branch, in the index or only on disk must never gain that trust.
+  async function checkProjectDiff(...revisions: string[]) {
+    const result = await git(
+      tree,
+      'diff',
+      '--quiet',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--ignore-submodules=none',
+      ...revisions,
+      input.base,
+      '--',
+      ...PROJECT_PATHS,
+    );
+    if (result.code !== 0)
+      throw new RouterRefusal(
+        'project_files_changed',
+        'the worker project files must match the base',
+      );
+  }
+
+  // Look for ignored files too. A literal profile entry cannot cover every spelling
+  // or prevent creation of an absent instruction file.
   async function checkProjectFiles() {
     const entries = await required(
       tree,
+      '-c',
+      'core.ignoreCase=false',
       'ls-files',
       '-v',
       '--stage',
@@ -124,27 +149,17 @@ export function workGit(input: WorkTree, directory: string) {
       '--others',
       '-z',
       '--',
-      ...PROJECT_FILES,
+      ...PROJECT_PATHS,
     );
     const regular = entries
       .split('\0')
       .every((line) => !line || /^H 100(?:644|755) [0-9a-f]+ 0\t/u.test(line));
-    if (
-      !regular ||
-      (
-        await git(
-          tree,
-          'diff',
-          '--quiet',
-          '--no-ext-diff',
-          '--no-textconv',
-          input.base,
-          '--',
-          ...PROJECT_FILES,
-        )
-      ).code !== 0
-    )
-      throw new RouterRefusal('worktree_invalid', 'the worker project files must match the base');
+    if (!regular)
+      throw new RouterRefusal('project_files_changed', 'unexpected worker project files');
+    // A restored working copy can hide a different index or branch.
+    await checkProjectDiff('HEAD');
+    await checkProjectDiff('--cached');
+    await checkProjectDiff();
   }
 
   async function inspect(): Promise<Checkpoint> {
@@ -260,6 +275,7 @@ export function workGit(input: WorkTree, directory: string) {
     if (!failure) {
       const diff = await git(tree, 'diff', '--cached', '--quiet', '--no-ext-diff', '--');
       if (diff.code === 1) {
+        await checkProjectDiff('--cached');
         const saved = await git(
           tree,
           '-c',

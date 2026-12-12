@@ -1,6 +1,7 @@
 export type RouterRefusalCode =
   | 'invalid_request'
   | 'worktree_invalid'
+  | 'project_files_changed'
   | 'worktree_busy'
   | 'work_limit'
   | 'continuation_invalid'

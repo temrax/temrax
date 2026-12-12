@@ -17,6 +17,10 @@ const id = input === 'bad thread' ? 'invalid/thread' : args.includes('resume') ?
 send({ type: 'thread.started', thread_id: id });
 send({ type: 'turn.started' });
 fs.writeFileSync('original', input === 'stop' ? 'partial' : 'changed');
+if (['AGENTS.override.md', 'agents.override.md', '.Codex/hooks.json', '.agents/x'].includes(input)) {
+  fs.mkdirSync(require('node:path').dirname(input), { recursive: true });
+  fs.writeFileSync(input, 'added');
+}
 send({ type: 'item.completed', item: { type: 'agent_message', text: 'private first message' } });
 if (input === 'stop') {
   setInterval(() => {}, 1000);

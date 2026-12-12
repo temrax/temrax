@@ -13,6 +13,7 @@ import { readProfiles, type ReadProfileInput } from '../view/read-profile.ts';
 import { releaseRules } from '../view/release-rules.ts';
 import { carriesRawDiff } from '../view/request.ts';
 import { openWorkJob, writePrivate, type Progress, type Stage } from './files.ts';
+import { checkBeforeLaunch, workStop } from './stop.ts';
 import { stopped, type WorkAttempt } from './stream.ts';
 import { workGit, workGitExecutable, type WorkTree } from './tree.ts';
 
@@ -109,9 +110,8 @@ type WorkGit = ReturnType<typeof workGit>;
 type Checkpoint = Awaited<ReturnType<WorkGit['inspect']>>;
 
 function stopReason(request: WorkRequest, attempt: WorkAttempt) {
-  if (attempt.cause) return attempt.cause;
-  if (request.signal?.aborted) return 'aborted';
-  if (Date.now() >= request.deadline) return 'deadline';
+  const cause = attempt.cause ?? workStop(request);
+  if (cause) return cause;
   if (!attempt.conversation || !THREAD.test(attempt.conversation)) return 'invalid_response';
   return parseReportState(attempt.text) === null ? 'state_missing' : null;
 }
@@ -185,8 +185,7 @@ export async function runWorkTurn(request: WorkRequest) {
     ]);
     if (request.conversation !== null) binding.check(request.conversation);
     writePrivate(job.directory, 'head', checkpoint.head + '\n');
-    if (request.signal?.aborted || Date.now() >= request.deadline)
-      throw new RouterRefusal('invalid_request', 'the turn stopped before launch');
+    checkBeforeLaunch(request);
     let attempt: WorkAttempt;
     try {
       attempt = await request.adapter.run({

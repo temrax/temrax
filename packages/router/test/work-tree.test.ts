@@ -44,14 +44,72 @@ test('untracked project hooks and a committed change to project trust both refus
   const f = workFixture(t);
   mkdirSync(join(f.tree, '.codex'));
   writeFileSync(join(f.tree, '.codex', 'hooks.json'), '{}');
-  await assert.rejects(runWorkTurn(f.request()), { code: 'worktree_invalid' });
+  await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
   f.git('add', '.codex');
   f.git('commit', '-m', 'Change project instructions');
-  await assert.rejects(runWorkTurn(f.request()), { code: 'worktree_invalid' });
+  await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
+  f.git('restore', '--source', f.base, '--staged', '--worktree', '.codex');
+  await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
   assert.equal(f.starts, 0);
+  f.git('restore', '--source', 'HEAD', '--staged', '--worktree', '.codex');
   f.base = f.git('rev-parse', 'HEAD');
   assert.equal((await runWorkTurn(f.request())).cause, null);
   assert.equal(f.starts, 1);
+});
+
+for (const change of ['edit', 'delete', 'index only']) {
+  test(
+    'a tracked mixed-case instruction blocks staging and admission after ' + change,
+    async (t) => {
+      const f = workFixture(t);
+      const name = 'AgEnTs.MD';
+      const file = join(f.tree, name);
+      writeFileSync(file, 'base');
+      f.git('add', name);
+      f.git('commit', '-m', 'Set project instructions');
+      f.base = f.git('rev-parse', 'HEAD');
+      f.onStart = () => {
+        writeFileSync(join(f.tree, 'original'), 'kept');
+        if (change === 'delete') rmSync(file);
+        else writeFileSync(file, 'changed');
+        if (change === 'index only') {
+          f.git('add', name);
+          writeFileSync(file, 'base');
+        }
+      };
+      const result = await runWorkTurn(f.request());
+      assert.equal(result.cause, 'project_files_changed');
+      assert.equal(result.head, f.base);
+      assert.equal(f.git('show', ':original'), 'before');
+      assert.equal(f.git('show', ':' + name), change === 'index only' ? 'changed' : 'base');
+      await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
+      assert.equal(f.starts, 1);
+      f.git('restore', '--source', f.base, '--staged', '--worktree', name);
+      f.onStart = () => {};
+      assert.equal((await runWorkTurn(f.request())).cause, null);
+      assert.equal(f.git('show', 'HEAD:original'), 'kept');
+    },
+  );
+}
+
+test('ignored project files count, while similar names outside the root layer can commit', async (t) => {
+  const f = workFixture(t);
+  f.git('config', 'core.ignoreCase', 'true');
+  writeFileSync(join(f.tree, '.gitignore'), '.AGENTS/\n');
+  mkdirSync(join(f.tree, '.AGENTS'));
+  const ignored = join(f.tree, '.AGENTS', 'instructions');
+  writeFileSync(ignored, 'ignored');
+  await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
+  assert.equal(f.starts, 0);
+  rmSync(ignored);
+  f.onStart = () => {
+    mkdirSync(join(f.tree, 'nested'));
+    writeFileSync(join(f.tree, 'nested', 'AGENTS.md'), 'nested');
+    writeFileSync(join(f.tree, 'agents.md.bak'), 'other');
+  };
+  assert.equal((await runWorkTurn(f.request())).cause, null);
+  assert.equal(f.git('show', 'HEAD:nested/AGENTS.md'), 'nested');
+  assert.equal(f.git('show', 'HEAD:agents.md.bak'), 'other');
 });
 
 test('hook refusal preserves the changed index, the answer and only hook diagnostics', async (t) => {

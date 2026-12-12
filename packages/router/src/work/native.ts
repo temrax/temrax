@@ -1,10 +1,12 @@
 import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HelperFailure, type ExecutionCommand } from '@temrax/supervisor/execution';
+import type { ExecutionCommand } from '@temrax/supervisor/execution';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import type { Ticket } from '@temrax/supervisor/windows';
 import { RouterRefusal } from '../refusal.ts';
+import { checkBeforeLaunch, workStop } from './stop.ts';
 import { workStream, type WorkAttempt } from './stream.ts';
 import type { Progress } from './files.ts';
 
@@ -15,7 +17,22 @@ interface WorkSupervisor {
   start(slot: string, command: windows.Command): Promise<Ticket>;
   inspect(ticket: Ticket): windows.State;
   cancel(ticket: Ticket): windows.State;
-  recover(slot: string): Ticket | undefined;
+}
+
+// Both native supervisors attach the ticket to an exception after reservation.
+// As in executionWith, a failed start without that ticket has no process to reap.
+function reservedTicket(error: unknown, slot: string): Ticket | undefined {
+  const ticket = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
+  if (
+    ticket &&
+    typeof ticket.slot === 'string' &&
+    resolve(ticket.slot) === resolve(slot) &&
+    Number.isSafeInteger(ticket.generation) &&
+    ticket.generation > 0 &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(ticket.token)
+  )
+    return ticket;
+  return undefined;
 }
 
 // nativeExecution returns output after the end. For live progress use the same native
@@ -32,19 +49,13 @@ export async function runNativeWork(
   let closed = false;
   let drainedAt = Date.now();
   let ticket: Ticket | undefined;
-  function stop() {
-    if (command.signal?.aborted) return 'aborted';
-    if (Date.now() >= command.deadline) return 'deadline';
-    return null;
-  }
   function interruption() {
-    return stop() ?? (size > OUTPUT_LIMIT ? 'invalid_response' : null);
+    return workStop(command) ?? (size > OUTPUT_LIMIT ? 'invalid_response' : null);
   }
-  mkdirSync(slot, { mode: 0o700 });
-  const before = stop();
-  if (before) throw new RouterRefusal(before, 'work stopped before client launch');
-  starting();
   try {
+    mkdirSync(slot, { mode: 0o700 });
+    checkBeforeLaunch(command);
+    starting();
     ticket = await supervisor.start(slot, {
       executable: command.executable,
       args: command.args,
@@ -89,14 +100,13 @@ export async function runNativeWork(
     }
   } catch (error) {
     if (error instanceof RouterRefusal) throw error;
-    if (!ticket && error instanceof HelperFailure)
-      throw new RouterRefusal('launch_failed', 'the client helper did not start');
+    ticket ??= reservedTicket(error, slot);
+    if (!ticket) throw new RouterRefusal('launch_failed', 'the client did not start');
   }
   // A launch can fail after reservation. The slot is exclusive to this attempt. Ask
   // for cancellation, but never upgrade an earlier uncertain end to success here.
   try {
-    ticket ??= supervisor.recover(slot);
-    if (ticket) supervisor.cancel(ticket);
+    supervisor.cancel(ticket);
   } catch {
     // Recovery still owns the lock.
   }
