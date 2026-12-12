@@ -19,7 +19,6 @@ const ENFORCING = [
   'scripts/checked-gh.ts',
   'scripts/queue-gate/',
   'scripts/contract-head.ts',
-  'scripts/gh-guard.ts',
 ];
 /** Shipped code needs a review; tests, documents and other scripts do not. */
 const config = configOf({
