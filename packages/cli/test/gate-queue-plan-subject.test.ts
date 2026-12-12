@@ -212,6 +212,7 @@ test('queue-plan takes --remote: the options name no check to skip', () => {
     '--head',
     '--node',
     '--out',
+    '--parts',
     '--pin-commit',
     '--pin-tag',
     '--pull-request',

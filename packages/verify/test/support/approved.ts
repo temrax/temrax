@@ -113,6 +113,8 @@ export interface WorldOptions {
   readonly verify?: Readonly<Record<string, unknown>>;
   /** More top-level sections of the toy configuration, `schemaVersion` included. */
   readonly configuration?: Readonly<Record<string, unknown>>;
+  /** Adapt the toy approval before it is stored and its digest enters admission. */
+  readonly approval?: (record: PlanApprovalV1) => PlanApproval;
 }
 
 /** Base, a candidate commit on top of it, the base plan, its scaffold and the stored approval. */
@@ -167,13 +169,15 @@ export async function toyWorld(
     overrides: Partial<PlanApprovalV1> = {},
     approved = scaffold,
     approvedPlan = plan,
-  ) =>
-    storeApproval(store, {
+  ) => {
+    const record = approvalOf(approved, overrides);
+    return storeApproval(store, {
       contract,
       basePlan: approvedPlan,
       scaffold: approved,
-      approval: approvalOf(approved, overrides),
+      approval: options.approval?.(record) ?? record,
     });
+  };
   const digest = await approve();
   const admission = (overrides: Partial<AdmissionInput> = {}): AdmissionInput => ({
     candidate: target,

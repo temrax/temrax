@@ -10,13 +10,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { loadConfig } from '@temrax/core/config';
 import { releasedPaths, verdictValidity } from '@temrax/review';
 import type { ReviewView } from '@temrax/router';
 import { parseGovernanceRecord } from '@temrax/schema/governance';
 import type { Verdict } from '@temrax/schema/governance';
 import type { Execution } from '@temrax/supervisor/execution';
-import { changedPaths } from '@temrax/verify';
+import { changedPaths, gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { readJobView } from '../src/job-run.ts';
@@ -262,6 +263,86 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
     },
   };
 }
+
+test('team review requires the acting login on reuse and an attested first review for a second role', async (t) => {
+  const config = {
+    ...CONFIG,
+    ...teamProject,
+    router: {
+      ...CONFIG.router,
+      assignments: [...CONFIG.router.assignments, { role: 'second', profiles: ['sol'] }],
+    },
+    review: {
+      ...CONFIG.review,
+      familyPolicy: [...CONFIG.review.familyPolicy, { role: 'second', policy: 'other-model' }],
+    },
+    mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+  };
+  const p = onPlatform(t, config);
+  const legacy = PULL + 1;
+  const other = platform({
+    read: () =>
+      ok(
+        pullAnswer({
+          number: legacy,
+          headRefOid: p.world.candidate,
+          baseRef: { target: { oid: p.tip } },
+        }),
+      ),
+  });
+  let login = 'Example-Developer';
+  const host: Host = {
+    ...p.host,
+    github: (gh) => ({
+      async run(args, input, limit) {
+        if (args.some((field) => field.includes('viewer'))) {
+          assert.deepEqual(args, [
+            'api',
+            'graphql',
+            '--hostname',
+            'github.com',
+            '-f',
+            'query=query { viewer { login } }',
+          ]);
+          return { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) };
+        }
+        const runner = args.includes(`number=${legacy}`) ? other.runner : p.host.github!(gh);
+        return runner.run(args, input, limit);
+      },
+    }),
+  };
+  assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+  const first = p.verdicts()[0]!;
+  assert.deepEqual(first.team, { account: login });
+  login = 'Someone-Else';
+  assert.equal(await run(p.args('run'), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'account_mismatch');
+  login = 'example-developer';
+  assert.equal(await run(p.args('run'), host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+  assert.equal(p.api.requests, 1);
+
+  // The same effective first review on a second pull request predates team attestation.
+  await gitGovernanceStore({ repository: p.world.repository, git: gitPath() }, 'verdict').add({
+    ...first,
+    binding: { ...first.binding, pullRequest: legacy },
+    schemaVersion: 1,
+    team: null,
+  });
+  const review = (pull: number, role: string) => {
+    const args = p.args('run');
+    args[args.indexOf('--pull-request') + 1] = String(pull);
+    args[args.indexOf('--role') + 1] = role;
+    return run(args, host);
+  };
+  assert.equal(await review(legacy, 'code-review'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'account_mismatch');
+  assert.equal(await review(legacy, 'second'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'account_missing');
+  assert.equal(p.api.requests, 1);
+  assert.equal(await review(PULL, 'second'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().status, 'written');
+});
 
 test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {
   const p = onPlatform(t);

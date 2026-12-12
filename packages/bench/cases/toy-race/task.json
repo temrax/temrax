@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-race",
+  "kind": "SHIP",
+  "initialState": "toy-team-shelf",
+  "input": "Submit the kite and boat to the shared shelf without a queue. Retry the waiting delivery."
+}

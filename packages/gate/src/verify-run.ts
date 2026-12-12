@@ -4,7 +4,19 @@
 // subject, the pin, the plan P made, and the full expected set of obligations. The checks run in a
 // fixed order and the first that fails names the refusal; a refusal is a reason of G's decision.
 // Pure: G's collection lists and reads the artifacts and hands them here.
-import { createHash } from 'node:crypto';
+import {
+  blockedGrowth,
+  boundManifest,
+  checkFiles,
+  passedStep,
+  Refused,
+  refuse,
+  recordOf,
+  same,
+  sha256,
+  exactUtf8,
+} from './verify-evidence.ts';
+import { judgeParts } from './verify-parts.ts';
 import {
   CiRecordRefusal,
   parseCiRecord,
@@ -16,21 +28,17 @@ import {
   parseVerifyRecord,
   VerifyRecordRefusal,
   type BasePlan,
-  type Dispatch,
   type GreenRecord,
-  type PlanApprovalV2,
+  type Confirmation,
   type PlanBinding,
   type PlanScaffold,
   type StepClass,
   type StepRecord,
 } from '@temrax/schema/verify';
 import {
-  canonicalJson,
   chooseBasis,
+  isConfirmation,
   correspondence,
-  growthAfterRun,
-  growthBeforeStart,
-  growthHistory,
   planScaffold,
   recordDigest,
   serverApproval,
@@ -38,11 +46,19 @@ import {
   VerifyRefusal,
   type Confirmed,
   type History,
+  type PartRules,
 } from '@temrax/verify';
+import type { EffectiveConfig } from '@temrax/core/config';
 import type { VerifyInput } from './types.ts';
 
 /** What G knows of its own run before it reads V's artifact. */
 export interface RunContext {
+  readonly matrix?: {
+    readonly digests: readonly string[];
+    readonly rules: PartRules;
+    readonly mode: GreenRecord['mode'];
+    readonly now: () => Date;
+  };
   readonly repository: string;
   readonly run: { readonly id: string; readonly attempt: number };
   readonly workflow: { readonly ref: string; readonly sha: string };
@@ -112,38 +128,6 @@ export type VerifyRunAdmission =
 /** The name of V's artifact for one attempt of the run. */
 export const verifyArtifactName = (attempt: number) => `temrax-verify-${attempt}`;
 
-class Refused extends Error {
-  readonly code: VerifyRunRefusalCode;
-  constructor(code: VerifyRunRefusalCode) {
-    super(code);
-    this.code = code;
-  }
-}
-const refuse = (code: VerifyRunRefusalCode): never => {
-  throw new Refused(code);
-};
-// Key order is no fact: a manifest is compared by its canonical form.
-const same = (left: unknown, right: unknown) => canonicalJson(left) === canonicalJson(right);
-const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-/** A record file the manifest names, read by its exact reader; `code` when it is not one. */
-function recordOf<K extends 'green-record' | 'step-record' | 'dispatch'>(
-  files: ReadonlyMap<string, Uint8Array>,
-  digest: string,
-  kind: K,
-  code: VerifyRunRefusalCode,
-) {
-  const bytes = files.get(digest);
-  if (bytes === undefined) return refuse(code);
-  try {
-    return parseVerifyRecord(exactUtf8.decode(bytes), kind);
-  } catch (error) {
-    if (error instanceof VerifyRecordRefusal || error instanceof TypeError) return refuse(code);
-    throw error;
-  }
-}
-
 /**
  * Admits V's records for the run in `context` under the plan `plan`, from the artifacts of the
  * run's own listing. The order of the checks is the order of the refusal codes above.
@@ -160,36 +144,16 @@ export function admitVerifyRun(
     if (named.length === 0) refuse('artifact_missing');
     if (named.length > 1) refuse('artifact_ambiguous');
     const content = named[0]!.content;
-    if (content === 'unreadable') return refuse('artifact_unreadable');
-    let manifest: CiVerifyRun;
-    try {
-      manifest = parseCiRecord(content.manifest, 'ci-verify-run');
-    } catch (error) {
-      if (error instanceof CiRecordRefusal) return refuse('manifest_unreadable');
-      throw error;
-    }
-    if (manifest.repository !== context.repository || manifest.run.id !== context.run.id)
-      refuse('artifact_foreign_run');
-    if (manifest.run.attempt !== context.run.attempt) refuse('artifact_foreign_attempt');
-    if (!same(manifest.workflow, context.workflow)) refuse('artifact_foreign_workflow');
-    if (!same(manifest.subject, context.subject)) refuse('artifact_subject_mismatch');
-    if (!same(manifest.pin, context.pin)) refuse('artifact_pin_mismatch');
+    const { manifest } = boundManifest(content, context);
+    if (manifest.schemaVersion !== 1 || content === 'unreadable')
+      return refuse('manifest_unreadable');
     const { basePlan, confirmation, contract, profile } = plan;
     const { scaffold, serverApproval } = plan.derive(manifest.inventory);
     if (!same(manifest.plan, { basePlan, serverApproval, confirmation, contract, profile }))
       refuse('artifact_plan_mismatch');
     if (!same(manifest.obligations, plan.obligations)) refuse('obligations_incomplete');
-    // Every file is a record the manifest names, under the digest of its own bytes, and every
-    // named record is there.
+    checkFiles(manifest, content);
     const { files } = content;
-    if (
-      files.size !== manifest.records.length ||
-      manifest.records.some((digest) => {
-        const bytes = files.get(digest);
-        return bytes === undefined || sha256(bytes) !== digest;
-      })
-    )
-      refuse('evidence_unbound');
     if (manifest.green === null) return { status: 'failed', manifest };
     const green = recordOf(files, manifest.green, 'green-record', 'green_unbound');
     const expectedBinding: PlanBinding = {
@@ -219,30 +183,12 @@ export function admitVerifyRun(
     // green record's binding and the server approval.
     const steps: StepRecord[] = [];
     for (const entry of green.steps) {
-      const step = recordOf(files, entry.record, 'step-record', 'receipt_unbound');
-      if (
-        step.step !== entry.step ||
-        step.run !== green.run ||
-        step.class !== plan.classes.get(entry.step) ||
-        step.outcome !== 'passed' ||
-        step.origin !== 'fresh' ||
-        step.receipt === null
-      )
-        refuse('receipt_unbound');
-      const dispatch: Dispatch = recordOf(
-        files,
-        step.receipt!.dispatch,
-        'dispatch',
-        'receipt_unbound',
-      );
-      if (
-        dispatch.step !== entry.step ||
-        dispatch.run !== green.run ||
-        dispatch.attempt !== step.attempt ||
-        !same(dispatch.binding, green.binding) ||
-        dispatch.approval !== serverApproval
-      )
-        refuse('receipt_unbound');
+      const step = passedStep(files, entry, {
+        run: green.run,
+        binding: green.binding,
+        approval: serverApproval,
+        stepClass: plan.classes.get(entry.step),
+      });
       steps.push(step);
     }
     return { status: 'admitted', manifest, green, steps, files: content.files };
@@ -263,7 +209,7 @@ export type VerifyRunJudgement =
       readonly green: GreenRecord;
       readonly steps: readonly StepRecord[];
       /** The server approval G derived and V ran under. */
-      readonly serverApproval: PlanApprovalV2;
+      readonly serverApproval: Confirmation;
       /** The scaffold G derived from V's inventory, and the base plan it binds. */
       readonly scaffold: PlanScaffold;
       readonly basePlan: BasePlan;
@@ -290,6 +236,7 @@ export type VerifyRunJudgement =
  * one) and the growth threshold of the base's configuration.
  */
 export interface ServerGrowth {
+  readonly config: EffectiveConfig;
   readonly history: History | null;
   readonly threshold: number;
 }
@@ -325,13 +272,15 @@ export function judgeVerifyRun(
   artifacts: readonly RunArtifact[],
   growth: ServerGrowth,
 ): VerifyRunJudgement {
+  if (plan.schemaVersion !== 1 || context.matrix)
+    return { status: 'refused', code: 'plan_foreign' };
   let basePlan: BasePlan;
-  let confirmation: PlanApprovalV2;
+  let confirmation: Confirmation;
   let confirmed: Confirmed;
   try {
     basePlan = planRecord(records, plan.binding.basePlan, 'base-plan');
     const approval = planRecord(records, plan.confirmation, 'plan-approval');
-    if (approval.schemaVersion !== 2) throw new PlanUnreadable();
+    if (!isConfirmation(approval, growth.config)) throw new PlanUnreadable();
     confirmation = approval;
     confirmed = {
       approval,
@@ -346,7 +295,7 @@ export function judgeVerifyRun(
   // The growth basis by package, from G's own donor: P chose it from the same history, so another
   // basis in V's approval is `artifact_plan_mismatch`.
   const basis = chooseBasis(growth.history, binding.package, plan.plannedAt);
-  let derived: { scaffold: PlanScaffold; approval: PlanApprovalV2 } | null = null;
+  let derived: { scaffold: PlanScaffold; approval: Confirmation } | null = null;
   const expected: ExpectedPlan = {
     basePlan: binding.basePlan,
     confirmation: plan.confirmation,
@@ -392,19 +341,8 @@ export function judgeVerifyRun(
   // G's own growth check, the binding one (V is untrusted, residual H-9): before the start on the
   // inventory V reported, then after the run on the cases V's step records show, for every test
   // step V ran, against the basis from G's own donor.
-  const grown = growthHistory(growth.history, basis);
-  const before = growthBeforeStart(approval, scaffold, grown.basis, growth.threshold);
-  if (before.outcome === 'blocked') return { status: 'growth_blocked', reason: before.reason };
-  const ranTests = admission.steps
-    .filter((step) => step.class === 'test' && step.receipt !== null)
-    .map((step) => step.step);
-  const cases = new Map(
-    admission.steps
-      .filter((step) => step.receipt !== null && step.receipt.cases !== null)
-      .map((step) => [step.step, step.receipt!.cases!.total]),
-  );
-  const after = growthAfterRun(approval, basePlan, ranTests, cases, grown.runs, growth.threshold);
-  if (after.outcome === 'blocked') return { status: 'growth_blocked', reason: after.reason };
+  const reason = blockedGrowth(growth, basis, approval, scaffold, basePlan, admission.steps);
+  if (reason) return { status: 'growth_blocked', reason };
   return {
     status: 'verified',
     digest: admission.manifest.green!,
@@ -471,6 +409,38 @@ export function judgeServerVerify(
     !same(plan.pin, context.pin)
   )
     return refused('plan_foreign');
+  if (plan.schemaVersion === 2) {
+    if (!context.matrix || plan.run.attempt > context.run.attempt) return refused('plan_foreign');
+    try {
+      const approval = planRecord(records, plan.confirmation, 'plan-approval');
+      if (!isConfirmation(approval, growth.config)) throw new PlanUnreadable();
+      const confirmed = {
+        approval,
+        scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
+        basePlan: planRecord(records, approval.binding.basePlan, 'base-plan'),
+      };
+      return judgeParts({
+        context,
+        matrix: context.matrix,
+        plan,
+        planDigest,
+        confirmed,
+        original: planRecord(records, plan.binding.basePlan, 'base-plan'),
+        execution: planRecord(records, plan.executionPlan, 'base-plan'),
+        artifacts,
+        growth,
+      });
+    } catch (error) {
+      if (error instanceof Refused) return { status: 'refused', code: error.code };
+      if (
+        error instanceof PlanUnreadable ||
+        error instanceof VerifyRefusal ||
+        error instanceof VerifyRecordRefusal
+      )
+        return refused('plan_unreadable');
+      throw error;
+    }
+  }
   return judgeVerifyRun(context, plan, records, artifacts, growth);
 }
 

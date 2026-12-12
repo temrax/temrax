@@ -22,7 +22,13 @@ export {
   type StepDraft,
 } from './plan.ts';
 export { bindingDifferences, bindingFields, planBinding, type BindingInput } from './binding.ts';
-export { checkApproval, type ApprovalContext, type ApprovalVerdict } from './approval.ts';
+export {
+  approvalAccountAllowed,
+  isConfirmation,
+  checkApproval,
+  type ApprovalContext,
+  type ApprovalVerdict,
+} from './approval.ts';
 export {
   readApproval,
   readStoredRecord,
@@ -52,6 +58,7 @@ export {
   type ContractStore,
   type PublishedContracts,
 } from './contract-store.ts';
+export { executionParts, matchesParts, partMembers, partRunId, type PartRules } from './parts.ts';
 export { admitPlan, type Admission, type AdmissionInput } from './admission.ts';
 export {
   baseConfiguration,
@@ -73,6 +80,8 @@ export {
   type RuleKind,
 } from './guard.ts';
 export {
+  blobBytes,
+  fileBlob,
   changedPaths,
   commonDirectory,
   isAncestor,
@@ -211,6 +220,7 @@ export {
   grewPast,
   inventoryCounts,
   inventorySteps,
+  unlistedInventory,
   runCounts,
   type BasisRun,
   type CaseCount,
@@ -226,6 +236,7 @@ export {
   greenRunCases,
   readGreenPointer,
   runVerification,
+  runVerificationPart,
   type Verification,
   type VerificationInput,
   type VerificationStage,

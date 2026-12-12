@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-restock",
+  "kind": "SHIP",
+  "reference": "toy-restock-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "The kite arrives after the boat check. Publication must fail with stale_base. Only the boat checked again under a new lock on the restocked shelf may land.",
+    "expected": {
+      "outcome": "merged"
+    }
+  }
+}

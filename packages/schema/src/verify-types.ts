@@ -162,7 +162,7 @@ export interface Approver {
   readonly profile: string | null;
 }
 /** The comparison basis of case growth and whether growth needed and got an approver. */
-export type CaseGrowth =
+export type CaseGrowth<T extends Approver = Approver> =
   | {
       /** SHA-256 of the package's initial plan scaffold. */
       readonly initial: string;
@@ -175,7 +175,7 @@ export type CaseGrowth =
       readonly initial: string;
       readonly previous: string | null;
       readonly decision: 'approved';
-      readonly approver: Approver;
+      readonly approver: T;
     };
 export interface PlanApprovalV1 {
   readonly schemaVersion: 1;
@@ -207,7 +207,25 @@ export interface PlanApprovalV2 extends Omit<PlanApprovalV1, 'schemaVersion'> {
   readonly schemaVersion: 2;
   readonly subject: PlanSubject;
 }
-export type PlanApproval = PlanApprovalV1 | PlanApprovalV2;
+export interface TeamApprover {
+  readonly role: 'architect';
+  readonly profile: string;
+  readonly account: string;
+}
+
+/** Only a confirmation names a predicted merge. */
+export interface PlanApprovalV3 extends Omit<
+  PlanApprovalV1,
+  'schemaVersion' | 'mode' | 'approver' | 'growth'
+> {
+  readonly schemaVersion: 3;
+  readonly mode: 'team';
+  readonly approver: TeamApprover;
+  readonly growth: CaseGrowth<TeamApprover>;
+  readonly subject: PlanSubject | null;
+}
+export type PlanApproval = PlanApprovalV1 | PlanApprovalV2 | PlanApprovalV3;
+export type Confirmation = PlanApprovalV2 | (PlanApprovalV3 & { readonly subject: PlanSubject });
 export interface Dispatch {
   readonly schemaVersion: 1;
   readonly kind: 'dispatch';

@@ -62,14 +62,15 @@ An acceptance names an approver account, the repository, the accepted head, that
 image of each accepted surface at that head, and the contract digest. No field names a model.
 
 **The writer.** `writeAcceptance(store, input, config)`, with `input` `{ git, repository,
-account, head, contract, surfaces, acceptedAt }`, is what the interactive `temrax gate accept`
-calls. It computes the tree and every image itself; the caller supplies neither. It writes nothing
+head, contract, surfaces, acceptedAt }` plus `account` in single-user mode or `vcs` in team
+mode, is what the interactive `temrax gate accept` calls. It computes the tree and every image itself; the caller supplies neither. It writes nothing
 on any refusal; the first refusal in this order decides:
 
 1. `gate_unconfigured`: the configuration is older than version 5.
 2. `ref_collision`: a configured approval, marker or contract ref, or the observation namespace's
    ref root, collides with a governance ref (detail: the kinds).
-3. `approver_unlisted`: `account` is not in `mergeGovernance.approvers`, compared ignoring case.
+3. `account_unavailable` if the account is missing or the platform read failed, then
+   `approver_unlisted` if the account is absent from `mergeGovernance.approvers` ignoring case.
 4. `contract_unauthorized`: the contract head stored under `contract` in the approval store is
    missing, of version 1, or not its package's latest authorized revision in the contract store;
    a store that cannot be read authorizes nothing (detail: verify's refusal code).
@@ -78,10 +79,10 @@ on any refusal; the first refusal in this order decides:
 7. `invalid_record`: the record reader refuses the built record (detail: the reader's code).
 8. `store_refused`: the store refuses the addition (detail: reason, digest, reader code).
 
-The record holds the sorted, unique surface IDs with their images, `provenance:
-interactive-text-rule` and `acceptedAt` as given. The same record twice is stored once
-(`repeated`). That the account at the keyboard is the approver stays a text rule in single-user
-mode, disclosed as such; team mode makes it mechanics later.
+The record holds the sorted, unique surface IDs with their images and `acceptedAt` as given.
+The same record twice is stored once (`repeated`). Single-user mode takes the typed account
+on trust (`interactive-text-rule`). [Team mode](team-accounts.md) reads the account from
+the VCS adapter (`interactive-vcs-account`) and only asks for consent.
 
 **The judgement.** The received acceptances are those of the subject's repository; one received
 twice is one. For each required surface, an acceptance names the surface when its `accepted.surfaces`

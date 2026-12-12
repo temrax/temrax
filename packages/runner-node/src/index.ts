@@ -24,6 +24,8 @@ import {
 import { readNodeEvidence, type NodeEvidenceRefusal } from './evidence.ts';
 import { findNodeTestFiles, readNodeTestScript } from './tests.ts';
 
+export { nodeTestParts } from './parts.ts';
+export { nodePartStep } from './command.ts';
 export { nodeRunnerName, nodeRunnerVersion, nodeTestCommand, nodeTestKind } from './command.ts';
 export { readNodeEvidence } from './evidence.ts';
 export type { NodeEvidence, NodeEvidenceRefusal, NodeFileEvidence } from './evidence.ts';

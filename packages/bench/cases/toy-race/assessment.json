@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-race",
+  "kind": "SHIP",
+  "reference": "toy-race-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "One lock holder may publish in the race. The other delivery needs a fresh check under its own lock on the updated shelf.",
+    "expected": {
+      "outcome": "merged"
+    }
+  }
+}

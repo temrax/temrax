@@ -9,11 +9,12 @@ import {
   ConfigRefusal,
   loadConfig,
   mergeGovernanceSettings,
+  operationSettings,
   reviewSettings,
 } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
-import { AdapterRefusal } from '@temrax/core/vcs';
+import { AdapterRefusal, actingAccount } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
 import { rulesDigest } from '@temrax/router';
@@ -76,6 +77,7 @@ import {
   utf8File,
 } from './review-input.ts';
 import { checkOutputFiles, writeJobRecordOf } from './route.ts';
+import { requireReadRole } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -282,10 +284,11 @@ async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
-  override: string | undefined,
+  request?: Pick<RunRequest, 'override'>,
 ): Promise<Planned> {
   const { vcs, pull } = await readPull(host, target);
-  const config = await baseConfig(target, pull.base, override);
+  const config = await baseConfig(target, pull.base, request?.override);
+  if (request) requireReadRole(config, target.role);
   const records = await roleRecords(target);
   const newest = records.reduce<StoredGovernanceRecord<Kind> | null>(
     (latest, stored) =>
@@ -322,6 +325,14 @@ async function planReview(
       plan: null,
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
+  if (validity?.status === 'effective' && operationSettings(config).mode === 'team') {
+    const account = await actingAccount(vcs);
+    if (account === null || newest?.record.team?.account.toLowerCase() !== account.toLowerCase())
+      throw new CliRefusal(
+        'account_mismatch',
+        'the current review must belong to the acting VCS account',
+      );
+  }
   // A current record may omit paths in the global planning view. Only a new round needs it.
   if (validity?.status !== 'effective') await refuseMovedBase(target, pull, pair, read.view);
   const plan = planRound({
@@ -423,7 +434,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const target = pullTarget(host, options);
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
-  const planned = await planReview(host, places, target, undefined);
+  const planned = await planReview(host, places, target);
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   host.write(
     JSON.stringify({
@@ -551,6 +562,8 @@ async function firstReview(
   const newest = read.verdicts
     .filter((stored) => stored.record.binding.assignment.role === role)
     .at(-1);
+  if (newest && operationSettings(config).mode === 'team' && newest.record.team === null)
+    throw new CliRefusal('account_missing', 'the first review has no team attestation');
   return newest === undefined
     ? null
     : { family: newest.record.profile.used.family, model: newest.record.profile.used.model };
@@ -606,7 +619,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
-  const planned = await planReview(host, places, target, request.override);
+  const planned = await planReview(host, places, target, request);
   const { vcs, pull, pair, config, plan, read } = planned;
   const review = reviewSettings(config);
   const effect = mergeGovernanceSettings(config).verdict.effectLevel;
@@ -747,6 +760,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     });
 
   const input = {
+    vcs,
     assigned,
     request: bound.bound.binding,
     job: job.job,

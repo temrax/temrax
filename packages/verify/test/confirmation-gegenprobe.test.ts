@@ -36,6 +36,7 @@ import {
   storedConfirmations,
   VerifyRefusal,
   type ApprovalStore,
+  type BaseConfiguration,
   type GitRepository,
   type PredictedMerge,
 } from '../src/index.ts';
@@ -340,16 +341,16 @@ const readerCases: readonly ReaderCase[] = [
     refusal: null,
   },
   {
-    name: 'version 3 of the same content is unsupported',
+    name: 'version 4 of the same content is unsupported',
     change: (draft) => {
-      draft.schemaVersion = 3;
+      draft.schemaVersion = 4;
     },
     refusal: 'unsupported_version',
   },
   {
-    name: 'version 3 without a subject is unsupported',
+    name: 'version 4 without a subject is unsupported',
     change: (draft) => {
-      draft.schemaVersion = 3;
+      draft.schemaVersion = 4;
       Reflect.deleteProperty(draft, 'subject');
     },
     refusal: 'unsupported_version',
@@ -759,6 +760,7 @@ test('claim 3: a deleted, moved-away or mode-changed path is a changed path too'
 // ---------------------------------------------------------------------------------------------
 
 interface ConfirmationWorld {
+  readonly config: BaseConfiguration['config'];
   readonly toy: ToyRepository;
   readonly target: GitRepository;
   readonly store: ApprovalStore;
@@ -785,7 +787,7 @@ async function confirmationWorld(t: TestContext): Promise<ConfirmationWorld> {
   );
   const configuration = await baseConfiguration(target, base);
   const store: ApprovalStore = { ...target, ref: configuration.settings.git.approvalRef };
-  return { toy, target, store, root, base, head, otherHead };
+  return { toy, target, store, root, base, head, otherHead, config: configuration.config };
 }
 
 /** The records a confirmation of a pull request binds: the plan of its predicted merge. */
@@ -868,7 +870,7 @@ async function storeConfirmation(
 }
 
 const lookup = (world: ConfirmationWorld, subject: PlanSubject, contract: ContractHead) =>
-  storedConfirmations(world.store, subject, recordDigest(contract));
+  storedConfirmations(world.store, subject, recordDigest(contract), world.config);
 
 const isRefusal = (error: unknown): boolean =>
   error instanceof VerifyRefusal || error instanceof VerifyRecordRefusal;

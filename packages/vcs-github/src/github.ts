@@ -16,7 +16,9 @@ import type {
   VcsCapabilities,
 } from '@temrax/core/vcs';
 import {
+  ACCOUNT_QUERY,
   ANSWER_LIMIT,
+  readAccountAnswer,
   branchName,
   decodeAnswer,
   ENQUEUE_MUTATION,
@@ -109,6 +111,14 @@ export async function graphqlCall(
   return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
 }
 
+/** Also used by verification, which can approve a plan before a pull request exists. */
+export async function githubAccount(runner: GitHubRunner, host = 'github.com'): Promise<string> {
+  const { exit, document } = await graphqlCall(runner, host, ['-f', `query=${ACCOUNT_QUERY}`]);
+  if (exit !== 0) throw new PlatformUnavailable('the GitHub account read failed');
+  if (document === null) throw new AdapterRefusal('invalid_record');
+  return readAccountAnswer(document);
+}
+
 /** The same target matrix for a pull request read and doctor's active branch rules. */
 export function githubCapabilities(target: { readonly queue: boolean }): VcsCapabilities {
   return {
@@ -140,6 +150,10 @@ class GitHubAdapter implements Vcs {
     this.runner = options.runner;
     this.local = options.local;
     this.reports = options.reports;
+  }
+
+  currentAccount(): Promise<string> {
+    return githubAccount(this.runner, this.host);
   }
 
   private graphql(fields: readonly string[]) {

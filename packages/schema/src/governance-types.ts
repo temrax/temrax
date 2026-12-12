@@ -62,39 +62,39 @@ export interface JobReference {
   readonly id: string;
   readonly result: string;
 }
-interface ReviewRecordBase {
-  readonly schemaVersion: 1;
+export type ReviewAttestation =
+  | { readonly schemaVersion: 1; readonly team: null }
+  | { readonly schemaVersion: 2; readonly team: { readonly account: string } };
+
+type ReviewRecordBase = ReviewAttestation & {
   readonly binding: ReviewBinding;
   readonly profile: ReviewerProfile;
   readonly job: JobReference;
   /** The read confinement the job ran under. */
   readonly readProfile: ReadProfile;
-  /**
-   * The place of a team attestation and the person's account (REQ-GATE-013, REQ-TEAM-004); version
-   * 1 holds only `null`.
-   */
-  readonly team: null;
-}
+};
 /** A review verdict (REQ-REVIEW-005, -006, -008, -014); it holds counts, never finding text. */
-export interface Verdict extends ReviewRecordBase {
+export type Verdict = ReviewRecordBase & {
   readonly kind: 'verdict';
   readonly familyMode: 'cross-family' | 'single-family';
   readonly verdictLine: 'VERDICT: APPROVE' | 'VERDICT: REQUEST_CHANGES';
   readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
-}
+};
 /** The result of a QA or role job, with the domain state the router read (REQ-REVIEW-013). */
-export interface RoleResult extends ReviewRecordBase {
+export type RoleResult = ReviewRecordBase & {
   readonly kind: 'role-result';
   readonly operation: 'qa' | 'role';
   readonly state: 'finished' | 'owner_needed' | 'blocked';
-}
+};
 /**
  * An approver's acceptance of a state (REQ-GATE-004, -005, REQ-PROD-016). It names no model: a
  * model never writes one. `provenance` says how it was made; in version 1 only by an interactive
  * command, where the approver's identity is a text rule.
  */
-export interface Acceptance {
-  readonly schemaVersion: 1;
+export type Acceptance = (
+  | { readonly schemaVersion: 1; readonly provenance: 'interactive-text-rule' }
+  | { readonly schemaVersion: 2; readonly provenance: 'interactive-vcs-account' }
+) & {
   readonly kind: 'acceptance';
   readonly approver: { readonly account: string };
   readonly repository: string;
@@ -107,8 +107,7 @@ export interface Acceptance {
   /** SHA-256 of the contract head the acceptance is for. */
   readonly contract: string;
   readonly acceptedAt: string;
-  readonly provenance: 'interactive-text-rule';
-}
+};
 export type GateOutcome = 'merge' | 'block' | 'would-merge' | 'would-block';
 export type Disclosure =
   'non-strict-read-review' | 'observing-no-merge-guarantee' | 'same-family-review';

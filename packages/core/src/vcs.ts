@@ -102,7 +102,14 @@ export function isReviewReport(value: unknown): value is ReviewReport {
   );
 }
 
+/** The account form shared with mergeGovernance.approvers. */
+export function isVcsAccount(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value);
+}
+
 export interface Vcs {
+  /** The credential in use now. This cannot identify a previous writer. */
+  currentAccount(): Promise<string>;
   openDraft(pair: RevisionPair): Promise<PullRequest>;
   read(id: number): Promise<PullRequest>;
   /** Read the request and its target's capabilities together. */
@@ -120,6 +127,18 @@ export interface Vcs {
    * than the request's head now and a malformed report; a record reported before changes nothing.
    */
   report(id: number, report: ReviewReport): Promise<ReportReceipt>;
+}
+
+export type AccountReader = Pick<Vcs, 'currentAccount'>;
+
+/** A failed lookup supplies no identity. Never expose platform diagnostics in a refusal. */
+export async function actingAccount(vcs: AccountReader | undefined): Promise<string | null> {
+  try {
+    const account = await vcs?.currentAccount();
+    return isVcsAccount(account) ? account : null;
+  } catch {
+    return null;
+  }
 }
 
 export type RefusalReason =
