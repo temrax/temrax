@@ -35,6 +35,7 @@ import {
   canonicalJson,
   countCases,
   environmentProfileDigest,
+  localAggregateRefusal,
   localEvidenceStore,
   mandatoryGroups,
   mixedChangeGuard,
@@ -84,6 +85,7 @@ import {
   obligationsOf,
   planCandidate,
   PlanStopped,
+  readBase,
   stepEnvironment,
   verifyPlaces,
   type PlannedChange,
@@ -737,20 +739,12 @@ async function verifyOperation(
       'a variable of the step environment is given twice',
     );
   const profile: Profile = { environment, tools: request.tools };
-  let profileDigest: string;
-  try {
-    profileDigest = environmentProfileDigest(environment, request.tools);
-  } catch {
-    throw new CliRefusal('invalid_option', 'a tool cannot be read');
-  }
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
-  createPrivateFolder(stateRoot, host.platform, host.environment);
-  for (const folder of [places.root, places.evidence, places.journal, places.results, places.jobs])
-    mkdirSync(folder, { recursive: true });
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
 
+  let profileDigest: string;
   let planned: PlannedChange;
   let inventory: Awaited<ReturnType<typeof countInventory>>;
   let count: CaseCount;
@@ -762,6 +756,26 @@ async function verifyOperation(
   let journal: string | null = null;
   let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
+    // Planning itself starts the stack adapter. Refuse before preparing any local run state.
+    if (operation === 'aggregate') {
+      const base = await readBase(candidate, request.base);
+      const refusal = localAggregateRefusal(base.config);
+      if (refusal) return blockedAggregate(refusal.reason);
+    }
+    try {
+      profileDigest = environmentProfileDigest(environment, request.tools);
+    } catch {
+      throw new CliRefusal('invalid_option', 'a tool cannot be read');
+    }
+    createPrivateFolder(stateRoot, host.platform, host.environment);
+    for (const folder of [
+      places.root,
+      places.evidence,
+      places.journal,
+      places.results,
+      places.jobs,
+    ])
+      mkdirSync(folder, { recursive: true });
     planned = await planCandidate({
       host,
       candidate,
@@ -802,19 +816,7 @@ async function verifyOperation(
         assignment: { candidate: request.assigned!, since: request.base },
         run: runId,
       });
-      if (started.outcome !== 'started') {
-        host.write(
-          JSON.stringify({
-            ...head,
-            exit: EXIT.domainBlocked,
-            outcome: 'blocked',
-            stage: 'aggregate',
-            reason: started.reason,
-            plan: planView(planned, request.contract),
-          }),
-        );
-        return EXIT.domainBlocked;
-      }
+      if (started.outcome !== 'started') return blockedAggregate(started.reason, planned);
       window = started.token;
     }
   } catch (error) {
@@ -841,6 +843,20 @@ async function verifyOperation(
   } catch (error) {
     await freeWindow();
     throw error;
+  }
+
+  function blockedAggregate(reason: string, plan?: PlannedChange): ExitCode {
+    host.write(
+      JSON.stringify({
+        ...head,
+        exit: EXIT.domainBlocked,
+        outcome: 'blocked',
+        stage: 'aggregate',
+        reason,
+        plan: plan && planView(plan, request.contract),
+      }),
+    );
+    return EXIT.domainBlocked;
   }
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */

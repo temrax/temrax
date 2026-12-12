@@ -3,6 +3,7 @@
 // marker in one plan from the marker to the candidate. It starts only on the owner's assignment;
 // `collection.recommendAfter` only recommends. Only a green run bound to exactly its window moves
 // the marker, and only from its own `running` state.
+import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { EvidenceStore, MarkerStore, StackAdapter } from '@temrax/core/evidence';
 import type { BasePlan, Marker, MarkerHolder, PlanBinding } from '@temrax/schema/verify';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
@@ -10,6 +11,7 @@ import { canonicalText, checkedRecord, readCanonicalRecord } from './canonical.t
 import { gitText, isAncestor, resolveCommit, treeOf, type GitRepository } from './git.ts';
 import { planChange } from './selection.ts';
 import { checkGreenRecord, readGreenRecord } from './green-record.ts';
+import { baseConfiguration } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** The owner's assignment of one aggregate run: the window from `since` to `candidate`. */
@@ -101,6 +103,8 @@ export type AggregateStart =
       readonly outcome: 'refused';
       readonly reason:
         | 'aggregate_running'
+        | 'team_aggregate_server_only'
+        | 'configuration_refused'
         | 'unassigned'
         | 'unbound_candidate'
         | 'assignment_mismatch'
@@ -108,6 +112,13 @@ export type AggregateStart =
         | 'nothing_to_check'
         | 'marker_moved';
     };
+
+/** Local callers cannot turn an owner's assignment into a team CI job. */
+export function localAggregateRefusal(config: EffectiveConfig) {
+  return operationSettings(config).mode === 'team'
+    ? ({ outcome: 'refused', reason: 'team_aggregate_server_only' } as const)
+    : null;
+}
 
 function markerText(marker: Marker): string {
   return canonicalText(checkedRecord(marker, 'marker'));
@@ -132,9 +143,22 @@ export async function startAggregate(input: {
 }): Promise<AggregateStart> {
   if (!runPattern.test(input.run)) throw new TypeError('A run is 32 lowercase hex digits');
   const now = input.now ?? (() => new Date());
-  const stored = await readMarker(input.markers);
   const refused = (reason: Extract<AggregateStart, { outcome: 'refused' }>['reason']) =>
     ({ outcome: 'refused', reason }) as const;
+  // Direct callers have no CLI preflight. The assigned start must equal the marker's base below.
+  if (input.assignment !== null) {
+    try {
+      const base = await baseConfiguration(input.repository, input.assignment.since);
+      const refusal = localAggregateRefusal(base.config);
+      if (refusal) return refusal;
+    } catch (error) {
+      if (!(error instanceof ConfigRefusal)) throw error;
+      return refused(
+        error.code === 'unsupported_source' ? 'since_not_ancestor' : 'configuration_refused',
+      );
+    }
+  }
+  const stored = await readMarker(input.markers);
   if (stored.marker?.running) return refused('aggregate_running');
   // The threshold only recommends: without the owner's assignment nothing starts.
   if (input.assignment === null) return refused('unassigned');
@@ -144,10 +168,7 @@ export async function startAggregate(input: {
   if (input.assignment.candidate !== input.candidate || input.assignment.since !== since)
     return refused('assignment_mismatch');
   if (since === input.candidate) return refused('nothing_to_check');
-  if (
-    (await resolveCommit(input.repository, since)) !== since ||
-    !(await isAncestor(input.repository, since, input.candidate))
-  )
+  if (!(await isAncestor(input.repository, since, input.candidate)))
     return refused('since_not_ancestor');
   const merges = await mergesSince(input.repository, since, input.candidate);
   const at = now().toISOString();

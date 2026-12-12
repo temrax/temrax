@@ -15,6 +15,7 @@ import {
   finishAggregate,
   gitMarkerStore,
   isWorkingTreeClean,
+  localAggregateRefusal,
   localEvidenceStore,
   readMarker,
   recheck,
@@ -109,6 +110,8 @@ export async function startWindow(input: {
   readonly run: string;
 }): Promise<WindowStart> {
   const { planned } = input;
+  const refusal = localAggregateRefusal(planned.configuration.config);
+  if (refusal) return refusal;
   let holder;
   try {
     // The holder is this process as the supervisor identifies it.

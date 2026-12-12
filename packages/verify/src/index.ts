@@ -246,6 +246,7 @@ export { gitMarkerStore, type GitMarkerStoreInput } from './marker-store.ts';
 export {
   aggregateStatus,
   finishAggregate,
+  localAggregateRefusal,
   mergesSince,
   readMarker,
   releaseAggregate,
