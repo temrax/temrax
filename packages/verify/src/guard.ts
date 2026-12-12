@@ -5,10 +5,14 @@ import { scopeCovers } from './scope.ts';
 
 export type RuleKind = 'configuration' | 'ci' | 'hooks' | 'rule_text';
 
-// Windows drops trailing dots and spaces of a name and compares names without case: a path counts
-// as a rule path when it would open one on any supported platform.
+// Windows drops trailing dots and spaces and compares names without case. Compare both sides
+// of a change that way, keeping the original spelling for the verdict.
 function folded(path: string): string[] {
   return path.split('/').map((segment) => segment.replace(/[. ]+$/u, '').toLowerCase());
+}
+
+function foldedPath(path: string): string {
+  return folded(path).join('/');
 }
 
 const ruleTextNames: ReadonlySet<string> = new Set([
@@ -44,9 +48,9 @@ export function ruleKindOf(path: string): RuleKind | null {
 
 /** A folder prefix also covers the folder itself, since a link can replace it. */
 export function enforcingCovers(prefix: string, path: string): boolean {
-  const target = folded(path).join('/');
-  if (!prefix.endsWith('/')) return target === folded(prefix).join('/');
-  const folder = folded(prefix.slice(0, -1)).join('/');
+  const target = foldedPath(path);
+  if (!prefix.endsWith('/')) return target === foldedPath(prefix);
+  const folder = foldedPath(prefix.slice(0, -1));
   return target === folder || target.startsWith(`${folder}/`);
 }
 
@@ -68,13 +72,18 @@ export function classifyChange(
   config: EffectiveConfig,
   enforcing: readonly string[],
 ): ChangeClass {
-  const required = reviewSettings(config).required;
+  const required = reviewSettings(config).required.map(({ paths }) =>
+    paths === 'repository' ? paths : paths.map(foldedPath),
+  );
   const rule: string[] = [];
   const product: string[] = [];
   for (const path of changed) {
-    if (ruleKindOf(path) !== null || enforcing.some((prefix) => enforcingCovers(prefix, path)))
+    if (ruleKindOf(path) !== null || enforcing.some((prefix) => enforcingCovers(prefix, path))) {
       rule.push(path);
-    else if (required.some((entry) => scopeCovers(entry.paths, path))) product.push(path);
+      continue;
+    }
+    const target = foldedPath(path);
+    if (required.some((scope) => scopeCovers(scope, target))) product.push(path);
   }
   const kind: ChangeKind =
     rule.length === 0

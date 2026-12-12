@@ -17,6 +17,7 @@ const doc = 'docs/delivery/self-hosting.md';
 const evidence = 'scripts/test/self-hosting.test.ts';
 const settings = '.claude/settings.json';
 const source = 'packages/cli/src/example.ts';
+const caseVariant = 'Packages/cli/src/verify.ts';
 const workflow = '.github/workflows/ci.yml';
 const script = 'scripts/queue-gate/v4/enforcing.ts';
 const base = {
@@ -40,6 +41,8 @@ const selfQualification = {
 const cases = [
   { changed: [pin, doc, evidence], kind: 'rule', rule: [pin], product: [] },
   { changed: [config, source], kind: 'mixed', rule: [config], product: [source] },
+  { changed: [config, caseVariant], kind: 'mixed', rule: [config], product: [caseVariant] },
+  { changed: [config, doc], kind: 'rule', rule: [config], product: [] },
   { changed: [settings, evidence], kind: 'rule', rule: [settings], product: [] },
   { changed: [source], kind: 'product', rule: [], product: [source] },
   { changed: [doc], kind: 'none', rule: [], product: [] },

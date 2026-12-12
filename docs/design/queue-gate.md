@@ -1112,17 +1112,24 @@ This repository's **enforcing paths** include
 - the wrapper `scripts/queue-gate/**`, and the other scripts a required review covers,
   `scripts/contract-head.ts` and `scripts/gh-guard.ts` (row M7.3b, for the wrapper's version 2).
 
-For stage 1b the single source is [the wrapper's `ENFORCING` list](../../scripts/queue-gate/v4/enforcing.ts).
-G receives it from the workflow's commit through `--enforcing`. The pinned source CLI takes the
-same module from its own installation for confirmation and V, before running any candidate code.
-The candidate's copy is never loaded. An explicit `--enforcing` list lets the caller supply the
-workflow's prefixes directly when the tool and wrapper revisions differ.
+For stage 1b the wrapper passes G the [`ENFORCING` list](../../scripts/queue-gate/v4/enforcing.ts)
+from the workflow's commit through `--enforcing`. V's command line passes no `--enforcing`.
+For V and confirmation the pinned source CLI loads `enforcing.ts` at the pin's commit by default.
+Neither job reads the candidate's copy.
+
+If the workflow adds a script to the list before the pin catches up, G is stricter when that
+script changes alongside product code. Only G sees the script as a rule. If a required review
+covers the script and it changes alongside another rule instead, V is stricter because it still
+counts the script as product code. Removing a script reverses the roles. Raising the pin to a
+commit with the workflow's list realigns the checks.
 
 **One classification for verification and G (REQ-VERIFY-017).** `classifyChange` in
 `@temrax/verify` gives rule and enforcing paths precedence. Of the remaining paths only those
-covered by `review.required` at the base count as product code. A stack may classify a test or a
-document for planning even when it needs no review. Such evidence can travel with a pin change.
-The guard still checks the layout's form and exact path set (`invalid_layout`, `layout_incomplete`).
+covered by `review.required` at the base count as product code. Both sides compare each path
+segment without case or trailing dots and spaces. A stack may classify a test or a document for
+planning even when it needs no review. Such evidence can travel with a pin change.
+`mixedChangeGuard(changed, layout, config, enforcing)` first checks the layout's form and exact
+path set (`invalid_layout`, `layout_incomplete`).
 `verify confirm` checks the predicted merge before counting cases. `admitPlan` checks the Git diff
 again at run admission, including V. Both name the two sides on `mixed_change`. G reports them on
 `mixed_rule_change` and continues its judgement.
