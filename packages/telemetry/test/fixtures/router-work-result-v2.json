@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "job": "example-job-1",
+  "operation": "work",
+  "route": "subscription-only",
+  "binding": {
+    "delivery": "TOY.1",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "worktreeClean": true,
+  "conversation": "example-thread-1",
+  "attempts": [
+    {
+      "model": "example-worker",
+      "effort": "high",
+      "channel": "codex-cli",
+      "outcome": "completed",
+      "usage": { "inputTokens": 2500, "outputTokens": 90 },
+      "priceCatalog": "example-catalog",
+      "apiEquivalentCostUsd": 0.0041,
+      "amountPaidUsd": null
+    }
+  ],
+  "status": "finished",
+  "reportState": "owner_needed"
+}

@@ -107,6 +107,160 @@ test('a run the attribution gives supersedes the router attempt of that run, and
   });
 });
 
+test('a priced turn covers its rollout once in either order and an unpriced one preserves a measured response', () => {
+  const adapter = 'router-work-result';
+  const run = sha256('work-job\ntoy-turn');
+  const response = reviewerResponse({});
+  const attribution = {
+    attributed: [{ eventId: response.eventId, unit: { ...one, run, role: 'author' } }],
+  };
+  for (const priced of [true, false]) {
+    const turn = event(
+      'usage',
+      {
+        provider: 'openai',
+        model: priced ? 'invented-reviewer' : 'invented-unlisted',
+        billing: 'subscription',
+        tokens: tokens(2000, 200),
+      },
+      {
+        adapter,
+        context: { ...one, role: 'author', run, session, client: 'router' },
+        eventId: sha256([adapter, run, 'usage', 'attempt-0'].join('\n')),
+      },
+    );
+    for (const events of [
+      [response, turn],
+      [turn, response],
+    ]) {
+      const analysis = analyze({ ...base, attribution, journalLines: journal(events) });
+      const row = analysis.deliveries[0]!;
+      // At 2 and 10 USD per million, 6,000 micro-USD for the whole turn or 3,000
+      // for just the response that is known. Neither belongs to the review share.
+      assert.equal(row.cost.valued, 1);
+      assert.equal(row.cost.maxNano, priced ? 6_000_000n : 3_000_000n);
+      assert.equal(row.costByPart.review!.valued, 0);
+      assert.equal(row.cost.gaps.model_not_in_catalog, priced ? 0 : 1);
+      assert.equal(analysis.unattributed.valued, 0);
+    }
+  }
+});
+
+test('a priced job without a clock covers only responses outside other jobs of its conversation', () => {
+  const adapter = 'router-work-result';
+  const attempt = (run: string, priced: boolean) =>
+    event(
+      'usage',
+      {
+        provider: 'openai',
+        model: priced ? 'invented-reviewer' : 'invented-unlisted',
+        billing: 'subscription',
+        tokens: tokens(2000, 200),
+      },
+      { adapter, context: { ...one, role: 'author', run, session } },
+    );
+  const timed = sha256('timed');
+  const untimed = sha256('untimed');
+  const edges = (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span: timed, edge, activity: 'work', phase: 'turn', waitReason: null },
+      {
+        adapter,
+        context: { ...one, run: timed, session },
+        at: edge === 'start' ? '2026-01-02T09:04:00Z' : '2026-01-02T09:06:00Z',
+      },
+    ),
+  );
+  const inside = reviewerResponse({});
+  const outside = { ...reviewerResponse({}), occurredAt: '2026-01-02T09:06:00.000000001Z' };
+  const unrelated = reviewerResponse({ session: sha256('unrelated') });
+  for (const state of ['priced', 'unpriced', 'missing']) {
+    const events = [inside, outside, unrelated, ...edges, attempt(untimed, true)];
+    if (state !== 'missing') events.push(attempt(timed, state === 'priced'));
+    for (const order of [events, events.toReversed()]) {
+      const analysis = analyze({
+        ...base,
+        journalLines: journal(order),
+        attribution: { attributed: [] },
+      });
+      // The timed response keeps its value on the delivery unless its own
+      // attempt is priced. Only the unrelated conversation stays unassigned.
+      assert.equal(
+        analysis.deliveries[0]!.cost.maxNano,
+        state === 'priced' ? 12_000_000n : 9_000_000n,
+      );
+      assert.equal(analysis.unattributed.maxNano, 3_000_000n);
+    }
+  }
+});
+
+test('an unpriced job without a clock assigns the measured response to its delivery', () => {
+  const usage = reviewerResponse({});
+  const turn = event(
+    'usage',
+    {
+      provider: 'openai',
+      model: 'invented-unlisted',
+      billing: 'subscription',
+      tokens: tokens(2000, 200),
+    },
+    {
+      adapter: 'router-work-result',
+      context: { ...one, role: 'author', run: sha256('job'), session },
+    },
+  );
+  const analysis = analyze({
+    ...base,
+    journalLines: journal([turn, usage]),
+    attribution: { attributed: [] },
+  });
+  assert.equal(analysis.unattributed.valued, 0);
+  assert.equal(analysis.deliveries[0]!.cost.maxNano, 3_000_000n);
+  assert.equal(analysis.deliveries[0]!.cost.gaps.model_not_in_catalog, 1);
+});
+
+test('a response outside a work window belongs to the conversation even without attempt usage', () => {
+  const adapter = 'router-work-result';
+  const run = sha256('first');
+  const context = { ...one, session, run, role: 'author' };
+  const missing = (job: typeof context) =>
+    event(
+      'gap',
+      {
+        dimension: 'usage',
+        reason: 'missing_usage',
+        records: 1,
+      },
+      { adapter, context: job },
+    );
+  const edges = (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span: run, edge, activity: 'work', phase: 'turn', waitReason: null },
+      { adapter, context, at: edge === 'start' ? '2026-01-02T09:00:00Z' : '2026-01-02T09:01:00Z' },
+    ),
+  );
+  const response = reviewerResponse({});
+  const analyzeJobs = (...jobs: ObserverEvent[]) =>
+    analyze({
+      ...base,
+      journalLines: journal([response, ...edges, ...jobs]),
+      attribution: { attributed: [] },
+    });
+  const first = missing(context);
+  const second = missing({ ...context, run: sha256('second') });
+  for (const reading of [analyzeJobs(first), analyzeJobs(first, second)]) {
+    assert.equal(reading.deliveries[0]!.cost.maxNano, 3_000_000n);
+    assert.equal(reading.unattributed.valued, 0);
+  }
+  const other = missing({ ...context, run: sha256('another'), delivery: 'TOY.2' });
+  for (const reading of [analyzeJobs(first, other), analyzeJobs(other, first)]) {
+    assert.equal(reading.deliveries[0]!.cost.valued, 0);
+    assert.equal(reading.unattributed.maxNano, 3_000_000n);
+  }
+});
+
 test('an event repeated in the journal is valued once; an id with two contents is left out', () => {
   const usage = event(
     'usage',

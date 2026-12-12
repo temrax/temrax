@@ -5,6 +5,7 @@ import type {
 } from '@temrax/core/observation';
 import { parseResult, ResultRefusal, type Result } from '@temrax/schema';
 import type { ReviewOutcomePayload, UsagePayload } from '@temrax/schema/observer-event';
+import type { WorkAttempt } from '@temrax/schema/work-result';
 import { eventLine, gapLine, usageEffort, type RecordFrame } from './event-line.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
@@ -36,7 +37,10 @@ function billingOf(route: Result['route'], channel: Attempt['channel']): UsagePa
 // read as unknown wherever the billing is not `api` (a subscription, or a Claude CLI attempt whose
 // billing result version 1 does not record), for old and new records alike. A 0 under API billing
 // (no usage, nothing charged) stays 0.
-function amountPaidOf(billing: UsagePayload['billing'], attempt: Attempt): number | null {
+function amountPaidOf(
+  billing: UsagePayload['billing'],
+  attempt: Attempt | WorkAttempt,
+): number | null {
   if (attempt.amountPaidUsd === 0 && billing !== 'api') return null;
   return attempt.amountPaidUsd;
 }
@@ -86,17 +90,16 @@ function alignedBillings(
     : null;
 }
 
-// Result version 1 has input and output totals only; the parts stay unknown, never zero.
-function attemptLines(
+// Both result formats have input and output totals only. The parts stay unknown.
+export function attemptLines(
   frame: RecordFrame,
-  route: Result['route'],
-  attempt: Attempt,
+  attempt: Attempt | WorkAttempt,
   index: number,
-  known: AttemptBilling | null,
+  provider: string,
+  billing: UsagePayload['billing'],
 ) {
   const lines: string[] = [];
   const place = `attempt-${index}`;
-  const billing = known?.billing ?? billingOf(route, attempt.channel);
   const amountPaid = amountPaidOf(billing, attempt);
   if (attempt.usage === null)
     lines.push(
@@ -105,7 +108,7 @@ function attemptLines(
   else
     lines.push(
       eventLine(frame, 'usage', place, {
-        provider: providerOf[attempt.channel],
+        provider,
         model: attempt.model,
         effort: usageEffort(attempt.effort),
         contextTokens: null,
@@ -184,7 +187,13 @@ const decodeResultWith =
         roleState: null,
       }),
       ...result.attempts.flatMap((attempt, index) =>
-        attemptLines(frame, result.route, attempt, index, known?.[index] ?? null),
+        attemptLines(
+          frame,
+          attempt,
+          index,
+          providerOf[attempt.channel],
+          known?.[index]?.billing ?? billingOf(result.route, attempt.channel),
+        ),
       ),
     ];
   };
