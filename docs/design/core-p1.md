@@ -26,7 +26,10 @@ The owner's decision of 2026-12-11 narrows the version check in REQ-CORE-010 to 
 
 The local client matrix takes profile passes from this run and valid saved qualifications for the selected launcher and distribution. A match says only that the client/version pair occurs there. The router still checks the full qualification for a job. Looking up the version starts no profile probe.
 
-If either the installation or the verification base selects team mode, doctor needs platform evidence (REQ-TEAM-003). Without `--vcs github --gh <file> --repository-name <owner/name>` it reports `settings_required`. One [settings read](vcs-github.md) supplies both the required workflow binding and the rules against direct publication. An unreadable answer blocks the check. In single-user mode the same settings check remains optional.
+If either the installation or the verification base selects team mode, doctor needs platform evidence (REQ-TEAM-003). Without it, doctor reports `settings_required`. The gate and doctor use the same [target capabilities](vcs-contracts.md#target-capabilities) to choose a queue or a serialized merge. Serialization requires a sole writer and a conditional update.
+
+- On GitHub, `--vcs github --gh <file> --repository-name <owner/name>` reads [active branch rules](vcs-github.md#the-settings-check-of-temrax-doctor) once for the required workflow, direct publication and queue. An unreadable answer blocks the check. GitHub offers no substitute. In team mode only `team.merge-path` reports `queue_missing`. In single-user mode the optional settings check keeps all its findings.
+- On the single-user bench, `--vcs local --repository <bare> --pull-request <number>` supplies the local target for team emulation. The local gate and sole writer apply only to this emulation. Without an emulated queue the adapter offers a serialized merge. Selecting `local` alone supplies no evidence.
 
 Filesystem calls, clock and adapter callbacks are the replay seams. Process/network/model effects belong exclusively to injected adapters; core starts none and generates no random value or identifier. Fixed observations replay across hosts without processes, network or models.
 
