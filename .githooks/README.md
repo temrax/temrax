@@ -176,15 +176,6 @@ merging account on the host of the target repository, which a squash merge write
 and refuses the merge on a hit without printing the name. `pr submit` marks a draft ready and puts exactly the expected head into the merge queue of `main` (GraphQL `enqueuePullRequest` with `expectedHeadOid`), after the same account check, and only when the admission `ci-gate` of that head is green: the one job of that name in the latest attempt of the newest `pull_request` run of `ci.yml` for the pull request's head commit, branch and repository. It waits up to five minutes for a running or not yet started admission run and refuses a red one with its link; a head already queued or a merged pull request changes nothing, and another head on the pull request or in the queue is refused. There is no `--admin`. Exit codes: that of `gh` when it ran,
 1 for findings (nothing posted), 2 for a refused verb or option or a failed precondition.
 
-Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
-before every shell command. It is an allow list: a command line that mentions `gh` runs only when
-it is exactly one simple read call (`gh pr view|list|checks|diff`, `gh issue view|list`,
-`gh run list|view`, `gh auth status`, or `gh api <endpoint>` with read options only), without
-pipes, chains, redirections or substitutions. Everything else is refused with a message that names
-the checked command. The guard prevents accidental direct writes; it is not a boundary against a
-deliberate bypass with another tool. Codex runs project hooks only after the user has trusted them
-once.
-
 Which surface is checked where:
 
 | Surface                                                                                  | Check                                  |
