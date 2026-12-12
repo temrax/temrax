@@ -235,6 +235,31 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   The platform's version 1 landing remains readable without the additional Git binding.
   It cannot supply that binding for comparison.
 
+### Codex subagent activity
+
+One collection joins the selected rollouts across folders. Only files that pass the reader's
+checks contribute markers or links. The same checks apply to the joined events. A child's
+session metadata identifies its parent through `source.subagent.thread_spawn.parent_thread_id`
+or `parent_thread_id`. Both must agree when present. A lone string field `other` under
+`source.subagent` makes no parent claim. Read only `SubAgentActivity` items in the parent's
+`item_completed` events. Check member names down to the item and the spawn record. Exclude
+inherited ordinals and markers from a fork's previous thread. Keep turn and usage readings
+independent of this projection.
+
+Pair one `started` marker with one distinct `completed` marker for the same child in the same
+parent thread and turn. Order markers by their UTC timestamps across all files. A marker
+before that child's start in the same turn contradicts the pair. A sibling's marker anywhere
+in the interval, including either endpoint, makes the span ambiguous. An interaction in a
+later turn does not start another span. Neither interruption, turn end nor end of file supplies
+a missing completion. For missing, ambiguous or invalid evidence, the child's pseudonym and
+the reason identify one time gap even if only the link is known.
+
+Both version 2 `time_span` events carry the parent's session pseudonym, client `codex`, the
+marker file's client version when available, phase `subagent`, activity `work` and a null
+wait reason. Repeated copies count once and carry a null client version if the copies disagree
+on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
+two event IDs. These observations create no delivery window and imply no session shutdown.
+
 ### What M2.O5 needs from event schema version 2
 
 The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue
@@ -609,6 +634,80 @@ event IDs derive from the landing and the fact (including run ID and attempt), i
 list order, read time and version attributes. The run ID is pseudonymised with an unsalted hash
 and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
 receives ordinary events through its inbox and has no network dependency.
+
+## Delivery process in report version 3
+
+Read the top-level `format` before reading the deliveries. The default
+`temrax-observation-report/3` adds `deliveries[].process` and a Markdown section for the
+same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014). For an existing reader use
+`temrax observe --report-version 2`. The `temrax-observation-report/2` output retains the
+original fields and Markdown without the section. Both use the same journal, predicate,
+coverage and cost figures. The opt-in measurement line stays unchanged.
+
+The process view records only identifiers, fingerprints, counts and durations. A missing
+measurement is `null` with its reason in `gaps`. Maps list observed keys only. An absent
+key is unknown. A closed zero-length span or a recorded count of zero is evidence of zero.
+Replaying uses the same selected journal, usage attribution, Git facts, catalog, observation
+time and run facts. Rendering consults neither the working tree nor the original sources.
+
+- **Roles.** Keep distinct combinations of role, client, model and effort from usage and
+  the profile actually used in a verdict or role result. The attribution of session usage
+  comes from its work window. Match a router result to its assignment by result digest.
+  Preserve switches and missing fields. A role on a span alone proves only that role.
+  Do not infer a client from a provider or read a configured model as an observed one.
+- **Reviews.** Count recorded assignment rounds by repository, pull request, role and round.
+  A router result alone carries no round number. Sum findings of finished reviews once
+  per result digest across the router and verdict store. QA, other role calls and blocked
+  attempts supply no findings. Disagreement leaves the affected measure unknown.
+- **Operations.** Sum reported interventions by class. Count amendments and late questions
+  by subject and class only for the delivery they name. A cut-only operation remains in
+  the cut report, even if only one delivery currently names that cut.
+- **CI time.** In `process`, `ciSeconds` and the `ci` phase measure the union of closed
+  `ci` spans on the delivery timeline. These come from platform workflows with an
+  explicit completion (`github-pull`), `observe emit` and session spans that name the
+  delivery and phase. Pair edges within each source. A second observation of one run
+  counts once, as does the overlap of parallel runs. Queue stays contribute to waiting
+  only. The existing `time.secondsByPhase` retains the per-span totals for version 2.
+  Keep `ci_estimated` separate. With estimates alone `ciSeconds` is `null` and
+  `gaps.ciSeconds` is `ci_estimated_only`. With both kinds report the measured union
+  and `ci_partly_estimated`. An explicit completion supersedes the same platform
+  attempt's estimate for coverage. Incomplete edges give `ci_incomplete` or
+  `ci_incomplete_and_estimated`, with a duration only for the closed portion.
+- **Time.** Phase and wait totals come from closed spans. Start is the first recorded
+  delivery work start, even when its window remains open. The elapsed interval from
+  start ends at the single Git merge record's timestamp. A later start leaves it unknown.
+  Readiness requires a closed `ready_to_merge` interval with its own platform endpoints.
+  Neither opening a pull request nor collecting the journal establishes start or readiness.
+  For each elapsed interval also show the duration after subtracting the union of recorded
+  owner waits within it. Missing or incomplete owner waits leave that adjustment unknown.
+  The [30-minute reference](../architecture/adr/0016-self-hosting-and-stages.md) gives
+  a hint only above 1,800 seconds from ready to merge. Use the adjusted interval when
+  available and label an elapsed-only comparison explicitly. Git counts cannot establish
+  a planning size class. The hint has no effect on a gate or predicate.
+- **Git.** The CLI reads the tree of the oldest reported delivery's first parent and
+  applies first-parent changes through the newest reported landing. A missing parent
+  makes the oldest available landing the baseline. Both reads share five seconds.
+  On timeout or read failure the report continues with gaps for size and process state.
+  Version 2 and runs without registered landings skip these reads. Size counts changed files
+  and added and deleted lines against the first parent, with renames counted as deletion
+  and addition. Binary changes leave line totals unknown. A single Git landing identifies
+  the merge endpoint. With multiple landing commits the endpoint and size stay unknown.
+  A shallow boundary without a preceding tree cannot supply size either.
+  Process fingerprints use the
+  [process state](../../packages/observer/src/process-state.ts) algorithm on the main line
+  at work start and on the landed revision. For the start state, two consecutive
+  first-parent commits must bracket the start. The first must have landed by then
+  and the second afterwards. Match commits to the platform's `merge` events, which
+  also record successful queue landings. A committer date cannot establish this order.
+  Missing or conflicting evidence at that boundary gives `landing_time_unknown`.
+  The fingerprints describe the project on that line.
+  They cannot establish the contents of an individual worktree. Keep only commit and
+  group identifiers and digests. The CLI groups are `rules` (the start text and hooks),
+  `configuration` (the project configuration), `pin` (the pin record) and `tooling`
+  (scripts and workflows). A library caller supplies the baseline and last commit IDs
+  and the path groups to `readProcessHistory(repository, { base, tip }, groups)`
+  and passes the returned revisions as `history` to `analyze`. Missing history leaves a gap.
+  No event format changes.
 
 ## Threat model and evidence
 
