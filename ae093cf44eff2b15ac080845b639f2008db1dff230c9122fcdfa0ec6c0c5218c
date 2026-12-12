@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M2.O12r","previous":null,"protective":false,"revision":1,"risks":["public-text"],"schemaVersion":2,"scope":["docs/requirements/","test/requirements-register.test.mjs"],"surfaces":[]}
