@@ -18,6 +18,10 @@
       {
         "role": "work-codex",
         "profiles": ["openai-work"]
+      },
+      {
+        "role": "work-codex-xhigh",
+        "profiles": ["openai-work-xhigh"]
       }
     ],
     "maxBudgetUsd": 5,
@@ -47,6 +51,13 @@
       "family": "gpt",
       "model": "gpt-6.3-astra",
       "effort": "high"
+    },
+    {
+      "id": "openai-work-xhigh",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh"
     }
   ],
   "credentials": {
@@ -78,7 +89,7 @@
     ]
   },
   "work": {
-    "roles": ["work-codex"],
+    "roles": ["work-codex", "work-codex-xhigh"],
     "timeoutMs": 10800000,
     "maxConcurrentTurns": 4
   },

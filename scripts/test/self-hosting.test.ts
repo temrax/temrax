@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  type EffectiveConfigV7,
   fromVersion7,
   mergeGovernanceSettings,
   operationSettings,
@@ -393,27 +394,49 @@ test('a different stage in the README table fails the comparison', () => {
   );
 });
 
-test('only the dedicated subscription worker can take a turn and the measurement line stays off', () => {
-  const text = read('temrax.config.json');
-  const config = resolveConfig({ project: text });
-  assert.ok(fromVersion7(config));
+function assertWorkerRoles(config: EffectiveConfigV7) {
+  const workers = [
+    { role: 'work-codex', id: 'openai-work', effort: 'high' },
+    { role: 'work-codex-xhigh', id: 'openai-work-xhigh', effort: 'xhigh' },
+  ];
   assert.deepEqual(config.work, {
-    roles: ['work-codex'],
+    roles: workers.map((worker) => worker.role),
     timeoutMs: 10_800_000,
     maxConcurrentTurns: 4,
   });
-  const worker = config.router.assignments.find((entry) => entry.role === 'work-codex');
-  assert.deepEqual(worker?.profiles, ['openai-work']);
-  assert.deepEqual(
-    config.models.find((model) => model.id === 'openai-work'),
-    {
-      id: 'openai-work',
-      provider: 'openai',
-      family: 'gpt',
-      model: 'gpt-6.3-astra',
-      effort: 'high',
-    },
+  for (const { role, id, effort } of workers) {
+    const assignment = config.router.assignments.find((entry) => entry.role === role);
+    assert.deepEqual(assignment?.profiles, [id], role);
+    assert.ok(!config.review.familyPolicy.some((entry) => entry.role === role), role);
+    assert.deepEqual(
+      config.models.find((model) => model.id === id),
+      { id, provider: 'openai', family: 'gpt', model: 'gpt-6.3-astra', effort },
+    );
+  }
+}
+
+test('the subscription workers have separate profiles and share the project limits', () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  assert.ok(fromVersion7(config));
+  assertWorkerRoles(config);
+
+  for (const profile of ['openai-work', 'openai-review']) {
+    const assignments = config.router.assignments.map((entry) =>
+      entry.role === 'work-codex-xhigh' ? { ...entry, profiles: [profile] } : entry,
+    );
+    const router = { ...config.router, assignments };
+    assert.throws(() => assertWorkerRoles({ ...config, router }), assert.AssertionError, profile);
+  }
+  const models = config.models.map((model) =>
+    model.id === 'openai-work' ? { ...model, effort: 'xhigh' } : model,
   );
+  assert.throws(() => assertWorkerRoles({ ...config, models }), assert.AssertionError);
+});
+
+test('the measurement line stays off', () => {
+  const text = read('temrax.config.json');
+  const config = resolveConfig({ project: text });
+  assert.ok(fromVersion7(config));
   assert.equal(Object.hasOwn(JSON.parse(text).observation, 'measurementLine'), false);
   assert.equal(config.observation.measurementLine, false);
 });

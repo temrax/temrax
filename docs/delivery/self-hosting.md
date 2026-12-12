@@ -1821,9 +1821,13 @@ The project adds `work` only to the `openai` release (REQ-SEC-003). It keeps `re
 with no attachments or extra exclusions. The router reads the release from the base of the
 project whose code it sends.
 
-Only `work-codex` may start a turn. It selects `openai-work` at high effort. The worker path
-uses the native `codex-cli` subscription with no API fallback. Each turn has three hours and
-the project permits four concurrent turns. The observer can read work results in version 2.
+The architect selects `work-codex-xhigh` (`openai-work-xhigh`, effort `xhigh`) for protective
+packages and packages that require substantial design work. For all other packages the architect
+uses the default `work-codex` (`openai-work`, effort `high`). Both roles share four turn slots
+across the project. Each turn has a three-hour limit.
+
+The worker path uses the native `codex-cli` subscription with no API fallback.
+The observer can read work results in version 2.
 The project leaves `observation.measurementLine` absent, so automatic posting stays off.
 
 On a scratch base both authors passed the starter check and a full review of an example
@@ -1832,15 +1836,15 @@ from the release stopped it before login with `provider_data_unreleased`. The sa
 check rejects `anthropic` for work. The CLI rejects an Anthropic profile even earlier with
 `route_unsupported` because it has no writer for that provider. Neither refusal starts a client.
 
-At this pin `doctor --config-dir` reports `role_entries_skipped` for `work-codex`. It checks
-every router assignment for a review policy. This role has none and cannot take reviews.
+At this pin `doctor --config-dir` reports `role_entries_skipped` for both worker roles. It checks
+every router assignment for a review policy. Neither worker role has one or can take reviews.
 
 ### The way back to `pin-14`
 
 Restore **both files in one rule pull request** from the parent of the raise on `main`.
 Restore `temrax.pin.json` pointing to `pin-14` (`cb0c7b4`) and the complete version 6
 `temrax.config.json`, including its original provider release. This removes the worker
-assignment, profile, turn limits and permission to send work. In a scratch copy,
+assignments, profiles, turn limits and permission to send work. In a scratch copy,
 `pin-14`'s `temrax slot status --config-dir` refused version 7 with `unsupported_version`
 and succeeded after both files were restored.
 
