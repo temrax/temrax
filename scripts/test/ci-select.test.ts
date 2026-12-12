@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { OBLIGATIONS, needsGitleaks, type Obligation } from '../ci/gate.ts';
+import { COMPILER_TESTS } from '../ci/local-wsl.ts';
 import {
   DOCKER_PACKAGES,
   DOCUMENT_CONTRACTS,
@@ -373,6 +374,30 @@ const REAL: RepositoryTree = {
   files: TRACKED,
   read: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
 };
+
+test('guard: every selectable WSL test naming the compiler binary is accounted for', () => {
+  // These tests construct tool layouts in fixtures. Resolving the real compiler
+  // still requires an entry even if the same test also builds a fixture.
+  const fixtures = new Set([
+    'packages/cli/test/gate-queue-plan.test.ts',
+    'packages/cli/test/stack-adapter.test.ts',
+    'packages/stack-node/test/launchers-gegenprobe.test.ts',
+    'packages/stack-node/test/launchers.test.ts',
+    'packages/stack-node/test/stack.test.ts',
+  ]);
+  const binary = /\bbin[\\/]+tsc\b|['"`]bin['"`]\s*,\s*['"`]tsc['"`]/u;
+  const resolves = /\bresolve\(\s*['"`]typescript\/|typescript\/unstable\//u;
+  for (const file of TRACKED) {
+    if (!isRunnableTest(file) || !/^(?:packages\/[^/]+|scripts)\/test\//u.test(file)) continue;
+    const text = REAL.read(file);
+    if (!resolves.test(text)) {
+      if (!binary.test(text)) continue;
+      if (fixtures.delete(file)) continue;
+    }
+    assert.ok(COMPILER_TESTS.has(file), `${file} needs an entry in COMPILER_TESTS`);
+  }
+  assert.deepEqual([...fixtures], [], 'remove stale fixture exceptions');
+});
 
 test('guard: every test the rows name exists and runs in the suite', () => {
   for (const file of [...DOCUMENT_CONTRACTS.flatMap((row) => row.tests), ...PACKAGING_TESTS]) {
