@@ -68,8 +68,12 @@ export {
   type CheckerSource,
 } from './provenance.ts';
 export {
+  classifyChange,
+  enforcingCovers,
   mixedChangeGuard,
   ruleKindOf,
+  type ChangeClass,
+  type ChangeKind,
   type GuardVerdict,
   type PathClass,
   type RuleKind,

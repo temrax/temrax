@@ -2,7 +2,7 @@
 
 Scope: REQ-GATE-001 (the merge path), -004 and -005 (the acceptance), -007 (no bypass, the three
 recovery cases of [record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 8),
--009 (single-user mode: green, red and stale base) and REQ-CORE-005 for `gate`. The gate's judgement,
+-009 (single-user mode), -017 (serialized merge) and REQ-CORE-005 for `gate`. The gate's judgement,
 its decision record and the acceptance writer are in [the gate note](gate.md); this note is the
 command that composes them with the local VCS adapter. The CLI phase is `RG`; `render` stays a
 command of a later phase.
@@ -15,7 +15,7 @@ decision is judged from), and no domain package declares `vcs-local`. The merge 
 
 ```text
 temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
-            --contract <file> --green <digest> --checkout <worktree> [--git <file>]
+            --contract <file> --green <digest> [--checkout <worktree>] [--git <file>]
 ```
 
 - `--repository`: the bare repository of the local VCS adapter. It holds the pull requests, the
@@ -23,14 +23,20 @@ temrax gate --repository <bare repository> --repository-name <owner/name> --pull
 - `--contract`: the contract head file, as `temrax verify` takes it, read exactly. Its record digest
   is the delivery's contract.
 - `--green`: the digest of the delivery's green record.
-- `--checkout`: a worktree of that repository at the merge commit, with nothing changed. The
+- `--checkout` is required for the local single-user path and the emulated queue. It names
+  a clean worktree of that repository at the merge commit. The
   recheck's stack adapter answers for its files, and the journal of verify runs is kept per common
   Git directory, which the worktree shares.
 
-The options are an allow-list. None of them answers for a check.
+The base configuration selects the operation mode. The request and the
+[target capabilities](vcs-contracts.md#target-capabilities) come from `Vcs.readTarget`.
+In team mode a queue takes precedence. Without a queue the command requires the serialized
+path below, otherwise it exits 1 with `blocked` and `queue_required` before judgement.
 
-1. The pull request is read through `Vcs.read`; a refusal exits 3. The local adapter merges
-   fast-forward only, so the merge commit is the head and its tree is what lands. A head that does
+### Local single-user path and emulated queue
+
+1. A refusal reading the request exits 3. These paths use a fast-forward, so the merge commit
+   is the head and its tree is what lands. A head that does
    not descend from the base exits 1 with `merge_refused` and `non_fast_forward`; nothing is judged.
 2. The checkout must share the repository's common Git directory, sit at the head and be clean;
    otherwise the command exits 3 with `checkout_unusable`. The base configuration is read there as
@@ -56,7 +62,20 @@ The options are an allow-list. None of them answers for a check.
    or 6, the command exits 2 with `not_current`; that line carries the last decision and no report
    status. Any other answer of the third judgement ends the run as in steps 5 and 6.
 
-**Exit codes**, as for `route` and `review`:
+### Team mode without a queue
+
+The [target lock](vcs-contracts.md#serialized-merge-without-a-queue) covers one attempt.
+The local command checks out the candidate in a temporary worktree and removes it after
+judgement. An optional `--checkout` must share the repository and is used only for base checks.
+The candidate has the base and head as parents unless they coincide, when it is the head.
+The green record must name its exact tree and pass the usual recheck on that commit.
+
+Steps 3 to 6 run under the lock. Only the current acquisition can publish the decision's
+binding, through `locked.publish`. A moved request, base or record tip, or a lost lock, voids
+the attempt. Each retry reads the request again, acquires a fresh lock and judges again.
+All causes share the limit of three attempts. A held lock stops the run with `lock_held`.
+
+### Exit codes and output
 
 | Exit | When                                                                                                                                                     |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -71,9 +90,10 @@ The output is one JSON line: `outcome` (`merged`, `enqueued`, `observed`, `block
 tree, the contract's package and digest, the green digest, the decision (kind, effect level, digest,
 `repeated`, `current`, reasons, disclosures, required set), the report's status, the merge answer
 and the number of judgements. A second run is safe: the same inputs give the same decision digest
-(`repeated`) and the same report, and the adapter answers `merged` again for a merged binding.
+(`repeated`) and the same report. The single-user adapter answers `merged` again for a merged
+binding. The serialized path requires a ready request on every acquisition.
 
-**Under a required queue gate** (row M7.7a) the command reads the queue gate's stage at the base
+**With a queue or in single-user mode** (row M7.7a) the command reads the queue gate's stage at the base
 before it judges ([the gate note](gate.md), "The preliminary judgement"). Under `required` it exits 3
 with `queue_gate_selected`, which names `temrax gate --preliminary`: it judges nothing, publishes no
 report and merges or enqueues nothing, since only the queue run's decision lets a delivery land. A

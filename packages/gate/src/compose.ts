@@ -61,6 +61,8 @@ export interface GateSubject {
 /** The sources of verify's `recheck` beside the repository. */
 export interface RecheckSources {
   readonly evidence: EvidenceStore;
+  /** Serialization also requires the green record itself to name the locked tree. */
+  readonly requiredTree?: string;
   /** Absolute folder of the run journals that holds the green run's journal. */
   readonly journal: string;
   /** The trusted stack adapter, bound to the merge commit's tree. */
@@ -236,9 +238,12 @@ async function readVerify(input: GateInput, approvalRef: string): Promise<Verify
       mode: green.mode,
       contract: green.binding.contract,
       recheck:
-        answer.outcome === 'holds'
-          ? { outcome: 'holds' }
-          : { outcome: 'stale', reason: answer.reason },
+        answer.outcome === 'stale'
+          ? { outcome: 'stale', reason: answer.reason }
+          : verification.requiredTree !== undefined &&
+              green.binding.tree !== verification.requiredTree
+            ? { outcome: 'stale', reason: 'tree_mismatch' }
+            : { outcome: 'holds' },
     };
   });
 }

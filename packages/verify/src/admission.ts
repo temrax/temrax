@@ -52,6 +52,8 @@ export interface AdmissionInput {
   readonly inventory: CaseInventory;
   /** The trusted stack adapter's layout of exactly the base plan's changed paths. */
   readonly layout: readonly PathClass[];
+  /** Enforcing path prefixes supplied by the trusted caller, as for the queue gate. */
+  readonly enforcing: readonly string[];
   /** The stack adapter and runner plugins that will take part, beside the verifier and Git. */
   readonly checkers?: readonly CheckerSource[];
 }
@@ -140,7 +142,7 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   )
     return { outcome: 'refused', reason: 'stale_plan', fields: ['changed'] };
   // A change mixing product code with rules starts nothing (REQ-VERIFY-017).
-  const guard = mixedChangeGuard(basePlan.changed, input.layout);
+  const guard = mixedChangeGuard(changed, input.layout, configuration.config, input.enforcing);
   if (guard.outcome !== 'passed') return guard;
   // An unmapped change under `block` stops before any approval is read (REQ-VERIFY-003).
   if (basePlan.selection === 'unknown' && basePlan.unknownPolicy === 'block')

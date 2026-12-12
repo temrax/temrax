@@ -37,6 +37,7 @@ import {
   environmentProfileDigest,
   localEvidenceStore,
   mandatoryGroups,
+  mixedChangeGuard,
   planBinding,
   planScaffold,
   recordDigest,
@@ -55,6 +56,7 @@ import {
   mergeTree,
   storedConfirmations,
 } from '@temrax/verify';
+import { verifyEnforcing } from './enforcing.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -126,7 +128,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   plan: { ...SHARED },
   approve: APPROVING,
   // The architect's confirmation of the merge predicted for a pull request's head (stage 1b).
-  confirm: { ...APPROVING, '--head': 'value' },
+  confirm: { ...APPROVING, '--head': 'value', '--enforcing': 'list' },
   // Whether such a confirmation is stored: the question for the gate launcher before the enqueue.
   [CONFIRMATION]: {
     '--repository': 'value',
@@ -135,18 +137,24 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--contract': 'value',
     '--git': 'value',
   },
-  run: { ...SHARED, '--approval': 'value' },
+  run: { ...SHARED, '--approval': 'value', '--enforcing': 'list' },
   // Job V of the queue run: P's plan artifact in, V's artifact out (stage 1b).
   [QUEUE_RUN]: {
     '--repository': 'value',
     '--plan': 'value',
     '--out': 'value',
     '--attempt': 'value',
+    '--enforcing': 'list',
     '--git': 'value',
     '--node': 'value',
   },
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
-  aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
+  aggregate: {
+    ...SHARED,
+    '--approval': 'value',
+    '--assign-candidate': 'value',
+    '--enforcing': 'list',
+  },
   ...MARKER_OPERATIONS,
   // The shard job of a dispatched CI run, as the CI workflow template runs it.
   [CI_SHARD]: CI_SHARD_OPTIONS,
@@ -172,6 +180,7 @@ interface Approving {
 }
 interface VerifyRequest {
   readonly operation: Operation;
+  readonly enforcing: readonly string[];
   readonly repository: string;
   readonly git: string;
   readonly base: string;
@@ -257,7 +266,12 @@ function evidenceOf(values: readonly string[]): { path: string; line: number }[]
 }
 
 /** Every refusal of the command line and the contract file, before anything runs or is written. */
-function verifyRequest(host: Host, operation: Operation, options: ParsedOptions): VerifyRequest {
+function verifyRequest(
+  host: Host,
+  operation: Operation,
+  options: ParsedOptions,
+  enforcing: readonly string[],
+): VerifyRequest {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const base = requiredValue(options, '--base');
   if (!OBJECT_ID.test(base))
@@ -307,7 +321,19 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
   if (head !== null && !OBJECT_ID.test(head))
     throw new CliRefusal('invalid_option', 'option --head takes a full object ID');
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
-  return { operation, repository, git, base, contract, tools, approving, approval, assigned, head };
+  return {
+    operation,
+    enforcing,
+    repository,
+    git,
+    base,
+    contract,
+    tools,
+    approving,
+    approval,
+    assigned,
+    head,
+  };
 }
 
 /** The scaffold of a counted plan at the checkout's head, as an approval binds it. */
@@ -536,6 +562,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
+  const enforcing = name === 'plan' || name === 'approve' ? [] : await verifyEnforcing(options);
   if (name === QUEUE_RUN) {
     const node = toolPath(host, options, '--node') ?? host.node;
     const tools = new Map<string, ToolCommand>([['node', { executable: node, args: [] }]]);
@@ -562,6 +589,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           capturing,
           {
             operation: 'run',
+            enforcing,
             repository: request.repository,
             git: request.git,
             base: request.base,
@@ -586,7 +614,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     );
   }
   const operation = name as Operation;
-  const request = verifyRequest(host, operation, options);
+  const request = verifyRequest(host, operation, options, enforcing);
   if (operation !== 'confirm') return verifyOperation(host, request, null);
   return confirm(host, request, verifyOperation);
 }
@@ -702,6 +730,29 @@ async function verifyOperation(
       profileDigest,
       places,
     });
+    // Confirmation stores an approval without running admitPlan. Check the predicted merge
+    // before a listing can run candidate code or the approval can reach the store.
+    if (operation === 'confirm') {
+      const guard = mixedChangeGuard(
+        planned.basePlan.changed,
+        await layoutOf(planned),
+        planned.configuration.config,
+        request.enforcing,
+      );
+      if (guard.outcome === 'refused') {
+        host.write(
+          JSON.stringify({
+            ...head,
+            exit: EXIT.domainBlocked,
+            outcome: 'blocked',
+            stage: 'admission',
+            reason: guard.reason,
+            admission: guard,
+          }),
+        );
+        return EXIT.domainBlocked;
+      }
+    }
     if (operation === 'run' || operation === 'aggregate')
       journal = await journalFolder(candidate, approvalStore(planned).ref, places);
     if (operation === 'aggregate') {
@@ -832,7 +883,7 @@ async function verifyOperation(
 
     // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
     // there.
-    const layout = await planned.adapter.layout(planned.basePlan.changed);
+    const layout = await layoutOf(planned);
     mkdirSync(journal!, { recursive: true });
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
@@ -880,7 +931,7 @@ async function verifyOperation(
 
   function verifyCandidate(
     run: string,
-    layout: Awaited<ReturnType<PlannedChange['adapter']['layout']>>,
+    layout: Awaited<ReturnType<typeof layoutOf>>,
   ): Promise<Verification> {
     // The slot state folder of verify runs, from the base configuration only.
     const settings = verifyExecutionSettings(planned.configuration.config);
@@ -894,7 +945,8 @@ async function verifyOperation(
         contract: request.contract,
         profile: profileDigest,
         basePlan: planned.basePlan,
-        layout: layout.outcome === 'answered' ? layout.output.classes : [],
+        layout,
+        enforcing: request.enforcing,
         checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
       },
       inventory,
@@ -917,4 +969,9 @@ async function verifyOperation(
       ...(request.history === undefined ? {} : { history: request.history }),
     });
   }
+}
+
+async function layoutOf(planned: PlannedChange) {
+  const layout = await planned.adapter.layout(planned.basePlan.changed);
+  return layout.outcome === 'answered' ? layout.output.classes : [];
 }

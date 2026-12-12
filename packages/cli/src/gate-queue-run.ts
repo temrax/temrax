@@ -53,6 +53,7 @@ import {
   type History,
   type OwnEntry,
 } from '@temrax/verify';
+import { enforcingValues } from './enforcing.ts';
 import { historyDonor } from './gate-queue-plan.ts';
 import { pairViews } from './gate-views.ts';
 import type { Host } from './host.ts';
@@ -100,9 +101,6 @@ const DIGEST = /^[0-9a-f]{64}$/u;
 const WORKFLOW_REF = /^[A-Za-z0-9._/@-]{1,512}$/u;
 const PIN_TAG = /^pin-[1-9][0-9]{0,5}$/u;
 const COUNT = /^[1-9][0-9]{0,15}$/u;
-const PREFIX = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/?$/u;
-const MAX_PREFIXES = 64;
-const MAX_PREFIX_LENGTH = 256;
 
 /** The run's exit by its outcome: a judged open decision passes, a judged block blocks. */
 const EXITS: Readonly<Record<QueueRunAnswer['outcome'], ExitCode>> = {
@@ -143,23 +141,6 @@ function countValue(options: ParsedOptions, name: string): number {
   if (!COUNT.test(value) || !Number.isSafeInteger(Number(value)))
     throw new CliRefusal('invalid_option', `option ${name} takes a positive whole number`);
   return Number(value);
-}
-
-/** The enforcing path prefixes: relative paths of plain segments, each named once. */
-function enforcingValues(options: ParsedOptions): readonly string[] {
-  const prefixes = options.values('--enforcing');
-  const plain = (prefix: string) =>
-    prefix.length <= MAX_PREFIX_LENGTH &&
-    PREFIX.test(prefix) &&
-    prefix
-      .replace(/\/$/u, '')
-      .split('/')
-      .every((segment) => segment !== '.' && segment !== '..');
-  if (prefixes.length > MAX_PREFIXES || !prefixes.every(plain))
-    throw new CliRefusal('invalid_option', 'option --enforcing takes a relative path prefix');
-  if (new Set(prefixes).size !== prefixes.length)
-    throw new CliRefusal('invalid_option', 'option --enforcing names a prefix twice');
-  return prefixes;
 }
 
 /** An output folder: nothing may exist at its path yet; the command publishes it whole. */
