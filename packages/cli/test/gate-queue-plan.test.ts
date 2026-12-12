@@ -1,7 +1,7 @@
 // `temrax gate queue-plan`, job P of the queue run (stage 1b, row M7.6a): without a confirmation it
 // plans nothing; with the architect's confirmation of the predicted merge it plans the group commit
 // from a read-only work tree, on the confirmed base and tree, and writes P's artifact folder for V.
-// The stack adapter runs through the supervisor: Linux only on the author's host. Invented values.
+// V runs the candidate steps through the supervisor. Invented values.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { before } from 'node:test';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import { gitGovernanceStore } from '@temrax/verify';
@@ -25,7 +25,8 @@ import { EXIT } from '../src/outcome.ts';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok } from '../../vcs-github/test/support/world.ts';
-import { APPROVE, verifyWorld, type VerifyWorld } from './support/verify.ts';
+import { queueWorld } from './support/queue-world.ts';
+import { APPROVE, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
@@ -82,21 +83,7 @@ function groupCommitOn(
 
 /** The group commit the queue forms: the merge's tree on the base, one parent (a squash). */
 function groupCommit(world: VerifyWorld, head: string): { group: string; tree: string } {
-  const tree = git(world, 'merge-tree', '--write-tree', world.base, head).split('\n')[0]!;
-  const group = git(
-    world,
-    '-c',
-    'user.name=Toy Queue',
-    '-c',
-    'user.email=queue@example.invalid',
-    'commit-tree',
-    tree,
-    '-p',
-    world.base,
-    '-m',
-    'Toy group',
-  );
-  return { group, tree };
+  return groupCommitOn(world, world.base, head);
 }
 
 function planLine(world: VerifyWorld, head: string, group: string, out: string): string[] {
@@ -136,10 +123,13 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
   ];
 }
 
-test('queue-plan: no confirmation plans nothing; the confirmed head plans the group commit for V', async (t) => {
-  const world = verifyWorld(t);
-  const head = git(world, 'rev-parse', 'HEAD');
+// A single confirmed plan without growth approval serves the manifest checks and
+// the growth refusal. The moved-base cases write only to a copy of its repository.
+async function planWithoutGrowth(t: test.TestContext) {
+  const world = queueWorld(t);
+  const head = world.candidate;
   const { group, tree } = groupCommit(world, head);
+  git(world, 'update-ref', 'refs/heads/toy-group', group);
   // Before the confirmation: nothing to plan, nothing written.
   const early = join(world.root, 'plan-early');
   assert.equal(await run(planLine(world, head, group, early), world.host), EXIT.domainBlocked);
@@ -152,7 +142,17 @@ test('queue-plan: no confirmation plans nothing; the confirmed head plans the gr
   // P plans the group commit: the confirmed base and tree, the confirmed groups.
   const out = join(world.root, 'plan');
   assert.equal(await run(planLine(world, head, group, out), world.host), EXIT.passed);
-  const answer = world.line();
+  return { world, head, group, tree, confirmation, out, answer: world.line() };
+}
+
+let planned: Awaited<ReturnType<typeof planWithoutGrowth>>;
+before(async (t) => {
+  assert.ok('after' in t);
+  planned = await planWithoutGrowth(t);
+});
+
+test('queue-plan: no confirmation plans nothing; the confirmed head plans the group commit for V', async () => {
+  const { world, head, group, tree, confirmation, out, answer } = planned;
   assert.equal(answer.outcome, 'planned', JSON.stringify(answer));
   assert.equal(answer.path, 'correspondence');
   assert.equal(answer.confirmation, confirmation);
@@ -179,8 +179,8 @@ test('queue-plan: no confirmation plans nothing; the confirmed head plans the gr
 });
 
 test('queue run: P plans, V runs in its own checkout of the group commit, G judges V verified and carries the history', async (t) => {
-  const world = verifyWorld(t);
-  const head = git(world, 'rev-parse', 'HEAD');
+  const world = queueWorld(t);
+  const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
   // Run 1 has no donor, so every basis is missing: the architect's growth word lets it pass.
@@ -201,6 +201,8 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // V, in a throwaway clone at the group commit.
   const checkout = join(world.root, 'v');
   cloneAt(world, checkout, group);
+  const elsewhere = join(world.root, 'v-elsewhere');
+  cpSync(checkout, elsewhere, { recursive: true });
   const vOut = join(world.root, 'v-artifact');
   const vRun = (repository: string, plan: string, out: string) => [
     'verify',
@@ -241,8 +243,6 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // Its twin: V in another environment than the one P's binding names. The server binds its own
   // profile, one for P and V: V's run checks it before any dispatch, blocks, and its manifest
   // names no green record.
-  const elsewhere = join(world.root, 'v-elsewhere');
-  cloneAt(world, elsewhere, group);
   const otherHost: Host = {
     ...world.host,
     environment: {
@@ -585,11 +585,10 @@ function commitOnto(world: VerifyWorld, parent: string, files: Record<string, st
   ]);
 }
 
-test('P plans a base whose checks need project tools without node_modules; without a lockfile it names why', async (t) => {
-  const world = verifyWorld(t);
-  const head = git(world, 'rev-parse', 'HEAD');
-  const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
-  assert.equal(await run(confirm, world.host), EXIT.passed);
+test('P plans a base whose checks need project tools without node_modules; without a lockfile it names why', async () => {
+  const { world: source, head } = planned;
+  const world = { ...source, repository: join(source.root, 'moving-base') };
+  cpSync(source.repository, world.repository, { recursive: true });
   // The base moves on: its configuration asks for the type check. P installs nothing, so its
   // read-only tree holds no node_modules; since row M7.6n the compiler is named by its identity in
   // the lockfile, read as data.
@@ -648,7 +647,7 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   // The base requires the type check; the candidate holds a TypeScript configuration, its lockfile,
   // and an install hook and a pnpm hook that would each leave a mark if anything ran them.
   const lockfile = lockfileOf(compilerStandIn('7.0.2', null));
-  const world = verifyWorld(
+  const world = queueWorld(
     t,
     { schemaVersion: 4, evidence: { stack: { adapter: 'node', checks: ['typecheck'] } } },
     {
@@ -669,7 +668,7 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
     },
   );
   mkdirSync(marks(world));
-  const head = git(world, 'rev-parse', 'HEAD');
+  const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
   // The architect confirms on a host whose checkout has no node_modules either; without a donor
@@ -724,9 +723,11 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
     '--git',
     gitPath(),
   ];
+  const pristine = join(world.root, 'v-pristine');
+  cloneAt(world, pristine, group);
   const installed = (name: string, files: Record<string, string>) => {
     const checkout = join(world.root, name);
-    cloneAt(world, checkout, group);
+    cpSync(pristine, checkout, { recursive: true });
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(join(checkout, path, '..'), { recursive: true });
       writeFileSync(join(checkout, path), text);
@@ -779,18 +780,10 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   }
 });
 
-test('no donor and no growth word: V stops before its first obligation, as G would decide', async (t) => {
-  const world = verifyWorld(t);
-  const head = git(world, 'rev-parse', 'HEAD');
-  const { group } = groupCommit(world, head);
-  git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // The architect confirms without a growth word; P finds no donor (no --gh): every basis is
-  // missing, which the approval's growth decision `within` does not cover.
-  const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
-  assert.equal(await run(confirm, world.host), EXIT.passed);
-  const planFolder = join(world.root, 'plan');
-  assert.equal(await run(planLine(world, head, group, planFolder), world.host), EXIT.passed);
-  assert.deepEqual(world.line().history, { donor: null, reason: 'no_run', case: 'missing' });
+test('no donor and no growth word: V stops before its first obligation, as G would decide', async () => {
+  const { world, group, out: planFolder, answer: plan } = planned;
+  // P finds no donor: every basis is missing, which the approval's growth decision does not cover.
+  assert.deepEqual(plan.history, { donor: null, reason: 'no_run', case: 'missing' });
   const checkout = join(world.root, 'v');
   cloneAt(world, checkout, group);
   const out = join(world.root, 'v-artifact');

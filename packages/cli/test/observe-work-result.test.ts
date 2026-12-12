@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
+  cpSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import test from 'node:test';
+import test, { before, describe } from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
   collect as drain,
@@ -30,17 +33,44 @@ import { makeWorld } from './support/world.ts';
 
 // The example thread also has a rollout in this project. Its responses came at
 // 04:00:05 and 04:00:09. Only the Git branch's last commit was squash-merged.
-function setup(t: test.TestContext) {
+function workHistory(t: test.TestContext) {
   const world = makeWorld(t);
   const project = observed(world, {
     schemaVersion: 2,
     observation: { predicate: 'merged-router-approval' },
   });
+  git(project.repository, null, 'branch', 'before-landing', 'main~1');
+  const base = git(project.worktree, null, 'rev-parse', 'HEAD~2');
+  const head = git(project.worktree, null, 'rev-parse', 'HEAD~1');
+  return { world, project, base, head };
+}
+
+let history: ReturnType<typeof workHistory>;
+before((t) => {
+  assert.ok('after' in t);
+  history = workHistory(t);
+});
+
+// Git's worktree registrations and the recorded client paths stay at their original
+// locations. Each collection writes to its own root, with its own job markers and runs.
+function setup(t: test.TestContext, source?: string) {
+  const root = mkdtempSync(join(history.world.root, 'case-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const lines: string[] = [];
+  const host = { ...history.world.host, home, write: (line: string) => lines.push(line) };
+  const world = { root, home, host, lines };
+  const project = { ...history.project, runs: join(root, 'runs') };
+  if (source) cpSync(source, root, { recursive: true });
+  else {
+    cpSync(history.world.home, home, { recursive: true });
+    cpSync(history.project.runs, project.runs, { recursive: true });
+  }
   const file = new URL('../../telemetry/test/fixtures/router-work-result-v2.json', import.meta.url);
   const work = JSON.parse(readFileSync(file, 'utf8'));
   work.job = randomUUID();
-  work.binding.base = git(project.worktree, null, 'rev-parse', 'HEAD~2');
-  work.binding.head = git(project.worktree, null, 'rev-parse', 'HEAD~1');
+  work.binding.base = history.base;
+  work.binding.head = history.head;
   const review = JSON.parse(readFileSync(join(project.runs, 'approve', 'result.json'), 'utf8'));
   work.attempts[0].model = review.attempts[0].model;
   const priceRollout = () => {
@@ -63,7 +93,7 @@ function setup(t: test.TestContext) {
     );
   };
   const folder = join(project.runs, 'work');
-  mkdirSync(folder);
+  mkdirSync(folder, { recursive: true });
   const save = (prefix = '') =>
     writeFileSync(join(folder, 'result.json'), prefix + JSON.stringify(work));
   const marker = (
@@ -84,6 +114,8 @@ function setup(t: test.TestContext) {
       'observe',
       '--repository',
       project.repository,
+      '--root',
+      root,
       '--main',
       main,
       '--delivery-pattern',
@@ -93,9 +125,7 @@ function setup(t: test.TestContext) {
     ];
     assert.equal(await run(args, world.host), EXIT.passed);
     const { reportJson, appended } = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(project.repository, reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(join(root, reportJson), 'utf8'));
     const gaps = report.gaps
       .filter((gap) => gap.adapter === 'router-work-result')
       .map((gap) => gap.key)
@@ -106,7 +136,7 @@ function setup(t: test.TestContext) {
 }
 
 test('a marked work file binds its invalid-record gap and supplies no work measurements', async (t) => {
-  const { project, save, marker, collect } = setup(t);
+  const { world, save, marker, collect } = setup(t);
   const before = await collect();
   marker('started', 0);
   marker('ended', 12);
@@ -115,7 +145,7 @@ test('a marked work file binds its invalid-record gap and supplies no work measu
   assert.deepEqual(marked.gaps, ['source/invalid_record']);
   assert.deepEqual(marked.delivery.cost, before.delivery.cost);
   assert.equal(marked.delivery.time.secondsByPhase.turn, undefined);
-  const layout = streamLayout(project.repository, observationDefaults, 'operational');
+  const layout = streamLayout(world.root, observationDefaults, 'operational');
   const journal = await readJournal(fileDestination(layout));
   const events = journal.entries
     .map(({ event }) => event)
@@ -201,8 +231,7 @@ test('a conflicting delivery or an unresolved head is a gap and cannot claim ano
 });
 
 test('a missing binding is disclosed until Git records the landing', async (t) => {
-  const { project, save, marker, collect } = setup(t);
-  git(project.repository, null, 'branch', 'before-landing', 'main~1');
+  const { save, marker, collect } = setup(t);
   save();
   marker('started', 0);
   marker('ended', 12);
@@ -219,8 +248,8 @@ test('a missing binding is disclosed until Git records the landing', async (t) =
 });
 
 test('only the old version gap for the same result bytes retires, including on journal replay', async (t) => {
-  const { project, work, save, marker, collect } = setup(t);
-  const root = project.repository;
+  const { world, project, work, save, marker, collect } = setup(t);
+  const root = world.root;
   const settings = observationDefaults;
   const stream = 'operational';
   const destination = fileDestination(streamLayout(root, settings, stream));
@@ -275,7 +304,7 @@ test('only the old version gap for the same result bytes retires, including on j
 });
 
 test('an unknown job layout leaves the author usage and cost intact with a time gap', async (t) => {
-  const { project, save, marker, collect } = setup(t);
+  const { world, save, marker, collect } = setup(t);
   save();
   marker('started', 0, { layout: 'v99' });
   marker('ended', 12, { layout: 'v99' });
@@ -284,7 +313,7 @@ test('an unknown job layout leaves the author usage and cost intact with a time 
   assert.equal(delivery.time.secondsByPhase.turn, undefined);
   assert.equal(delivery.cost.valued, 4);
 
-  const layout = streamLayout(project.repository, observationDefaults, 'operational');
+  const layout = streamLayout(world.root, observationDefaults, 'operational');
   const journal = await readJournal(fileDestination(layout));
   const events = journal.entries
     .map((entry) => entry.event)
@@ -325,9 +354,20 @@ test('the marker reader accepts only a UUID as a single job directory name', (t)
 
 type AttemptState = 'priced' | 'unpriced' | 'missing usage';
 
-function pricedResponses(t: test.TestContext, state: AttemptState) {
-  const scenario = setup(t);
-  scenario.priceRollout();
+// The clock cases start from the same priced rollout and its first journal.
+let pricedRoot: string;
+let baseline: Reading;
+before(async (t) => {
+  assert.ok('after' in t);
+  const priced = setup(t);
+  priced.priceRollout();
+  pricedRoot = priced.world.root;
+  baseline = await priced.collect();
+});
+
+function pricedResponses(t: test.TestContext, state: AttemptState, source?: string) {
+  const scenario = setup(t, source);
+  if (!source) scenario.priceRollout();
   const attempt = scenario.work.attempts[0];
   if (state !== 'priced') {
     attempt.apiEquivalentCostUsd = null;
@@ -349,13 +389,16 @@ const faults = [
   'embedded dots',
   ...(process.platform === 'win32' ? [] : ['symbolic link']),
 ];
-for (const state of ['priced', 'unpriced', 'missing usage'] as const) {
+describe('rollout clocks', { concurrency: 3 }, () => {
+  for (const state of ['priced', 'unpriced', 'missing usage'] as const) clockCases(state);
+});
+
+function clockCases(state: AttemptState) {
   const gaps = state === 'priced' ? ['cost/missing_cost'] : ['cost/missing_price'];
   if (state === 'missing usage') gaps.push('usage/missing_usage');
   for (const fault of faults) {
     test(`rollout costs stay on the delivery (attempt: ${state}, clock: ${fault})`, async (t) => {
-      const { world, work, save, marker, collect } = pricedResponses(t, state);
-      const baseline = await collect();
+      const { world, work, save, marker, collect } = pricedResponses(t, state, pricedRoot);
       assert.equal(baseline.report.figures.unattributed.valued, 2);
       const uuid = work.job;
       if (fault === 'non-UUID') work.job = 'example-job';
