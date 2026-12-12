@@ -170,6 +170,43 @@ the journal without the source files. The recorded comparison uses pull request 
 Its local and queue decisions have the same canonical digest. Removing one reason from the
 local block changes agreement to `different`. Losing a reason line leaves it `unknown`.
 
+### Job times available to the observer
+
+Of the three jobs below, only verification records both endpoints (REQ-OBS-003, REQ-OBS-014).
+Measuring review and queue jobs requires changes to the records their producers write.
+
+- **Review.** The [router job record](router-job-record.md) version 2 binds the result
+  digest but carries no timestamps. Neither result version 1 nor the verdict supplies them.
+  A supervisor receipt covers one process launch. It has no end timestamp or binding to
+  the review result, and a review can involve several launches. The [work markers](observing-work.md)
+  belong to author turns. The pinned starter's `runStartedAt` and `endedAt` include planning,
+  reporting and slot release. The command can even return an existing verdict without running
+  a job. Its unversioned `starter.json` carries no result digest.
+  A proposed `router-job-record` version 3 would capture `timing.startedAt` and `timing.endedAt`
+  around `runBoundJob` in both `review run` and `route`. The result digest and reviewed head
+  would identify the same review across sources. Result version 1 could stay unchanged.
+- **Verification.** [Verify result version 1](verify-contracts.md) already validates the
+  UTC pair `timing.startedAt` and `timing.endedAt`. Its run pseudonym identifies one interval
+  for the bound delivery. Adding step durations would count work twice and could include
+  steps reused from earlier runs. The older `recorded-1` duration alone supplies no endpoints.
+- **Queue.** The [queue run](queue-gate.md) and its paired decision establish the group,
+  run and attempt but contain no start or end. A versioned `queue-run.json` could carry
+  the same timing pair around `judgeQueueRun`, preserving the existing landing checks.
+  The [pull timeline](#pull-request-facts-from-github) measures a queue stay, which can
+  include multiple attempts. Workflow times cover CI. Neither proves the gate job's duration.
+  Adding job seconds to an overlapping queue stay would double count that time.
+
+The [version 2 reader](../../packages/schema/src/observer-event-v2.ts) rejects `time_span`
+and `time/missing_time` from `verify-result` and `gate-queue`. The separate `verify-timing`
+adapter reads the same verify result and emits two version 2 edges of phase `verification`
+and activity `work`. The span ID is the outcome's run pseudonym. Each edge ID depends on
+the adapter, run, event kind and edge, so replaying a copy adds no time.
+
+For a bound `recorded-1` input the adapter emits one `time/missing_time` gap. Verification
+seconds stay unknown without a measured interval. The live `--verify-results` option
+still accepts only version 1 and waits for the candidate's delivery before collecting
+the outcome and its timing together.
+
 ## Observer event, version 2
 
 [Version 2](../../packages/schema/observer-event-v2.schema.json) adds measurements while keeping
@@ -204,7 +241,7 @@ rejects malformed event lines. The original checks on the source and its counter
 The envelope below applies to all kinds. For client lines `source.clientVersion` is the version
 string of the line or `null` when absent, unrepresentable or shared by several lines of unknown
 versions. Neither selection nor grouping depends on it. `source.formatVersion` names Temrax's
-own reading, `"structure-1"` for the two structural projections. On all other sources the
+own reading, `"structure-1"` for the structural projections. On all other sources the
 client version is `null`. The general context keeps the six optional fields of version 1.
 Transcripts and rollouts supply the client and a session pseudonym. Router sources set
 `client` to `router` and retain known attribution.
@@ -259,6 +296,28 @@ marker file's client version when available, phase `subagent`, activity `work` a
 wait reason. Repeated copies count once and carry a null client version if the copies disagree
 on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
 two event IDs. These observations create no delivery window and imply no session shutdown.
+
+### Antigravity input observations
+
+Use `temrax observe --antigravity-conversation <folder>` once per conversation belonging to
+this project. Give the absolute conversation folder ending in `brain/<conversation-id>`.
+Without the option, the host can supply the same folders as a path list in the observation
+namespace's `ANTIGRAVITY_CONVERSATIONS` variable. With neither, the source is off. The collector
+opens only `.system_generated/logs/transcript.jsonl` in each selected folder. It installs no hook
+and never searches for conversations or follows references to children.
+
+The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
+with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
+content and attachment metadata. A malformed input or an unexpected member gives a gap.
+The report masks unknown names. Model responses and tool calls supply no input or end.
+
+Each distinct input gives one version 2 `time_span` start in phase `input` at the recorded
+instant. The client is `antigravity` and `clientVersion` is `null`. The conversation ID yields
+the session pseudonym. Session and step determine the span and event identity, even for
+simultaneous inputs. Disagreeing times for one step in a transcript give a gap. The schema
+requires an activity (`work`, with no wait reason). The start has no matching end, work unit
+or Git window, so it contributes no elapsed time, waiting time or author cost. Session and
+turn durations remain unknown.
 
 ### What M2.O5 needs from event schema version 2
 
@@ -526,7 +585,12 @@ The emitter and the collector both check these lists for `observe-emit` spans. A
 in a command or an inbox record produces an `invalid_record` gap. It cannot add a phase or
 role to the totals. Other adapters retain their own vocabularies.
 
-Only these five kinds enter through this command. It accepts no note, prompt, answer, session
+The command also accepts [marks and declared sizes](process-comparisons.md) for report
+version 3. Use `--kind mark --name <identifier>` or `--kind size --delivery <id> --size S|M|L`.
+Both take the occurrence time and stream options and refuse `--run`. Each records one
+unbound interval start with its own source. Neither adds a delivery operation.
+
+The command accepts no note, prompt, answer, session
 or arbitrary event JSON. The existing event reader checks the projected version 1 event.
 An invalid record or unsupported operation format yields one source gap (`invalid_record` or
 `unknown_format_version`) in place of a measurement. A malformed command line, an unavailable
@@ -634,6 +698,84 @@ event IDs derive from the landing and the fact (including run ID and attempt), i
 list order, read time and version attributes. The run ID is pseudonymised with an unsalted hash
 and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
 receives ordinary events through its inbox and has no network dependency.
+
+## Delivery process in report version 3
+
+Read the top-level `format` before reading the deliveries. The default
+`temrax-observation-report/3` adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
+and Markdown sections for the same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014,
+REQ-OBS-015). For an existing reader use
+`temrax observe --report-version 2`. The `temrax-observation-report/2` output retains the
+original fields and Markdown without these sections. Both use the same journal, predicate,
+coverage and cost figures. The opt-in measurement line stays unchanged.
+
+The process view records only identifiers, fingerprints, counts and durations. A missing
+measurement is `null` with its reason in `gaps`. Maps list observed keys only. An absent
+key is unknown. A closed zero-length span or a recorded count of zero is evidence of zero.
+Replaying uses the same selected journal, usage attribution, Git facts, catalog, observation
+time and run facts. Rendering consults neither the working tree nor the original sources.
+
+- **Roles.** Keep distinct combinations of role, client, model and effort from usage and
+  the profile actually used in a verdict or role result. The attribution of session usage
+  comes from its work window. Match a router result to its assignment by result digest.
+  Preserve switches and missing fields. A role on a span alone proves only that role.
+  Do not infer a client from a provider or read a configured model as an observed one.
+- **Reviews.** Count recorded assignment rounds by repository, pull request, role and round.
+  A router result alone carries no round number. Sum findings of finished reviews once
+  per result digest across the router and verdict store. QA, other role calls and blocked
+  attempts supply no findings. Disagreement leaves the affected measure unknown.
+- **Operations.** Sum reported interventions by class. Count amendments and late questions
+  by subject and class only for the delivery they name. A cut-only operation remains in
+  the cut report, even if only one delivery currently names that cut.
+- **CI time.** In `process`, `ciSeconds` and the `ci` phase measure the union of closed
+  `ci` spans on the delivery timeline. These come from platform workflows with an
+  explicit completion (`github-pull`), `observe emit` and session spans that name the
+  delivery and phase. Pair edges within each source. A second observation of one run
+  counts once, as does the overlap of parallel runs. Queue stays contribute to waiting
+  only. The existing `time.secondsByPhase` retains the per-span totals for version 2.
+  Keep `ci_estimated` separate. With estimates alone `ciSeconds` is `null` and
+  `gaps.ciSeconds` is `ci_estimated_only`. With both kinds report the measured union
+  and `ci_partly_estimated`. An explicit completion supersedes the same platform
+  attempt's estimate for coverage. Incomplete edges give `ci_incomplete` or
+  `ci_incomplete_and_estimated`, with a duration only for the closed portion.
+- **Time.** Phase and wait totals come from closed spans. Start is the first recorded
+  delivery work start, even when its window remains open. The elapsed interval from
+  start ends at the single Git merge record's timestamp. A later start leaves it unknown.
+  Readiness requires a closed `ready_to_merge` interval with its own platform endpoints.
+  Neither opening a pull request nor collecting the journal establishes start or readiness.
+  For each elapsed interval also show the duration after subtracting the union of recorded
+  owner waits within it. Missing or incomplete owner waits leave that adjustment unknown.
+  The [30-minute reference](../architecture/adr/0016-self-hosting-and-stages.md) gives
+  a hint only above 1,800 seconds from ready to merge. Use the adjusted interval when
+  available and label an elapsed-only comparison explicitly. Git counts cannot establish
+  a planning size class. The hint has no effect on a gate or predicate.
+- **Git.** The CLI reads the parent tree of the first registered delivery and applies
+  first-parent changes through the last registered delivery. A missing parent makes the
+  first delivery the baseline. This range includes every candidate for the five places
+  before a change or mark. For [process comparisons](process-comparisons.md) the CLI
+  also checks native merges and unregistered pull requests in that range and afterwards.
+  All reads share five seconds. A timeout or read failure leaves gaps for unavailable
+  sizes and process states. Failure after the last delivery preserves the delivery range.
+  Version 2 and runs without registered deliveries skip these reads. Size counts changed files
+  and added and deleted lines against the first parent, with renames counted as deletion
+  and addition. Binary changes leave line totals unknown. A single Git landing identifies
+  the merge endpoint. With multiple landing commits the endpoint and size stay unknown.
+  A shallow boundary without a preceding tree cannot supply size either.
+  Process fingerprints use the
+  [process state](../../packages/observer/src/process-state.ts) algorithm on the main line
+  at work start and on the landed revision. For the start state, two consecutive
+  first-parent commits must bracket the start. The first must have landed by then
+  and the second afterwards. Match commits to the platform's `merge` events, which
+  also record successful queue landings. A committer date cannot establish this order.
+  Missing or conflicting evidence at that boundary gives `landing_time_unknown`.
+  The fingerprints describe the project on that line.
+  They cannot establish the contents of an individual worktree. Keep only commit and
+  group identifiers and digests. The CLI groups are `rules` (the start text and hooks),
+  `configuration` (the project configuration), `pin` (the pin record) and `tooling`
+  (scripts and workflows). A library caller supplies the baseline and last commit IDs
+  and the path groups to `readProcessHistory(repository, { base, tip }, groups)`
+  and passes the returned revisions as `history` to `analyze`. Missing history leaves a gap.
+  No event format changes.
 
 ## Threat model and evidence
 

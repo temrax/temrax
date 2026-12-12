@@ -6,7 +6,7 @@ import type {
   TelemetryRecord,
   VersionedTelemetrySource,
 } from '@temrax/core/observation';
-import { isOperationSpan, OPERATION_SOURCE as adapter } from '@temrax/observer';
+import { isOperationSpan, MARK_SOURCE, OPERATION_SOURCE, SIZE_SOURCE } from '@temrax/observer';
 import {
   parseObserverEvent,
   type ObservationStream,
@@ -17,6 +17,8 @@ import type { ParsedOptions } from './options.ts';
 
 const fields = [
   'kind',
+  'name',
+  'size',
   'delivery',
   'cut',
   'run',
@@ -64,6 +66,19 @@ function payloadOf(kind: string, args: Operation, assignmentRoles: readonly stri
     if (Object.keys(args).some((name) => !names.includes(name))) throw new TelemetryRecordRefusal();
   };
   switch (kind) {
+    case 'mark':
+      only('name');
+      return { span: args.name, edge: 'start', phase: 'mark', activity: 'work', waitReason: null };
+    case 'size':
+      only('delivery', 'size');
+      if (!args.size || !['S', 'M', 'L'].includes(args.size)) throw new TelemetryRecordRefusal();
+      return {
+        span: delivery,
+        edge: 'start',
+        phase: `size_${args.size.toLowerCase()}`,
+        activity: 'work',
+        waitReason: null,
+      };
     case 'intervention':
       only('delivery', 'class', 'count');
       if (!delivery || !args.count || !/^[1-9][0-9]*$/u.test(args.count))
@@ -94,6 +109,9 @@ function payloadOf(kind: string, args: Operation, assignmentRoles: readonly stri
 
 const adapterVersion = 1;
 
+const sourceOf = (kind: string | undefined) =>
+  kind === 'mark' ? MARK_SOURCE : kind === 'size' ? SIZE_SOURCE : OPERATION_SOURCE;
+
 // Keep the host clock's millisecond spelling and any finer precision supplied by the caller.
 // Leave the calendar fields intact for the schema reader, including impossible dates.
 function canonicalTime(at: string): string {
@@ -113,7 +131,10 @@ function decode(
   const { formatVersion, at, kind, run, ...args } = readOperation(record);
   if (version !== '1' || formatVersion !== version || !kind || !at)
     throw new TelemetryRecordRefusal();
-  const context = { delivery: args.delivery, cut: args.cut, run, role: args.role };
+  const adapter = sourceOf(kind);
+  const process = adapter !== OPERATION_SOURCE;
+  if (process && run !== undefined) throw new TelemetryRecordRefusal();
+  const context = process ? {} : { delivery: args.delivery, cut: args.cut, run, role: args.role };
   const payload = payloadOf(kind, args, assignmentRoles);
   const occurredAt = canonicalTime(at);
   const eventId = createHash('sha256')
@@ -122,7 +143,7 @@ function decode(
   return [
     JSON.stringify({
       schemaVersion: 1,
-      kind,
+      kind: process ? 'time_span' : kind,
       eventId,
       occurredAt,
       observedAt: telemetry.observedAt,
@@ -134,7 +155,10 @@ function decode(
   ];
 }
 
-function operationSource(assignmentRoles: readonly string[]): VersionedTelemetrySource {
+function operationSource(
+  adapter: string,
+  assignmentRoles: readonly string[],
+): VersionedTelemetrySource {
   return {
     adapter,
     adapterVersion,
@@ -163,12 +187,16 @@ export function operationEvent(
     'no-spec': options.flag('--no-spec') ? 'true' : undefined,
   };
   const record = { bytes: new TextEncoder().encode(JSON.stringify(operation)) };
-  const source = operationSource(assignmentRoles);
+  const source = operationSource(sourceOf(args.kind), assignmentRoles);
   const read = (context: TelemetryContext['context']) =>
     readTelemetryRecord(source, record, { stream, observedAt, context })[0]!;
   let line: string;
   try {
-    line = read({ delivery: args.delivery, cut: args.cut, role: args.role, run: args.run });
+    line = read(
+      source.adapter === OPERATION_SOURCE
+        ? { delivery: args.delivery, cut: args.cut, role: args.role, run: args.run }
+        : {},
+    );
   } catch (error) {
     // The reader rejects a malformed caller context before decoding. The same invalid record
     // without attribution still yields a gap, without copying the bad identifier into it.
@@ -190,7 +218,9 @@ export function refusedOperation(event: ObserverEvent): ObserverEvent {
   return {
     schemaVersion: 1,
     kind: 'gap',
-    eventId: createHash('sha256').update(`${adapter}\nrefused\n${event.eventId}`).digest('hex'),
+    eventId: createHash('sha256')
+      .update(`${event.source.adapter}\nrefused\n${event.eventId}`)
+      .digest('hex'),
     occurredAt: null,
     observedAt: event.observedAt,
     stream: event.stream,

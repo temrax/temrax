@@ -3,7 +3,7 @@
 // invented. Records go through the real stores, except the approval store's contract head, which
 // is planted in the digest-store form by hand (the approval store keeps it beside a whole plan).
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -56,25 +56,26 @@ export interface RepositoryOptions {
   readonly config?: ConfigOptions;
   /** The configuration file's text in place of the one `config` gives. */
   readonly configText?: string;
+  /** Additional files already present before the delivery. */
+  readonly baseFiles?: Readonly<Record<string, string>>;
   /** What the head changes on the base. */
   readonly delivery?: Readonly<Record<string, string | null>>;
 }
 
-/** A repository with a base, a head that changes the screens surface's paths, and their merge. */
-export function gateRepository(
-  context: TestContext,
-  options: RepositoryOptions = {},
-): GateRepository {
+function newRepository(context: TestContext): string {
   const folder = mkdtempSync(join(tmpdir(), 'temrax-gate-'));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const repository = join(folder, 'repository');
   mkdirSync(repository);
+  return repository;
+}
+
+function commands(repository: string) {
   const run = (...args: string[]) =>
     execFileSync(testGit, ['-C', repository, ...args], {
       encoding: 'utf8',
       env: environment,
     }).trim();
-  run('init', '--quiet');
   const write = (files: Readonly<Record<string, string | null>>) => {
     for (const [path, text] of Object.entries(files)) {
       const file = join(repository, path);
@@ -100,8 +101,28 @@ export function gateRepository(
     run('-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-edit', head);
     return run('rev-parse', 'HEAD');
   };
+  return { run, write, commit, commitOn, mergeOf };
+}
+
+/** Copy the working tree, objects and store refs. Every command must target the copy. */
+export function copyRepository(context: TestContext, source: GateRepository): GateRepository {
+  const repository = newRepository(context);
+  cpSync(source.git.repository, repository, { recursive: true });
+  const { run, commitOn, mergeOf } = commands(repository);
+  return { ...source, git: { ...source.git, repository }, run, commitOn, mergeOf };
+}
+
+/** A repository with a base, a head that changes the screens surface's paths, and their merge. */
+export function gateRepository(
+  context: TestContext,
+  options: RepositoryOptions = {},
+): GateRepository {
+  const repository = newRepository(context);
+  const { run, write, commit, commitOn, mergeOf } = commands(repository);
+  run('init', '--quiet');
   write({
     ...baseFiles,
+    ...options.baseFiles,
     'temrax.config.json': options.configText ?? projectText(options.config),
   });
   const base = commit('Base');

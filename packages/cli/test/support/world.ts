@@ -129,12 +129,15 @@ export interface WorldOptions {
   readonly personal?: readonly string[] | null;
 }
 
-export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
+// Commands with their own repository only need the isolated host.
+export function makeHost(
+  t: TestContext,
+  personal: WorldOptions['personal'] = ['openai', 'anthropic'],
+) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-cli-')));
   t.after(() => removeAll(root));
   const home = join(root, 'home');
   const temporary = join(root, 'temporary');
-  const repository = join(root, 'repository');
   // Windows keeps the personal-host mark in the local application data folder.
   const localFolder = join(root, 'local-app-data');
   mkdirSync(home);
@@ -143,21 +146,6 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
   // The home of the test is private as a real user's home is: the supervisor refuses slots that
   // other users can write.
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
-  mkdirSync(repository);
-  git(repository, ['init', '--quiet', '--initial-branch', 'main']);
-  if (options.config !== null)
-    writeFileSync(
-      join(repository, 'temrax.config.json'),
-      JSON.stringify(options.config ?? CONFIG, null, 2),
-    );
-  writeFileSync(join(repository, 'example.ts'), 'export const example = 1;\n');
-  const base = commitAll(repository, 'invented base');
-  writeFileSync(join(repository, 'example.ts'), 'export const example = 2;\n');
-  for (const [name, content] of Object.entries(options.candidateFiles ?? {})) {
-    mkdirSync(dirname(join(repository, name)), { recursive: true });
-    writeFileSync(join(repository, name), content);
-  }
-  const candidate = commitAll(repository, 'invented candidate');
   const lines: string[] = [];
   const output = { stdout: '', stderr: '' };
   const host: Host = {
@@ -180,18 +168,34 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
     wslExecution: (wsl) => wslExecution(wsl),
     wslShell: async () => ({ code: null, stdout: '' }),
   };
-  const personal = options.personal === undefined ? ['openai', 'anthropic'] : options.personal;
   if (personal !== null) writeMark(personalHostPlace(host), markText(personal));
+  return { root, home, temporary, lines, output, host };
+}
+
+export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
+  const world = makeHost(t, options.personal);
+  const { root } = world;
+  const repository = join(root, 'repository');
+  mkdirSync(repository);
+  git(repository, ['init', '--quiet', '--initial-branch', 'main']);
+  if (options.config !== null)
+    writeFileSync(
+      join(repository, 'temrax.config.json'),
+      JSON.stringify(options.config ?? CONFIG, null, 2),
+    );
+  writeFileSync(join(repository, 'example.ts'), 'export const example = 1;\n');
+  const base = commitAll(repository, 'invented base');
+  writeFileSync(join(repository, 'example.ts'), 'export const example = 2;\n');
+  for (const [name, content] of Object.entries(options.candidateFiles ?? {})) {
+    mkdirSync(dirname(join(repository, name)), { recursive: true });
+    writeFileSync(join(repository, name), content);
+  }
+  const candidate = commitAll(repository, 'invented candidate');
   return {
-    root,
-    home,
-    temporary,
+    ...world,
     repository,
     base,
     candidate,
-    lines,
-    output,
-    host,
     file(name, content) {
       const path = join(root, name);
       writeFileSync(path, content);

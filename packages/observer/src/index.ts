@@ -52,11 +52,14 @@ export { GitReadFailure, gitReadForms } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,
+  readMainLine,
+  type Landing,
   subjectDelivery,
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
 } from './deliveries.ts';
+export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
 export {
   readCommitDeliveries,
   readWorkWindows,
@@ -71,11 +74,18 @@ export {
 export {
   changedGroups,
   checkProcessGroups,
+  readProcessHistory,
+  readReportHistory,
   readProcessState,
+  type ProcessRevision,
+  type ChangeSize,
   type ProcessGroups,
   type ProcessState,
 } from './process-state.ts';
 export { compareGateDecisions, type GateAgreement } from './gate-comparison.ts';
+export type { ProcessView } from './process-view.ts';
+export type { ProcessComparisons } from './process-comparisons.ts';
+export type { ProcessFacts, RoleRun } from './process-facts.ts';
 export {
   defaultPredicate,
   mergedWithRouterApprovalPredicate,
@@ -105,6 +115,7 @@ export {
   renderReport,
   REPORT_FORMAT,
   reportJson,
+  reportVersion2,
   selectStream,
   writeReport,
   type AmountState,
@@ -116,6 +127,7 @@ export {
   type GapId,
   type GapView,
   type ObservationReport,
+  type ObservationReportV2,
   type ReportInput,
   type RunFacts,
   type UnattributedView,

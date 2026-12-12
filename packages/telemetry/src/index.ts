@@ -1,5 +1,6 @@
 // Versioned telemetry adapters (REQ-OBS-005, REQ-CORE-011). They depend on `schema` and `core`
 // only; the entry layer reads the records and hands their bytes over.
+export { antigravityTranscriptSourceFor } from './antigravity-transcript.ts';
 export { attributeUsage } from './attribution.ts';
 export type { Attribution, AttributionResult, WorkUnit } from './attribution.ts';
 export { claudeHookSource, projectClaudeHookInput } from './claude-hook.ts';
@@ -21,6 +22,6 @@ export {
 export { routerProbeGateSource } from './router-probe-gate.ts';
 export { routerResultSource, routerResultSourceFor } from './router-result.ts';
 export type { AttemptBilling } from './router-result.ts';
-export { verifyResultSource } from './verify-result.ts';
+export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';
 export { workResultBinding, workResultSourceFor, type WorkTimes } from './work-result.ts';

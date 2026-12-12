@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { join, posix, resolve, win32 } from 'node:path';
+import { basename, join, posix, resolve, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import {
   measurementLineEnabled,
@@ -19,7 +19,10 @@ import {
   readCollectionState,
   readCommitDeliveries,
   readDecisionCommits,
-  readDeliveryMerges,
+  processChanges,
+  readMainLine,
+  readReportHistory,
+  reportVersion2,
   readWorktrees,
   readWorkWindows,
   selectStream,
@@ -45,6 +48,7 @@ import {
 } from '@temrax/schema/router-job-record';
 import { createHash } from 'node:crypto';
 import {
+  antigravityTranscriptSourceFor,
   attemptBillingsOf,
   attributeUsage,
   claudeTranscriptSource,
@@ -93,8 +97,10 @@ export const OBSERVE_OPTIONS = {
   ...TARGET_OPTIONS,
   ...GITHUB_OBSERVATION_OPTIONS,
   '--project-folder': 'list',
+  '--antigravity-conversation': 'list',
   '--codex-home': 'list',
   '--measurement-line': 'value',
+  '--report-version': 'value',
   '--main': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
@@ -121,6 +127,7 @@ const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
+  readonly reportVersion: '2' | '3';
   readonly github: GitHubObservation;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
@@ -131,6 +138,7 @@ interface ObserveRequest {
   readonly deliveryPattern: string;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
+  readonly antigravityConversations: readonly string[];
   /** Rollout folders: `sessions` and `archived_sessions` of every Codex home, and any given one. */
   readonly codexFolders: readonly string[];
   /** Folders below which a client record is read whether or not its worktree still exists. */
@@ -308,10 +316,17 @@ function observeRequest(
     root: root.path,
     configDir: base.configDir,
     stream: choice(options, '--stream', STREAMS, 'operational'),
+    reportVersion: choice(options, '--report-version', ['2', '3'] as const, '3'),
     main,
     deliveryPattern,
     claudeProjects: claude.path,
     claudeGiven: claude.given,
+    antigravityConversations: folderList(
+      host,
+      options,
+      '--antigravity-conversation',
+      `${prefix}ANTIGRAVITY_CONVERSATIONS`,
+    ),
     codexFolders,
     projectFolders,
     measurementLine: line ?? null,
@@ -544,6 +559,27 @@ function readClients(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
+  // Each named folder binds exactly one conversation. No discovery or Git work window.
+  for (const folder of new Set(request.antigravityConversations)) {
+    const id = basename(folder);
+    const source = antigravityTranscriptSourceFor(folds(host.platform) ? id.toLowerCase() : id);
+    const logs = join(folder, '.system_generated', 'logs');
+    let state;
+    try {
+      state = id ? rootState(host.platform, logs) : 'refused';
+    } catch {
+      state = 'refused';
+    }
+    if (state !== 'folder') {
+      tally(collected, source.adapter).refused += 1;
+      continue;
+    }
+    const record = readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'));
+    if (record !== null)
+      readClientRecord(collected, source.adapter, null, (outside) =>
+        readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside),
+      );
+  }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
   const claudeNames = new Set<string>();
@@ -942,7 +978,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   let merges;
   let worktrees;
   try {
-    merges = await readDeliveryMerges(request.repository, {
+    merges = await readMainLine(request.repository, {
       main: request.main,
       idPattern: request.deliveryPattern,
     });
@@ -1038,6 +1074,21 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     collected.lines.push(...github.lines);
   }
 
+  const { history, incomplete } =
+    request.reportVersion === '2'
+      ? { history: [], incomplete: false }
+      : await readReportHistory(request.repository, merges, {
+          rules: ['AGENTS.md', '.githooks'],
+          configuration: ['temrax.config.json'],
+          pin: ['temrax.pin.json'],
+          tooling: ['scripts', '.github/workflows'],
+        });
+  if (incomplete) tally(collected, 'process-change').refused++;
+  for (const change of processChanges(history, merges.landings, telemetry)) {
+    tally(collected, change.source.adapter).read++;
+    collected.lines.push(JSON.stringify(change));
+  }
+
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });
   const emitted = { written: 0, refused: 0, failed: 0 };
@@ -1060,6 +1111,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     merges: merges.merges.filter((merge) => merge.delivery === delivery),
   }));
   const analysis = analyze({
+    history,
     journalLines: selected.lines,
     attribution: attributeUsage(selected.lines),
     deliveries,
@@ -1087,7 +1139,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const report = buildReport({
+  const current = buildReport({
     analysis,
     journalLines: selected.lines,
     stream: request.stream,
@@ -1095,6 +1147,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     observedAt,
     run,
   });
+  const report = request.reportVersion === '2' ? reportVersion2(current) : current;
   const written = writeReport(request.root, settings, report);
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).

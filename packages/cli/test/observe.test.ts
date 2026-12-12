@@ -83,6 +83,159 @@ function namespaceFiles(root: string): string[] {
   return found;
 }
 
+test('collection records all changed groups once per landing, including an unregistered one', async (t) => {
+  const world = makeWorld(t, { config: V2 });
+  const root = world.repository;
+  const observe = async () => {
+    assert.equal(
+      await run(
+        ['observe', '--repository', root, '--main', MAIN, '--delivery-pattern', PATTERN],
+        world.host,
+      ),
+      EXIT.passed,
+    );
+    const line = last(world);
+    return { appended: line.appended, report: reportOf(root, line) };
+  };
+  function land(n: number, title: string, files: string[]) {
+    for (const file of files) writeFileSync(join(root, file), `example ${n}\n`);
+    git(root, null, 'add', '--', ...files);
+    git(root, `2030-01-0${n}T10:00:00Z`, 'commit', '-m', title);
+    return git(root, null, 'rev-parse', MAIN);
+  }
+  const subject = (name: string, n: number) => `${name} Example (#${n})`;
+  land(1, subject('TOY.1', 1), ['first.txt']);
+  land(2, 'ordinary commit', ['AGENTS.md']);
+  land(3, subject('TOY.2', 2), ['second.txt']);
+  const change = land(4, subject('TOY.3', 3), ['AGENTS.md', 'temrax.pin.json']);
+  land(5, subject('TOY.4', 4), ['last.txt']);
+  const emit = async (...args: string[]) => {
+    assert.equal(
+      await run(['observe', 'emit', '--repository', root, ...args], world.host),
+      EXIT.passed,
+    );
+  };
+  await emit('--kind', 'mark', '--name', 'trial', '--at', '2030-01-03T12:00:00Z');
+  for (const delivery of ['TOY.1', 'TOY.2', 'TOY.3', 'TOY.4'])
+    await emit('--kind', 'size', '--size', 'S', '--delivery', delivery);
+  const first = await observe();
+  assert.equal(first.appended, 6);
+  const { windows } = first.report.processComparisons;
+  assert.equal(windows.length, 2);
+  assert.deepEqual(windows[0]!.boundary, {
+    kind: 'change',
+    commit: change,
+    groups: ['pin', 'rules'],
+    at: '2030-01-04T10:00:00.000Z',
+  });
+  assert.deepEqual(windows[0]!.before.deliveries, ['TOY.1', 'TOY.2']);
+  assert.deepEqual(windows[0]!.after.deliveries, ['TOY.4']);
+  assert.deepEqual(windows[1]!.after.deliveries, ['TOY.3', 'TOY.4']);
+  const again = await observe();
+  assert.equal(again.appended, 0);
+  assert.deepEqual(again.report.processComparisons, first.report.processComparisons);
+  const unregistered = land(6, subject('other', 5), ['AGENTS.md']);
+  const next = await observe();
+  assert.equal(next.appended, 1);
+  assert.deepEqual(next.report.processComparisons.windows[1]!.boundary, {
+    kind: 'change',
+    commit: unregistered,
+    groups: ['rules'],
+    at: '2030-01-06T10:00:00.000Z',
+  });
+  assert.equal(next.report.run!.merges.unregistered, 1);
+  const destination = fileDestination(streamLayout(root, observationDefaults, 'operational'));
+  const journal = await readJournal(destination);
+  const changes = journal.entries.filter(({ event }) => event.source.adapter === 'process-change');
+  assert.equal(changes.length, 2);
+  assert.doesNotMatch(JSON.stringify(changes), /AGENTS|temrax\.pin|Example/u);
+});
+
+test('a long unregistered history cannot consume the budget for the reported deliveries', async (t) => {
+  const world = makeWorld(t, { config: V2 });
+  const root = world.repository;
+  const target = ['--repository', root];
+  const observe = async () => {
+    const args = ['observe', ...target, '--main', MAIN, '--delivery-pattern', PATTERN];
+    assert.equal(await run(args, world.host), EXIT.passed);
+    return reportOf(root, last(world));
+  };
+
+  // Build a real first-parent line in one Git call per batch. Each unregistered pull
+  // changes rules, so even reading just the last one before adoption would be visible.
+  let number = 0;
+  const start = Date.parse('2030-01-01T00:00:00Z') / 1000;
+  function land(names: string[]) {
+    const parent = git(root, null, 'rev-parse', MAIN);
+    const input = names.map((name, index) => {
+      const id = ++number;
+      const subject = `${name} Example (#${id})`;
+      const path = name === 'other' ? 'AGENTS.md' : 'work.txt';
+      return [
+        `commit ${MAIN}`,
+        `committer Toy <toy@example.invalid> ${start + id} +0000`,
+        `data ${subject.length}`,
+        subject,
+        ...(index === 0 ? [`from ${parent}`] : []),
+        `M 100644 inline ${path}`,
+        `data ${String(id).length}`,
+        String(id),
+        '',
+      ].join('\n');
+    });
+    execFileSync(testGit, ['fast-import', '--quiet'], {
+      cwd: root,
+      input: input.join('\n'),
+      env: {
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+      windowsHide: true,
+    });
+  }
+  const older = Array<string>(1000).fill('other');
+  const before = ['TOY.1', 'TOY.2', 'TOY.3', 'TOY.4', 'TOY.5'];
+  const after = ['TOY.6', 'TOY.7', 'TOY.8', 'TOY.9', 'TOY.10'];
+  land([...older, ...before, 'other', ...after]);
+  const change = git(root, null, 'rev-parse', `${MAIN}~5`);
+  const at = new Date((start + older.length + before.length + 1) * 1000).toISOString();
+  async function emit(...args: string[]) {
+    assert.equal(await run(['observe', 'emit', ...target, ...args], world.host), EXIT.passed);
+  }
+  await emit('--kind', 'mark', '--name', 'trial', '--at', at);
+  for (const delivery of [...before, ...after])
+    await emit('--kind', 'size', '--size', 'M', '--delivery', delivery);
+
+  // Each revision costs at least one clock check. A thousand would exceed five seconds.
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => (elapsed += 10));
+  const report = await observe();
+  assert.ok(elapsed < 5000);
+  assert.equal(report.run!.merges.unregistered, older.length + 1);
+  const { windows } = report.processComparisons;
+  assert.deepEqual(
+    windows.map((window) => window.boundary),
+    [
+      { kind: 'change', commit: change, groups: ['rules'], at },
+      { kind: 'mark', name: 'trial', at },
+    ],
+  );
+  for (const window of windows) {
+    assert.deepEqual(window.before.deliveries, before);
+    assert.deepEqual(window.after.deliveries, after);
+  }
+  assert.deepEqual(report.deliveries[0]!.process.size, { files: 1, additions: 1, deletions: 0 });
+  assert.ok(report.deliveries.every((item) => item.process.atMerge !== null));
+
+  // The same cost after the last delivery can exhaust the remaining time, without
+  // discarding any of the delivery facts or the comparison already established.
+  land(older);
+  const slow = await observe();
+  assert.equal(slow.run!.sources.find((source) => source.adapter === 'process-change')!.refused, 1);
+  assert.deepEqual(slow.deliveries, report.deliveries);
+  assert.deepEqual(slow.processComparisons, report.processComparisons);
+});
+
 test('observe journals the project and writes its report below the namespace only', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

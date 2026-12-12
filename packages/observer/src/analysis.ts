@@ -27,8 +27,11 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
-import { readEvents } from './event-content.ts';
+import { instant, readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
+import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
+import type { ProcessRevision } from './process-state.ts';
+import { copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { resolvedVersions } from './work-gaps.ts';
 
@@ -46,6 +49,8 @@ export interface UsageAttribution {
 }
 
 export interface AnalysisInput {
+  /** Optional snapshot of the selected main line for size and process fingerprints. */
+  readonly history?: readonly ProcessRevision[];
   /** The journal's lines; each is read with `readJournalEntry`, a refused one is counted. */
   readonly journalLines: readonly string[];
   readonly attribution: UsageAttribution;
@@ -62,6 +67,7 @@ export type SharedPart = 'review' | 'qa' | 'verification' | 'gate';
 
 export interface DeliveryAnalysis {
   readonly delivery: string;
+  readonly processFacts: ProcessFacts;
   readonly judgement: Judgement;
   /** Every valued usage of the delivery, each once: responses and attempts, failed ones too. */
   readonly cost: ValuationTotal;
@@ -169,6 +175,8 @@ export interface CostFigure {
 }
 
 export interface Analysis {
+  /** Commit ids in first-parent order, including landings without a registered delivery. */
+  readonly mainLine: readonly string[];
   readonly deliveries: readonly DeliveryAnalysis[];
   /** Cost per checked delivery: checked deliveries with at least one valued cost. */
   readonly costPerCheckedDelivery: CostFigure;
@@ -262,6 +270,8 @@ function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, Att
 
 interface RouterAttempt {
   readonly usage: Of<'usage'>;
+  /** Only attempts attached to a review outcome have a result digest. */
+  readonly result?: string;
   readonly recordedUsd: number | null;
   readonly operation: 'review' | 'qa' | 'role' | 'work';
 }
@@ -315,10 +325,6 @@ interface WorkWindow {
   readonly start: string;
   readonly end: string;
 }
-
-// Compare UTC instants at the same precision as the telemetry attribution.
-const instant = (at: string) =>
-  at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
 
 function workWindows(events: readonly ObserverEvent[]): Map<string, WorkWindow> {
   const starts = new Map<string, Of<'time_span'>>();
@@ -507,6 +513,7 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
         if (usage?.kind !== 'usage') continue;
         attempts.set(usage.eventId, {
           usage,
+          result: digest,
           recordedUsd:
             cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
               ? cost.payload.amountUsd
@@ -557,7 +564,7 @@ function spanKey(event: Of<'time_span'>): string {
   ]);
 }
 
-function closedSpans(events: readonly Of<'time_span'>[]) {
+export function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
   const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
   // A start while its span is open and an end without an open start cannot be paired: counted.
@@ -690,6 +697,10 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 export function analyze(input: AnalysisInput): Analysis {
   const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
+  const history = observedHistory(
+    copyHistory(input.history === undefined ? [] : input.history),
+    events,
+  );
   const facts = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
@@ -868,6 +879,14 @@ export function analyze(input: AnalysisInput): Analysis {
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
       delivery: id,
+      processFacts: {
+        ...gitFacts(delivery, own, history),
+        roles: roleRuns(
+          held,
+          (event) => units.get(event.eventId)?.role,
+          (event) => attempts.get(event.eventId)?.result,
+        ),
+      },
       judgement: predicate.judge(delivery, events),
       cost,
       costByPart,
@@ -934,6 +953,7 @@ export function analyze(input: AnalysisInput): Analysis {
   const valuationsOf = (items: readonly DeliveryAnalysis[]) =>
     items.map((item) => (valuedBy.get(item.delivery) ?? []).map((entry) => entry.valuation));
   return {
+    mainLine: history.map((revision) => revision.commit),
     deliveries: analyses,
     costPerCheckedDelivery: figure(valuationsOf(checkedWithCost), checkedWithCost.length),
     fullCostPerSuccessfulDelivery: figure(valuationsOf(analyses), checked.length),
