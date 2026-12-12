@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import {
   AdapterRefusal,
   isReviewReport,
+  isVcsAccount,
   REPORT_BYTES,
   type MergeRequest,
   type MergeResult,
@@ -121,6 +122,20 @@ async function requireCommit(directory: string, oid: string): Promise<void> {
   if (kind !== 'commit') throw new AdapterRefusal('invalid_input');
 }
 
+/** A bench identity belongs to this repository alone, including for linked checkouts. */
+export async function localAccount(directory: string): Promise<string> {
+  const { code, output } = await git(directory, [
+    'config',
+    '--local',
+    '--no-includes',
+    '--get-all',
+    'temrax.account',
+  ]);
+  const account = output.replace(/\r?\n$/u, '');
+  if (code !== 0 || !isVcsAccount(account)) throw new AdapterRefusal('invalid_record');
+  return account;
+}
+
 class LocalAdapter implements LocalVcs {
   private readonly directory: string;
   private readonly queue: boolean;
@@ -134,6 +149,10 @@ class LocalAdapter implements LocalVcs {
           throw new AdapterRefusal('queue_required');
         }
       : serializeMerges(directory);
+  }
+
+  currentAccount(): Promise<string> {
+    return localAccount(this.directory);
   }
 
   async openDraft({ id, base, head }: RevisionPair): Promise<PullRequest> {

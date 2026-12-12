@@ -206,15 +206,16 @@ function integerWithin(token: string, minimum: bigint, maximum: bigint): boolean
   return signed >= minimum && signed <= maximum;
 }
 
-/** Step 2 of the note: undefined when `schemaVersion` has the exact value 1. */
-function versionOutcome(root: JsonNode): GovernanceOracleOutcome | undefined {
+/** Team accounts open version 2 for the three human records. */
+function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 {
   if (root.type !== 'object') return 'invalid_document';
   const version = root.members.get('schemaVersion');
   if (version === undefined || version.type !== 'number') return 'invalid_document';
   const value = exactValue(version.token);
   if (!value.integer) return 'invalid_document';
   if (value.magnitude === 0n || value.negative) return 'invalid_document';
-  return value.magnitude === 1n ? undefined : 'unsupported_version';
+  if (value.magnitude === 1n) return 1;
+  return value.magnitude === 2n && kind !== 'gate-decision' ? 2 : 'unsupported_version';
 }
 
 // Forms of the note's table.
@@ -383,97 +384,102 @@ const reviewParts: Readonly<Record<string, Shape>> = {
   }),
   job: recordOf({ id: matching(jobForm), result: digest }),
   readProfile: oneOf('strict', 'non-strict'),
-  team: nullValue,
 };
 
-const shapes: ReadonlyMap<string, Shape> = new Map([
-  [
-    'verdict',
-    recordOf({
-      schemaVersion: anyValue,
-      kind: oneOf('verdict'),
-      ...reviewParts,
-      familyMode: oneOf('cross-family', 'single-family'),
-      verdictLine: oneOf('VERDICT: APPROVE', 'VERDICT: REQUEST_CHANGES'),
-      findings: recordOf({ blocker: count, major: count, minor: count }),
-    }),
-  ],
-  [
-    'role-result',
-    recordOf({
-      schemaVersion: anyValue,
-      kind: oneOf('role-result'),
-      ...reviewParts,
-      operation: oneOf('qa', 'role'),
-      state: oneOf('finished', 'owner_needed', 'blocked'),
-    }),
-  ],
-  [
-    'acceptance',
-    recordOf({
-      schemaVersion: anyValue,
-      kind: oneOf('acceptance'),
-      approver: recordOf({ account: matching(accountForm) }),
-      repository,
-      accepted: recordOf({
-        head: objectId,
-        tree: objectId,
-        surfaces: listOf(recordOf({ id: identifier, image: digest }), 0, 256),
+function shapesFor(version: 1 | 2): ReadonlyMap<string, Shape> {
+  const team = version === 1 ? nullValue : recordOf({ account: matching(accountForm) });
+  return new Map([
+    [
+      'verdict',
+      recordOf({
+        schemaVersion: anyValue,
+        kind: oneOf('verdict'),
+        ...reviewParts,
+        team,
+        familyMode: oneOf('cross-family', 'single-family'),
+        verdictLine: oneOf('VERDICT: APPROVE', 'VERDICT: REQUEST_CHANGES'),
+        findings: recordOf({ blocker: count, major: count, minor: count }),
       }),
-      contract: digest,
-      acceptedAt: textIn(isTimestamp),
-      provenance: oneOf('interactive-text-rule'),
-    }),
-  ],
-  [
-    'gate-decision',
-    recordOf({
-      schemaVersion: anyValue,
-      kind: oneOf('gate-decision'),
-      decision: oneOf('merge', 'block', 'would-merge', 'would-block'),
-      effectLevel: oneOf('observing', 'required'),
-      subject: recordOf({
+    ],
+    [
+      'role-result',
+      recordOf({
+        schemaVersion: anyValue,
+        kind: oneOf('role-result'),
+        ...reviewParts,
+        team,
+        operation: oneOf('qa', 'role'),
+        state: oneOf('finished', 'owner_needed', 'blocked'),
+      }),
+    ],
+    [
+      'acceptance',
+      recordOf({
+        schemaVersion: anyValue,
+        kind: oneOf('acceptance'),
+        approver: recordOf({ account: matching(accountForm) }),
         repository,
-        pullRequest: positive,
-        base: objectId,
-        head: objectId,
-        tree: objectId,
-      }),
-      inputs: recordOf({
-        contract: digest,
-        configuration: digest,
-        diff: digest,
-        verify: either(digest, nullValue),
-        verdicts: listOf(digest, 0, 1024),
-        results: listOf(digest, 0, 1024),
-        acceptances: listOf(digest, 0, 1024),
-      }),
-      required: recordOf({
-        assignments: listOf(
-          recordOf({ role: identifier, paths: booleanValue, tags: listOf(identifier, 0, 256) }),
-          0,
-          256,
-        ),
-        acceptances: listOf(identifier, 0, 256),
-      }),
-      disclosures: listOf(
-        oneOf('non-strict-read-review', 'observing-no-merge-guarantee', 'same-family-review'),
-        0,
-        3,
-      ),
-      reasons: listOf(
-        recordOf({
-          code: matching(reasonCodeForm),
-          role: either(identifier, nullValue),
-          surface: either(identifier, nullValue),
-          record: either(digest, nullValue),
+        accepted: recordOf({
+          head: objectId,
+          tree: objectId,
+          surfaces: listOf(recordOf({ id: identifier, image: digest }), 0, 256),
         }),
-        0,
-        1024,
-      ),
-    }),
-  ],
-]);
+        contract: digest,
+        acceptedAt: textIn(isTimestamp),
+        provenance: oneOf(version === 1 ? 'interactive-text-rule' : 'interactive-vcs-account'),
+      }),
+    ],
+    [
+      'gate-decision',
+      recordOf({
+        schemaVersion: anyValue,
+        kind: oneOf('gate-decision'),
+        decision: oneOf('merge', 'block', 'would-merge', 'would-block'),
+        effectLevel: oneOf('observing', 'required'),
+        subject: recordOf({
+          repository,
+          pullRequest: positive,
+          base: objectId,
+          head: objectId,
+          tree: objectId,
+        }),
+        inputs: recordOf({
+          contract: digest,
+          configuration: digest,
+          diff: digest,
+          verify: either(digest, nullValue),
+          verdicts: listOf(digest, 0, 1024),
+          results: listOf(digest, 0, 1024),
+          acceptances: listOf(digest, 0, 1024),
+        }),
+        required: recordOf({
+          assignments: listOf(
+            recordOf({ role: identifier, paths: booleanValue, tags: listOf(identifier, 0, 256) }),
+            0,
+            256,
+          ),
+          acceptances: listOf(identifier, 0, 256),
+        }),
+        disclosures: listOf(
+          oneOf('non-strict-read-review', 'observing-no-merge-guarantee', 'same-family-review'),
+          0,
+          3,
+        ),
+        reasons: listOf(
+          recordOf({
+            code: matching(reasonCodeForm),
+            role: either(identifier, nullValue),
+            surface: either(identifier, nullValue),
+            record: either(digest, nullValue),
+          }),
+          0,
+          1024,
+        ),
+      }),
+    ],
+  ]);
+}
+const shapes = { 1: shapesFor(1), 2: shapesFor(2) };
 
 // Rules, read on a plain copy once the shape holds.
 type Plain = null | boolean | string | readonly Plain[] | { readonly [key: string]: Plain };
@@ -691,9 +697,9 @@ export function governanceOracle(kind: string, text: string): GovernanceOracleOu
     fixedSecretPatterns.some((pattern) => pattern.test(value));
   if (decoded.keys.some(inSecretShape) || decoded.strings.some(inSecretShape))
     return 'secret_value';
-  const version = versionOutcome(decoded.root);
-  if (version !== undefined) return version;
-  const shape = shapes.get(kind);
+  const version = versionOutcome(decoded.root, kind);
+  if (typeof version === 'string') return version;
+  const shape = shapes[version].get(kind);
   const rule = rules.get(kind);
   if (shape === undefined || rule === undefined || !shape(decoded.root)) return 'invalid_document';
   if (!decoded.strings.every(isWellFormedUnicode)) return 'invalid_document';

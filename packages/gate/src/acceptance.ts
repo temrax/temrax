@@ -2,7 +2,8 @@
 // received against its required surfaces, and the writer the interactive `temrax gate accept`
 // calls. Only a listed approver counts, and only for the accepted state: the head, its tree, the
 // contract and the image that lands. `docs/design/gate.md` is the note.
-import { fromVersion5 } from '@temrax/core/config';
+import { fromVersion5, operationSettings } from '@temrax/core/config';
+import { actingAccount, type AccountReader } from '@temrax/core/vcs';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type GovernanceStore } from '@temrax/core/governance-store';
@@ -73,6 +74,8 @@ export function judgeAcceptances(
     const failures = naming.map((entry) => {
       const { record, digest } = entry;
       const codes: ReasonCode[] = [];
+      if (operationSettings(config).mode === 'team' && record.schemaVersion !== 2)
+        codes.push('binding_mismatch');
       if (!isListedApprover(record.approver.account, config)) codes.push('acceptance_unlisted');
       if (
         record.accepted.head !== subject.head ||
@@ -98,8 +101,9 @@ export interface AcceptanceInput {
   readonly git: GitRepository;
   /** The repository's name at its VCS, such as `owner/name`. */
   readonly repository: string;
-  /** The approver's account at the VCS. */
-  readonly account: string;
+  /** Typed in single-user mode only. Team mode takes the account from the adapter. */
+  readonly account?: string;
+  readonly vcs?: AccountReader;
   /** The accepted pull request head, a full object ID. */
   readonly head: string;
   /** The digest of the delivery's contract head. */
@@ -113,6 +117,7 @@ export interface AcceptanceInput {
 export type AcceptanceRefusalCode =
   | 'gate_unconfigured'
   | 'ref_collision'
+  | 'account_unavailable'
   | 'approver_unlisted'
   | 'contract_unauthorized'
   | 'surface_unknown'
@@ -153,7 +158,10 @@ export async function writeAcceptance(
   if (!fromVersion5(config)) return refused('gate_unconfigured');
   const kinds = refCollisions(config);
   if (kinds.length > 0) return refused('ref_collision', { kinds });
-  if (!isListedApprover(input.account, config)) return refused('approver_unlisted');
+  const team = operationSettings(config).mode === 'team';
+  const account = team ? await actingAccount(input.vcs) : input.account;
+  if (!account) return refused('account_unavailable');
+  if (!isListedApprover(account, config)) return refused('approver_unlisted');
   let contract: ContractInput;
   try {
     contract = await deliveryContract(input.git, config, input.contract);
@@ -186,14 +194,15 @@ export async function writeAcceptance(
     throw error;
   }
   const built: Acceptance = {
-    schemaVersion: 1,
+    ...(team
+      ? ({ schemaVersion: 2, provenance: 'interactive-vcs-account' } as const)
+      : ({ schemaVersion: 1, provenance: 'interactive-text-rule' } as const)),
     kind: 'acceptance',
-    approver: { account: input.account },
+    approver: { account },
     repository: input.repository,
     accepted: { head: input.head, tree, surfaces: images },
     contract: input.contract,
     acceptedAt: input.acceptedAt,
-    provenance: 'interactive-text-rule',
   };
   let record: Acceptance;
   try {

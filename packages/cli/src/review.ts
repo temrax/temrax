@@ -9,11 +9,12 @@ import {
   ConfigRefusal,
   loadConfig,
   mergeGovernanceSettings,
+  operationSettings,
   reviewSettings,
 } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
-import { AdapterRefusal } from '@temrax/core/vcs';
+import { AdapterRefusal, actingAccount } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
 import { rulesDigest } from '@temrax/router';
@@ -322,6 +323,14 @@ async function planReview(
       plan: null,
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
+  if (validity?.status === 'effective' && operationSettings(config).mode === 'team') {
+    const account = await actingAccount(vcs);
+    if (account === null || newest?.record.team?.account.toLowerCase() !== account.toLowerCase())
+      throw new CliRefusal(
+        'account_mismatch',
+        'the current review must belong to the acting VCS account',
+      );
+  }
   // A current record may omit paths in the global planning view. Only a new round needs it.
   if (validity?.status !== 'effective') await refuseMovedBase(target, pull, pair, read.view);
   const plan = planRound({
@@ -551,6 +560,8 @@ async function firstReview(
   const newest = read.verdicts
     .filter((stored) => stored.record.binding.assignment.role === role)
     .at(-1);
+  if (newest && operationSettings(config).mode === 'team' && newest.record.team === null)
+    throw new CliRefusal('account_missing', 'the first review has no team attestation');
   return newest === undefined
     ? null
     : { family: newest.record.profile.used.family, model: newest.record.profile.used.model };
@@ -747,6 +758,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     });
 
   const input = {
+    vcs,
     assigned,
     request: bound.bound.binding,
     job: job.job,

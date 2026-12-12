@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createLocalVcs } from '@temrax/vcs-local';
 import { canonicalText, contractStoreMessage, executePlan } from '@temrax/verify';
 import { contractHead, projectText } from '../../gate/test/support/world.ts';
 import { executionWorld } from '../../verify/test/support/execution.ts';
@@ -14,15 +15,28 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { journalFolder } from '../src/verify-marker.ts';
 import { verifyPlaces } from '../src/verify-plan.ts';
-import { git, NAME, plantRecords, PULL, teamGateConfig } from './support/gate-world.ts';
+import { APPROVER, git, NAME, plantRecords, PULL, teamGateConfig } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 test('a team gate without a queue publishes the merge commit of the verified tree', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const bare = join(root, 'bare');
+  const vcs = await createLocalVcs(bare);
+  git(bare, ['config', '--local', 'temrax.account', APPROVER]);
+  const account = await vcs.currentAccount();
   const configuration = projectText(teamGateConfig);
   const contract = { ...contractHead({ risks: [], surfaces: [] }), criteria: [] };
   const fixture = await executionWorld(t, {
     configuration: JSON.parse(configuration),
     contract,
+    approval: (record) => ({
+      ...record,
+      schemaVersion: 3,
+      mode: 'team',
+      subject: null,
+      approver: { role: 'architect', profile: 'toy-architect', account },
+      growth: { initial: record.scaffold, previous: null, decision: 'within', approver: null },
+    }),
     verify: { effectLevel: 'required' },
     groups: toyGroups().filter((group) => group.group === 'toy-alpha'),
   });
@@ -52,9 +66,6 @@ test('a team gate without a queue publishes the merge commit of the verified tre
     ),
   );
 
-  const { root, host, lines } = makeHost(t);
-  const bare = join(root, 'bare');
-  git(root, ['init', '--bare', '--initial-branch=main', bare]);
   git(toy.repository, [
     'push',
     bare,

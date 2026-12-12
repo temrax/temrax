@@ -193,7 +193,7 @@ test('a record the store did not write refuses the list and every add, naming it
     [
       'a canonical text the reader refuses',
       (toy) => {
-        const text = canonicalGovernanceText({ ...inRound(4), schemaVersion: 2 } as never);
+        const text = canonicalGovernanceText({ ...inRound(4), schemaVersion: 3 } as never);
         plantText(toy, Buffer.from(text, 'utf8'));
         return sha256(text);
       },

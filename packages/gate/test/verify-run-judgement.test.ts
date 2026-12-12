@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
-import type { CaseInventory, PlanApprovalV2 } from '@temrax/schema/verify';
+import { resolveConfig } from '@temrax/core/config';
+import type { CaseInventory, Confirmation } from '@temrax/schema/verify';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import {
   canonicalJson,
   canonicalText,
@@ -34,11 +36,14 @@ import {
 import { approvalOf, decisions, toyWorld } from '../../verify/test/support/approved.ts';
 import { toyProfile } from '../../verify/test/support/world.ts';
 
+const teamConfiguration = { schemaVersion: 5, ...teamProject };
+
 /**
  * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
  * sets the basis and G's own growth check passes. The judgements below use it.
  */
 const firstRun: ServerGrowth = {
+  config: resolveConfig({ project: JSON.stringify(teamConfiguration) }),
   history: {
     manifest: {} as History['manifest'],
     index: {
@@ -79,31 +84,26 @@ async function runWorld(
   excluded: readonly string[] = [],
   decision: 'within' | 'approved' = 'within',
 ) {
-  const world = await toyWorld(t);
+  const world = await toyWorld(t, { configuration: teamConfiguration });
   const tree = world.scaffold.binding.tree;
-  const draft: PlanApprovalV2 = {
-    ...approvalOf(world.scaffold, {
-      mode: 'team',
-      decisions: decisions(
-        world.scaffold,
-        Object.fromEntries(excluded.map((group) => [group, 'exclude'])),
-      ),
-    }),
-    schemaVersion: 2,
-    approver: { role: 'architect', profile: 'toy-architect' },
+  const original = approvalOf(world.scaffold);
+  const actor = { role: 'architect', profile: 'toy-architect', account: 'toy-owner' } as const;
+  const confirmation: Confirmation = {
+    ...original,
+    schemaVersion: 3,
+    mode: 'team',
+    decisions: decisions(
+      world.scaffold,
+      Object.fromEntries(excluded.map((group) => [group, 'exclude'])),
+    ),
+    approver: actor,
     subject: { base: world.base, head: world.head, tree },
+    growth: {
+      initial: original.scaffold,
+      previous: null,
+      ...(decision === 'approved' ? { decision, approver: actor } : { decision, approver: null }),
+    },
   };
-  const confirmation: PlanApprovalV2 =
-    decision === 'approved'
-      ? {
-          ...draft,
-          growth: {
-            ...draft.growth,
-            decision: 'approved',
-            approver: { role: 'owner', profile: null },
-          },
-        }
-      : draft;
   const confirmed = { approval: confirmation, scaffold: world.scaffold, basePlan: world.plan };
   const binding = planBinding({
     head: Q,
@@ -430,7 +430,7 @@ test('growth: G decides from its own donor; zero to positive, above and at the t
       setup.plan,
       setup.records,
       [artifactFor(setup, setup.world.inventory, { history })],
-      { history, threshold },
+      { ...firstRun, history, threshold },
     );
   const within = await runWorld(t);
   const approved = await runWorld(t, [], 'approved');
@@ -458,7 +458,7 @@ test('growth: G decides from its own donor; zero to positive, above and at the t
       other.plan,
       other.records,
       [artifactFor(other, other.world.inventory, { history: entry(3) })],
-      { history: null, threshold: 0 },
+      { ...firstRun, history: null, threshold: 0 },
     ),
     { status: 'refused', code: 'artifact_plan_mismatch' },
   );

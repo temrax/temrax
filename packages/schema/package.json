@@ -40,6 +40,7 @@
     "./verify-plan-scaffold-v1.schema.json": "./verify-plan-scaffold-v1.schema.json",
     "./verify-plan-approval-v1.schema.json": "./verify-plan-approval-v1.schema.json",
     "./verify-plan-approval-v2.schema.json": "./verify-plan-approval-v2.schema.json",
+    "./verify-plan-approval-v3.schema.json": "./verify-plan-approval-v3.schema.json",
     "./verify-dispatch-v1.schema.json": "./verify-dispatch-v1.schema.json",
     "./verify-step-record-v1.schema.json": "./verify-step-record-v1.schema.json",
     "./verify-green-record-v1.schema.json": "./verify-green-record-v1.schema.json",
@@ -60,8 +61,11 @@
     "./json-text": "./src/json-text.ts",
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
+    "./review-verdict-v2.schema.json": "./review-verdict-v2.schema.json",
     "./review-role-result-v1.schema.json": "./review-role-result-v1.schema.json",
+    "./review-role-result-v2.schema.json": "./review-role-result-v2.schema.json",
     "./gate-acceptance-v1.schema.json": "./gate-acceptance-v1.schema.json",
+    "./gate-acceptance-v2.schema.json": "./gate-acceptance-v2.schema.json",
     "./gate-decision-v1.schema.json": "./gate-decision-v1.schema.json"
   },
   "files": [
@@ -122,6 +126,7 @@
       "./verify-plan-scaffold-v1.schema.json": "./dist/verify-plan-scaffold-v1.schema.json",
       "./verify-plan-approval-v1.schema.json": "./dist/verify-plan-approval-v1.schema.json",
       "./verify-plan-approval-v2.schema.json": "./dist/verify-plan-approval-v2.schema.json",
+      "./verify-plan-approval-v3.schema.json": "./dist/verify-plan-approval-v3.schema.json",
       "./verify-dispatch-v1.schema.json": "./dist/verify-dispatch-v1.schema.json",
       "./verify-step-record-v1.schema.json": "./dist/verify-step-record-v1.schema.json",
       "./verify-green-record-v1.schema.json": "./dist/verify-green-record-v1.schema.json",
@@ -160,8 +165,11 @@
         "default": "./dist/src/governance.js"
       },
       "./review-verdict-v1.schema.json": "./dist/review-verdict-v1.schema.json",
+      "./review-verdict-v2.schema.json": "./dist/review-verdict-v2.schema.json",
       "./review-role-result-v1.schema.json": "./dist/review-role-result-v1.schema.json",
+      "./review-role-result-v2.schema.json": "./dist/review-role-result-v2.schema.json",
       "./gate-acceptance-v1.schema.json": "./dist/gate-acceptance-v1.schema.json",
+      "./gate-acceptance-v2.schema.json": "./dist/gate-acceptance-v2.schema.json",
       "./gate-decision-v1.schema.json": "./dist/gate-decision-v1.schema.json"
     }
   }

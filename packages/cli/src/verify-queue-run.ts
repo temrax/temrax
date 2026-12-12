@@ -10,11 +10,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
-import type { BasePlan, ContractHead, PlanApprovalV2 } from '@temrax/schema/verify';
+import type { BasePlan, ContractHead, Confirmation } from '@temrax/schema/verify';
 import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   canonicalJson,
   chooseBasis,
+  isConfirmation,
   countCases,
   environmentProfileDigest,
   growthHistory,
@@ -27,6 +28,7 @@ import {
   resolveCommit,
   serverApproval,
   storeApproval,
+  type BaseConfiguration,
   type GrowthHistory,
   type History,
   type GitRepository,
@@ -75,11 +77,11 @@ const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 async function installChain(
   target: GitRepository,
   plan: CiVerifyPlan,
+  configuration: BaseConfiguration,
   records: ReadonlyMap<string, string>,
   contract: ContractHead,
 ): Promise<void> {
   if (contract.schemaVersion !== 2) return;
-  const configuration = await readBase(target, plan.subject.base);
   const ref = configuration.settings.git.contractRef;
   if (ref === undefined)
     throw new CliRefusal('plan_unreadable', 'the base configuration names no contract store');
@@ -156,8 +158,6 @@ export async function verifyQueueRun(
   const basePlan: BasePlan = record(plan.binding.basePlan, 'base-plan');
   const contract: ContractHead = record(plan.binding.contract, 'contract-head');
   const confirmation = record(plan.confirmation, 'plan-approval');
-  if (confirmation.schemaVersion !== 2)
-    throw new CliRefusal('plan_unreadable', 'the confirmation is no version-2 approval');
   // The basis P carried: the one history index among its records and the records its entries
   // name, read exactly; none means a missing basis. V chooses the basis from it as P did.
   let history: History | null = null;
@@ -191,7 +191,10 @@ export async function verifyQueueRun(
       'checkout_mismatch',
       'the checkout is not the group commit the plan names',
     );
-  await installChain(target, plan, records, contract);
+  const configuration = await readBase(target, plan.subject.base);
+  if (!isConfirmation(confirmation, configuration.config))
+    throw new CliRefusal('plan_unreadable', 'the plan needs a confirmation valid for the base');
+  await installChain(target, plan, configuration, records, contract);
 
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
@@ -261,14 +264,13 @@ export async function verifyQueueRun(
     }
     inventory = count.inventory;
     const scaffold = planScaffold({ binding: plan.binding, basePlan, inventory });
-    const approval: PlanApprovalV2 = serverApproval(confirmation, scaffold, {
+    const approval: Confirmation = serverApproval(confirmation, scaffold, {
       head: plan.subject.head,
       plannedAt: plan.plannedAt,
       basis,
     });
     approvalDigest = recordDigest(approval);
     // The throwaway approval store of V's own checkout.
-    const configuration = await readBase(target, plan.subject.base);
     await storeApproval(
       { ...target, ref: configuration.settings.git.approvalRef },
       { contract, basePlan, scaffold, approval },

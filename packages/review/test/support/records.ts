@@ -17,7 +17,9 @@ export const exampleResult = parseGovernanceRecord(
 );
 
 /** A verdict like the example with other fields; the reader must accept it. */
-export function verdictWith(fields: Partial<Omit<Verdict, 'kind' | 'schemaVersion'>>): Verdict {
+export function verdictWith(
+  fields: Partial<Omit<Verdict, 'kind' | 'schemaVersion' | 'team'>>,
+): Verdict {
   return parseGovernanceRecord(
     canonicalGovernanceText({ ...exampleVerdict, ...fields }),
     'verdict',
@@ -26,7 +28,7 @@ export function verdictWith(fields: Partial<Omit<Verdict, 'kind' | 'schemaVersio
 
 /** A role result like the example with other fields; the reader must accept it. */
 export function resultWith(
-  fields: Partial<Omit<RoleResult, 'kind' | 'schemaVersion'>>,
+  fields: Partial<Omit<RoleResult, 'kind' | 'schemaVersion' | 'team'>>,
 ): RoleResult {
   return parseGovernanceRecord(
     canonicalGovernanceText({ ...exampleResult, ...fields }),

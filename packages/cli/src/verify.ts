@@ -15,14 +15,23 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigRefusal } from '@temrax/core/config';
+import { actingAccount } from '@temrax/core/vcs';
+import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
+import { ConfigRefusal, operationSettings } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
-import type { BasePlan, ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/verify';
+import type {
+  BasePlan,
+  ContractHead,
+  PlanApproval,
+  PlanApprovalV1,
+  PlanScaffold,
+} from '@temrax/schema/verify';
 import { bindLaunchers, type LauncherOutcome } from '@temrax/stack-node';
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
+  approvalAccountAllowed,
   canonicalJson,
   countCases,
   environmentProfileDigest,
@@ -92,6 +101,7 @@ const SHARED: OptionSpec = {
 
 const APPROVING: OptionSpec = {
   ...SHARED,
+  ...VCS_OPTIONS,
   '--approver-profile': 'value',
   '--evidence': 'list',
   '--exclude': 'list',
@@ -160,6 +170,7 @@ const MAXIMUM_LINE = 2147483647;
 export const MAXIMUM_CONTRACT_BYTES = 64 * 1024;
 
 interface Approving {
+  readonly adapter: VcsChoice;
   readonly profile: string;
   readonly evidence: readonly { readonly path: string; readonly line: number }[];
   readonly exclude: readonly string[];
@@ -290,6 +301,7 @@ function verifyRequest(
     )
       throw new CliRefusal('invalid_option', 'option --exclude takes distinct group names');
     approving = {
+      adapter: vcsChoice(host, options),
       profile,
       evidence,
       exclude,
@@ -364,12 +376,14 @@ function approvalStore(planned: PlannedChange): ApprovalStore {
   return { ...planned.candidate, ref: planned.configuration.settings.git.approvalRef };
 }
 
-/** The approval this operation stores: single-user, the approver's decisions and growth basis. */
-function approvalOf(
+/** The two operations share the selection and growth basis. Only confirm has a subject. */
+async function approvalOf(
+  host: Host,
   planned: PlannedChange,
   request: VerifyRequest,
   scaffold: PlanScaffold,
-): PlanApproval {
+  merge: PredictedMerge | null,
+): Promise<PlanApproval> {
   const approving = request.approving!;
   const mandatory = mandatoryGroups(planned.basePlan, request.contract);
   const groups = new Set(scaffold.groups.map((group) => group.group));
@@ -378,55 +392,61 @@ function approvalOf(
   if (approving.exclude.some((group) => mandatory.has(group)))
     throw new CliRefusal('invalid_option', 'option --exclude names a mandatory group');
   const digest = recordDigest(scaffold);
-  const approver = { role: 'architect', profile: approving.profile };
-  return {
-    schemaVersion: 1,
-    kind: 'plan-approval',
+  const approver = { role: 'architect', profile: approving.profile } as const;
+  const decisions: PlanApprovalV1['decisions'] = scaffold.groups.map((group) => {
+    const excluded = approving.exclude.includes(group.group);
+    const reason = mandatory.get(group.group);
+    const selected = { group: group.group, evidence: [...approving.evidence] };
+    if (excluded) return { ...selected, decision: 'exclude', reason: 'unaffected' };
+    return {
+      ...selected,
+      decision: 'run',
+      reason:
+        reason === 'fixed'
+          ? 'fixed'
+          : reason === 'risk'
+            ? 'risk'
+            : reason === 'unknown'
+              ? 'broad'
+              : 'affected',
+    };
+  });
+  const common = {
+    kind: 'plan-approval' as const,
     binding: scaffold.binding,
     scaffold: digest,
-    mode: 'single-user',
-    approver,
-    decisions: scaffold.groups.map((group) => {
-      const excluded = approving.exclude.includes(group.group);
-      const reason = mandatory.get(group.group);
-      return {
-        group: group.group,
-        decision: excluded ? 'exclude' : 'run',
-        reason: excluded
-          ? 'unaffected'
-          : reason === 'fixed'
-            ? 'fixed'
-            : reason === 'risk'
-              ? 'risk'
-              : reason === 'unknown'
-                ? 'broad'
-                : 'affected',
-        evidence: [...approving.evidence],
-      };
-    }),
-    growth: {
-      initial: approving.initial ?? digest,
-      previous: approving.previous,
-      decision: approving.approved ? 'approved' : 'within',
-      approver: approving.approved ? approver : null,
-    },
+    decisions,
     approvedAt: new Date().toISOString(),
-  } as PlanApproval;
-}
-
-/** The confirmation: the approval of the predicted merge's scaffold, naming its subject. */
-function confirmationOf(
-  planned: PlannedChange,
-  request: VerifyRequest,
-  scaffold: PlanScaffold,
-  merge: PredictedMerge,
-): PlanApproval {
-  const { schemaVersion: _version, ...approval } = approvalOf(planned, request, scaffold);
-  return {
-    ...approval,
-    schemaVersion: 2,
-    subject: { base: merge.base, head: merge.head, tree: merge.tree },
   };
+  const subject = merge && { base: merge.base, head: merge.head, tree: merge.tree };
+  const growth = <T extends typeof approver>(actor: T) => ({
+    initial: approving.initial ?? digest,
+    previous: approving.previous,
+    ...(approving.approved
+      ? ({ decision: 'approved', approver: actor } as const)
+      : ({ decision: 'within', approver: null } as const)),
+  });
+  const config = planned.configuration.config;
+  if (operationSettings(config).mode === 'team') {
+    const account = await actingAccount(
+      approvalAccount(host, approving.adapter, planned.candidate),
+    );
+    if (!account) throw new CliRefusal('account_unavailable', 'the VCS account could not be read');
+    const actor = { ...approver, account };
+    const approval: PlanApproval = {
+      ...common,
+      schemaVersion: 3,
+      mode: 'team',
+      subject,
+      approver: actor,
+      growth: growth(actor),
+    };
+    if (!approvalAccountAllowed(approval, config))
+      throw new CliRefusal('approval_refused', 'case growth requires a listed approver');
+    return approval;
+  }
+  const single = { ...common, mode: 'single-user' as const, approver, growth: growth(approver) };
+  return subject ? { ...single, schemaVersion: 2, subject } : { ...single, schemaVersion: 1 };
 }
 
 function executionHost(host: Host, stateRoot: string, stateDir: string): ExecutionHost {
@@ -601,7 +621,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
 
 /**
  * Whether a confirmation is stored for the merge of `--head` into `--base` under the contract
- * `--contract`: a version-2 plan approval of the base's approval store that names exactly this
+ * `--contract`: a plan approval of the base's approval store that names exactly this
  * subject and contract. It plans nothing and writes nothing; Git forms the merge's tree only.
  */
 async function confirmationStatus(host: Host, options: ParsedOptions): Promise<ExitCode> {
@@ -638,6 +658,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
       { ...target, ref: configuration.settings.git.approvalRef },
       subject,
       recordDigest(contract),
+      configuration.config,
     );
     const confirmed = approvals.length > 0;
     host.write(
@@ -823,10 +844,7 @@ async function verifyOperation(
         );
         return EXIT.passed;
       }
-      const approval =
-        operation === 'confirm'
-          ? confirmationOf(planned, request, scaffold, merge!)
-          : approvalOf(planned, request, scaffold);
+      const approval = await approvalOf(host, planned, request, scaffold, merge);
       let digest: string;
       try {
         digest = await storeApproval(approvalStore(planned), {
@@ -849,7 +867,9 @@ async function verifyOperation(
           inventory: cases,
           scaffold: approval.scaffold,
           approval: digest,
-          ...(approval.schemaVersion === 2 ? { subject: approval.subject } : {}),
+          ...(approval.schemaVersion !== 1 && approval.subject !== null
+            ? { subject: approval.subject }
+            : {}),
           decisions: approval.decisions.map(({ group, decision, reason }) => ({
             group,
             decision,
