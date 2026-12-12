@@ -1,16 +1,22 @@
-// The merge step of `temrax gate` (REQ-GATE-001, -007, -009): it judges, publishes the decision's
-// report and merges only an open decision of a required gate that is still current, through
-// `Vcs.merge` bound to the base, head and tree the decision names. An observing gate never
-// merges. This is the one place of the CLI that calls `Vcs.merge`; no input skips a check.
+// The merge step of `temrax gate` (REQ-GATE-001, -007, -009, -017) publishes the decision's
+// report and merges only a current, open decision of a required gate. Both `Vcs.merge` and
+// the current lock's publication take the base, head and tree the decision names.
 // `docs/design/gate-command.md` is the note.
 import { AdapterRefusal } from '@temrax/core/vcs';
-import type { MergeResult, PullRequest, RefusalReason, Vcs } from '@temrax/core/vcs';
+import type {
+  MergeCandidate,
+  MergeResult,
+  PullRequest,
+  RefusalReason,
+  Vcs,
+  WithMergeLock,
+} from '@temrax/core/vcs';
 import type { GateAnswer, GateRefusalCode } from '@temrax/gate';
 import { VerifyRefusal } from '@temrax/verify';
 import { EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 
-/** How often an open decision that is no longer current is judged again before giving up. */
+/** Maximum attempts, including the first judgement. */
 export const JUDGEMENTS = 3;
 
 /** Adapter refusals on the state of the request or its target: the delivery cannot land as it is. */
@@ -57,8 +63,9 @@ export type MergeRun =
   | {
       readonly outcome: 'merge_refused';
       readonly exit: ExitCode;
-      readonly answer: Decided;
-      readonly report: ReportAnswer;
+      /** Absent for a refusal before judgement, for example a held lock. */
+      readonly answer?: Decided;
+      readonly report?: ReportAnswer;
       readonly reason: RefusalReason;
       readonly judgements: number;
     }
@@ -127,6 +134,7 @@ async function mergeDecided(
 ): Promise<MergeRun> {
   const { subject } = answer.decision;
   try {
+    if (subject.pullRequest !== step.pull.id) throw new AdapterRefusal('invalid_input');
     const merge = await step.vcs.merge({
       id: step.pull.id,
       base: subject.base,
@@ -147,41 +155,99 @@ async function mergeDecided(
   }
 }
 
-/**
- * Judges the pull request and merges it only when the decision of this run allows it and nothing it
- * was judged from moved: the composition saw no move, and the tips read before the judgement equal
- * the tips read right before the merge. Otherwise it judges again, at most `JUDGEMENTS` times.
- */
+/** One judgement, including the record tips on both sides of it and the final publication. */
+async function judgeOnce(step: MergeStep, judgements: number): Promise<MergeRun> {
+  const before = await readTips(step);
+  const answer = await step.judge();
+  if (answer.status === 'refused')
+    return { outcome: 'refused', exit: EXIT.jobBlocked, reason: answer.reason, judgements };
+  const open = allowsMerge(answer);
+  // An open decision that is not current is judged again before anything is published.
+  if (open && (!answer.current || before === null)) {
+    return { outcome: 'not_current', exit: EXIT.jobBlocked, answer, judgements };
+  }
+  const report = await publishReport(step, answer);
+  if (report.status === 'failed')
+    return { outcome: 'report_failed', exit: EXIT.jobBlocked, answer, report, judgements };
+  if (answer.decision.effectLevel === 'observing')
+    return { outcome: 'observed', exit: EXIT.passed, answer, report, judgements };
+  if (!open) return { outcome: 'blocked', exit: EXIT.domainBlocked, answer, report, judgements };
+  const after = await readTips(step);
+  if (before === null || after === null || !sameTips(before, after)) {
+    return { outcome: 'not_current', exit: EXIT.jobBlocked, answer, judgements };
+  }
+  return mergeDecided(step, answer, report, judgements);
+}
+
 export async function runMergeStep(step: MergeStep): Promise<MergeRun> {
-  for (let judgements = 1; ; judgements += 1) {
-    // Judged again, or given up after the last judgement.
-    const again = (answer: Decided): MergeRun | null =>
-      judgements < JUDGEMENTS
-        ? null
-        : { outcome: 'not_current', exit: EXIT.jobBlocked, answer, judgements };
-    const before = await readTips(step);
-    const answer = await step.judge();
-    if (answer.status === 'refused')
-      return { outcome: 'refused', exit: EXIT.jobBlocked, reason: answer.reason, judgements };
-    const open = allowsMerge(answer);
-    // An open decision that is not current is judged again before anything is published.
-    if (open && (!answer.current || before === null)) {
-      const given = again(answer);
-      if (given === null) continue;
-      return given;
+  for (let count = 1; ; count++) {
+    const result = await judgeOnce(step, count);
+    if (result.outcome !== 'not_current' || count === JUDGEMENTS) return result;
+  }
+}
+
+interface SerializedStep {
+  readonly pull: PullRequest;
+  readonly vcs: Pick<Vcs, 'read' | 'report'>;
+  readonly withMergeLock: WithMergeLock;
+  prepare(candidate: MergeCandidate): Promise<Pick<MergeStep, 'tips' | 'judge'>>;
+}
+
+function invalidated(result: MergeRun): boolean {
+  if (result.outcome === 'not_current') return true;
+  // A moved head may be noticed on the report, before the conditional update.
+  if (result.outcome === 'report_failed')
+    return (
+      result.report.status === 'failed' &&
+      (result.report.reason === 'head_mismatch' || result.report.reason === 'concurrent_edit')
+    );
+  return (
+    result.outcome === 'merge_refused' &&
+    ['base_mismatch', 'stale_base', 'head_mismatch', 'concurrent_edit', 'lock_lost'].includes(
+      result.reason,
+    )
+  );
+}
+
+/** Every retry reads the request again and gets a new lock. Tip and lock retries share one budget. */
+export async function runSerializedStep(step: SerializedStep): Promise<{
+  readonly pull: PullRequest;
+  readonly tree: string | null;
+  readonly result: MergeRun;
+}> {
+  let pull = step.pull;
+  let judgements = 0;
+  for (let attempt = 1; ; attempt++) {
+    let tree: string | null = null;
+    let result: MergeRun;
+    try {
+      if (attempt > 1) pull = await step.vcs.read(step.pull.id);
+      const strategy = pull.base === pull.head ? 'fast-forward' : 'merge-commit';
+      result = await step.withMergeLock(pull, strategy, async (locked) => {
+        tree = locked.candidate.tree;
+        const prepared = await step.prepare(locked.candidate);
+        judgements++;
+        return judgeOnce(
+          {
+            ...prepared,
+            pull,
+            vcs: {
+              report: (id, report) => step.vcs.report(id, report),
+              merge: (decision) => locked.publish(decision),
+            },
+          },
+          judgements,
+        );
+      });
+    } catch (error) {
+      if (!(error instanceof AdapterRefusal)) throw error;
+      result = {
+        outcome: 'merge_refused',
+        reason: error.reason,
+        exit: LANDING_REFUSALS.has(error.reason) ? EXIT.domainBlocked : EXIT.jobBlocked,
+        judgements,
+      };
     }
-    const report = await publishReport(step, answer);
-    if (report.status === 'failed')
-      return { outcome: 'report_failed', exit: EXIT.jobBlocked, answer, report, judgements };
-    if (answer.decision.effectLevel === 'observing')
-      return { outcome: 'observed', exit: EXIT.passed, answer, report, judgements };
-    if (!open) return { outcome: 'blocked', exit: EXIT.domainBlocked, answer, report, judgements };
-    const after = await readTips(step);
-    if (before === null || after === null || !sameTips(before, after)) {
-      const given = again(answer);
-      if (given === null) continue;
-      return given;
-    }
-    return mergeDecided(step, answer, report, judgements);
+    if (attempt === JUDGEMENTS || !invalidated(result)) return { pull, tree, result };
   }
 }

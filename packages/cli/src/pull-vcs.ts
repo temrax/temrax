@@ -5,7 +5,7 @@
 import { realpathSync } from 'node:fs';
 import { ghCommand } from '@temrax/ci-github-actions';
 import { AdapterRefusal } from '@temrax/core/vcs';
-import type { PullRequest, Vcs } from '@temrax/core/vcs';
+import type { PullTarget, Vcs } from '@temrax/core/vcs';
 import { githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
 import { localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
@@ -76,10 +76,10 @@ export async function readPull(
   records: GitRepository,
   name: string,
   number: number,
-): Promise<{ vcs: Vcs; pull: PullRequest }> {
+): Promise<PullTarget & { vcs: Vcs }> {
   try {
     const vcs = await openVcs(host, chosen, records, name);
-    return { vcs, pull: await vcs.read(number) };
+    return { vcs, ...(await vcs.readTarget(number)) };
   } catch (error) {
     if (error instanceof AdapterRefusal)
       throw new CliRefusal('vcs_refused', `the pull request could not be read: ${error.reason}`);

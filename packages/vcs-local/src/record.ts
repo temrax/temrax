@@ -1,5 +1,5 @@
-import { AdapterRefusal, type PullRequest } from '@temrax/core/vcs';
-import { checked, git } from './git.ts';
+import { AdapterRefusal, type PullRequest, type RevisionPair } from '@temrax/core/vcs';
+import { checked, git, refValue } from './git.ts';
 
 export function isObjectId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 40 && /^[a-f0-9]+$/.test(value);
@@ -52,6 +52,20 @@ export async function readRecord(
   const match = /^100644 blob ([a-f0-9]{40})\tpr\.json\0$/.exec(entry);
   if (!match?.[1]) throw new AdapterRefusal('invalid_record');
   return decodeRecord(checked(await git(directory, ['cat-file', 'blob', match[1]])), id);
+}
+
+export async function snapshot(directory: string, id: number) {
+  const ref = pullRef(id);
+  const stored = await refValue(directory, ref);
+  if (!stored) throw new AdapterRefusal('missing_pr');
+  return { ref, stored, record: await readRecord(directory, stored, id) };
+}
+
+export async function boundSnapshot(directory: string, { id, base, head }: RevisionPair) {
+  const request = await snapshot(directory, id);
+  if (request.record.base !== base) throw new AdapterRefusal('base_mismatch');
+  if (request.record.head !== head) throw new AdapterRefusal('head_mismatch');
+  return request;
 }
 
 /** The reports of a request: a tree with one blob `<record digest>.md` per reported record. */

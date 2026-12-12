@@ -29,6 +29,10 @@ UTF-8, read with the record reader of `@temrax/schema/verify`), `--git`, `--node
 `--growth-initial`, `--growth-previous` (scaffold digests; the initial basis defaults to the
 scaffold itself) and `--growth-approved`. `run` adds `--approval`.
 
+`confirm`, `run`, `aggregate` and `queue-run` accept the same repeated `--enforcing <prefix>` as
+the gate. The caller supplies its full list. With no option the packaged CLI has no additional
+paths and the source CLI uses the [installed queue wrapper's list](queue-gate.md#the-enforcing-paths-behind-ci-gate).
+
 **Rules from the base, never from the candidate (claim 11).** The stack adapter, the required check
 kinds (`evidence.stack.checks`), the unknown policy, the effect level, the growth threshold, the
 store destination, the approval ref and the slot settings all come from `temrax.config.json` at

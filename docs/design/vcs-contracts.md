@@ -77,7 +77,66 @@ in the bare repository (`temrax.mergeQueue`), so `openLocalVcs` and the merge co
   repeats step 4 and publishes the stored head as in step 5, whose tree is the tree bound when it
   was enqueued: the answer is `merged`. If the target moved, the request goes back to `ready` (it
   leaves the queue) and `land` refuses with the reason.
-- Without a queue, `merge` publishes at once and answers `merged`.
+- Without a queue, the single-user `merge` publishes at once and answers `merged`. The transaction
+  also verifies that no [serialized merge](#serialized-merge-without-a-queue) holds the target.
+
+## Target capabilities
+
+`Vcs.readTarget(id)` returns the request and its `VcsCapabilities` together. The GitHub adapter
+reads queue availability from the same platform response as the request. These entries describe
+support. The repository's actual protection settings need their own check.
+
+| Capability                            | Local bare repository                                    | GitHub                                  |
+| ------------------------------------- | -------------------------------------------------------- | --------------------------------------- |
+| Queue                                 | `local-queue` when enabled, otherwise `serialized-merge` | `available` or `blocked` on this target |
+| Required check                        | `local-gate`                                             | `available`                             |
+| Check status with SHA                 | `local-ci`                                               | `available`                             |
+| Draft status                          | `available`                                              | `available`                             |
+| Code-owner approval                   | `blocked`                                                | `available`                             |
+| Sole writer                           | `single-user-repository`                                 | `blocked`                               |
+| Conditional update of target and lock | `available`                                              | `blocked`                               |
+
+In team mode `teamMergePath` prefers the queue. Its substitute requires both sole-writer
+operation and a conditional update. Without these guarantees the team path is `blocked`.
+
+## Serialized merge without a queue
+
+For REQ-GATE-017 and REQ-VCS-004, the gate needs the target lock **before** it judges.
+Without a queue, the serialized merge job is the server gate whose stage the `queue-gate` record sets.
+`Vcs.withMergeLock(request, strategy, run)` scopes one judgement and its publication to one
+acquisition. A platform queue takes precedence. A platform without either a queue or protected
+write access for the gate alone and a conditional update cannot support team merges.
+`vcs-local` emulates the sole writer in a single-user bare repository
+([0012](../architecture/adr/0012-vcs-and-ci-adapters.md), decisions 5–7). It cannot protect
+against another user with raw write access to that repository.
+
+1. For the local target `main`, Git creates `refs/temrax/merge-locks/main` by compare-and-set
+   from absent. Its value is the object ID of a blob naming the pull request and a fresh random
+   nonce. That ID is the holder's token. A concurrent acquisition fails with `lock_held`.
+2. The adapter reads the ready request under the lock, checks base and head, and requires the
+   target to equal the base and be an ancestor of the head. A diverged branch must integrate
+   current main first (`non_fast_forward`). This ancestry makes the merge tree exactly the head
+   tree in both strategies. `fast-forward` uses the head commit. `merge-commit` makes a
+   deterministic two-parent commit with that tree, base first and head second.
+3. The callback receives the candidate commit and its binding. The gate must recheck verification
+   on that commit and call `publish` only for a current, open decision of the required gate.
+   The adapter checks the decision's request, base, head and tree. The callback cannot choose
+   another commit to publish.
+4. One `git update-ref --stdin` transaction moves `main` from the expected base to that commit,
+   replaces the exact request tree read in step 2 with its merged state, and deletes the lock
+   only at the holder's token. The request tree binds the head in `pr.json`. The revision refs
+   retain objects for garbage collection. A moved target (`stale_base`), changed head
+   (`head_mismatch`) or missing or replaced lock (`lock_lost`) invalidates the decision.
+   No part of the transaction lands. A retry acquires a new lock and judges again.
+
+### Interrupted judgement
+
+Returning without publishing or throwing releases only the matching token. A process that dies
+can leave a lock. Age never permits takeover. In the bare repository the operator inspects
+`git rev-parse --verify refs/temrax/merge-locks/main` and `git cat-file blob <token>`, then
+confirms that the named job has stopped. To release that specific acquisition, use the inspected
+full object ID in `git update-ref --no-deref -d refs/temrax/merge-locks/main <token>`. If the
+comparison fails, leave the new holder alone. Start a fresh judgement after recovery.
 
 ## `vcs-local` and the bench
 

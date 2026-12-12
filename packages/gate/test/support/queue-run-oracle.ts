@@ -2,9 +2,10 @@
  * Counter-test oracle of the queue run of `temrax gate` (M7.3b): the path classes of a change
  * (table A) and the outcome of one queue run (tables B, C and E). It is written from the M7.3b design
  * note, section "Nachtrag nach dem Go" (tables A to E), and from the section "Path prefixes" of
- * `docs/design/gate.md` only, by an author who has not read the implementation. Comments name the
- * table and the line of the note a rule comes from ("note B.8, line 69"). Where the note is silent
- * or ambiguous, the oracle states its reading in a comment starting with "SILENT:".
+ * `docs/design/gate.md`, by an author who has not read the implementation. M7.CD8 updates the
+ * product comparison per "The enforcing paths behind ci-gate" in `docs/design/queue-gate.md`.
+ * Comments name the table and line a rule comes from ("note B.8, line 69"). Where the note is
+ * silent or ambiguous, the oracle states its reading in a comment starting with "SILENT:".
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -56,8 +57,8 @@ function isCoveredByEnforcingPrefix(prefix: string, path: string): boolean {
 }
 
 /**
- * `prefixCovers` as `docs/design/gate.md`, "Path prefixes" (lines 17 to 19) states it, without
- * folding (note A, line 55).
+ * M7.CD8 applies the segment comparison of note A, line 52 to required review paths too.
+ * The folder boundary stays the one in `docs/design/gate.md`, "Path prefixes" (lines 17 to 19).
  */
 function prefixCovers(prefix: string, path: string): boolean {
   if (prefix.endsWith(SEGMENT_SEPARATOR)) {
@@ -65,10 +66,10 @@ function prefixCovers(prefix: string, path: string): boolean {
     // SILENT: "below" is read literally: the path must begin with the prefix including its `/`. A
     // path equal to the folder name without the `/` is not covered (unlike the enforcing coverage
     // of note A, line 53, which names that case explicitly).
-    return path.startsWith(prefix);
+    return foldPath(path).startsWith(foldPath(prefix));
   }
   // gate.md lines 17 to 18: any other prefix covers exactly that path.
-  return path === prefix;
+  return foldPath(path) === foldPath(prefix);
 }
 
 /** Note A, line 55: one entry of `review.required` of the base and the paths it covers. */

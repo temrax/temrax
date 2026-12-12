@@ -111,7 +111,11 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
   // decides, and a change of rules together with product code is refused at admission.
   const world = verifyWorld(
     t,
-    { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } },
+    {
+      schemaVersion: 5,
+      review: { required: [{ role: 'review', paths: ['example.ts'] }] },
+      evidence: { verify: { effectLevel: 'required' } },
+    },
     {
       ...PROJECT,
       'temrax.config.json': JSON.stringify({

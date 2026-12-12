@@ -185,6 +185,7 @@ export async function toyWorld(
     basePlan: plan,
     inventory,
     layout: toyLayout((overrides.basePlan ?? plan).changed),
+    enforcing: [],
     ...overrides,
   });
   return {

@@ -299,7 +299,7 @@ const REQUIRED_LISTS: readonly { role: string; paths: 'repository' | string[] }[
   [{ role: 'review', paths: 'repository' }],
   [
     { role: 'qa', paths: ['tests/'] },
-    { role: 'review', paths: ['scripts/pinned-gate.ts', 'src/a.ts'] },
+    { role: 'review', paths: ['Src/A.ts', 'scripts/pinned-gate.ts'] },
   ],
 ];
 
