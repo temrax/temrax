@@ -57,10 +57,13 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Row M7.13p names the four team account schema versions before M7.13 adds them.
  * Row M7.6sp names the version 2 verify plan and run manifests before M7.6s adds them.
  * Row M7.20p names the aggregate assignment and the version 2 verify marker before M7.20 adds them.
+ * Row M7.18ap names the version 3 review verdict and role result before M7.18a adds them.
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
 const PENDING_PATHS: readonly string[] = [
+  'packages/schema/review-role-result-v3.schema.json',
+  'packages/schema/review-verdict-v3.schema.json',
   'packages/schema/verify-aggregate-assignment-v1.schema.json',
   'packages/schema/verify-marker-v2.schema.json',
 ];
