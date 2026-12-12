@@ -574,7 +574,10 @@ function readClients(
       continue;
     }
     const record = readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'));
-    if (record !== null) readClientRecord(collected, source, record, null, telemetry);
+    if (record !== null)
+      readClientRecord(collected, source.adapter, null, (outside) =>
+        readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside),
+      );
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
