@@ -1,14 +1,47 @@
 // Only the local preview starts WSL. Keep its repository and process environment separate
 // from both the host checkout and the distribution user's home.
 import { execFile, execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { relative, win32 } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, sep, win32 } from 'node:path';
 import type { RepositoryTree } from './select.ts';
 
 const CONCURRENCY = 3;
 const PART_MS = 10 * 60_000;
 const SETUP_MS = 30_000;
 const LINUX_PATH = 'PATH=/usr/local/bin:/usr/bin:/bin';
+export const COMPILER_TESTS: ReadonlySet<string> = new Set([
+  'packages/bench/test/directions.test.ts',
+  'packages/core/test/packed.test.ts',
+  'packages/router/test/readme-example.test.ts',
+  'packages/stack-node/test/checks.test.ts',
+]);
+
+/** Resolve the optional package from the compiler's location. A workspace-only
+ * checkout lacks even the wrapper, and a package above the checkout does not count. */
+export function missingCompiler(root: string): string | undefined {
+  const name = `@typescript/typescript-linux-${process.arch}`;
+  const modules = join(realpathSync(root), 'node_modules');
+  const wrapper = join(modules, 'typescript', 'package.json');
+  if (!statSync(wrapper, { throwIfNoEntry: false })?.isFile()) return name;
+  const compiler = createRequire(realpathSync(wrapper));
+  let manifest: string;
+  try {
+    manifest = compiler.resolve(`${name}/package.json`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return name;
+    throw error;
+  }
+  if (!manifest.startsWith(modules + sep)) return name;
+  const binary = join(dirname(manifest), 'lib', 'tsc');
+  return statSync(binary, { throwIfNoEntry: false })?.isFile() ? undefined : name;
+}
+
+export function readCompilerProbe(answer: string): string | undefined {
+  if (answer === 'present') return undefined;
+  if (/^@typescript\/typescript-linux-\w+$/u.test(answer)) return answer;
+  throw new Error('unexpected WSL compiler probe result');
+}
 
 export function wslDistribution(args: readonly string[]): string | undefined {
   if (!args.length) return undefined;
@@ -70,7 +103,7 @@ function wslArguments(distribution: string, folder?: string): string[] {
     '/usr/bin/env',
     '-i',
     LINUX_PATH,
-    ...(folder ? [`HOME=${folder}/home`, `TMPDIR=${folder}/tmp`] : []),
+    ...(folder ? ['HOME=/dev/null', `TMPDIR=${folder}/tmp`] : []),
   ];
 }
 
@@ -103,8 +136,8 @@ export function probeWslTools(distribution: string, env: NodeJS.ProcessEnv): Wsl
 // Only the fixed program is shell text. The folder, head and validated links are arguments.
 const PREPARE = `
 cd "$1"
-mkdir home tmp
-export HOME="$1/home" TMPDIR="$1/tmp" GIT_CONFIG_NOSYSTEM=1
+mkdir tmp
+export HOME=/dev/null TMPDIR="$1/tmp" GIT_CONFIG_NOSYSTEM=1
 git init -q --template= repo
 cd repo
 git unpack-objects -q
@@ -116,6 +149,10 @@ for link do
   mkdir -p "\${link%/*}"
   ln -s "../../../\${link##*/}" "$link"
 done
+node --input-type=module -e '
+  import { missingCompiler } from "./scripts/ci/local-wsl.ts";
+  console.log(missingCompiler(process.cwd()) ?? "present");
+'
 `;
 
 export function wslTestArguments(
@@ -171,14 +208,20 @@ export async function runWslFiles(
   files: readonly string[],
   run: (file: string, remaining: number) => Promise<boolean>,
   line: (message: string) => void,
-  now = () => performance.now(),
+  options: { now?: () => number; deadline?: number; missing?: string } = {},
 ) {
-  const deadline = now() + PART_MS;
+  const { now = () => performance.now(), deadline = now() + PART_MS, missing } = options;
   const pending = files.values();
   let started = 0;
   let failed = 0;
+  let left = 0;
   async function worker() {
     for (const file of pending) {
+      if (missing && COMPILER_TESTS.has(file)) {
+        line(`left to CI: ${file} (needs ${missing})`);
+        left++;
+        continue;
+      }
       const start = now();
       const remaining = Math.ceil(deadline - start);
       if (remaining > 0) started++;
@@ -189,7 +232,7 @@ export async function runWslFiles(
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  return { run: started, failed };
+  return { run: started, failed, left };
 }
 
 export async function runWsl(
@@ -200,11 +243,12 @@ export async function runWsl(
     readonly files: readonly string[];
   },
 ) {
+  const deadline = performance.now() + PART_MS;
   const folder = setup(input, ['mktemp', '-d', '/tmp/local-selection-XXXXXXXXXX']);
   if (!/^\/tmp\/local-selection-[a-zA-Z0-9]{10}$/u.test(folder))
     throw new Error('unexpected WSL scratch path');
   try {
-    setup(
+    const probe = setup(
       input,
       ['/bin/sh', '-ec', PREPARE, 'prepare', folder, input.head, ...input.links],
       input.pack,
@@ -213,6 +257,7 @@ export async function runWsl(
       input.files,
       (file, time) => runFile(input, folder, file, time),
       console.log,
+      { deadline, missing: readCompilerProbe(probe) },
     );
   } finally {
     setup(input, ['rm', '-r', '--', folder]);
