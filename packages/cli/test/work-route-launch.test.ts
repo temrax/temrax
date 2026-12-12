@@ -3,6 +3,7 @@ import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { workStream } from '../../router/src/work/stream.ts';
 import { runWorkTurn } from '../../router/src/work/turn.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { run } from '../src/cli.ts';
@@ -13,7 +14,7 @@ import { makeHost } from './support/world.ts';
 after(removeWorkFixtures);
 
 test(
-  'a failed login produces no subscription attempt and releases both reservations',
+  'a failed login frees both reservations before a later attempt fails with only a message',
   compiledToyOptions(),
   async (t) => {
     const c = workCommand(t);
@@ -30,9 +31,33 @@ test(
       for (const name of ['result.json', 'job-record.json'])
         assert.equal(existsSync(join(folder, name)), false);
     unlinkSync(flag);
-    assert.equal((await c.invoke({ '--result': result })).exit, 0);
+    const summary = await c.invoke({ '--result': result }, 'client failure');
+    assert.equal(summary.exit, 2);
+    assert.equal(summary.cause, 'invalid_response');
+    assert.equal(summary.reason, 'client_error_unclassified');
+    assert.doesNotMatch(JSON.stringify(summary), /private login/u);
+    const attempt = c.result(summary).attempts[0]!;
+    assert.equal(attempt.outcome, 'invalid_response');
+    assert.equal(attempt.usage, null);
+    assert.deepEqual(
+      c.client.calls().map((call) => call.args[0]),
+      ['login', 'login', 'exec'],
+    );
   },
 );
+
+test('an error preserves measured usage and differs from a missing completion', () => {
+  const stream = workStream(() => {});
+  stream.output(Buffer.from('{"type":"error","message":"unavailable"}\n'));
+  stream.output(
+    Buffer.from('{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":3}}'),
+  );
+  const attempt = stream.finish();
+  assert.equal(attempt.cause, 'invalid_response');
+  assert.equal(attempt.reason, 'client_error_unclassified');
+  assert.deepEqual(attempt.usage, { input_tokens: 8, output_tokens: 3 });
+  assert.equal(workStream(() => {}).finish().reason, 'turn_incomplete');
+});
 
 test(
   'a POSIX executable removed during login fails before reservation without any result or record',
