@@ -2,7 +2,7 @@
 // choice, prices) at a commit, from Git's own object ids, so a report can say which process a
 // delivery ran under and which deliveries changed it. The groups and their paths are settings.
 import { createHash } from 'node:crypto';
-import { treeFiles } from './local-git.ts';
+import { fullId, GitReadFailure, processLog, treeFiles } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 /** A group name and the repository paths it covers: a file, or a folder with everything below. */
@@ -54,15 +54,27 @@ export async function readProcessState(
   groups: ProcessGroups,
 ): Promise<ProcessState> {
   const checked = checkProcessGroups(groups);
+  return stateOf(commit, checked, entries(await treeFiles(repository, commit)));
+}
+
+function entries(tree: string) {
   const files: { readonly path: string; readonly id: string }[] = [];
-  for (const entry of (await treeFiles(repository, commit)).split('\0')) {
+  for (const entry of tree.split('\0')) {
     if (entry === '') continue;
     const match = ENTRY.exec(entry);
-    if (match === null) throw new TypeError('unexpected tree entry');
+    if (match === null) throw new GitReadFailure('tree-files', null);
     files.push({ path: match[3]!, id: match[2]! });
   }
+  return files;
+}
+
+function stateOf(
+  commit: string,
+  groups: ProcessGroups,
+  files: readonly { path: string; id: string }[],
+): ProcessState {
   const fingerprints: Record<string, string | null> = {};
-  for (const [name, paths] of Object.entries(checked)) {
+  for (const [name, paths] of Object.entries(groups)) {
     const own = files
       .filter((file) => paths.some((prefix) => covers(prefix, file.path)))
       .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -74,6 +86,98 @@ export async function readProcessState(
             .digest('hex');
   }
   return Object.freeze({ commit, groups: Object.freeze(fingerprints) });
+}
+
+export interface ChangeSize {
+  readonly files: number;
+  readonly additions: number | null;
+  readonly deletions: number | null;
+}
+
+export interface ProcessRevision extends ProcessState {
+  /** The baseline has a tree but no comparison within the range. */
+  readonly size: ChangeSize | null;
+}
+
+/** Seed the oldest delivery's parent tree, then apply only the reported range of diffs. */
+export async function readProcessHistory(
+  repository: string,
+  { base, tip }: { base: string; tip: string },
+  groups: ProcessGroups,
+): Promise<readonly ProcessRevision[]> {
+  const checked = checkProcessGroups(groups);
+  if (!fullId.test(base) || !fullId.test(tip)) throw new TypeError('expected full commit ids');
+  const invalid = () => new GitReadFailure('process-history', null);
+  const deadline = performance.now() + 5000;
+  function remaining() {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw invalid();
+    return ms;
+  }
+  const paths = Object.values(checked).flat();
+  const files = new Map<string, string>();
+  const tree = entries(await treeFiles(repository, base, remaining()));
+  for (const { path, id } of tree)
+    if (paths.some((prefix) => covers(prefix, path))) files.set(path, id);
+  const revisions: ProcessRevision[] = [{ ...stateOf(base, checked, tree), size: null }];
+  if (base === tip) {
+    remaining();
+    return revisions;
+  }
+  const fields = (await processLog(repository, base, tip, remaining())).split('\0');
+  if (fields.pop() !== '') throw invalid();
+  let index = 0;
+  while (index < fields.length) {
+    remaining();
+    const header = /^@([a-f0-9]+) ([a-f0-9]+)(?: [a-f0-9]+)*$/u.exec(fields[index++]!);
+    if (!header || !fullId.test(header[1]!) || header[2] !== revisions.at(-1)!.commit)
+      throw invalid();
+    let changed = 0;
+    let counted = 0;
+    let additions = 0;
+    let deletions = 0;
+    let binary = false;
+    while (index < fields.length && !fields[index]!.startsWith('@')) {
+      const field = fields[index++]!.replace(/^\n/u, '');
+      if (field.startsWith(':')) {
+        // Without rename detection each raw change has exactly one NUL-delimited path.
+        const raw = /^:[0-7]{6} [0-7]{6} [a-f0-9]+ ([a-f0-9]+) ([ADMT])$/u.exec(field);
+        const path = fields[index++];
+        if (!raw || !fullId.test(raw[1]!) || !path) throw invalid();
+        changed++;
+        if (paths.some((prefix) => covers(prefix, path))) {
+          if (raw[2] === 'D') files.delete(path);
+          else files.set(path, raw[1]!);
+        }
+      } else {
+        const stats = /^(\d+|-)\t(\d+|-)\t/u.exec(field);
+        if (!stats) throw invalid();
+        counted++;
+        if (stats[1] === '-' || stats[2] === '-') binary = true;
+        else {
+          additions += Number(stats[1]);
+          deletions += Number(stats[2]);
+        }
+      }
+    }
+    if (changed !== counted || ![additions, deletions].every(Number.isSafeInteger)) throw invalid();
+    const state = stateOf(
+      header[1]!,
+      checked,
+      Array.from(files, ([path, id]) => ({ path, id })),
+    );
+    revisions.push({
+      ...state,
+      size: {
+        files: changed,
+        additions: binary ? null : additions,
+        deletions: binary ? null : deletions,
+      },
+    });
+  }
+  remaining();
+  if (revisions.at(-1)!.commit !== tip) throw invalid();
+  return revisions;
 }
 
 /** The groups whose fingerprint differs between two states of the same groups. */

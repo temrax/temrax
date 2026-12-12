@@ -30,12 +30,15 @@ import type {
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
+import { processView, type ProcessView } from './process-view.ts';
+import { processMarkdown } from './process-markdown.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
 
-export const REPORT_FORMAT = 'temrax-observation-report/2';
+export const REPORT_FORMAT = 'temrax-observation-report/3';
+const PREVIOUS_FORMAT = 'temrax-observation-report/2';
 
 /** What the entry layer observed in the run that wrote the report: counts only. */
 export interface RunFacts {
@@ -116,6 +119,7 @@ export interface UnattributedView extends AmountView {
 }
 
 export interface DeliveryView {
+  readonly process: ProcessView;
   readonly gateAgreement: GateAgreement;
   readonly delivery: string;
   readonly state: 'checked' | 'not_checked';
@@ -220,6 +224,22 @@ export interface ObservationReport {
   };
   readonly gaps: readonly GapView[];
 }
+
+export interface ObservationReportV2 extends Omit<ObservationReport, 'format' | 'deliveries'> {
+  readonly format: typeof PREVIOUS_FORMAT;
+  readonly deliveries: readonly Omit<DeliveryView, 'process'>[];
+}
+
+/** Project the same measurements onto the previous wire format for existing readers. */
+export function reportVersion2(report: ObservationReport): ObservationReportV2 {
+  return {
+    ...report,
+    format: PREVIOUS_FORMAT,
+    deliveries: report.deliveries.map(({ process: _process, ...delivery }) => delivery),
+  };
+}
+
+type Report = ObservationReport | ObservationReportV2;
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -342,8 +362,10 @@ function deliveryOf(
   item: DeliveryAnalysis,
   operations: readonly ObserverEvent[],
   gateAgreement: GateAgreement,
+  process: ProcessView,
 ): DeliveryView {
   return {
+    process,
     gateAgreement,
     delivery: item.delivery,
     state: item.judgement.checked ? 'checked' : 'not_checked',
@@ -426,8 +448,21 @@ export function buildReport(given: ReportInput): ObservationReport {
   const { events } = analysisEvents(lines);
   const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
   const agreement = gateComparisons(events, stream);
+  const byDelivery = new Map<string, ObserverEvent[]>();
+  for (const event of events) {
+    const id = event.context.delivery;
+    if (id === undefined || event.stream !== stream) continue;
+    const own = byDelivery.get(id) ?? [];
+    own.push(event);
+    byDelivery.set(id, own);
+  }
   const deliveries = analysis.deliveries.map((item) =>
-    deliveryOf(item, operations, agreement(item.delivery)),
+    deliveryOf(
+      item,
+      operations,
+      agreement(item.delivery),
+      processView(item, byDelivery.get(item.delivery) ?? []),
+    ),
   );
   const cuts = analysis.cuts.map((cut): CutView => ({
     cut: cut.cut,
@@ -572,7 +607,7 @@ const seconds = (value: number | undefined) =>
 const cell = (text: string) => text.replaceAll('|', '\\|');
 
 /** The report as English Markdown with fixed identifiers. */
-export function renderReport(report: ObservationReport): string {
+export function renderReport(report: Report): string {
   const out: string[] = [];
   const { figures } = report;
   out.push(`# Observation report (\`${report.format}\`)`, '');
@@ -633,6 +668,11 @@ export function renderReport(report: ObservationReport): string {
       );
     }
   }
+  if (report.format === REPORT_FORMAT) {
+    out.push('', '## `process`');
+    if (!report.deliveries.length) out.push('', 'none');
+    for (const item of report.deliveries) out.push(...processMarkdown(item.delivery, item.process));
+  }
   out.push('', '## `spec`', '');
   const origins = report.spec.origins;
   out.push(
@@ -671,8 +711,7 @@ export function renderReport(report: ObservationReport): string {
 }
 
 /** The report as JSON text with a final line feed. */
-export const reportJson = (report: ObservationReport): string =>
-  `${JSON.stringify(report, null, 2)}\n`;
+export const reportJson = (report: Report): string => `${JSON.stringify(report, null, 2)}\n`;
 
 const STAMP = (at: string) => at.replace(/[-:.]/gu, '');
 
@@ -684,7 +723,7 @@ const STAMP = (at: string) => at.replace(/[-:.]/gu, '');
 export function writeReport(
   root: string,
   settings: Pick<ObservationSettings, 'namespace'>,
-  report: ObservationReport,
+  report: Report,
 ): { readonly markdown: string; readonly json: string } {
   // The file name comes from the report's own time; anything but a UTC time is refused.
   if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
@@ -713,7 +752,7 @@ const amountLine = (view: AmountView): string => {
  * coverage from the report, as figures, states and identifiers only (claim 20), or `null` when the
  * report holds no such delivery. A missing figure is named `unknown`, never 0.
  */
-export function measurementLine(report: ObservationReport, delivery: string): string | null {
+export function measurementLine(report: Report, delivery: string): string | null {
   const view = report.deliveries.find((item) => item.delivery === delivery);
   if (view === undefined) return null;
   const review = view.costByPart.review;

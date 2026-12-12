@@ -21,6 +21,7 @@ export class GitReadFailure extends Error {
 /** The read-only forms, by name; each builds its own argv from checked parts. */
 export const gitReadForms: ReadonlySet<string> = new Set([
   'first-parent-log',
+  'process-history',
   'reflog',
   'refs-containing',
   'is-ancestor',
@@ -53,7 +54,7 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(folder: string, form: string, args: readonly string[]) {
+function run(folder: string, form: string, args: readonly string[], timeout = 0) {
   return new Promise<string>((resolve, reject) => {
     execFile(
       'git',
@@ -64,6 +65,8 @@ function run(folder: string, form: string, args: readonly string[]) {
         windowsHide: true,
         encoding: 'utf8',
         maxBuffer: 256 * 1024 * 1024,
+        timeout,
+        killSignal: 'SIGKILL',
       },
       (error, stdout) => {
         if (error === null) resolve(stdout);
@@ -89,6 +92,39 @@ export function firstParentLog(repository: string, main: string): Promise<string
     main,
     '--',
   ]);
+}
+
+/** First-parent changes after the baseline through the last reported landing. */
+export function processLog(
+  repository: string,
+  base: string,
+  tip: string,
+  timeout: number,
+): Promise<string> {
+  checked(fullId.test(base) && fullId.test(tip));
+  return run(
+    repository,
+    'process-history',
+    [
+      'log',
+      '--first-parent',
+      '--reverse',
+      '--diff-merges=first-parent',
+      '--no-show-signature',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-renames',
+      '--no-abbrev',
+      '--no-color',
+      '--raw',
+      '--numstat',
+      '-z',
+      '--format=@%H %P',
+      `${base}..${tip}`,
+      '--',
+    ],
+    timeout,
+  );
 }
 
 /**
@@ -160,9 +196,9 @@ export function worktrees(repository: string): Promise<string> {
 }
 
 /** Every file of a commit's tree: mode, type, object id and path, NUL-separated. */
-export function treeFiles(repository: string, commit: string): Promise<string> {
+export function treeFiles(repository: string, commit: string, timeout?: number): Promise<string> {
   checked(fullId.test(commit));
-  return run(repository, 'tree-files', ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  return run(repository, 'tree-files', ['ls-tree', '-r', '-z', '--full-tree', commit], timeout);
 }
 
 /**

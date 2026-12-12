@@ -69,16 +69,12 @@ function snapshotOf(telemetry: TelemetryContext): TelemetryContext {
   });
 }
 
-function checkedFrame(
-  source: TelemetrySource,
-  record: TelemetryRecord,
-  telemetry: TelemetryContext,
-) {
+function checkedFrame(source: TelemetrySource, recordDigest: string, telemetry: TelemetryContext) {
   const frame: RecordFrame = {
     adapter: source.adapter,
     adapterVersion: source.adapterVersion,
     formatVersion: null,
-    recordDigest: sha256(record.bytes),
+    recordDigest,
     telemetry,
   };
   // The caller's adapter, stream, time and attribution must form a valid event before any read.
@@ -103,35 +99,37 @@ function admitted(
   source: TelemetrySource,
   version: string | null,
   frame: RecordFrame,
-): readonly string[] {
-  if (!Array.isArray(lines)) return [gapOf(frame, 'record')];
-  return lines.map((line: unknown, index) =>
-    isAdmitted(parsed(line), source, version, frame.telemetry)
-      ? (line as string)
-      : gapOf(frame, `line-${index}`),
-  );
+) {
+  if (!Array.isArray(lines)) return { lines: [gapOf(frame, 'record')], accepted: false };
+  let accepted = true;
+  const checked = lines.map((line: unknown, index) => {
+    if (isAdmitted(parsed(line), source, version, frame.telemetry)) return line as string;
+    accepted = false;
+    return gapOf(frame, `line-${index}`);
+  });
+  return { lines: checked, accepted };
 }
 
-// A structure reading (REQ-OBS-018): no version is observed, listed or compared. The names of
-// members outside the reading reach the caller; the adapter never sees the caller's callback.
-function readStructure(
+// Apply the same boundary to individual records and to events formed across records.
+// Only a complete, admitted reading may contribute evidence to another reading.
+export function readStructureEvents(
   source: Extract<TelemetrySource, { reading: 'structure' }>,
-  record: TelemetryRecord,
-  frame: RecordFrame,
-  outside: OutsideReading | undefined,
-): readonly string[] {
+  recordDigest: string,
+  caller: TelemetryContext,
+  decode: (telemetry: TelemetryContext, report: OutsideReading) => string[],
+  outside?: OutsideReading,
+) {
+  const frame = checkedFrame(source, recordDigest, snapshotOf(caller));
   const names: (readonly string[])[] = [];
-  let lines: unknown;
+  let result;
   try {
-    lines = source.decode(record, frame.telemetry, (members) => {
+    const decoded = decode(frame.telemetry, (members) => {
       names.push(Array.isArray(members) ? members.filter((name) => typeof name === 'string') : []);
     });
+    result = admitted(decoded, source, null, frame);
   } catch {
-    lines = null;
+    result = { lines: [gapOf(frame, 'record')], accepted: false };
   }
-  const result = Array.isArray(lines)
-    ? admitted(lines, source, null, frame)
-    : [gapOf(frame, 'record')];
   if (outside !== undefined) for (const members of names) outside(members);
   return result;
 }
@@ -152,9 +150,17 @@ export function readTelemetryRecord(
   outside?: OutsideReading,
 ): readonly string[] {
   if (!(record?.bytes instanceof Uint8Array)) throw new TypeError('invalid telemetry record');
+  const digest = sha256(record.bytes);
+  if (source.reading === 'structure')
+    return readStructureEvents(
+      source,
+      digest,
+      caller,
+      (context, report) => source.decode(record, context, report),
+      outside,
+    ).lines;
   const telemetry = snapshotOf(caller);
-  const frame = checkedFrame(source, record, telemetry);
-  if (source.reading === 'structure') return readStructure(source, record, frame, outside);
+  const frame = checkedFrame(source, digest, telemetry);
   if (source.reading !== 'versioned') return [gapOf(frame, 'record')];
   let version: string | null;
   try {
@@ -179,5 +185,5 @@ export function readTelemetryRecord(
   } catch {
     return [gapOf(known, 'record')];
   }
-  return admitted(lines, source, version, known);
+  return admitted(lines, source, version, known).lines;
 }
