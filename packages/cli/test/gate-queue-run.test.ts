@@ -28,6 +28,7 @@ test('no option of gate queue-run answers for a check: there is no force switch'
     '--group',
     '--history-out',
     '--out',
+    '--part-digest',
     '--pin-commit',
     '--pin-tag',
     '--plan-digest',
@@ -54,6 +55,7 @@ test('the options of G’s judgement of V come all together, each in its form', 
     { '--workflow-ref': stage1b['--workflow-ref'] },
     { ...stage1b, '--plan-digest': 'not-a-digest' },
     { ...stage1b, '--pin-tag': 'v12' },
+    { ...stage1b, '--part-digest': '2:' + stage1b['--plan-digest'] },
     { ...stage1b, '--workflow-sha': 'abc' },
   ]) {
     assert.equal(await run(q.args(fields), host), EXIT.refused, JSON.stringify(fields));

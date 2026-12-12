@@ -4,7 +4,13 @@
 // configuration or a candidate is passed through to Node. `node` is a tool name the core resolves
 // to the project's own Node (REQ-STACK-007), never Temrax's.
 import type { StepDraft } from '@temrax/core/evidence';
-import type { StepCommand } from '@temrax/schema/verify';
+import {
+  stepIdentity,
+  stepDraftIsCanonical,
+  type StepBody,
+  type StepCommand,
+} from '@temrax/schema/verify';
+import { TEST_CONCURRENCY } from './parts.ts';
 
 export const nodeRunnerName = 'node';
 export const nodeRunnerVersion = 1;
@@ -30,6 +36,46 @@ export function nodeTestCommand(members: readonly string[], report: string): Ste
   };
 }
 
+function partCommand(members: readonly string[], report: string): StepCommand {
+  const command = nodeTestCommand(members, report);
+  return {
+    ...command,
+    args: ['--test', '--test-concurrency=' + TEST_CONCURRENCY, ...command.args.slice(1)],
+  };
+}
+
+/** Only a plain Node test may give a part. Every path remains a literal original member. */
+export function nodePartStep(
+  step: StepBody,
+  members: readonly string[],
+  index: number,
+): StepBody | null {
+  if (
+    !isNodeTestStep(step) ||
+    step.fixed ||
+    step.needs.capture ||
+    step.resources.length !== 0 ||
+    !Number.isInteger(index) ||
+    index < 1 ||
+    index > 8 ||
+    members.length === 0 ||
+    members.length >= step.members.length
+  )
+    return null;
+  const allowed = new Set(step.members);
+  if (!members.every((file) => allowed.has(file))) return null;
+  const label = 'node-part-' + index;
+  const report = '.temrax/reports/' + label + '.xml';
+  const draft = {
+    ...step,
+    label,
+    members,
+    outputs: [report],
+    command: partCommand(members, report),
+  };
+  return stepDraftIsCanonical(draft) ? { ...draft, id: stepIdentity(draft) } : null;
+}
+
 /** Whether Node's child process reads `member` as a file, not as an option. */
 export function isLiteralMember(member: string): boolean {
   return !member.startsWith('-');
@@ -41,7 +87,12 @@ export function isNodeTestStep(step: StepDraft): boolean {
     return false;
   if (step.members.length === 0 || step.outputs.length !== 1 || step.needs.window) return false;
   if (!step.members.every(isLiteralMember)) return false;
-  const expected = nodeTestCommand(step.members, step.outputs[0]!);
+  const report = step.outputs[0]!;
+  const expected =
+    /^\.temrax\/reports\/node-part-[1-8]\.xml$/u.test(report) &&
+    step.command.args[1] === '--test-concurrency=' + TEST_CONCURRENCY
+      ? partCommand(step.members, report)
+      : nodeTestCommand(step.members, report);
   return (
     step.command.tool === expected.tool &&
     step.command.cwd === expected.cwd &&

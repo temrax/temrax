@@ -119,6 +119,52 @@ const historyRun = (): Json => ({
   index: step('2'),
   records: [step('1'), step('2'), step('3')],
 });
+test('version 2 binds an ordered partition and names failed files without partial green', () => {
+  const part = { index: 1, files: step('e'), tools: [], host: [] };
+  const plan = {
+    ...verifyPlan(),
+    schemaVersion: 2,
+    executionPlan: step('2'),
+    records: [step('1'), step('2'), step('3'), step('4')],
+    parts: [
+      { ...part, obligations: [step('5')] },
+      { ...part, index: 2, obligations: [step('7')] },
+    ],
+  };
+  const row = {
+    step: step('6'),
+    record: step('9'),
+    files: [{ path: 'test/a.ts', cases: 3, failed: 1 }],
+  };
+  const run = {
+    ...verifyRun(),
+    schemaVersion: 2,
+    manifest: step('3'),
+    part: { ...part, count: 2 },
+    green: null,
+    complete: false,
+    steps: [row],
+  };
+  assert.deepEqual(parseCiRecord(JSON.stringify(plan), 'ci-verify-plan'), plan);
+  assert.deepEqual(parseCiRecord(JSON.stringify(run), 'ci-verify-run'), run);
+  for (const parts of [
+    [plan.parts[0], plan.parts[0]],
+    [plan.parts[1], plan.parts[0]],
+    [{ ...plan.parts[0], other: true }, plan.parts[1]],
+    [],
+  ])
+    refused(JSON.stringify({ ...plan, parts }), 'ci-verify-plan', 'invalid_document');
+  for (const change of [
+    { green: step('8') },
+    { part: { ...run.part, index: 3 } },
+    { steps: [{ ...row, files: [...row.files, ...row.files] }] },
+    { steps: [{ ...row, record: step('5') }] },
+    { complete: true, obligations: [row.step] },
+    { schemaVersion: 1 },
+  ])
+    refused(JSON.stringify({ ...run, ...change }), 'ci-verify-run', 'invalid_document');
+});
+
 const examples: Record<CiRecordKind, () => Json> = {
   'ci-dispatch': dispatch,
   'ci-shard-result': shardResult,
@@ -143,7 +189,12 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
   for (const kind of Object.keys(examples) as CiRecordKind[]) {
     const text = JSON.stringify(examples[kind]());
     assert.deepEqual(parseCiRecord(text, kind), JSON.parse(text));
-    refused(text.replace('"schemaVersion":1', '"schemaVersion":2'), kind, 'unsupported_version');
+    const unknown = kind === 'ci-verify-plan' || kind === 'ci-verify-run' ? 3 : 2;
+    refused(
+      text.replace('"schemaVersion":1', '"schemaVersion":' + unknown),
+      kind,
+      'unsupported_version',
+    );
     for (const token of ['1.5', '0', '"1"', 'null'])
       refused(
         text.replace('"schemaVersion":1', '"schemaVersion":' + token),
