@@ -58,7 +58,7 @@ const author: ObserverEvent = {
   observedAt,
 };
 
-function review(round: number): ObserverEvent[] {
+function review(round: number): Extract<ObserverEvent, { kind: 'review_outcome' }>[] {
   const outcome = {
     operation: 'review' as const,
     status: 'finished' as const,

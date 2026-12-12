@@ -37,6 +37,8 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
+import { instant, priorClosures, sessionVisits } from './visits.ts';
+import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { workGapLinks } from './work-gaps.ts';
 
@@ -44,6 +46,7 @@ export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
 
 export interface CollectResult {
+  readonly sessions?: { readonly placed: number; readonly unplaced: number };
   readonly status: CollectStatus;
   /** Entries written: accepted events and the gaps that disclose refused records. */
   readonly appended: number;
@@ -76,6 +79,11 @@ export interface CollectOptions {
   readonly assignmentRoles?: readonly string[];
   /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
   readonly workResults?: ReadonlyMap<string, string>;
+  /** Git evidence for the session markers of this stream, including earlier collections. */
+  readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
+    readonly repository: string;
+    readonly roots: ReadonlyMap<string, string | null>;
+  };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
 }
@@ -95,6 +103,7 @@ const temporaryAge = 60 * 60 * 1000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 interface InboxRead {
+  sessions?: NonNullable<CollectResult['sessions']>;
   readonly events: ObserverEvent[];
   readonly consumed: string[];
   duplicates: number;
@@ -118,6 +127,12 @@ const fileGap = (name: string, bytes: Uint8Array) =>
 const conflictGap = (event: ObserverEvent) =>
   pseudonym('inbox-conflict', `${event.eventId}\n${sha256(comparableContent(event))}`);
 
+function markerPosition(event: ObserverEvent) {
+  if (event.schemaVersion !== 3 || event.context.worktree === null) return null;
+  const { session, worktree } = event.context;
+  return { key: `${session}\n${worktree}`, at: instant(event.occurredAt) };
+}
+
 /** The format gap is retryable, a malformed line of a supported version is final. */
 export function readInboxEvent(
   text: string,
@@ -131,12 +146,12 @@ export function readInboxEvent(
   }
 }
 
-function readInbox(
+async function readInbox(
   folder: string,
   options: CollectOptions,
   journal: JournalRead,
   observedAt: string,
-): InboxRead {
+): Promise<InboxRead> {
   const { settings, stream } = options;
   // A journal entry matches a reading in the form it was stored in, which the filter wrote once,
   // as it writes every inbox record once; or in the form the current settings keep of it, so that
@@ -147,6 +162,7 @@ function readInbox(
     return kept.status === 'kept' ? [event, kept.event] : [event];
   };
   const known = new Map<string, (readonly ObserverEvent[])[]>();
+  const journalTimes = new Map<string, string>();
   const workIds = options.workResults?.size
     ? workGapLinks(
         journal.entries.map(({ event }) => event),
@@ -154,6 +170,9 @@ function readInbox(
       )
     : undefined;
   for (const { event } of journal.entries) {
+    const marker = event.stream === stream ? markerPosition(event) : null;
+    if (marker && marker.at > (journalTimes.get(marker.key) ?? ''))
+      journalTimes.set(marker.key, marker.at);
     const prior = known.get(event.eventId);
     if (prior) prior.push(forms(event));
     else known.set(event.eventId, [forms(event)]);
@@ -175,8 +194,8 @@ function readInbox(
     } else {
       if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
         return false;
-      // Remember the first matching v2 duplicate for this batch without backfilling the journal.
-      if (event.schemaVersion === 2 && !prior.some((reading) => reading[0]!.schemaVersion === 2))
+      // Remember each richer reading for this batch without backfilling the journal.
+      if (!prior.some((reading) => reading[0]!.schemaVersion >= event.schemaVersion))
         prior.push([event]);
       read.duplicates++;
     }
@@ -185,7 +204,7 @@ function readInbox(
   // Each refused record is disclosed once as a gap. A record refused by the reader or the filter
   // takes the gap's identity from its file; one refused because its id names other content takes
   // it from the event id and the compared content, since every run writes its inbox files anew.
-  const disclose = (identity: string, reason: GapReason): void => {
+  const disclose = (identity: string, reason: GapReason | 'late_marker'): void => {
     read.refused++;
     const gap = filterEvent(
       {
@@ -196,13 +215,16 @@ function readInbox(
         observedAt,
         stream,
         source: {
-          adapter: 'observer-inbox',
+          adapter: reason === 'late_marker' ? 'late-marker' : 'observer-inbox',
           adapterVersion: 2,
           formatVersion: null,
           clientVersion: null,
         },
         context: {},
-        payload: { dimension: 'source', reason, records: 1 },
+        payload:
+          reason === 'late_marker'
+            ? { dimension: 'time', reason: 'missing_time', records: 1 }
+            : { dimension: 'source', reason, records: 1 },
       },
       settings,
     );
@@ -243,6 +265,14 @@ function readInbox(
       disclose(fileGap(name, bytes), 'invalid_record');
       continue;
     }
+    // Test only new identities against the journal tip. Replaying an older accepted
+    // marker is a duplicate. A new backdated position must never reach either the
+    // file window's end or the next visit's start.
+    const marker = markerPosition(filtered.event);
+    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
+      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
+      continue;
+    }
     // The same event identity with other content: the first record stands.
     const links =
       event.kind === 'gap' && event.source.adapter === 'router-work-result'
@@ -254,6 +284,44 @@ function readInbox(
     if (!accepted) {
       read.olderReadingKept++;
       disclose(conflictGap(filtered.event), 'invalid_record');
+    }
+  }
+  // Only admitted markers participate. Compute the intersections against this exact
+  // journal tip, so a replay and a compare-and-swap retry see the same evidence.
+  if (options.placement) {
+    const placement = options.placement;
+    const stored = journal.entries
+      .map((entry) => entry.event)
+      .filter((event) => event.stream === stream);
+    const { visits, unplaced, switches } = sessionVisits(
+      placement.sessions,
+      placement.roots,
+      [...stored, ...read.events],
+      stream,
+    );
+    const windows = await readWorkWindows(placement.repository, {
+      ...placement,
+      stream,
+      observedAt,
+      sessions: visits,
+    });
+    read.sessions = { placed: windows.placed, unplaced: windows.unplaced + unplaced };
+    for (const line of windows.lines) {
+      const edge = readObserverEvent(line);
+      // Hook sessions have passed the inbox filter already. Hash file sessions once too.
+      const filtered =
+        edge.context.client === 'claude-code'
+          ? filterStored(edge, settings)
+          : filterEvent(edge, settings);
+      if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
+      else if (!add(filtered.event)) {
+        read.olderReadingKept++;
+        disclose(conflictGap(filtered.event), 'invalid_record');
+      }
+    }
+    for (const edge of priorClosures([...stored, ...read.events], switches, observedAt)) {
+      const filtered = filterStored(edge, settings);
+      if (filtered.status === 'kept') add(filtered.event);
     }
   }
   return read;
@@ -319,7 +387,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       const now = clock();
-      const inbox = readInbox(inboxFolder, options, journal, now.toISOString());
+      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString());
       const { lines } = journalLines(journal.tip, inbox.events, now.toISOString(), freeText);
       lease.guard();
       try {
@@ -333,6 +401,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',
+        ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
         appended: lines.length,
         duplicates: inbox.duplicates,
         refused: inbox.refused,

@@ -24,7 +24,7 @@ import {
   readReportHistory,
   reportVersion2,
   readWorktrees,
-  readWorkWindows,
+  type SessionPlace,
   selectStream,
   streamLayout,
   writeReport,
@@ -52,6 +52,9 @@ import {
   attemptBillingsOf,
   attributeUsage,
   claudeTranscriptSource,
+  folds,
+  folderKey,
+  hookWorktree,
   codexRolloutSource,
   createCodexRolloutReading,
   readRecordFile,
@@ -70,6 +73,8 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
+import { rootState } from './observe-root.ts';
+import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords } from './observe-records.ts';
 import {
   RESULT_BYTES,
@@ -183,29 +188,7 @@ function folderList(host: Host, options: ParsedOptions, name: string, variable: 
   return hostList(host, variable).map((value) => resolve(hostPath(host, value, variable)));
 }
 
-/**
- * How a folder the command reads from stands, asked of the file system without following a link:
- * `absent`, a real `folder`, or `refused` (a link, a junction, a file or anything else).
- */
-export function rootState(
-  platform: NodeJS.Platform,
-  path: string,
-): 'absent' | 'folder' | 'refused' {
-  // The spelling is resolved first (a trailing separator or `.` would make the system follow a
-  // link of the last name), then the folder must be what the operating system resolves it to: no
-  // link, at its own name or among its parents.
-  const resolved = resolve(path);
-  const stat = lstatSync(resolved, { throwIfNoEntry: false });
-  if (stat === undefined) return 'absent';
-  if (!stat.isDirectory()) return 'refused';
-  let real: string;
-  try {
-    real = realpathSync.native(resolved);
-  } catch {
-    return 'refused';
-  }
-  return folderKey(platform, real) === folderKey(platform, resolved) ? 'folder' : 'refused';
-}
+export { rootState } from './observe-root.ts';
 
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option or
@@ -408,28 +391,7 @@ function* entriesBelow(
   }
 }
 
-// Case is folded where the file system folds it (Windows, macOS) and kept elsewhere.
-const folds = (platform: NodeJS.Platform) => platform === 'win32' || platform === 'darwin';
-
-/**
- * A folder as a comparison key, by the path rules of the platform and nothing else: absolute, no
- * NUL, normalized by the platform's own path module, without trailing separators (on Windows `\`
- * and `/`; elsewhere only `/`, where a backslash is a character of a name), case folded only where
- * the file system folds it. Nothing here touches the file system: a folder a record names is only
- * text and is never resolved, so a recorded network share can never make the reading reach the
- * network. `null` for anything that is no absolute folder.
- */
-export function folderKey(platform: NodeJS.Platform, folder: string): string | null {
-  if (typeof folder !== 'string' || folder.length === 0 || folder.includes('\0')) return null;
-  const windows = platform === 'win32';
-  const path = windows ? win32 : posix;
-  if (!path.isAbsolute(folder)) return null;
-  const normal = path.normalize(folder);
-  const root = path.parse(normal).root;
-  const trimmed =
-    normal.length > root.length ? normal.replace(windows ? /[\\/]+$/u : /\/+$/u, '') : normal;
-  return folds(platform) ? trimmed.toLowerCase() : trimmed;
-}
+export { folderKey } from '@temrax/telemetry';
 
 // Claude Code names a project folder after the folder the session started in, every character
 // other than an ASCII letter or digit replaced by a dash. The name is lossy, so it only selects
@@ -454,7 +416,7 @@ interface Collected {
   readonly lines: string[];
   /** Original file digest to job pseudonym for results the work reader accepted. */
   readonly workResults: Map<string, string>;
-  readonly sessions: Map<string, { worktree: string; since: string }>;
+  readonly sessions: SessionPlace[];
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -498,15 +460,17 @@ function readClientRecord(
     counts.outside += 1;
     for (const name of members) counts.outsideMembers.add(name);
   };
+  const starts = new Map<string, SessionPlace>();
   for (const line of read(outside)) {
     collected.lines.push(line);
     const event = readObserverEvent(line);
     const session = event.context.session;
     if (worktree === null || session === undefined || event.occurredAt === null) continue;
-    const known = collected.sessions.get(session);
+    const known = starts.get(session);
     if (known === undefined || Date.parse(event.occurredAt) < Date.parse(known.since))
-      collected.sessions.set(session, { worktree, since: event.occurredAt });
+      starts.set(session, { session, worktree, since: event.occurredAt });
   }
+  collected.sessions.push(...starts.values());
 }
 
 const plainObject = (value: unknown): value is Record<string, unknown> =>
@@ -960,6 +924,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
  * procedure package, and it writes nothing outside the namespace.
  */
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options);
@@ -1009,21 +974,17 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     oldestUnstored: null,
     lines: [],
     workResults: new Map(),
-    sessions: new Map(),
+    sessions: [],
     tallies: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
   readClients(host, request, worktrees, collected, telemetry);
-  const windows = await readWorkWindows(request.repository, {
-    sessions: [...collected.sessions].map(([session, place]) => ({ session, ...place })),
-    merges: merges.merges,
-    main: request.main,
-    observedAt,
-    stream: request.stream,
-    decided,
-  });
-  collected.lines.push(...windows.lines);
+  const roots = new Map<string, string | null>();
+  for (const worktree of worktrees) {
+    const key = hookWorktree(request.platform, worktree, realpathSync.native);
+    if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
+  }
   const github =
     request.github === null
       ? null
@@ -1095,11 +1056,28 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
   const layout = streamLayout(request.root, settings, request.stream);
   const destination = openDestination(layout, settings.destination);
+  const hooks = readHooks(layout, inbox, observedAt);
+  if (hooks && (hooks.read || hooks.refused)) {
+    const counts = tally(collected, hooks.adapter);
+    counts.read += hooks.read;
+    counts.refused += hooks.refused;
+    emitted.written += hooks.written;
+    emitted.failed += hooks.failed;
+    emitted.refused += hooks.refused;
+  }
   // The last collection before this one: the newest report a collection of the stream wrote.
   const previous = readCollectionState(request.root, settings, request.stream).lastReport;
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
+    placement: {
+      repository: request.repository,
+      main: request.main,
+      merges: merges.merges,
+      decided,
+      sessions: collected.sessions,
+      roots,
+    },
     workResults: collected.workResults,
     assignmentRoles,
     stream: request.stream,
@@ -1131,7 +1109,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
         outsideMembers: [...counts.outsideMembers].sort(),
       }))
       .sort((a, b) => (a.adapter < b.adapter ? -1 : a.adapter > b.adapter ? 1 : 0)),
-    sessions: { placed: windows.placed, unplaced: windows.unplaced },
+    sessions: collection.sessions ?? { placed: 0, unplaced: collected.sessions.length },
     merges: {
       delivered: merges.merges.length,
       unregistered: merges.unregistered,

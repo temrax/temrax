@@ -9,6 +9,8 @@ import { realpathSync } from 'node:fs';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import { commitsOffMain, isAncestor, reflog, refsContaining, worktrees } from './local-git.ts';
+import { pseudonym } from './digest.ts';
+import { instant, visitSpan } from './visits.ts';
 import { readList } from './read-list.ts';
 
 /** A client session and the worktree it ran in, from where the client stored the session. */
@@ -19,6 +21,10 @@ export interface SessionPlace {
   readonly worktree: string;
   /** The time of the session's first record, UTC. */
   readonly since: string;
+  /** The next switch or session end, exclusive. */
+  readonly until?: string | null;
+  /** A hook visit uses the session already stored in the journal. */
+  readonly hook?: string;
 }
 
 export interface WorkWindowInput {
@@ -82,7 +88,6 @@ const isTime = (value: unknown): value is string => {
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value.slice(0, 10);
 };
-const instant = (at: string) => Date.parse(at);
 const comparable = (folder: string) => {
   const resolved = realpathSync.native(folder);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -173,13 +178,15 @@ function treeIndex(merges: readonly DeliveryMerge[]): ReadonlyMap<string, Readon
 
 const isSessionPlace = (place: unknown): place is SessionPlace => {
   if (typeof place !== 'object' || place === null || Array.isArray(place)) return false;
-  const { session, worktree, since } = place as Record<string, unknown>;
+  const { session, worktree, since, until, hook } = place as Record<string, unknown>;
   return (
     typeof session === 'string' &&
     SESSION.test(session) &&
     typeof worktree === 'string' &&
     worktree.length > 0 &&
-    isTime(since)
+    isTime(since) &&
+    (until == null || (isTime(until) && instant(since) < instant(until))) &&
+    (hook === undefined || (typeof hook === 'string' && SESSION.test(hook)))
   );
 };
 
@@ -187,19 +194,21 @@ function edgeLine(
   input: WorkWindowInput,
   span: string,
   delivery: string,
-  session: string,
+  place: SessionPlace,
   edge: 'start' | 'end',
   at: string,
 ): string {
   const line = JSON.stringify({
     schemaVersion: 1,
     kind: 'time_span',
-    eventId: sha256([ADAPTER, span, edge].join('\n')),
+    eventId: sha256(
+      [ADAPTER, span, edge, ...(place.hook && edge === 'end' ? [at] : [])].join('\n'),
+    ),
     occurredAt: at,
     observedAt: input.observedAt,
     stream: input.stream,
     source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
-    context: { delivery, session },
+    context: { delivery, session: place.session, ...(place.hook ? { client: 'claude-code' } : {}) },
     payload: { span, edge, phase: 'delivery', activity: 'work', waitReason: null },
   });
   parseObserverEvent(line);
@@ -247,7 +256,8 @@ export async function readWorkWindows(
   }
   const history = new Map<string, readonly { stretch: Stretch; delivery: string | null }[]>();
   const lines: string[] = [];
-  let placed = 0;
+  const placed = new Set<string>();
+  const visited = new Set<string>();
   let unplaced = 0;
   let stretchesWithoutDelivery = 0;
   for (const place of sessions) {
@@ -282,16 +292,25 @@ export async function readWorkWindows(
         continue;
       }
       const start = instant(stretch.from) < instant(place.since) ? place.since : stretch.from;
-      if (stretch.to !== null && instant(stretch.to) <= instant(start)) continue;
-      const span = sha256([ADAPTER, place.session, worktreeKey, String(index)].join('\n'));
-      lines.push(edgeLine(input, span, delivery, place.session, 'start', start));
-      if (stretch.to !== null)
-        lines.push(edgeLine(input, span, delivery, place.session, 'end', stretch.to));
+      const end =
+        place.until && (!stretch.to || instant(place.until) < instant(stretch.to))
+          ? place.until
+          : stretch.to;
+      if (end !== null && instant(end) <= instant(start)) continue;
+      // Keep existing identities for a file's first visit. A return in the same stretch
+      // must never reuse the opening edge of a previous visit.
+      const original = [ADAPTER, place.session, worktreeKey, String(index)].join('\n');
+      const span = place.hook
+        ? visitSpan(place.session, place.hook, start)
+        : sha256(visited.has(original) ? original + '\n' + instant(start) : original);
+      visited.add(original);
+      lines.push(edgeLine(input, span, delivery, place, 'start', start));
+      if (end !== null) lines.push(edgeLine(input, span, delivery, place, 'end', end));
       windows += 1;
     }
-    if (windows > 0) placed += 1;
+    if (windows > 0) placed.add(place.hook ? place.session : pseudonym('session', place.session));
   }
-  return { lines, placed, unplaced, stretchesWithoutDelivery };
+  return { lines, placed: placed.size, unplaced, stretchesWithoutDelivery };
 }
 
 /**

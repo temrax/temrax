@@ -99,7 +99,7 @@ test('versions and counts are judged by the exact tokens, including the nested v
       readObserverEvent(text.replace('"schemaVersion":2', '"schemaVersion":2.00000000000000001')),
     { code: 'invalid_document' },
   );
-  assert.throws(() => readJournalEntry(json(entry({ ...review, schemaVersion: 3 }))), {
+  assert.throws(() => readJournalEntry(json(entry({ ...review, schemaVersion: 4 }))), {
     code: 'unsupported_version',
   });
   assert.throws(

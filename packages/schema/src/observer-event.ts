@@ -1,10 +1,12 @@
 import version1 from '../observer-event-v1.schema.json' with { type: 'json' };
 import version2 from '../observer-event-v2.schema.json' with { type: 'json' };
+import version3 from '../observer-event-v3.schema.json' with { type: 'json' };
 import { checkVersion2 } from './observer-event-v2.ts';
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
 import {
   ObserverEventRefusal,
+  type HookRecordV2,
   type JournalEntry,
   type ObserverEvent,
   type ObserverEventOptions,
@@ -13,7 +15,7 @@ import {
 
 export * from './observer-event-types.ts';
 
-function compile(document: typeof version1 | typeof version2) {
+function compile(document: typeof version1 | typeof version2 | typeof version3) {
   return {
     event: compileResultSchema(document),
     entry: compileResultSchema({
@@ -24,7 +26,12 @@ function compile(document: typeof version1 | typeof version2) {
   };
 }
 
-const schemas = { 1: compile(version1), 2: compile(version2) };
+const schemas = { 1: compile(version1), 2: compile(version2), 3: compile(version3) };
+const hookRecord = compileResultSchema({
+  $schema: version3.$schema,
+  $defs: version3.$defs,
+  $ref: '#/$defs/hookRecordV2',
+});
 type Version = keyof typeof schemas;
 type Reader<T> = (text: string, options?: ObserverEventOptions) => T;
 // One line of the inbox or journal; anything larger is not an observer record.
@@ -42,7 +49,18 @@ function checkOptions(options: unknown): boolean {
   return options.freeText === true;
 }
 
-// Rules the JSON Schema cannot state. Both versions share the original checks.
+/** A staged marker has its own version, independent of the journal envelope. */
+export function parseHookRecordV2(text: string): HookRecordV2 {
+  const decoded = decodeJsonText(text, 4096, refuse);
+  if (Buffer.byteLength(text) > 4096) throw refuse('invalid_document');
+  readSchemaVersion(decoded, [2], refuse);
+  if (!hookRecord(decoded)) throw refuse('invalid_document');
+  const marker: HookRecordV2 = JSON.parse(text);
+  if (!isUtcTimestamp(marker.at)) throw refuse('invalid_document');
+  return marker;
+}
+
+// Rules the JSON Schema cannot state. All versions share the original clock checks.
 function checkEvent(event: ObserverEvent, freeText: boolean): void {
   for (const time of [event.occurredAt, event.observedAt])
     if (time !== null && !isUtcTimestamp(time)) throw new ObserverEventRefusal('invalid_document');
@@ -90,6 +108,10 @@ export const parseJournalEntry: Reader<Extract<JournalEntry, { schemaVersion: 1 
   [1],
 );
 
+/** The previous mixed readers still flag a newer line as an unsupported version. */
+export const readObserverEventThroughV2 = eventReader([1, 2]);
+export const readJournalEntryThroughV2 = journalReader([1, 2]);
+
 /** The current reader selects the closed schema of the exact version on each line. */
-export const readObserverEvent: Reader<ObserverEvent> = eventReader([1, 2]);
-export const readJournalEntry: Reader<JournalEntry> = journalReader([1, 2]);
+export const readObserverEvent: Reader<ObserverEvent> = eventReader([1, 2, 3]);
+export const readJournalEntry: Reader<JournalEntry> = journalReader([1, 2, 3]);

@@ -102,4 +102,5 @@ export function ignoreAll(namespacePath: string): void {
   }
 }
 
+export const hookLevels = (layout: StreamLayout) => [...layout.streamLevels, 'hooks'];
 export const inboxLevels = (layout: StreamLayout) => [...layout.streamLevels, 'inbox'];

@@ -119,8 +119,8 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
   ])
     assert.deepEqual(gapsOf(read(record)), gap('invalid_record', '1'));
   assert.deepEqual(
-    gapsOf(read(twin((record) => (record.schemaVersion = 2)))),
-    gap('unknown_format_version', '2'),
+    gapsOf(read(twin((record) => (record.schemaVersion = 3)))),
+    gap('unknown_format_version', '3'),
   );
   assert.deepEqual(
     gapsOf(read(twin((record) => delete record.schemaVersion))),

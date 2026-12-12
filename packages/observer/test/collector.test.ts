@@ -159,7 +159,7 @@ for (const destination of kinds) {
     const newer = `${String(Date.now()).padStart(16, '0')}-1-000001-${'cd'.repeat(8)}.json`;
     writeFileSync(
       join(inbox, newer),
-      `${JSON.stringify({ ...intervention(), schemaVersion: 3, future: 1 })}\n`,
+      `${JSON.stringify({ ...intervention(), schemaVersion: 4, future: 1 })}\n`,
     );
     const first = await observer.collect();
     assert.deepEqual([first.appended, first.pending], [2, 1]);

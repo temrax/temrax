@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
@@ -62,6 +63,8 @@ export interface Host {
   // The terminal of an interactive command, or `null` when standard input or standard error is no
   // terminal. Absent: there is none.
   readonly terminal?: () => Terminal | null;
+  // Lazily opened only for commands that explicitly read a record.
+  readonly stdin?: () => Readable;
   // The host's clock; `Date` when absent.
   readonly now?: () => Date;
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
@@ -141,6 +144,7 @@ export function processHost(): Host {
     wslExecution: (options) => wslExecution(options),
     wslShell: runWslShell,
     terminal: processTerminal,
+    stdin: () => process.stdin,
     now: () => new Date(),
   };
 }

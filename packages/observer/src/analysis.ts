@@ -27,6 +27,7 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
+import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
@@ -590,7 +591,7 @@ export function closedSpans(events: readonly Of<'time_span'>[]) {
       seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
     });
   }
-  return { closed, open: starts.size, unpaired };
+  return { closed, open: [...starts.values()], unpaired };
 }
 
 // SPEC runs of one cut: by `context.run` (or none), in time order, each start opens a run and the
@@ -659,28 +660,16 @@ function add(map: Map<string, number>, key: string, by: number): void {
 }
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
-function spansOf(events: readonly Of<'time_span'>[]) {
+function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | undefined) {
   const { closed, open } = closedSpans(events);
   const secondsByPhase = new Map<string, number>();
-  const waitSecondsByReason = new Map<string, number>();
-  const ci: { from: number; until: number }[] = [];
-  for (const { start, seconds } of closed) {
-    add(secondsByPhase, start.payload.phase, seconds);
-    if (start.payload.activity !== 'wait') continue;
-    const reason = start.payload.waitReason;
-    if (reason === 'ci' && start.context.session === undefined) {
-      const from = Date.parse(start.occurredAt!);
-      ci.push({ from, until: from + seconds * 1000 });
-    } else add(waitSecondsByReason, reason, seconds);
-  }
-  // Workflows can run in parallel and inside a queue stay. Keep each duration in its phase,
-  // but the delivery waits for CI only once during their overlap. Session waits stay separate.
-  let coveredUntil = -Infinity;
-  for (const { from, until } of ci.sort((a, b) => a.from - b.from)) {
-    add(waitSecondsByReason, 'ci', Math.max(0, until - Math.max(coveredUntil, from)) / 1000);
-    coveredUntil = Math.max(coveredUntil, until);
-  }
-  return { secondsByPhase, waitSecondsByReason, open };
+  for (const { start, seconds } of closed) add(secondsByPhase, start.payload.phase, seconds);
+  if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
+  return {
+    secondsByPhase,
+    waitSecondsByReason: waitSeconds(closed, open, activity),
+    open: open.length,
+  };
 }
 
 /**
@@ -820,6 +809,7 @@ export function analyze(input: AnalysisInput): Analysis {
       .map((delivery) => ({ delivery, merges: [] })),
   ];
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
+  const hooks = hookActivity(events);
   const analyses = allFacts.map((delivery): DeliveryAnalysis => {
     const id = delivery.delivery;
     const own = events.filter((event) => event.context.delivery === id);
@@ -838,6 +828,7 @@ export function analyze(input: AnalysisInput): Analysis {
     ) as Record<SharedPart, ValuationTotal | null>;
     const spans = spansOf(
       own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
+      hooks.get(id),
     );
     const total = spans.secondsByPhase.get('delivery');
     const interventions = own.filter(
@@ -875,6 +866,7 @@ export function analyze(input: AnalysisInput): Analysis {
       if (event.kind === 'gap') add(entry.gapEvents, gapKey(event), event.payload.records);
     }
     const adapters = new Set(held.map((event) => event.source.adapter));
+    if (hooks.has(id)) adapters.add('claude-hook');
     const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
@@ -1025,14 +1017,14 @@ function analyzeCuts(
         .map((item) => item.delivery),
       coverage: {
         gapEvents: recordOf(gapEvents),
-        openSpans: spans.open,
+        openSpans: spans.open.length,
         untimedSpanEdges,
         unpairedSpanEdges: spans.unpaired,
         complete:
           runs.closed > 0 &&
           runs.unpairedEdges === 0 &&
           spans.unpaired === 0 &&
-          spans.open === 0 &&
+          spans.open.length === 0 &&
           untimedSpanEdges === 0 &&
           runs.open === 0 &&
           runs.untimedEdges === 0 &&

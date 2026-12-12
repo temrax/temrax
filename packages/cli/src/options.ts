@@ -1,4 +1,18 @@
+import { posix, win32 } from 'node:path';
+import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
+
+// A fully qualified host path: absolute, and on Windows with a drive or share, not a lone root.
+export function hostPath(host: Pick<Host, 'platform'>, value: string, name: string): string {
+  const path = host.platform === 'win32' ? win32 : posix;
+  if (
+    value.includes('\0') ||
+    !path.isAbsolute(value) ||
+    (host.platform === 'win32' && path.parse(value).root.length < 2)
+  )
+    throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
+  return value;
+}
 
 // How one option is written: `value` takes the next argument, `flag` takes none, `list` takes the
 // next argument and may be given more than once.

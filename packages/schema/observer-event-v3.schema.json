@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Observer event, version 3 (client hook)",
+  "$ref": "#/$defs/event",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positiveCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "edge": {
+      "enum": ["start", "end"]
+    },
+    "hookRecordV2": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
+        "client": {
+          "const": "claude-code"
+        },
+        "event": {
+          "enum": [
+            "SessionStart",
+            "SessionEnd",
+            "UserPromptSubmit",
+            "Stop",
+            "SubagentStart",
+            "SubagentStop"
+          ]
+        },
+        "at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "session": {
+          "$ref": "#/$defs/digest"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "client",
+        "event",
+        "at",
+        "session",
+        "turn",
+        "agent",
+        "worktree",
+        "clientVersion"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "enum": ["SubagentStart", "SubagentStop"]
+            },
+            "agent": {
+              "$ref": "#/$defs/digest"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event": {
+              "enum": ["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop"]
+            },
+            "agent": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "const": "claude-hook"
+        },
+        "adapterVersion": {
+          "$ref": "#/$defs/positiveCount"
+        },
+        "formatVersion": {
+          "const": "2"
+        },
+        "clientVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["adapter", "adapterVersion", "formatVersion", "clientVersion"],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/identifier"
+        },
+        "cut": {
+          "$ref": "#/$defs/identifier"
+        },
+        "run": {
+          "$ref": "#/$defs/identifier"
+        },
+        "role": {
+          "$ref": "#/$defs/key"
+        },
+        "client": {
+          "const": "claude-code"
+        },
+        "session": {
+          "$ref": "#/$defs/digest"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["session", "client", "worktree"],
+      "additionalProperties": false
+    },
+    "time_span": {
+      "type": "object",
+      "properties": {
+        "span": {
+          "$ref": "#/$defs/digest"
+        },
+        "edge": {
+          "$ref": "#/$defs/edge"
+        },
+        "phase": {
+          "enum": ["session", "turn", "subagent"]
+        },
+        "activity": {
+          "const": "work"
+        },
+        "waitReason": {
+          "type": "null"
+        }
+      },
+      "required": ["span", "edge", "phase", "activity", "waitReason"],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 3
+        },
+        "kind": {
+          "const": "time_span"
+        },
+        "eventId": {
+          "$ref": "#/$defs/digest"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "observedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "stream": {
+          "enum": ["operational", "evaluation"]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "context": {
+          "$ref": "#/$defs/context"
+        },
+        "payload": {
+          "$ref": "#/$defs/time_span"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "eventId",
+        "occurredAt",
+        "observedAt",
+        "stream",
+        "source",
+        "context",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "journalEntry": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 3
+        },
+        "sequence": {
+          "$ref": "#/$defs/count"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/event"
+        }
+      },
+      "required": ["schemaVersion", "sequence", "recordedAt", "previous", "event"],
+      "additionalProperties": false
+    }
+  }
+}

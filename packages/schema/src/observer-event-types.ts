@@ -21,7 +21,7 @@ export interface EventContext {
   /** A 64-digit hex pseudonym, never the client's own session identifier. */
   readonly session?: string;
 }
-interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 = 1> {
+export interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 | 3 = 1> {
   readonly schemaVersion: V;
   readonly kind: K;
   /** SHA-256 of the emitter's stable source identity; the same record keeps the same id. */
@@ -294,11 +294,43 @@ export type ObserverEventV2 =
   | EventV2<'amendment', AmendmentPayload>
   | EventV2<'gap', GapPayload>;
 
-export type ObserverEvent = ObserverEventV1 | ObserverEventV2;
+export interface HookRecordV2 {
+  readonly schemaVersion: 2;
+  readonly client: 'claude-code';
+  readonly event:
+    'SessionStart' | 'SessionEnd' | 'UserPromptSubmit' | 'Stop' | 'SubagentStart' | 'SubagentStop';
+  readonly at: string;
+  readonly session: string;
+  readonly turn: string | null;
+  readonly agent: string | null;
+  readonly worktree: string | null;
+  readonly clientVersion: string | null;
+}
+
+export type ObserverEventV3 = Envelope<
+  'time_span',
+  KnownEventSource & {
+    readonly adapter: 'claude-hook';
+    readonly formatVersion: '2';
+    readonly clientVersion: string | null;
+  },
+  TimeSpanPayload & { readonly phase: 'session' | 'turn' | 'subagent'; readonly activity: 'work' },
+  3
+> & {
+  readonly occurredAt: string;
+  readonly context: EventContext & {
+    readonly client: 'claude-code';
+    readonly session: string;
+    readonly worktree: string | null;
+  };
+};
+
+export type ObserverEvent = ObserverEventV1 | ObserverEventV2 | ObserverEventV3;
 
 export type JournalEntry = (
   | { readonly schemaVersion: 1; readonly event: ObserverEventV1 }
   | { readonly schemaVersion: 2; readonly event: ObserverEventV2 }
+  | { readonly schemaVersion: 3; readonly event: ObserverEventV3 }
 ) & {
   /** Position in the append-only journal, starting at 0. */
   readonly sequence: number;

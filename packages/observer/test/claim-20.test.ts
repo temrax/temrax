@@ -450,7 +450,7 @@ test('prompt, answer and transcript fields refuse the record wherever they appea
 });
 
 test('claim 8 at the write boundary: invalid and unknown-version records refused, valid twin kept', () => {
-  assert.deepEqual(filterEvent({ ...intervention(), schemaVersion: 3 }, on), {
+  assert.deepEqual(filterEvent({ ...intervention(), schemaVersion: 4 }, on), {
     status: 'refused',
     reason: 'unsupported_version',
   });

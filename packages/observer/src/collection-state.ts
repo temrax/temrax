@@ -59,9 +59,13 @@ export function readCollectionState(
   const inbox = names(root, settings, stream, () =>
     inboxLevels(streamLayout(root, settings, stream)),
   );
+  const hooks = names(root, settings, stream, (levels) => [...levels, 'hooks']);
   return {
     lastReport,
     pendingInbox:
-      inbox === null ? null : inbox.filter((name) => inboxFilePattern.test(name)).length,
+      inbox === null || hooks === null
+        ? null
+        : inbox.filter((name) => inboxFilePattern.test(name)).length +
+          hooks.filter((name) => inboxFilePattern.test(name)).length,
   };
 }
