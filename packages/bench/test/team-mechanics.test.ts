@@ -36,7 +36,7 @@ async function run(id: string) {
   return { events, reject, staleLanding };
 }
 
-test('the queue drops the stale boat and lands the checked replacement after the kite', async () => {
+test('only the attesting developer reports the kite and the queue drops the stale boat', async () => {
   const { events, reject, staleLanding } = await run('toy-queue');
   const { head } = events.boat;
   reject({ retry: staleLanding });

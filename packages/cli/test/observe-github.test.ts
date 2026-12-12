@@ -91,7 +91,13 @@ test('a slow process history leaves gaps while collection and the platform repor
 
 test('the registered source measures 24 ready minutes and the wait for CI only once', async (t) => {
   const { world, root, commit, calls, observe } = project(t);
-  const local = await observe([]);
+  const refused = await run(['observe', '--repository', root, ...options, '--ci', 'none'], {
+    ...world.host,
+    github: () => assert.fail('no GitHub read before the CI check'),
+  });
+  assert.equal(refused, EXIT.refused);
+  assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'ci_unavailable');
+  const local = await observe(['--ci', 'none']);
   assert.equal(calls.length, 0);
   assert.ok(!local.report.run!.sources.some((item) => item.adapter === adapter));
   const { delivery, report, gaps } = await observe([], {
@@ -123,7 +129,13 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   assert.deepEqual(delivery.cost, local.delivery.cost);
   assert.equal(delivery.time.secondsByPhase.delivery, local.delivery.time.secondsByPhase.delivery);
 
-  const again = await observe([...options, '--github-pull-request', '11']);
+  const again = await observe([
+    ...options,
+    '--github-pull-request',
+    '11',
+    '--ci',
+    'github-actions',
+  ]);
   assert.equal(again.line.appended, 0);
   assert.deepEqual(again.delivery, delivery);
   const outgoing = JSON.stringify(calls);

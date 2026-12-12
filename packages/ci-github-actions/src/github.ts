@@ -5,7 +5,7 @@ import { CiRefusal } from '@temrax/core/ci';
 import dispatchSchema from '@temrax/schema/ci-dispatch-v1.schema.json' with { type: 'json' };
 import { fixedSecretPatterns } from '@temrax/schema/config';
 import { decodeJsonText } from '@temrax/schema/json-text';
-import type { GhRunner } from './gh.ts';
+import type { GhRunner } from '@temrax/core';
 
 const form = (pattern: string) => new RegExp(pattern, 'u');
 /** The fixed forms of the dispatch record, shared so a bound value always fits the record. */

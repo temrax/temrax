@@ -77,7 +77,7 @@ const refusalCode = (error: unknown) =>
 // `configuration` is what verify may plan with; `read` is the configuration read at the commit even
 // when verify refuses it for a reason of its own (store, adapter, check kinds), so the review check
 // still reports its role lists.
-async function configurationCheck(request: VerifyDoctorRequest): Promise<{
+export async function configurationCheck(request: VerifyDoctorRequest): Promise<{
   check: Check;
   configuration: BaseConfiguration | null;
   read: BaseConfiguration | null;
@@ -149,8 +149,14 @@ export async function verifyChecks(
   launcherPassed: boolean,
   slot: (name: string) => Execution,
   steps: string[],
+  base?: Awaited<ReturnType<typeof configurationCheck>>,
 ): Promise<{ checks: Check[]; config: EffectiveConfig | null }> {
-  const { check: configured, configuration, read, commit } = await configurationCheck(request);
+  const {
+    check: configured,
+    configuration,
+    read,
+    commit,
+  } = base ?? (await configurationCheck(request));
   const checks: Check[] = [
     configured,
     read === null
