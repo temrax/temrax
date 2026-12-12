@@ -3,9 +3,15 @@
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { AdapterRefusal, isBotAccount } from '@temrax/core/vcs';
+import { AdapterRefusal, isAppSlug } from '@temrax/core/vcs';
 import { isUtcTimestamp } from '@temrax/schema/json-text';
-import { ANSWER_LIMIT, decodeAnswer, PlatformUnavailable } from './answers.ts';
+import {
+  ACCOUNT_QUERY,
+  ANSWER_LIMIT,
+  decodeAnswer,
+  PlatformUnavailable,
+  readAccountAnswer,
+} from './answers.ts';
 import type { PlatformTarget } from './github.ts';
 
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
@@ -110,11 +116,10 @@ export async function openInstallation({ owner, name }: PlatformTarget, options:
     typeof installation.id !== 'number' ||
     !Number.isSafeInteger(installation.id) ||
     installation.id < 1 ||
-    typeof installation.app_slug !== 'string'
+    !isAppSlug(installation.app_slug)
   )
     throw new AdapterRefusal('invalid_record');
-  const login = installation.app_slug + '[bot]';
-  if (!isBotAccount(login)) throw new AdapterRefusal('invalid_record');
+  const slug = installation.app_slug;
   const issued = await request(
     transport,
     `/app/installations/${installation.id}/access_tokens`,
@@ -125,11 +130,17 @@ export async function openInstallation({ owner, name }: PlatformTarget, options:
     },
   );
   const token = installationToken(issued, options.now?.() ?? new Date());
-  return {
-    currentAccount: async () => login,
-    async graphql(query: string, variables: Readonly<Record<string, string | number>>) {
-      const bytes = await request(transport, '/graphql', token, 200, { query, variables });
-      return { exit: 0, document: decodeAnswer(bytes) };
-    },
-  };
+  async function graphql(query: string, variables: Readonly<Record<string, string | number>>) {
+    const bytes = await request(transport, '/graphql', token, 200, { query, variables });
+    return { exit: 0, document: decodeAnswer(bytes) };
+  }
+  async function currentAccount() {
+    const { document } = await graphql(ACCOUNT_QUERY, {});
+    if (!document) throw new AdapterRefusal('invalid_record');
+    return readAccountAnswer(document, slug);
+  }
+
+  // Refuse before the first pull read or job. Later writes and reports recheck the actor.
+  await currentAccount();
+  return { currentAccount, graphql };
 }

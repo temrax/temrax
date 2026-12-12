@@ -14,7 +14,12 @@ import {
 } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
-import { AdapterRefusal, actingAccount } from '@temrax/core/vcs';
+import {
+  AdapterRefusal,
+  matchesReviewAccount,
+  reportReview,
+  reviewAccount,
+} from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
 import { rulesDigest } from '@temrax/router';
@@ -50,6 +55,7 @@ import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { recordValidity } from '@temrax/gate';
+import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
@@ -82,6 +88,7 @@ import {
   utf8File,
 } from './review-input.ts';
 import { checkOutputFiles, writeJobRecordOf } from './route.ts';
+import { requireReadRole } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -92,9 +99,10 @@ const PULL_OPTIONS = {
   '--role': 'value',
   '--operation': 'value',
   ...VCS_OPTIONS,
+  ...APP_OPTIONS,
 } as const;
 
-export const REVIEW_STATUS_OPTIONS = { ...PULL_OPTIONS, ...APP_OPTIONS } as const;
+export const REVIEW_STATUS_OPTIONS = PULL_OPTIONS;
 
 export const REVIEW_RUN_OPTIONS = {
   ...CLIENT_OPTIONS,
@@ -131,6 +139,7 @@ interface PullTarget {
   readonly role: string;
   readonly operation: 'review' | 'role';
   readonly adapter: PullVcsChoice;
+  readonly ci: CiChoice;
 }
 
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
@@ -148,6 +157,7 @@ function pullTarget(host: Host, options: ParsedOptions): PullTarget {
     role: identifier(requiredValue(options, '--role'), '--role'),
     operation,
     adapter: pullVcsChoice(host, options),
+    ci: ciChoice(options),
   };
 }
 
@@ -288,10 +298,14 @@ async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
-  override: string | undefined,
+  request?: Pick<RunRequest, 'override'>,
 ): Promise<Planned> {
   const { vcs, pull } = await readPull(host, target);
-  const config = await baseConfig(target, pull.base, override);
+  const config = await baseConfig(target, pull.base, request?.override);
+  checkCi(target.ci, config);
+  if (request) requireReadRole(config, target.role);
+  createPrivateFolder(places.state, host.platform, host.environment);
+  if (request) mkdirSync(places.checkouts, { recursive: true });
   const records = await roleRecords(target);
   const newest = records.reduce<StoredGovernanceRecord<Kind> | null>(
     (latest, stored) =>
@@ -329,8 +343,7 @@ async function planReview(
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
   if (validity?.status === 'effective' && operationSettings(config).mode === 'team') {
-    const account = await actingAccount(vcs);
-    if (account === null || newest?.record.team?.account.toLowerCase() !== account.toLowerCase())
+    if (!newest || !(await matchesReviewAccount(vcs, newest.record)))
       throw new CliRefusal(
         'account_mismatch',
         'the current review must belong to the acting VCS account',
@@ -387,17 +400,18 @@ function answerSummary(answer: DomainAnswer) {
   };
 }
 
-// The report of a record through the adapter; a refusal is named, never thrown.
+// An account mismatch refuses the command. Other adapter failures remain report outcomes.
 async function report(
-  vcs: Vcs,
-  pull: PullRequest,
-  digest: string,
+  { vcs, pull, config }: Planned,
+  stored: StoredGovernanceRecord<Kind>,
   body: string,
 ): Promise<{ readonly status: 'reported' | 'repeated' } | { status: 'failed'; reason: string }> {
   try {
-    const receipt = await vcs.report(pull.id, { head: pull.head, record: digest, body });
+    const receipt = await reportReview(vcs, operationSettings(config).mode, pull, stored, body);
     return { status: receipt.repeated ? 'repeated' : 'reported' };
   } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'account_mismatch')
+      throw new CliRefusal(error.reason, 'only the attesting account can report a team review');
     if (error instanceof AdapterRefusal) return { status: 'failed', reason: error.reason };
     throw error;
   }
@@ -436,8 +450,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_STATUS_OPTIONS);
   const target = pullTarget(host, options);
   const places = placesOf(host.home);
-  createPrivateFolder(places.state, host.platform, host.environment);
-  const planned = await planReview(host, places, target, undefined);
+  const planned = await planReview(host, places, target);
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   host.write(
     JSON.stringify({
@@ -565,7 +578,7 @@ async function firstReview(
   const newest = read.verdicts
     .filter((stored) => stored.record.binding.assignment.role === role)
     .at(-1);
-  if (newest && operationSettings(config).mode === 'team' && newest.record.team === null)
+  if (newest && operationSettings(config).mode === 'team' && reviewAccount(newest.record) === null)
     throw new CliRefusal('account_missing', 'the first review has no team attestation');
   return newest === undefined
     ? null
@@ -620,9 +633,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const settings = clientSettings(host, options);
   const { target } = request;
   const places = placesOf(host.home);
-  createPrivateFolder(places.state, host.platform, host.environment);
-  mkdirSync(places.checkouts, { recursive: true });
-  const planned = await planReview(host, places, target, request.override);
+  const planned = await planReview(host, places, target, request);
   const { vcs, pull, pair, config, plan, read } = planned;
   const review = reviewSettings(config);
   const effect = mergeGovernanceSettings(config).verdict.effectLevel;
@@ -664,7 +675,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     const stored = planned.newest!;
     const answer = recordAnswer(stored.record, config);
     const body = reportBody(stored.digest, stored.record, null, answer, config, request.locale);
-    const reported = await report(vcs, pull, stored.digest, body);
+    const reported = await report(planned, stored, body);
     return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
       status: 'current',
       ...recordSummary(stored.digest, stored.record, config),
@@ -792,7 +803,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const record: Recorded = written.record;
   const answer = recordAnswer(record, config);
   const body = reportBody(written.digest, record, job.text, answer, config, request.locale);
-  const reported = await report(vcs, pull, written.digest, body);
+  const reported = await report(planned, written, body);
   return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
     status: 'written',
     repeated: written.repeated,

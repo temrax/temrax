@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, posix, resolve, win32 } from 'node:path';
-import { ConfigRefusal, loadConfig } from '@temrax/core/config';
+import { ConfigRefusal, loadConfig, type EffectiveConfig } from '@temrax/core/config';
 import {
   measurementLineEnabled,
   observationNamespace,
@@ -72,6 +72,7 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
+import { checkCi, ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { rootState } from './observe-root.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
@@ -99,6 +100,7 @@ const TARGET_OPTIONS = {
 } as const;
 
 export const OBSERVE_OPTIONS = {
+  ...CI_OPTIONS,
   ...TARGET_OPTIONS,
   ...GITHUB_OBSERVATION_OPTIONS,
   '--project-folder': 'list',
@@ -346,6 +348,7 @@ function observeRequest(
 // The configuration of the repository (or `--config-dir`): its observation section from version 2,
 // the documented defaults in version 1. The file is only read, never changed.
 async function observeSettings(request: { readonly configDir: string }): Promise<{
+  readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
   readonly assignmentRoles: readonly string[];
   readonly allowRequestedLine: boolean;
@@ -355,6 +358,7 @@ async function observeSettings(request: { readonly configDir: string }): Promise
       source: { kind: 'installation', directory: request.configDir },
     });
     return {
+      config,
       settings: observationSettings(config),
       assignmentRoles: config.router.assignments.map((assignment) => assignment.role),
       allowRequestedLine: measurementLineEnabled(config, 'local'),
@@ -928,7 +932,9 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options);
-  const { settings, assignmentRoles, allowRequestedLine } = await observeSettings(base);
+  const ci = ciChoice(options);
+  const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(base);
+  checkCi(ci, config);
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -938,6 +944,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     base,
     observationNamespace(settings).variablePrefix,
   );
+  if (request.github !== null && ci === 'none')
+    throw new CliRefusal('ci_unavailable', 'the GitHub observation source needs workflow runs');
   const observedAt = new Date().toISOString();
   const telemetry = { stream: request.stream, observedAt };
   let merges;

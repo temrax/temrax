@@ -15,6 +15,7 @@ import {
   lstatSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import type { CiVerifyPlanV2 } from '@temrax/schema/ci';
 import { ConfigRefusal } from '@temrax/core/config';
 import {
   EvidenceRefusal,
@@ -238,6 +239,53 @@ export async function basisRun(
   }
   if (newest === null) return null;
   return { plan: newest.plan, cases: await greenRunCases(store, newest.record, newest.plan) };
+}
+
+/** A matrix job admits the whole plan and runs only its assigned steps. Nothing here
+ * records a verify result or a green pointer. G alone sees the cases of the entire run. */
+export async function runVerificationPart(
+  input: VerificationInput,
+  plan: CiVerifyPlanV2,
+  index: number,
+): Promise<ExecutionRun | null> {
+  const { admission: admit, execution, history } = input;
+  const part = plan.parts[index - 1];
+  if (
+    !history ||
+    !part ||
+    plan.parts.length < 2 ||
+    recordDigest(admit.basePlan) !== plan.executionPlan
+  )
+    return null;
+  const count = countCases(admit.basePlan, input.inventory);
+  if (count.outcome !== 'counted' || count.notListable.length !== plan.parts.length) return null;
+  try {
+    const admission = await admitPlan({ ...admit, inventory: count.inventory });
+    if (admission.outcome !== 'admitted') return null;
+    const expected = plan.parts.flatMap((entry) => entry.obligations).sort();
+    if (canonicalJson(admission.steps.map((step) => step.id).sort()) !== canonicalJson(expected))
+      return null;
+    const approval = await readApproval(admit.store, admission.approval);
+    const scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
+    if (!approval || !scaffold) return null;
+    const base = await baseConfiguration(admit.candidate, admit.basePlan.base);
+    const before = growthBeforeStart(
+      approval,
+      scaffold,
+      history.basis,
+      base.settings.verify.growthApproval,
+    );
+    if (before.outcome === 'blocked') return null;
+    const assigned = new Set(part.obligations);
+    return await executePlan({
+      ...execution,
+      admission: { ...admission, steps: admission.steps.filter((step) => assigned.has(step.id)) },
+      obligations: execution.obligations.filter((entry) => assigned.has(entry.step.id)),
+    });
+  } catch (error) {
+    if (isRefusal(error)) return null;
+    throw error;
+  }
 }
 
 interface Outcome {

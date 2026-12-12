@@ -1,12 +1,7 @@
 // A bounded, optional source for one landing. Reads depend only on the chosen repository and
 // landing. Session files, reports, observation roots and journal contents are never inputs.
-import {
-  ghCommand,
-  readPullRunTimes,
-  readPullTimeline,
-  type GhRunner,
-  type PullTarget,
-} from '@temrax/ci-github-actions';
+import { ghCommand, type GhRunner } from '@temrax/core';
+import { readPullRunTimes, readPullTimeline, type PullTarget } from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import type { TelemetryContext } from '@temrax/core/observation';
 import type { DeliveryMerge } from '@temrax/observer';

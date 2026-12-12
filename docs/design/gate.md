@@ -82,7 +82,8 @@ on any refusal; the first refusal in this order decides:
 The record holds the sorted, unique surface IDs with their images and `acceptedAt` as given.
 The same record twice is stored once (`repeated`). Single-user mode takes the typed account
 on trust (`interactive-text-rule`). [Team mode](team-accounts.md) reads the account from
-the VCS adapter (`interactive-vcs-account`) and only asks for consent.
+the VCS adapter (`interactive-vcs-account`) and only asks for consent. Both writing and
+judgement require a personal account before checking the approver list.
 
 **The judgement.** The received acceptances are those of the subject's repository; one received
 twice is one. For each required surface, an acceptance names the surface when its `accepted.surfaces`
@@ -137,7 +138,9 @@ Per required assignment, with the roles whose policy is `other-model` last:
    `round_conflict`, each; then no record of the role decides or counts.
 2. The record of the highest round alone decides; an earlier round never counts, even when it is
    still effective. Each failing check below gives its reason, with the role and the record:
-   - `binding_mismatch`: the record is bound to another repository or pull request;
+   - `binding_mismatch`: the record is bound to another repository or pull request, or a team
+     record lacks a valid developer account. A v2 personal login and a v3 personal or
+     [bot login](bot-accounts.md) count under the same round and binding rules;
    - `validity_unknown`: `validity` is `unknown`;
    - `record_stale`: `validity` is `stale`;
    - `non_strict_review`: `standing.counts` is `false`; a counting standing adds its disclosure

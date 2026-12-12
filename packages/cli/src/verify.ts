@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { actingAccount } from '@temrax/core/vcs';
+import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
 import { ConfigRefusal, operationSettings } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
@@ -42,6 +42,8 @@ import {
   planScaffold,
   recordDigest,
   runVerification,
+  runVerificationPart,
+  type VerificationInput,
   storeApproval,
   VerifyRefusal,
   type AggregateToken,
@@ -56,6 +58,7 @@ import {
   mergeTree,
   storedConfirmations,
 } from '@temrax/verify';
+import { checkCi, ciChoice } from './ci.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -82,6 +85,7 @@ import {
   obligationsOf,
   planCandidate,
   PlanStopped,
+  readBase,
   stepEnvironment,
   verifyPlaces,
   type PlannedChange,
@@ -142,6 +146,10 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   [QUEUE_RUN]: {
     '--repository': 'value',
     '--plan': 'value',
+    '--part': 'value',
+    '--parts': 'value',
+    '--plan-digest': 'value',
+    '--part-tool': 'list',
     '--out': 'value',
     '--attempt': 'value',
     '--enforcing': 'list',
@@ -431,7 +439,8 @@ async function approvalOf(
     const account = await actingAccount(
       approvalAccount(host, approving.adapter, planned.candidate),
     );
-    if (!account) throw new CliRefusal('account_unavailable', 'the VCS account could not be read');
+    if (!isVcsAccount(account))
+      throw new CliRefusal('account_unavailable', 'a personal VCS account is required');
     const actor = { ...approver, account };
     const approval: PlanApproval = {
       ...common,
@@ -566,6 +575,12 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (name === QUEUE_RUN) {
     const node = toolPath(host, options, '--node') ?? host.node;
     const tools = new Map<string, ToolCommand>([['node', { executable: node, args: [] }]]);
+    const matrix = {
+      index: options.value('--part'),
+      count: options.value('--parts'),
+      digest: options.value('--plan-digest'),
+      tools: options.values('--part-tool'),
+    };
     return verifyQueueRun(
       host,
       {
@@ -574,6 +589,12 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         planFolder: hostPath(host, requiredValue(options, '--plan'), '--plan'),
         out: hostPath(host, requiredValue(options, '--out'), '--out'),
         attempt: attemptOf(requiredValue(options, '--attempt')),
+        ...(matrix.index !== undefined ||
+        matrix.count !== undefined ||
+        matrix.digest !== undefined ||
+        matrix.tools.length
+          ? { matrix }
+          : {}),
         tools,
       },
       async (runHost, request) => {
@@ -611,10 +632,47 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         }
         return { exit, line: parsed };
       },
+      async (request, queue) => {
+        const { planned, profile, inventory, plan, index, run } = queue;
+        const stateRoot = placesOf(host.home).state;
+        createPrivateFolder(stateRoot, host.platform, host.environment);
+        const places = verifyPlaces(stateRoot);
+        const journal = await journalFolder(planned.candidate, approvalStore(planned).ref, places);
+        mkdirSync(journal, { recursive: true });
+        const bound = boundLaunchers(request.repository, planned.basePlan, request.tools);
+        const input = verificationInput(
+          host,
+          { ...request, enforcing },
+          planned,
+          profile,
+          plan.binding.profile,
+          inventory,
+          run,
+          await layoutOf(planned),
+          journal,
+          bound,
+        );
+        if (plan.parts.length === 1) return runVerification(input);
+        return { green: null, execution: await runVerificationPart(input, plan, index) };
+      },
     );
   }
   const operation = name as Operation;
+  const ci = ciChoice(options);
   const request = verifyRequest(host, operation, options, enforcing);
+  // Confirmation creates a merge and worktree before normal planning reads the base.
+  if (ci === 'none') {
+    try {
+      const { config } = await readBase(request, request.base);
+      checkCi(ci, config);
+    } catch (error) {
+      if (error instanceof PlanStopped)
+        throw new CliRefusal(error.stop, 'the verification base was refused');
+      if (error instanceof VerifyRefusal)
+        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+      throw error;
+    }
+  }
   if (operation !== 'confirm') return verifyOperation(host, request, null);
   return confirm(host, request, verifyOperation);
 }
@@ -888,7 +946,20 @@ async function verifyOperation(
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
     bound = boundLaunchers(candidate.repository, planned.basePlan, request.tools);
-    const verification = await verifyCandidate(runId, layout);
+    const verification = await runVerification(
+      verificationInput(
+        host,
+        request,
+        planned,
+        profile,
+        profileDigest,
+        inventory,
+        runId,
+        layout,
+        journal!,
+        bound,
+      ),
+    );
     const end =
       window === null
         ? null
@@ -928,47 +999,58 @@ async function verifyOperation(
     if (window !== null)
       await finishWindow(planned, places, journal!, window, null).catch(() => null);
   }
+}
 
-  function verifyCandidate(
-    run: string,
-    layout: Awaited<ReturnType<typeof layoutOf>>,
-  ): Promise<Verification> {
-    // The slot state folder of verify runs, from the base configuration only.
-    const settings = verifyExecutionSettings(planned.configuration.config);
-    const approvals = approvalStore(planned);
-    return runVerification({
-      admission: {
-        candidate,
-        store: approvals,
-        approval: request.approval,
-        base: planned.base,
-        contract: request.contract,
-        profile: profileDigest,
-        basePlan: planned.basePlan,
-        layout,
-        enforcing: request.enforcing,
-        checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
-      },
-      inventory,
-      execution: {
-        run,
-        obligations: obligationsOf(planned),
-        checkout: candidate,
-        adapter: planned.adapter,
-        slots: openSlots({ stateRoot, settings }),
-        tools: request.tools,
-        launchers: bound.launchers,
-        environment: profile.environment,
-        store: localEvidenceStore(places.evidence),
-        journal: journal!,
-        host: executionHost(host, stateRoot, settings.slots.stateDir),
-        records: { basePlan: planned.basePlan, contract: request.contract, approvals },
-        // No grant: the installation has no protected grant configuration, so nothing is reused.
-        reuse: { grant: null, resume: null },
-      },
-      ...(request.history === undefined ? {} : { history: request.history }),
-    });
-  }
+function verificationInput(
+  host: Host,
+  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'history'>,
+  planned: PlannedChange,
+  profile: Profile,
+  profileDigest: string,
+  inventory: Awaited<ReturnType<typeof countInventory>>,
+  run: string,
+  layout: Awaited<ReturnType<typeof layoutOf>>,
+  journal: string,
+  bound: BoundLaunchers,
+): VerificationInput {
+  const candidate = planned.candidate;
+  const stateRoot = placesOf(host.home).state;
+  const places = verifyPlaces(stateRoot);
+  // The slot state folder of verify runs, from the base configuration only.
+  const settings = verifyExecutionSettings(planned.configuration.config);
+  const approvals = approvalStore(planned);
+  return {
+    admission: {
+      candidate,
+      store: approvals,
+      approval: request.approval,
+      base: planned.base,
+      contract: request.contract,
+      profile: profileDigest,
+      basePlan: planned.basePlan,
+      layout,
+      enforcing: request.enforcing,
+      checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
+    },
+    inventory,
+    execution: {
+      run,
+      obligations: obligationsOf(planned),
+      checkout: candidate,
+      adapter: planned.adapter,
+      slots: openSlots({ stateRoot, settings }),
+      tools: request.tools,
+      launchers: bound.launchers,
+      environment: profile.environment,
+      store: localEvidenceStore(places.evidence),
+      journal,
+      host: executionHost(host, stateRoot, settings.slots.stateDir),
+      records: { basePlan: planned.basePlan, contract: request.contract, approvals },
+      // No grant: the installation has no protected grant configuration, so nothing is reused.
+      reuse: { grant: null, resume: null },
+    },
+    ...(request.history === undefined ? {} : { history: request.history }),
+  };
 }
 
 async function layoutOf(planned: PlannedChange) {

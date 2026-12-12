@@ -3,6 +3,7 @@
 // adapter; callers depend on this interface only, never on a provider package.
 import type { CiDispatchRecord, CiObligationOutcome, CiProvider } from '@temrax/schema/ci';
 import type { EvidenceStore } from './evidence.ts';
+import type { Ci } from './vcs.ts';
 
 export type {
   CiDispatchRecord,
@@ -57,12 +58,14 @@ export type CiCollection =
  * stores nothing.
  */
 export interface CiAdapter {
-  readonly provider: CiProvider;
+  // Only a real provider can appear in a dispatch record.
+  readonly provider: CiProvider | 'none';
   dispatch(head: string, obligations: readonly string[]): Promise<CiDispatchRecord>;
   collect(dispatch: CiDispatchRecord, store: EvidenceStore): Promise<CiCollection>;
 }
 
 export type CiRefusalCode =
+  | 'ci_unavailable'
   | 'invalid_request'
   | 'unbound_dispatch'
   | 'ref_moved'
@@ -91,3 +94,15 @@ export class CiRefusal extends Error {
     this.code = code;
   }
 }
+
+async function unavailable(): Promise<never> {
+  throw new CiRefusal('ci_unavailable');
+}
+
+/** No dispatch, result, artifact or commit status exists to consult. */
+export const noneCi = Object.freeze<CiAdapter & Ci & { provider: 'none' }>({
+  provider: 'none',
+  dispatch: unavailable,
+  collect: unavailable,
+  status: unavailable,
+});

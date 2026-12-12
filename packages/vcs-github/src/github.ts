@@ -3,6 +3,7 @@
 // expected head, and keeps reports in the local records repository. It never merges directly: a
 // platform cannot be held to the bound tree before a direct merge, so a target without a merge
 // queue is refused. `docs/design/vcs-github.md` is the note.
+import type { GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
   MergeRequest,
@@ -32,17 +33,7 @@ import {
 import { mergeTree, type LocalRepository } from './git.ts';
 import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
-/**
- * Runs `gh` once with an argument vector the adapter built and returns its exit code (`null` when
- * it did not complete) and standard output; the shape of `ci-github-actions`' `GhRunner`.
- */
-export interface GitHubRunner {
-  run(
-    args: readonly string[],
-    input: Uint8Array | null,
-    limit: number,
-  ): Promise<{ readonly exit: number | null; readonly stdout: Uint8Array }>;
-}
+export type GitHubRunner = GhRunner;
 
 export interface GitHubVcsOptions {
   /** The repository at the platform, `owner/name`. */

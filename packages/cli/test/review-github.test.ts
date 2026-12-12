@@ -6,20 +6,24 @@
 // record against the tip. Repositories, records, accounts and keys are invented.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { judgePreliminary } from '@temrax/gate';
+import { contractHead } from '../../gate/test/support/world.ts';
 import { loadConfig } from '@temrax/core/config';
 import { releasedPaths, verdictValidity } from '@temrax/review';
 import type { ReviewView } from '@temrax/router';
 import { parseGovernanceRecord } from '@temrax/schema/governance';
 import type { Verdict } from '@temrax/schema/governance';
 import type { Execution } from '@temrax/supervisor/execution';
-import { changedPaths, gitGovernanceStore } from '@temrax/verify';
+import { changedPaths, gitGovernanceStore, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
+import { pairViews } from '../src/gate-views.ts';
 import { readJobView } from '../src/job-run.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
@@ -264,7 +268,117 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
   };
 }
 
-test('team review requires the acting login on reuse and an attested first review for a second role', async (t) => {
+test('the gate counts the stored app verdict and a change of viewer stops its report', async (t) => {
+  const config = {
+    ...CONFIG,
+    ...teamProject,
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: 'repository' }] },
+    mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+  };
+  const p = onPlatform(t, config);
+  const { world } = p;
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ format: 'pem', type: 'pkcs1' })
+    .toString();
+  const keyFile = world.file('disposable-review-material', key);
+  const token = 'invented-installation-value';
+  const args = (extra: string[] = []) => {
+    const argv = p.args('run', extra);
+    argv.splice(argv.indexOf('--gh'), 2, '--github-app-id', '56', '--github-app-key', keyFile);
+    return argv;
+  };
+  const login = 'toy-owner[bot]';
+  const viewers = ['toy-owner[Bot]', login, login, 'other[bot]'];
+  const providerRequests: string[] = [];
+  let pulls = 0;
+  const host: Host = {
+    ...p.host,
+    now: () => new Date(0),
+    transport: async (url, init) => {
+      if (!url.startsWith('https://api.github.com/')) {
+        providerRequests.push(String(init.body));
+        return p.host.transport(url, init);
+      }
+      if (url.endsWith('/installation'))
+        return Response.json({ id: 41, app_id: 56, app_slug: 'toy-owner', suspended_at: null });
+      if (url.endsWith('/access_tokens'))
+        return Response.json({ token, expires_at: '1970-01-01T01:00:00Z' }, { status: 201 });
+      const { query } = JSON.parse(String(init.body));
+      if (query === 'query { viewer { login } }')
+        return Response.json({ data: { viewer: { login: viewers.shift() ?? login } } });
+      pulls++;
+      return new Response(
+        pullAnswer({ headRefOid: world.candidate, baseRef: { target: { oid: p.tip } } }),
+      );
+    },
+  };
+
+  // The malformed viewer stops even the pull read and provider preflight.
+  assert.equal(await run(args(), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'vcs_refused');
+  assert.equal(pulls, 0);
+  assert.equal(providerRequests.length, 0);
+  assert.deepEqual(p.verdicts(), []);
+
+  // The installation opens and writes as the same bot. The report sees a different login.
+  const probe = join(world.root, 'review-probe.json');
+  const write = args(['--probe-record', probe]);
+  assert.equal(await run(write, host), EXIT.refused);
+  assert.equal(p.last().refusal, 'account_mismatch');
+  assert.equal(git(world.repository, ['for-each-ref', 'refs/temrax/reports']), '');
+  const records = { repository: world.repository, git: gitPath() };
+  const stored = await gitGovernanceStore(records, 'verdict').list();
+  assert.equal(stored.length, 1);
+  const { record, digest } = stored[0]!;
+  assert.equal(record.schemaVersion, 3);
+  assert.deepEqual(record.team, { account: login });
+
+  assert.equal(await run(args(), host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+  assert.equal(p.last().record.digest, digest);
+  assert.equal(p.api.requests, 1);
+  const report = git(world.repository, ['show', `refs/temrax/reports/${PULL}:${digest}.md`]);
+  const result = readFileSync(write[write.indexOf('--result') + 1]!, 'utf8');
+  const output = JSON.stringify([
+    world.lines,
+    world.output,
+    stored,
+    report,
+    result,
+    readFileSync(probe, 'utf8'),
+    providerRequests,
+  ]);
+  for (const forbidden of [token, key.split('\n')[1]!, 'disposable-review-material'])
+    assert.ok(!output.includes(forbidden));
+
+  const contract = await storeContract(
+    { ...records, ref: 'refs/temrax/contracts' },
+    contractHead({ risks: [], surfaces: [] }),
+    [],
+  );
+  const gate = await judgePreliminary({
+    git: records,
+    subject: {
+      repository: NAME,
+      pullRequest: PULL,
+      base: p.tip,
+      head: world.candidate,
+      merge: world.candidate,
+    },
+    contract,
+    green: null,
+    verification: null,
+    viewOf: pairViews(host, placesOf(world.home), records),
+  });
+  assert.equal(gate.status, 'judged');
+  assert.deepEqual(
+    gate.judgement.counted.verdicts,
+    [digest],
+    JSON.stringify(gate.judgement.reasons),
+  );
+});
+
+test('team review requires CI, the attesting login at report and reuse, and an attested first role', async (t) => {
   const config = {
     ...CONFIG,
     ...teamProject,
@@ -291,6 +405,7 @@ test('team review requires the acting login on reuse and an attested first revie
       ),
   });
   let login = 'Example-Developer';
+  let accountReads = 0;
   const host: Host = {
     ...p.host,
     github: (gh) => ({
@@ -304,22 +419,35 @@ test('team review requires the acting login on reuse and an attested first revie
             '-f',
             'query=query { viewer { login } }',
           ]);
-          return { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) };
+          // The credential changes between attesting and reporting the new verdict.
+          const acting = ++accountReads === 2 ? 'Someone-Else' : login;
+          return {
+            exit: 0,
+            stdout: Buffer.from(JSON.stringify({ data: { viewer: { login: acting } } })),
+          };
         }
         const runner = args.includes(`number=${legacy}`) ? other.runner : p.host.github!(gh);
         return runner.run(args, input, limit);
       },
     }),
   };
-  assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(await run(p.args('run', ['--ci', 'none']), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'team_ci_required');
+  assert.equal(p.api.requests, 0);
+  assert.equal(accountReads, 0);
+  assert.equal(await run(p.args('run', ['--ci', 'github-actions']), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'account_mismatch');
+  assert.equal(git(p.world.repository, ['for-each-ref', 'refs/temrax/reports']), '');
   const first = p.verdicts()[0]!;
+  assert.equal(first.schemaVersion, 3);
   assert.deepEqual(first.team, { account: login });
   login = 'Someone-Else';
   assert.equal(await run(p.args('run'), host), EXIT.refused);
   assert.equal(p.last().refusal, 'account_mismatch');
   login = 'example-developer';
-  assert.equal(await run(p.args('run'), host), EXIT.passed);
+  assert.equal(await run(p.args('run', ['--ci', 'github-actions']), host), EXIT.passed);
   assert.equal(p.last().status, 'current');
+  assert.deepEqual(p.last().report, { status: 'reported' });
   assert.equal(p.api.requests, 1);
 
   // The same effective first review on a second pull request predates team attestation.
@@ -356,7 +484,7 @@ test('review on GitHub: the record binds the merge base and the head; main movin
   assert.equal(status.head, p.world.candidate);
   assert.equal(status.reviewBase, p.world.base);
 
-  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(await run(p.args('run', ['--ci', 'none']), p.host), EXIT.passed);
   const line = p.last();
   assert.equal(line.status, 'written', JSON.stringify(line));
   assert.equal(line.outcome, 'approve');

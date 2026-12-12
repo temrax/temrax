@@ -242,7 +242,7 @@ async function writeRecord<K extends ReviewKind>(
   if (operationSettings(config).mode === 'team') {
     const account = await actingAccount(input.vcs);
     if (account === null) return refused('account_unavailable');
-    attestation = { schemaVersion: 2, team: { account } };
+    attestation = { schemaVersion: 3, team: { account } };
   }
   const record = build(result, used.used, attestation);
   const refusal = readerRefusal(record);

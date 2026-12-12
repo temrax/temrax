@@ -3,13 +3,14 @@
 // store), or GitHub's, which reaches the platform through `gh` or an app and keeps records and reports
 // in a local repository of the platform's. `docs/design/vcs-github.md` is the note.
 import { realpathSync } from 'node:fs';
-import { ghCommand } from '@temrax/ci-github-actions';
+import { ghCommand } from '@temrax/core';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { AccountReader, PullRequest, PullTarget, Vcs } from '@temrax/core/vcs';
 import { githubAccount, githubAppVcs, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
 import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { CI_OPTIONS } from './ci.ts';
 import type { Host } from './host.ts';
 import { choice, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -17,7 +18,7 @@ import { CliRefusal } from './outcome.ts';
 import { hostPath } from './settings.ts';
 
 /** The options that choose the adapter. */
-export const VCS_OPTIONS = { '--vcs': 'value', '--gh': 'value' } as const;
+export const VCS_OPTIONS = { '--vcs': 'value', '--gh': 'value', ...CI_OPTIONS } as const;
 export const APP_OPTIONS = { '--github-app-id': 'value', '--github-app-key': 'value' } as const;
 
 /** The VCS adapters the commands compose: `local` unless `--vcs` names `github`. */

@@ -18,6 +18,7 @@ test('only the repository installation authenticated by this app can name the de
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const privateKeyPath = join(root, 'disposable');
   const calls: { url: string; init: RequestInit }[] = [];
+  let login = 'example-dev[bot]';
   let lookup = installation;
   let grant = issued;
   const options: GitHubAppVcsOptions = {
@@ -31,6 +32,8 @@ test('only the repository installation authenticated by this app can name the de
       calls.push({ url, init });
       if (url.endsWith('/installation')) return Response.json(lookup);
       if (url.endsWith('/access_tokens')) return Response.json(grant, { status: 201 });
+      if (JSON.parse(String(init.body)).query === 'query { viewer { login } }')
+        return Response.json({ data: { viewer: { login } } });
       return new Response(pullAnswer({}));
     },
   };
@@ -50,11 +53,13 @@ test('only the repository installation authenticated by this app can name the de
       ['GET', 'https://api.github.com/repos/example-owner/example-repo/installation', 'error'],
       ['POST', 'https://api.github.com/app/installations/75/access_tokens', 'error'],
       ['POST', 'https://api.github.com/graphql', 'error'],
+      ['POST', 'https://api.github.com/graphql', 'error'],
+      ['POST', 'https://api.github.com/graphql', 'error'],
     ],
   );
   assert.deepEqual(JSON.parse(String(calls[1]!.init.body)), { repositories: ['example-repo'] });
   const authorization = calls.map(({ init }) => new Headers(init.headers).get('authorization'));
-  assert.equal(authorization[2], 'Bearer ' + token);
+  assert.ok(authorization.slice(2).every((value) => value === 'Bearer ' + token));
   assert.equal(authorization[0], authorization[1]);
 
   // Independent oracle: verify the actual wire signature with only the public key.
@@ -79,6 +84,12 @@ test('only the repository installation authenticated by this app can name the de
     assert.equal(calls.length, 1);
   }
   lookup = installation;
+  for (login of ['example-dev', 'example-dev[Bot]', 'other[bot]', 'example-dev[bot][bot]']) {
+    calls.length = 0;
+    await assert.rejects(githubAppVcs(options), { reason: 'invalid_record' });
+    assert.equal(calls.length, 3);
+  }
+  login = 'example-dev[bot]';
   grant = { ...issued, expires_at: now().toISOString() };
   await assert.rejects(githubAppVcs(options), { reason: 'invalid_record' });
 });

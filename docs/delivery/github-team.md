@@ -15,10 +15,13 @@ cannot demonstrate enforcement.
   on the test repository. Give the app repository access to contents, pull requests and
   merge queues. Keep the app off the approver list. Keep signing material outside all
   checkouts and runners. Use separate developer sessions and one shared records repository.
-- Check that the trusted PR client can open a draft as each actor and that both the writer
-  and the server pin can round-trip the full bot login in a [team attestation](../design/team-accounts.md).
-  Stop if either precondition fails. A personal PR carrying an app name in its text
-  cannot establish a second developer.
+- The checked PR client must support app signing, repository-scoped installation grants,
+  draft creation and marking ready under each actor. It must check the merging account with
+  the installation's authenticated viewer for app submissions. The personal user endpoint
+  alone cannot establish the app's identity. Verify the normal text checks and expected-head
+  binding on both paths. Stop until the client supports these operations.
+- Check that the writer and the server pin both read [v3 team reviews](../design/bot-accounts.md)
+  and preserve historical v1 and v2 records. Keep CI on GitHub Actions for both developers.
 
 ## Run two deliveries
 
@@ -28,8 +31,10 @@ cannot demonstrate enforcement.
    Each developer opens their own draft through the checked PR client. Save the PR
    numbers and GitHub author logins. Check that the second author is the installation's
    bot and the two logins differ.
-2. For each final head H, collect the required review and read back the stored verdict
-   by digest. Compare its repository, pull request, head and `team.account` with GitHub.
+2. For each final head H, run the required `temrax review run` with `--vcs github`.
+   Select `--gh <program>` for the person and `--github-app-id <id> --github-app-key <absolute-file>`
+   for the app. Read the v3 verdict by digest. Compare its repository, pull request, head
+   and full `team.account` with GitHub. Check that the report used the same login.
    The architect confirms each predicted merge in a separate session. Use a listed
    approver for any required acceptance. An interactive app attempt must return
    `approver_unlisted` without moving the acceptance ref.
@@ -64,5 +69,5 @@ Fetch the objects and check these equalities independently.
 
 Check the target history and post-merge audit. Reject a run with a missing binding, a stale
 publication or only preliminary green results. Keep credentials, key paths and raw HTTP
-traffic out of the evidence. The recorded responses in `github-team.test.ts` exercise
-the adapter and queue reads offline. Live platform observation supplies the landing proof.
+traffic out of the evidence. The recorded responses in `github-team.test.ts` and
+`review-github.test.ts` exercise the adapter, stored review, preliminary gate and queue reads offline. Live platform observation supplies the landing proof.

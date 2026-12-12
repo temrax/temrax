@@ -1,6 +1,8 @@
 // The VCS and CI contracts of the shared kernel (record 0012 decisions 2 and 7, record 0002
 // decision 14): domain packages take these as parameters and never import an adapter; the entry
 // layer builds the adapter and passes it in. `docs/design/vcs-contracts.md` describes the binding.
+import type { ReviewAttestation } from '@temrax/schema/governance';
+import type { OperationMode } from './config.ts';
 
 export type RevisionPair = Readonly<{ id: number; base: string; head: string }>;
 /** `queued`: the request waits in a merge queue; `main` has not moved yet. */
@@ -102,14 +104,43 @@ export function isReviewReport(value: unknown): value is ReviewReport {
   );
 }
 
-/** The account form shared with mergeGovernance.approvers. */
-export function isVcsAccount(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value);
+const appSlugForm = '[a-z0-9][a-z0-9-]{0,94}';
+const appSlug = new RegExp(`^${appSlugForm}$`, 'u');
+const appLogin = new RegExp(`^(${appSlugForm})\\[bot\\]$`, 'u');
+
+export function isAppSlug(value: unknown): value is string {
+  return typeof value === 'string' && appSlug.test(value);
 }
 
-/** Keep an app distinct from a person with the same name, including in approver checks. */
-export function isBotAccount(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,94}\[bot\]$/u.test(value);
+/** An installation may attest only under the bot login belonging to its own platform slug. */
+export function isAppAccount(value: unknown, slug?: string): value is string {
+  if (typeof value !== 'string') return false;
+  const match = appLogin.exec(value);
+  return match !== null && (slug === undefined || match[1] === slug);
+}
+
+/** Validate the exact login before comparing it or writing it into a record. */
+export function vcsAccountKind(value: unknown): 'person' | 'bot' | null {
+  if (typeof value !== 'string') return null;
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value)) return 'person';
+  return isAppAccount(value) ? 'bot' : null;
+}
+
+/** The personal account form shared with mergeGovernance.approvers. */
+export function isVcsAccount(value: unknown): value is string {
+  return vcsAccountKind(value) === 'person';
+}
+
+export function sameVcsAccount(left: string | null, right: string | null): boolean {
+  if (!left || !right) return false;
+  const kind = vcsAccountKind(left);
+  return (
+    kind !== null && kind === vcsAccountKind(right) && left.toLowerCase() === right.toLowerCase()
+  );
+}
+
+export function isListedPerson(account: string, approvers: readonly string[]): boolean {
+  return isVcsAccount(account) && approvers.some((name) => sameVcsAccount(name, account));
 }
 
 export interface Vcs {
@@ -140,13 +171,40 @@ export type AccountReader = Pick<Vcs, 'currentAccount'>;
 export async function actingAccount(vcs: AccountReader | undefined): Promise<string | null> {
   try {
     const account = await vcs?.currentAccount();
-    return isVcsAccount(account) || isBotAccount(account) ? account : null;
+    return account !== undefined && vcsAccountKind(account) !== null ? account : null;
   } catch {
     return null;
   }
 }
 
+/** A personal attestation from v2 still counts. Only v3 can name an app. */
+export function reviewAccount(record: ReviewAttestation): string | null {
+  const account = record.team?.account;
+  if (!account) return null;
+  const kind = vcsAccountKind(account);
+  if (record.schemaVersion === 2 && kind === 'person') return account;
+  return record.schemaVersion === 3 && kind !== null ? account : null;
+}
+
+export async function matchesReviewAccount(vcs: AccountReader, record: ReviewAttestation) {
+  return sameVcsAccount(reviewAccount(record), await actingAccount(vcs));
+}
+
+/** Re-read the acting account at publication, even after a successful write or reuse check. */
+export async function reportReview(
+  vcs: Pick<Vcs, 'currentAccount' | 'report'>,
+  mode: OperationMode,
+  pull: Pick<PullRequest, 'id' | 'head'>,
+  stored: { readonly digest: string; readonly record: ReviewAttestation },
+  body: string,
+): Promise<ReportReceipt> {
+  if (mode === 'team' && !(await matchesReviewAccount(vcs, stored.record)))
+    throw new AdapterRefusal('account_mismatch');
+  return vcs.report(pull.id, { head: pull.head, record: stored.digest, body });
+}
+
 export type RefusalReason =
+  | 'account_mismatch'
   | 'invalid_input'
   | 'invalid_repository'
   | 'invalid_record'

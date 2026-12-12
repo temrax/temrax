@@ -55,6 +55,8 @@ test('the app can enqueue the bound head but cannot accept as the similarly name
       if (fail) throw new Error([token, key, privateKeyPath].join(' '));
       if (new Headers(init.headers).get('authorization') !== 'Bearer ' + token) throw new Error();
       const body = JSON.parse(String(init.body));
+      if (body.query === 'query { viewer { login } }')
+        return Response.json({ data: { viewer: { login: 'toy-owner[bot]' } } });
       requests.push(body);
       return new Response(body.query === READ_QUERY ? pullAnswer(pull) : enqueueAnswer());
     },

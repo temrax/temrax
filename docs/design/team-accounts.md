@@ -18,9 +18,10 @@ option can supply the account. Like the pull request commands, `verify approve` 
 `verify confirm` use the local adapter by default and take `--vcs github --gh <path>`
 to select GitHub.
 
-The writer uses the [governance account form](governance-records.md#forms), keeps the
-returned spelling and includes the account in the canonical record before computing its
-digest. Account comparisons ignore case. The model profile and declared authors retain
+A developer can use a [personal or bot login](bot-accounts.md). All approvals require a
+[personal account](governance-records.md#forms). The writer keeps the returned spelling
+in the canonical record before computing its digest. Compare valid logins of the same
+kind in full, ignoring ASCII case. The model profile and declared authors retain
 their separate meanings.
 
 ## Record versions
@@ -31,8 +32,8 @@ writers keep their existing formats and need no account lookup.
 <!-- prettier-ignore -->
 | Record | Single-user write | Team write |
 | --- | --- | --- |
-| Review verdict | `verdict` v1, `team: null` | `verdict` v2, `team: { account }` identifies the developer attesting to the result |
-| QA or role result | `role-result` v1, `team: null` | `role-result` v2, the same `team: { account }` |
+| Review verdict | `verdict` v1, `team: null` | `verdict` v3, `team: { account }` identifies the developer attesting to the result |
+| QA or role result | `role-result` v1, `team: null` | `role-result` v3, the same `team: { account }` |
 | Plan approval | `plan-approval` v1 | `plan-approval` v3, `subject: null` |
 | Confirmation | `plan-approval` v2 | `plan-approval` v3, `subject` holds the predicted merge's base, PR head and tree |
 | Surface acceptance | `acceptance` v1, typed `approver.account` and `interactive-text-rule` | `acceptance` v2, platform `approver.account` and `interactive-vcs-account` provenance |
@@ -58,7 +59,7 @@ It supplies no human approval, so its decision needs no account of its own.
 ## What a reader can establish
 
 Readers validate each stored version exactly, including historical entries in a mixed
-store. Admission and confirmation lookup require the protected base configuration and a
+store. A v2 review still counts for a person. Only v3 can attest under a bot login. Admission and confirmation lookup require the protected base configuration and a
 matching operating mode. Single-user mode uses v1 approvals and v2 confirmations marked
 `single-user`. Team mode requires v3 for both operations. In team mode a record without the
 required platform account cannot count, even if an old approval says `team` or a typed

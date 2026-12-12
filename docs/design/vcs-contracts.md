@@ -36,6 +36,39 @@ way it composes stack adapters in `packages/cli/src/stacks.ts`. The dependency t
 who may declare an adapter: rows 5 to 10 cannot, the bench and the entry layer can. The earlier rule
 that only the bench may declare `vcs-local` is gone with the move.
 
+## Choosing CI on the host
+
+`review status`, `review run`, `gate` (including `--preliminary`), `gate accept`,
+`verify approve`, `verify confirm` and `doctor` take `--ci github-actions|none` independently
+of `--vcs local|github`. The defaults are `local` and `github-actions`. Choosing Actions
+starts no workflow. Only the GitHub VCS choice requires `--gh` on these commands.
+Like VCS, CI stays a command-line choice until a second CI platform warrants a configuration
+field. The configuration version stays unchanged.
+
+In single-user mode `--vcs github --ci none` still allows review, local gate decisions
+and platform diagnostics. The gate still requires its usual evidence. The `noneCi` adapter
+in `@temrax/core/ci` rejects dispatch, collection (including artifacts) and status with
+`ci_unavailable`. No operation returns a synthetic result. The older `disabledCi` status
+belongs to the foundation bench replay. It never answers for `--ci none`.
+
+`observe` also takes `--ci`. Its optional GitHub source reads workflow runs, so selecting
+that source by option or environment with `none` gives `ci_unavailable` before collection.
+Local observation needs no CI. The Actions jobs `gate queue-plan`, `gate queue-run`,
+`verify queue-run` and `verify --ci-shard` stay bound to Actions and reject the option.
+
+The [team preset](operating-presets.md) requires the server workflow. A team base refuses
+`none` with `team_ci_required` before review, judgement, acceptance or plan approval.
+Observation uses its project configuration. Doctor names the provider in `ci.adapter`
+and reports a blocking error before probes if either configuration requires team mode.
+
+For a [team review](team-accounts.md), `reportReview` reads the acting VCS account
+immediately before calling `Vcs.report` for a new or reused verdict or role result.
+The [whole login](bot-accounts.md) must match the record's `team.account` ignoring
+ASCII case. Only v3 can name a bot. A failed lookup, absent
+attestation or different login gives `account_mismatch` and leaves the report store
+untouched. A verdict already written remains available to its developer. Single-user
+reporting needs no account lookup.
+
 ## Binding
 
 `merge` checks, in this order:

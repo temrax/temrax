@@ -19,6 +19,11 @@ The prompt check covers secret patterns and raw diffs. Only the brief's UTF-8
 text goes to standard input. The private input and output locations stay outside both
 writable roots.
 
+Roles listed in `work.roles` are reserved for `work`. Both read operations of `route`
+and `review run` refuse them with `role_unassigned`, even with an explicit family policy.
+With `--config-dir`, a reservation in either the installation or the base suffices.
+Other roles may share the profile. The review check in `doctor` counts only read roles.
+
 Each row below changes one fact of an admitted turn. Every row must produce zero client
 starts. Restoring that fact must admit one turn.
 
@@ -130,6 +135,13 @@ refusals and a failed login produce no subscription attempt, result or job recor
 After reservation a start exception carries a ticket. Request cancellation and retain
 both reservations for recovery under `end_unconfirmed`. A crash after launch blocks
 the attempt and retains any measured usage and conversation.
+
+The login check can pass before a later credential refresh fails. A rejected login
+check gives `authentication_failed`. After launch, the JSON events `error` and
+`turn.failed` supply only a message. Its wording cannot distinguish a revoked login
+from another client failure. Keep the attempt with `invalid_response` and report
+`reason: client_error_unclassified` in the CLI summary without the message. A stream
+ending without either an error or a completion gives `reason: turn_incomplete`.
 
 ## Saving and reporting
 

@@ -57,6 +57,11 @@ function inventoryOf(plan: BasePlan, cases: ReadonlyMap<string, number>): CaseIn
   };
 }
 
+/** The inventory when every test step has no list mode. */
+export function unlistedInventory(plan: BasePlan): CaseInventory {
+  return inventoryOf(plan, new Map());
+}
+
 /** Counts the cases of every test step of `plan` from the stack adapter's inventory answer. */
 export function countCases(plan: BasePlan, answer: StackResult<'inventory'>): CaseCount {
   const tests = inventorySteps(plan);
