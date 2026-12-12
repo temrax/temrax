@@ -50,12 +50,14 @@ import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
   ADAPTER_NO_ANSWER,
+  configurationCheck,
   VERIFY_DOCTOR_OPTIONS,
   verifyChecks,
   verifyDoctorRequest,
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
-import { VCS_DOCTOR_OPTIONS, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
+import { ciChoice } from './ci.ts';
+import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -439,8 +441,6 @@ interface ProfileProbeSpec {
 interface ClaudeApiProbe {
   readonly keyName: string;
   readonly key: string;
-  // The configuration of `--config-dir`, read before any launch for the key's name.
-  readonly config: EffectiveConfig | null;
 }
 
 // The model profile `doctor` probes a client with; it names no key of its own.
@@ -455,11 +455,12 @@ const doctorProfile = (spec: ProfileProbeSpec, provider: string): ModelProfile =
 // Without `--claude-billing` the Claude probe runs on the subscription, as before. With `api` it
 // needs `--probe-profiles` and a Claude model and effort, and the key: a missing key refuses here,
 // before any launch, with the key's name only, as a job's missing key does.
-async function claudeApiProbe(
+function claudeApiProbe(
   host: Host,
   options: ParsedOptions,
   specs: readonly ProfileProbeSpec[],
-): Promise<ClaudeApiProbe | null> {
+  config: EffectiveConfig | null,
+): ClaudeApiProbe | null {
   const billing = options.value('--claude-billing');
   if (billing === undefined) return null;
   if (billing !== 'api')
@@ -470,7 +471,6 @@ async function claudeApiProbe(
       'missing_option',
       '--claude-billing needs --probe-profiles and a Claude model and effort',
     );
-  const config = await installationConfig(host, options);
   const effective = config ?? resolveConfig({});
   const keyName = credentialName(effective, doctorProfile(spec, 'anthropic'));
   let key: string | undefined;
@@ -492,7 +492,7 @@ async function claudeApiProbe(
       'key_missing',
       `the API key ${keyName ?? 'of provider anthropic (no key name configured)'} for the Claude probe is missing; nothing was called and the probe does not run on the subscription`,
     );
-  return { keyName, key, config };
+  return { keyName, key };
 }
 
 function profileSpecs(options: ParsedOptions, settings: ClientSettings): ProfileProbeSpec[] {
@@ -532,19 +532,30 @@ async function installationConfig(
 // Runs every check `doctor` knows on this host and writes one JSON report.
 export async function doctor(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, DOCTOR_OPTIONS);
+  const ci = ciChoice(options);
   const settings = clientSettings(host, options);
   const specs = profileSpecs(options, settings);
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  const claudeApi = await claudeApiProbe(host, options, specs);
   const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
-  const installed = claudeApi === null ? await installationConfig(host, options) : claudeApi.config;
+  const installed = await installationConfig(host, options);
+  const base = verifyRequest === null ? undefined : await configurationCheck(verifyRequest);
+  const configurations = [installed, base?.read?.config].filter((config) => config != null);
   const places = placesOf(host.home);
-  const checks: Check[] = [];
+  const selection = ciCheck(ci, configurations);
+  const checks: Check[] = [selection];
   const steps: string[] = [];
+  // Refuse an incompatible choice before any launcher, credential lookup or profile probe.
+  if (selection.status === 'blocked')
+    return finish(
+      await doctorOutcome(checks, [], settings, []),
+      { launchers: [], clients: [] },
+      null,
+    );
+  const claudeApi = claudeApiProbe(host, options, specs, installed);
   // The mark is read once, before any probe: a subscription probe runs only where it allows.
   const personal = inspectPersonalHost(personalHostPlace(host));
   const env = hostEnvironment(host);
@@ -640,7 +651,6 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(...(await slotStateChecks(places.state, steps)));
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
-    let base: EffectiveConfig | null = null;
     if (verifyRequest !== null) {
       const verified = await verifyChecks(
         host,
@@ -648,12 +658,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         nativePassed,
         (name) => host.execution(work.slot(name)),
         steps,
+        base,
       );
       checks.push(...verified.checks);
-      base = verified.config;
     }
 
-    const configurations = [installed, base].filter((config) => config !== null);
     checks.push(...(await platformChecks(host, vcsRequest, configurations)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
@@ -826,16 +835,21 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       steps.push(
         `A check ended without a confirmed end; its disposable folder ${work.folder}${linuxWork === null ? '' : ` and ${linuxWork} in the WSL distribution`} are kept. Remove them after confirming through the operating system that none of their processes remains.`,
       );
-    const { exit, environmentProbes } = await doctorOutcome(
-      checks,
-      configurations,
-      settings,
-      entries,
-    );
+    const outcome = await doctorOutcome(checks, configurations, settings, entries);
     const jobRecordFile =
       probeEntries.length === 0
         ? null
         : writeDoctorJobRecord(places.state, probeEntries, keyFileLeftOut);
+    return finish(outcome, { launchers, clients }, jobRecordFile);
+  } finally {
+    if (!work.retained) rmSync(work.folder, { recursive: true, force: true });
+  }
+
+  function finish(
+    { exit, environmentProbes }: Awaited<ReturnType<typeof doctorOutcome>>,
+    supportMatrix: DoctorReport['supportMatrix'],
+    jobRecord: string | null,
+  ): ExitCode {
     const report: DoctorReport = {
       command: 'doctor',
       exit,
@@ -847,14 +861,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       },
       checks,
       environmentProbes,
-      supportMatrix: { launchers, clients },
+      supportMatrix,
       operatorSteps: steps,
-      jobRecord: jobRecordFile,
+      jobRecord,
     };
     host.write(JSON.stringify(report));
     return exit;
-  } finally {
-    if (!work.retained) rmSync(work.folder, { recursive: true, force: true });
   }
 }
 

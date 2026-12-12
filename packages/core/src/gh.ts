@@ -1,4 +1,4 @@
-// The one way this adapter reaches GitHub: the `gh` CLI with an argument vector the adapter built,
+// The shared GitHub transport: the `gh` CLI with an argument vector the adapter built,
 // never a shell. `gh` authenticates itself; the adapter never reads, stores or passes a token.
 import { spawn } from 'node:child_process';
 

@@ -4,9 +4,15 @@ import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import type { VcsCapabilities } from '@temrax/core/vcs';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { ciChoice } from '../src/ci.ts';
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
 import { doctorOutcome } from '../src/doctor-environment.ts';
-import { VCS_SETTINGS_CHECK, platformChecks, vcsDoctorRequest } from '../src/doctor-vcs.ts';
+import {
+  VCS_SETTINGS_CHECK,
+  ciCheck,
+  platformChecks,
+  vcsDoctorRequest,
+} from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { parseOptions } from '../src/options.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
@@ -67,6 +73,32 @@ test('doctor needs the GitHub settings source or an explicit local pull target',
 const single = resolveConfig({ project: '{"schemaVersion":7}' });
 const team = resolveConfig({ project: JSON.stringify({ schemaVersion: 7, ...teamProject }) });
 const github = { gh: GH, repository: 'temrax/temrax' };
+
+test('doctor names CI independently of VCS and blocks none for either team configuration', async () => {
+  const provider = (args: string[]) => ciChoice(parseOptions(args, DOCTOR_OPTIONS));
+  assert.equal(provider([]), 'github-actions');
+  assert.throws(() => provider(['--ci', 'unknown']), CliRefusal);
+  const none = provider(['--vcs', 'github', '--ci', 'none']);
+  assert.deepEqual(ciCheck(none, [single]), {
+    id: 'ci.adapter',
+    status: 'passed',
+    reason: null,
+    detail: { provider: 'none' },
+  });
+  const enabled = provider(['--vcs', 'local', '--ci', 'github-actions']);
+  assert.equal(ciCheck(enabled, [team]).status, 'passed');
+  for (const configs of [
+    [single, team],
+    [team, single],
+  ]) {
+    const check = ciCheck(none, configs);
+    assert.equal(check.reason, 'team_ci_required');
+    assert.equal(
+      (await doctorOutcome([check], configs, { launcher: 'native' }, [])).exit,
+      EXIT.domainBlocked,
+    );
+  }
+});
 
 async function singleUserCheck(host: Host) {
   const checks = await platformChecks(host, github, [single]);

@@ -1,9 +1,11 @@
 // Claim 12 at the local VCS boundary. The bench supplies the team job's schedule
 // and its verification evidence. Git supplies the publications and the lock owner.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import {
   AdapterRefusal,
+  reportReview,
   teamMergePath,
   type MergeCandidate,
   type MergeRequest,
@@ -55,8 +57,31 @@ async function observe(attempt: Promise<MergeResult>) {
   }
 }
 
+// Try the foreign account first so a duplicate report cannot hide an unauthorized write.
+async function replayAttestation(shelf: TeamShelf) {
+  const { vcs, kite } = shelf;
+  const config = resolveConfig({ project: shelf.projectAt(kite.base) });
+  const record = {
+    schemaVersion: 2 as const,
+    team: { account: 'Toy-Developer-A' },
+    head: kite.head,
+    outcome: 'approve',
+  };
+  const digest = createHash('sha256').update(JSON.stringify(record)).digest('hex');
+  const body = `Approved ${kite.head}`;
+  const send = () =>
+    reportReview(vcs, operationSettings(config).mode, kite, { digest, record }, body);
+  shelf.actAs('toy-developer-b');
+  await assert.rejects(send(), { reason: 'account_mismatch' });
+  assert.equal(shelf.reports(kite.id), '');
+  shelf.actAs('toy-developer-a');
+  assert.deepEqual(await send(), { repeated: false });
+  assert.equal(shelf.reportText(kite.id, digest), body);
+}
+
 async function queue(shelf: TeamShelf) {
   const { vcs, kite, boat, checkPull } = shelf;
+  await replayAttestation(shelf);
   const first = judge(shelf, kite);
   await vcs.merge(first);
   const second = judge(shelf, boat);

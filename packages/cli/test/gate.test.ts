@@ -111,9 +111,10 @@ test('the checkout must be a clean worktree of the repository at the head', asyn
 });
 
 test('no option of either command skips a check: there is no force switch', async (t) => {
-  // `--vcs` chooses the adapter and `--gh` names GitHub's client; neither answers for a check.
+  // Adapter choices cannot supply evidence for a check.
   assert.deepEqual(Object.keys(GATE_OPTIONS).sort(), [
     '--checkout',
+    '--ci',
     '--contract',
     '--gh',
     '--git',
@@ -124,6 +125,7 @@ test('no option of either command skips a check: there is no force switch', asyn
     '--vcs',
   ]);
   assert.deepEqual(Object.keys(GATE_ACCEPT_OPTIONS).sort(), [
+    '--ci',
     '--contract',
     '--gh',
     '--git',
