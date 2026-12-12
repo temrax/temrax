@@ -63,8 +63,6 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * list.
  */
 const PENDING_PATHS: readonly string[] = [
-  'packages/schema/review-role-result-v3.schema.json',
-  'packages/schema/review-verdict-v3.schema.json',
   'packages/schema/verify-aggregate-assignment-v1.schema.json',
   'packages/schema/verify-marker-v2.schema.json',
 ];

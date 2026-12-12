@@ -67,8 +67,10 @@
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
     "./review-verdict-v2.schema.json": "./review-verdict-v2.schema.json",
+    "./review-verdict-v3.schema.json": "./review-verdict-v3.schema.json",
     "./review-role-result-v1.schema.json": "./review-role-result-v1.schema.json",
     "./review-role-result-v2.schema.json": "./review-role-result-v2.schema.json",
+    "./review-role-result-v3.schema.json": "./review-role-result-v3.schema.json",
     "./gate-acceptance-v1.schema.json": "./gate-acceptance-v1.schema.json",
     "./gate-acceptance-v2.schema.json": "./gate-acceptance-v2.schema.json",
     "./gate-decision-v1.schema.json": "./gate-decision-v1.schema.json"
@@ -176,8 +178,10 @@
       },
       "./review-verdict-v1.schema.json": "./dist/review-verdict-v1.schema.json",
       "./review-verdict-v2.schema.json": "./dist/review-verdict-v2.schema.json",
+      "./review-verdict-v3.schema.json": "./dist/review-verdict-v3.schema.json",
       "./review-role-result-v1.schema.json": "./dist/review-role-result-v1.schema.json",
       "./review-role-result-v2.schema.json": "./dist/review-role-result-v2.schema.json",
+      "./review-role-result-v3.schema.json": "./dist/review-role-result-v3.schema.json",
       "./gate-acceptance-v1.schema.json": "./dist/gate-acceptance-v1.schema.json",
       "./gate-acceptance-v2.schema.json": "./dist/gate-acceptance-v2.schema.json",
       "./gate-decision-v1.schema.json": "./dist/gate-decision-v1.schema.json"

@@ -63,7 +63,8 @@ and reports a blocking error before probes if either configuration requires team
 
 For a [team review](team-accounts.md), `reportReview` reads the acting VCS account
 immediately before calling `Vcs.report` for a new or reused verdict or role result.
-The login must equal the record's `team.account` ignoring case. A failed lookup, absent
+The [whole login](bot-accounts.md) must match the record's `team.account` ignoring
+ASCII case. Only v3 can name a bot. A failed lookup, absent
 attestation or different login gives `account_mismatch` and leaves the report store
 untouched. A verdict already written remains available to its developer. Single-user
 reporting needs no account lookup.

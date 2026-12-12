@@ -64,7 +64,7 @@ export interface JobReference {
 }
 export type ReviewAttestation =
   | { readonly schemaVersion: 1; readonly team: null }
-  | { readonly schemaVersion: 2; readonly team: { readonly account: string } };
+  | { readonly schemaVersion: 2 | 3; readonly team: { readonly account: string } };
 
 type ReviewRecordBase = ReviewAttestation & {
   readonly binding: ReviewBinding;

@@ -325,6 +325,7 @@ test('team review requires CI, the attesting login at report and reuse, and an a
   assert.equal(p.last().refusal, 'account_mismatch');
   assert.equal(git(p.world.repository, ['for-each-ref', 'refs/temrax/reports']), '');
   const first = p.verdicts()[0]!;
+  assert.equal(first.schemaVersion, 3);
   assert.deepEqual(first.team, { account: login });
   login = 'Someone-Else';
   assert.equal(await run(p.args('run'), host), EXIT.refused);

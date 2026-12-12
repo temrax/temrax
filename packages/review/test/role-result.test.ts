@@ -103,13 +103,21 @@ test('a role attestation needs the acting account only in team mode', async () =
   const missing = await writeRoleResult(store, input, team);
   assert.equal(missing.status, 'refused');
   assert.deepEqual(await store.list(), []);
-  const vcs = { currentAccount: async () => 'example-writer' };
-  const account = written(await writeRoleResult(store, { ...input, vcs }, team)).record;
-  assert.equal(account.schemaVersion, 2);
-  assert.deepEqual(account.team, { account: 'example-writer' });
-  const single = written(await writeRoleResult(resultStore(), { ...input, vcs }, config)).record;
-  assert.equal(single.schemaVersion, 1);
-  assert.equal(single.team, null);
+  const acting = (login: string) => ({ ...input, vcs: { currentAccount: async () => login } });
+  const malformed = await writeRoleResult(store, acting('builder[Bot]'), team);
+  assert.equal(malformed.status, 'refused');
+  assert.deepEqual(await store.list(), []);
+  for (const account of ['example-writer', 'builder[bot]']) {
+    const results = resultStore();
+    const { record, digest } = written(await writeRoleResult(results, acting(account), team));
+    assert.equal(record.schemaVersion, 3);
+    assert.deepEqual(record.team, { account });
+    assert.deepEqual(await results.list(), [{ record, digest }]);
+  }
+  const single = written(await writeRoleResult(resultStore(), input, config));
+  assert.equal(single.record.schemaVersion, 1);
+  assert.equal(single.record.team, null);
+  assert.deepEqual(await writeRoleResult(resultStore(), acting('builder[bot]'), config), single);
 });
 
 test('a finished role job is written as a bound role result that its version-1 reader reads', async () => {

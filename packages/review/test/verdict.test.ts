@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
 import { resultText } from '@temrax/router';
 import type { Switch } from '@temrax/router';
@@ -31,6 +32,25 @@ const refusedAs = (answer: VerdictWrite | Awaited<ReturnType<typeof readVerdicts
   return (answer as { reason: { code: string; detail: Record<string, unknown> } }).reason;
 };
 const withRound = (input: VerdictInput, round: number): VerdictInput => ({ ...input, round });
+
+test('team verdicts retain the whole acting login and refuse a malformed suffix', async () => {
+  const team = reviewConfig({ sections: teamProject });
+  const input = verdictInput();
+  const store = memoryStore();
+  const write = (login: string) =>
+    writeVerdict(store, { ...input, vcs: { currentAccount: async () => login } }, team);
+  assert.equal(refusedAs(await write('builder[Bot]')).code, 'account_unavailable');
+  assert.deepEqual(await store.list(), []);
+  const { record, digest } = written(await write('builder[bot]'));
+  assert.equal(record.schemaVersion, 3);
+  assert.deepEqual(record.team, { account: 'builder[bot]' });
+  assert.deepEqual(await store.list(), [{ record, digest }]);
+  const vcs = { currentAccount: async () => 'builder[bot]' };
+  assert.deepEqual(
+    await writeVerdict(memoryStore(), { ...input, vcs }, config),
+    written(await writeVerdict(memoryStore(), input, config)),
+  );
+});
 
 test('a finished review is written bound to everything the review saw', async () => {
   const store = memoryStore();
@@ -65,6 +85,7 @@ test('a finished review is written bound to everything the review saw', async ()
     result: createHash('sha256').update(resultText(job.result), 'utf8').digest('hex'),
   });
   assert.equal(record.readProfile, 'strict');
+  assert.equal(record.schemaVersion, 1);
   assert.equal(record.team, null);
   assert.equal(record.familyMode, assigned.familyMode);
   assert.equal(record.verdictLine, 'VERDICT: APPROVE');
