@@ -197,11 +197,15 @@ Measuring review and queue jobs requires changes to the records their producers 
   Adding job seconds to an overlapping queue stay would double count that time.
 
 The [version 2 reader](../../packages/schema/src/observer-event-v2.ts) rejects `time_span`
-and `time/missing_time` from `verify-result` and `gate-queue`. A separate timing adapter
-could use the existing event schema. Deriving each event ID from the bound job and its
-edge (`start` or `end`) would keep replay from adding a second span. A job without a
-proven pair would yield one `time/missing_time` gap and leave its duration unknown.
-Only equal recorded endpoints establish zero seconds.
+and `time/missing_time` from `verify-result` and `gate-queue`. The separate `verify-timing`
+adapter reads the same verify result and emits two version 2 edges of phase `verification`
+and activity `work`. The span ID is the outcome's run pseudonym. Each edge ID depends on
+the adapter, run, event kind and edge, so replaying a copy adds no time.
+
+For a bound `recorded-1` input the adapter emits one `time/missing_time` gap. Verification
+seconds stay unknown without a measured interval. The live `--verify-results` option
+still accepts only version 1 and waits for the candidate's delivery before collecting
+the outcome and its timing together.
 
 ## Observer event, version 2
 

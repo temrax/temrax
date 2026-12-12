@@ -226,6 +226,14 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
     [group, group, head],
   );
   assert.equal(step.payload.run, verification.payload.run);
+  const timing = events.filter((event) => event.source.adapter === 'verify-timing');
+  assert.equal(timing.length, 2);
+  for (const event of timing) {
+    assert.ok(event.kind === 'time_span');
+    assert.equal(event.payload.span, verification.payload.run);
+    assert.equal(event.context.delivery, delivery.delivery);
+  }
+  assert.equal(delivery.process.secondsByPhase?.verification, 192.5);
   assert.deepEqual(
     events
       .filter((event) => event.kind === 'review_outcome')
@@ -295,6 +303,7 @@ test('a changed queue entry cannot bind the candidate even though its commit lan
     [1, 'not_checked', 'unknown'],
   );
   assert.ok(!events.some((event) => event.kind === 'verification_outcome'));
+  assert.ok(!events.some((event) => event.source.adapter === 'verify-timing'));
   assert.ok(events.some((event) => event.kind === 'gap' && event.source.adapter === 'gate-queue'));
 });
 

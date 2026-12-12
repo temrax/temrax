@@ -11,6 +11,7 @@ import {
   routerResultSourceFor,
   TelemetryRecordRefusal,
   verifyResultSource,
+  verifyTimingSource,
   workResultBinding,
   workResultSourceFor,
 } from '@temrax/telemetry';
@@ -122,7 +123,7 @@ const verifyResults = (input: ResultSourceInput): ResultKind => ({
     try {
       return {
         candidate: parseVerifyResult(textOf(record)).candidate,
-        sources: [liveVerifyResultSource],
+        sources: [liveVerifyResultSource, verifyTimingSource],
       };
     } catch (error) {
       if (error instanceof VerifyResultRefusal || error instanceof TypeError)

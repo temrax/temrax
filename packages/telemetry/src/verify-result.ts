@@ -5,7 +5,7 @@ import type {
 } from '@temrax/core/observation';
 import type { VerificationOutcomePayload } from '@temrax/schema/observer-event';
 import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
-import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
   readJsonObject,
@@ -23,6 +23,8 @@ const adapterVersion = 3;
 const recordedFormat = 'recorded-1';
 const resultFormat = '1';
 const maximumRecordBytes = 1024 * 1024;
+
+const verificationRun = (run: string) => pseudonym('verify-run', run);
 
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const isText = (value: unknown): value is string =>
@@ -139,7 +141,7 @@ function decodeVerification(
         'outcome',
         {
           // The result's run is already a pseudonym; it is pseudonymized once more like a recorded run.
-          run: sha256(`verify-run\n${result.run}`),
+          run: verificationRun(result.run),
           status: result.verdict,
           // Whether the run was bound to its approved plan: a run that stopped before is not complete.
           complete: result.plan.bound,
@@ -169,7 +171,7 @@ function decodeVerification(
   const width = verification.candidate.length;
   return [
     eventLine(frame, 'verification_outcome', 'outcome', {
-      run: sha256(`verify-run\n${verification.run}`),
+      run: verificationRun(verification.run),
       status: verdicts[verification.verdict],
       // The exit record of a verify that ended before its plan ran has no base count.
       complete: verification.base_count !== null,
@@ -197,4 +199,49 @@ export const verifyResultSource: VersionedTelemetrySource = Object.freeze({
   formatVersions: Object.freeze([recordedFormat, resultFormat]),
   observeVersion,
   decode: decodeVerification,
+});
+
+// The outcome adapter has a closed set of event kinds. Time belongs to the same run,
+// even when two files serialize the result differently or a step reuses earlier work.
+export const verifyTimingSource = Object.freeze<VersionedTelemetrySource>({
+  adapter: 'verify-timing',
+  adapterVersion: 1,
+  reading: 'versioned',
+  formatVersions: verifyResultSource.formatVersions,
+  observeVersion,
+  decode(record, formatVersion, telemetry) {
+    if (formatVersion !== recordedFormat && formatVersion !== resultFormat)
+      throw new TelemetryRecordRefusal();
+    const result = formatVersion === resultFormat ? readResult(record) : readRecorded(record);
+    const span = verificationRun(result.run);
+    const frame: RecordFrame = {
+      schemaVersion: 2,
+      adapter: this.adapter,
+      adapterVersion: this.adapterVersion,
+      formatVersion,
+      recordDigest: span,
+      telemetry,
+      client: 'verify',
+    };
+    if (result.candidate === null || telemetry.context.delivery === undefined)
+      return [
+        gapLine(frame, 'binding', {
+          dimension: 'attribution',
+          reason: 'missing_source',
+          records: 1,
+        }),
+      ];
+    if (!('timing' in result))
+      return [gapLine(frame, 'timing', { dimension: 'time', reason: 'missing_time', records: 1 })];
+    const { startedAt, endedAt } = result.timing;
+    return (['start', 'end'] as const).map((edge) =>
+      eventLine(
+        frame,
+        'time_span',
+        edge,
+        { span, edge, phase: 'verification', activity: 'work', waitReason: null },
+        edge === 'start' ? startedAt : endedAt,
+      ),
+    );
+  },
 });
