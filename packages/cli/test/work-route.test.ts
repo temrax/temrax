@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { after } from 'node:test';
+import { writer } from '../../router/test/support/work-client.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { removeWorkFixtures, workCommand } from './support/work.ts';
+
+after(removeWorkFixtures);
+
+test(
+  'one commit through both hooks binds a result and the last private answer',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const { f } = c;
+    const output = join(f.root, 'result.json');
+    const answer = join(f.root, 'answer');
+    const summary = await c.invoke({ '--result': output, '--answer': answer });
+    assert.equal(summary.result, output, JSON.stringify(summary));
+    assert.equal(summary.probeRecord, join(f.root, 'job-record.json'));
+    assert.equal(summary.exit, 0);
+    const result = c.result(summary);
+    assert.deepEqual(result.binding, {
+      delivery: 'D1',
+      base: f.base,
+      head: f.git('rev-parse', 'HEAD'),
+    });
+    assert.equal(f.git('rev-parse', 'HEAD^'), f.base);
+    assert.equal(f.git('show', 'HEAD:original'), 'changed');
+    assert.equal(result.worktreeClean, true);
+    assert.deepEqual(
+      readFileSync(join(f.main, '.githooks', 'trace'), 'utf8')
+        .trim()
+        .split(/\r?\n/u),
+      ['pre-commit', 'commit-msg', 'pre-commit', 'commit-msg'],
+    );
+    assert.equal(readFileSync(answer, 'utf8'), 'finished\nprivate last message');
+    for (const name of ['started', 'ended'])
+      assert.equal(statSync(join(c.jobDirectory(summary.job), name)).size, 0);
+    assert.equal((await c.invoke({ '--result': output })).refusal, 'output_exists');
+    assert.equal(c.client.calls().length, 2);
+  },
+);
+
+test(
+  'hook refusal leaves the staged change and diagnostics for a repair',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const { f } = c;
+    const hook = join(f.main, '.githooks', 'pre-commit');
+    const original = readFileSync(hook);
+    writeFileSync(hook, '#!/bin/sh\necho "temrax-hook: blocked: example" >&2\nexit 1\n');
+    const summary = await c.invoke();
+    const result = c.result(summary);
+    assert.equal(summary.cause, 'commit_refused');
+    assert.equal(summary.exit, 2);
+    assert.equal(result.reportState, 'blocked');
+    assert.equal(result.binding.head, f.base);
+    assert.equal(result.worktreeClean, false);
+    assert.equal(result.attempts[0]!.outcome, 'completed');
+    assert.equal(f.git('show', ':original'), 'changed');
+    assert.equal(
+      readFileSync(join(c.jobDirectory(summary.job), 'commit-findings'), 'utf8'),
+      'temrax-hook: blocked: example\n',
+    );
+    writeFileSync(hook, original);
+    const repair = c.result(await c.invoke({ '--conversation': result.conversation! }));
+    assert.equal(repair.status, 'finished');
+    assert.equal(repair.conversation, result.conversation);
+  },
+);
+
+test(
+  'invalid conversation blocks without losing usage or committing',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const summary = await c.invoke({}, 'bad thread');
+    const saved = c.result(summary);
+    assert.equal(summary.exit, 2);
+    assert.equal(summary.cause, 'invalid_response');
+    assert.equal(saved.status, 'blocked');
+    assert.equal(saved.conversation, null);
+    assert.deepEqual(saved.attempts[0]!.usage, { inputTokens: 101, outputTokens: 23 });
+    assert.equal(saved.binding.head, c.f.base);
+    assert.equal(saved.worktreeClean, false);
+  },
+);
+
+test(
+  'only the originating tree, branch, delivery and client can continue a private conversation',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const first = c.result(await c.invoke());
+    const other = writer(c.f, 'other-client');
+    const resume = { '--conversation': first.conversation! };
+    const different: Record<string, string>[] = [
+      { '--delivery': 'D2' },
+      { '--worktree': c.secondTree() },
+      { '--codex': other.executable },
+      { '--codex-home': other.home },
+    ];
+    for (const option of different)
+      assert.equal((await c.invoke({ ...resume, ...option })).refusal, 'continuation_invalid');
+    c.f.git('switch', '-c', 'codex/renamed');
+    assert.equal((await c.invoke(resume)).refusal, 'continuation_invalid');
+    // Keep even the original branch name and change only the physical tree.
+    const tree = join(c.f.root, 'elsewhere');
+    c.f.git('worktree', 'add', tree, 'codex/package');
+    assert.equal(
+      (await c.invoke({ ...resume, '--worktree': tree })).refusal,
+      'continuation_invalid',
+    );
+    c.f.git('-C', tree, 'switch', '--detach');
+    assert.equal(c.client.calls().length, 2);
+    assert.equal(other.calls().length, 0);
+    c.f.git('switch', 'codex/package');
+    const next = c.result(await c.invoke(resume));
+    assert.notEqual(next.job, first.job);
+    assert.equal(next.conversation, first.conversation);
+    assert.deepEqual(c.client.calls().at(-1)!.args.slice(-3), ['resume', first.conversation, '-']);
+    const original = c.jobDirectory(first.job);
+    const proof = readdirSync(original).find((name) => name.startsWith('conversation-'))!;
+    unlinkSync(join(original, proof));
+    assert.equal((await c.invoke(resume)).refusal, 'continuation_invalid');
+    assert.equal(c.client.calls().length, 4);
+  },
+);
