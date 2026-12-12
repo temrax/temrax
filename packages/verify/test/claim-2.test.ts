@@ -13,6 +13,7 @@ import {
   toyGroups,
   toyInventory,
   toyProfile,
+  toyReview,
 } from './support/world.ts';
 
 function assertRefused(admission: Admission, reason: string, detail?: Record<string, unknown>) {
@@ -275,7 +276,7 @@ test('evidence must name an existing, non-blank line of a versioned file at the 
 });
 
 test('the plan must describe exactly this change; a mixed change or an incomplete layout starts nothing', async (t) => {
-  const world = await toyWorld(t);
+  const world = await toyWorld(t, { configuration: toyReview });
   const narrowed = basePlan({
     base: world.base,
     configuration: { digest: world.plan.configuration, unknownPolicy: world.plan.unknownPolicy },

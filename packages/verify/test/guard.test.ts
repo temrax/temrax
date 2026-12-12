@@ -2,7 +2,18 @@
 // text or CI is refused with the guard reason; a pure rule change and a pure product change pass.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
 import { mixedChangeGuard, ruleKindOf, type PathClass } from '../src/index.ts';
+
+// This project requires review of tests too, including files the adapter cannot classify.
+const config = resolveConfig({
+  project: JSON.stringify({
+    schemaVersion: 5,
+    review: { required: [{ role: 'review', paths: ['toy/src/', 'toy/test/'] }] },
+  }),
+});
+const check = (changed: readonly string[], layout: unknown) =>
+  mixedChangeGuard(changed, layout, config, []);
 
 // A toy layout as a stack adapter answers it: sources and tests are mapped, the rest is not.
 function layoutOf(changed: readonly string[]): PathClass[] {
@@ -11,7 +22,7 @@ function layoutOf(changed: readonly string[]): PathClass[] {
     class: /^toy\/src\//.test(path) ? 'source' : /^toy\/test\//.test(path) ? 'test' : null,
   }));
 }
-const guard = (...changed: string[]) => mixedChangeGuard(changed, layoutOf(changed));
+const guard = (...changed: string[]) => check(changed, layoutOf(changed));
 
 test('rule paths: configuration, CI, hooks and agent rule texts, whatever their case', () => {
   for (const [path, kind] of [
@@ -74,28 +85,45 @@ test('a change mixing product code with rules is refused with both path lists', 
     '.claude',
   ])
     assert.equal(guard('toy/test/alpha.test.ts', rule).outcome, 'refused', rule);
+  assert.deepEqual(
+    check(
+      ['AGENTS.md', 'toy/src/new'],
+      [
+        { path: 'AGENTS.md', class: null },
+        { path: 'toy/src/new', class: null },
+      ],
+    ),
+    {
+      outcome: 'refused',
+      reason: 'mixed_change',
+      rules: ['AGENTS.md'],
+      product: ['toy/src/new'],
+    },
+  );
 });
 
 test('a pure rule change passes, with unmapped documents beside it', () => {
   assert.deepEqual(guard('temrax.config.json', 'temrax.pin.json', 'docs/toy.md'), {
     outcome: 'passed',
+    kind: 'rule',
   });
-  assert.deepEqual(guard('.github/workflows/ci.yml', 'AGENTS.md'), { outcome: 'passed' });
+  assert.deepEqual(guard('.github/workflows/ci.yml', 'AGENTS.md'), {
+    outcome: 'passed',
+    kind: 'rule',
+  });
   // A rule path the adapter happens to map stays a rule path.
   assert.deepEqual(
-    mixedChangeGuard(
-      ['.github/workflows/ci.yml'],
-      [{ path: '.github/workflows/ci.yml', class: 'config' }],
-    ),
-    { outcome: 'passed' },
+    check(['.github/workflows/ci.yml'], [{ path: '.github/workflows/ci.yml', class: 'config' }]),
+    { outcome: 'passed', kind: 'rule' },
   );
 });
 
 test('a pure product change passes, with unmapped documents beside it', () => {
   assert.deepEqual(guard('toy/src/alpha.ts', 'toy/test/alpha.test.ts', 'docs/toy.md'), {
     outcome: 'passed',
+    kind: 'product',
   });
-  assert.deepEqual(guard(), { outcome: 'passed' });
+  assert.deepEqual(guard(), { outcome: 'passed', kind: 'none' });
 });
 
 test('a layout that misses, adds or repeats a path is incomplete and refuses', () => {
@@ -107,11 +135,11 @@ test('a layout that misses, adds or repeats a path is incomplete and refuses', (
     [...layout, layout[0]!],
     [layout[0]!, { path: 'agents.md', class: null }],
   ])
-    assert.deepEqual(mixedChangeGuard(changed, broken), {
+    assert.deepEqual(check(changed, broken), {
       outcome: 'refused',
       reason: 'layout_incomplete',
     });
-  assert.deepEqual(mixedChangeGuard([...changed, changed[0]!], layout), {
+  assert.deepEqual(check([...changed, changed[0]!], layout), {
     outcome: 'refused',
     reason: 'layout_incomplete',
   });
@@ -132,11 +160,12 @@ test('a layout of another form is refused as invalid, never read as a class', ()
     [Object.assign(Object.create({ class: 'source' }), { path: 'toy/src/alpha.ts', other: 1 })],
   ])
     assert.deepEqual(
-      mixedChangeGuard(changed, layout),
+      check(changed, layout),
       { outcome: 'refused', reason: 'invalid_layout' },
       JSON.stringify(layout),
     );
-  assert.deepEqual(mixedChangeGuard(changed, [{ path: 'toy/src/alpha.ts', class: 'source' }]), {
+  assert.deepEqual(check(changed, [{ path: 'toy/src/alpha.ts', class: 'source' }]), {
     outcome: 'passed',
+    kind: 'product',
   });
 });

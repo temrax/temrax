@@ -16,6 +16,52 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
 
+// Platform support at the target (record 0012, decisions 4–7). A named substitute
+// describes the local bench. Actual protection settings are a separate check.
+type Capability = 'available' | 'blocked';
+export interface VcsCapabilities {
+  readonly queue: Capability | 'local-queue' | 'serialized-merge';
+  readonly requiredCheck: Capability | 'local-gate';
+  readonly checkStatusWithSha: Capability | 'local-ci';
+  readonly draftStatus: Capability;
+  readonly codeOwnerApproval: Capability;
+  readonly soleWriter: Capability | 'single-user-repository';
+  readonly conditionalUpdate: Capability;
+}
+
+export type PullTarget = Readonly<{ pull: PullRequest; capabilities: VcsCapabilities }>;
+
+export function teamMergePath(target: VcsCapabilities): 'queue' | 'serialized' | 'blocked' {
+  if (target.queue === 'available' || target.queue === 'local-queue') return 'queue';
+  if (
+    target.queue === 'serialized-merge' &&
+    (target.soleWriter === 'available' || target.soleWriter === 'single-user-repository') &&
+    target.conditionalUpdate === 'available'
+  )
+    return 'serialized';
+  return 'blocked';
+}
+
+/** The branch must contain the target in either case (REQ-GATE-017). */
+export type MergeStrategy = 'fast-forward' | 'merge-commit';
+export type MergeCandidate = MergeRequest & Readonly<{ commit: string }>;
+
+/**
+ * The gate judges this commit under the target lock. Only a decision made in this call may
+ * publish, once, and only for the same request, base, head and tree. Leaving the call without
+ * publishing releases the lock. A lost lock or changed binding needs a new call and judgement.
+ */
+export interface LockedMerge {
+  readonly candidate: MergeCandidate;
+  publish(decision: MergeRequest): Promise<MergeResult>;
+}
+
+export type WithMergeLock = <T>(
+  request: RevisionPair,
+  strategy: MergeStrategy,
+  run: (locked: LockedMerge) => Promise<T>,
+) => Promise<T>;
+
 /**
  * A review report for a request (REQ-REVIEW-007): the head it was written for, the digest of the
  * record it reports, and its text. A reader sees the text; records alone decide, never a report.
@@ -59,12 +105,16 @@ export function isReviewReport(value: unknown): value is ReviewReport {
 export interface Vcs {
   openDraft(pair: RevisionPair): Promise<PullRequest>;
   read(id: number): Promise<PullRequest>;
+  /** Read the request and its target's capabilities together. */
+  readTarget(id: number): Promise<PullTarget>;
   ready(id: number): Promise<PullRequest>;
   /**
    * Merges or enqueues exactly the bound states. Checks the binding first, then the state, then
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
+  /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
+  readonly withMergeLock?: WithMergeLock;
   /**
    * Publishes a review report on the request. Refuses an unknown request, a report for another head
    * than the request's head now and a malformed report; a record reported before changes nothing.
@@ -86,6 +136,8 @@ export type RefusalReason =
   | 'stale_base'
   | 'non_fast_forward'
   | 'concurrent_edit'
+  | 'lock_held'
+  | 'lock_lost'
   /** The request targets another branch than the adapter's target branch. */
   | 'wrong_target'
   /** The target has no merge queue, and the adapter never merges directly. */

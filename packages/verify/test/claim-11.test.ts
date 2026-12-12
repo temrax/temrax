@@ -22,13 +22,14 @@ import {
   toyGroups,
   toyInventory,
   toyRepository,
+  toyReview,
 } from './support/world.ts';
 
 const refusedWith = (code: string) => (error: unknown) =>
   error instanceof VerifyRefusal && error.code === code;
 
 test('the plan reads the base configuration, never the candidate changing its selection rules', async (t) => {
-  const world = await toyWorld(t, { unknownPolicy: 'block' });
+  const world = await toyWorld(t, { unknownPolicy: 'block', configuration: toyReview });
   // The candidate switches `verify.unknown` to `broad` and moves the approval ref and adapter.
   const candidateText = JSON.stringify({
     schemaVersion: 4,
@@ -47,7 +48,10 @@ test('the plan reads the base configuration, never the candidate changing its se
   assert.equal(configuration.settings.verify.unknown, 'block');
   assert.equal(configuration.settings.git.approvalRef, 'refs/temrax/approvals');
   assert.equal(configuration.settings.stack.adapter, 'node');
-  assert.equal(configuration.digest, sha256(toyFiles('block')['temrax.config.json']!));
+  assert.equal(
+    configuration.digest,
+    sha256(toyFiles('block', {}, toyReview)['temrax.config.json']!),
+  );
   assert.notEqual(configuration.digest, sha256(candidateText));
   const { plan, inventory } = await world.planNow({ unknown: ['tools/unmapped.txt'] });
   assert.equal(plan.unknownPolicy, 'block');
