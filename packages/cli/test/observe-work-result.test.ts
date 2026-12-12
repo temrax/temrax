@@ -55,12 +55,17 @@ function setup(t: test.TestContext) {
     );
     writeFileSync(
       file,
-      readFileSync(file, 'utf8').replaceAll('example-model-b', work.attempts[0].model),
+      // The main checkout has no delivery window. Only the bound work
+      // conversation can assign these two priced responses to the delivery.
+      readFileSync(file, 'utf8')
+        .replaceAll('example-model-b', review.attempts[0].model)
+        .replaceAll(JSON.stringify(project.worktree), JSON.stringify(project.repository)),
     );
   };
   const folder = join(project.runs, 'work');
   mkdirSync(folder);
-  const save = () => writeFileSync(join(folder, 'result.json'), JSON.stringify(work));
+  const save = (prefix = '') =>
+    writeFileSync(join(folder, 'result.json'), prefix + JSON.stringify(work));
   const marker = (
     name: 'started' | 'ended',
     second: number,
@@ -99,6 +104,33 @@ function setup(t: test.TestContext) {
   };
   return { world, project, work, save, marker, collect, priceRollout };
 }
+
+test('a marked work file binds its invalid-record gap and supplies no work measurements', async (t) => {
+  const { project, save, marker, collect } = setup(t);
+  const before = await collect();
+  marker('started', 0);
+  marker('ended', 12);
+  save('\uFEFF');
+  const marked = await collect();
+  assert.deepEqual(marked.gaps, ['source/invalid_record']);
+  assert.deepEqual(marked.delivery.cost, before.delivery.cost);
+  assert.equal(marked.delivery.time.secondsByPhase.turn, undefined);
+  const layout = streamLayout(project.repository, observationDefaults, 'operational');
+  const journal = await readJournal(fileDestination(layout));
+  const events = journal.entries
+    .map(({ event }) => event)
+    .filter((event) => event.source.adapter === 'router-work-result');
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.context.delivery, 'TOY.1');
+  assert.equal(events[0]!.kind, 'gap');
+  assert.equal((await collect()).appended, 0);
+  save();
+  const plain = await collect();
+  assert.equal(plain.delivery.cost.valued, before.delivery.cost.valued + 1);
+  assert.equal(plain.delivery.time.secondsByPhase.turn, 12);
+  assert.deepEqual(plain.gaps, ['cost/missing_cost', 'source/invalid_record']);
+  assert.equal((await collect()).appended, 0);
+});
 
 test('an earlier work head binds to the landing, charges one attempt beside the review and survives a reread', async (t) => {
   const { save, marker, collect } = setup(t);
@@ -291,7 +323,22 @@ test('the marker reader accepts only a UUID as a single job directory name', (t)
   }
 });
 
-for (const fault of [
+type AttemptState = 'priced' | 'unpriced' | 'missing usage';
+
+function pricedResponses(t: test.TestContext, state: AttemptState) {
+  const scenario = setup(t);
+  scenario.priceRollout();
+  const attempt = scenario.work.attempts[0];
+  if (state !== 'priced') {
+    attempt.apiEquivalentCostUsd = null;
+    attempt.priceCatalog = null;
+    if (state === 'unpriced') attempt.model = 'example-unpriced';
+    else attempt.usage = null;
+  }
+  return scenario;
+}
+
+const faults = [
   'missing',
   'nonempty',
   'reversed',
@@ -301,63 +348,86 @@ for (const fault of [
   'non-UUID',
   'embedded dots',
   ...(process.platform === 'win32' ? [] : ['symbolic link']),
-]) {
-  test(`turn cost with a priced rollout is unchanged when the clock is unusable: ${fault}`, async (t) => {
-    const { world, work, save, marker, collect, priceRollout } = setup(t);
-    priceRollout();
-    const uuid = work.job;
-    if (fault === 'non-UUID') work.job = 'example-job';
-    if (fault === 'embedded dots') work.job = 'example..job';
-    save();
-    const layout = fault === 'unknown layout' ? 'v99' : 'v1';
-    const start = marker('started', 0, { layout });
-    const end = marker('ended', fault === 'reversed' ? -1 : 12, {
-      layout,
-      content: fault === 'nonempty' ? 'not empty' : '',
-    });
-    const outside = join(world.root, 'outside');
-    if (fault === 'missing') unlinkSync(end);
-    if (fault === 'hard link') linkSync(end, outside);
-    if (fault === 'symbolic link') {
-      renameSync(end, outside);
-      symlinkSync(outside, end);
-    }
-    if (fault === 'linked directory') {
-      renameSync(dirname(start), outside);
-      symlinkSync(outside, dirname(start), 'junction');
-    }
-    const missing = await collect();
-    assert.equal(workTimes(world.host, work.job), null);
-    assert.deepEqual(missing.gaps, ['cost/missing_cost', 'time/missing_time']);
-    assert.equal(missing.delivery.time.secondsByPhase.turn, undefined);
-    assert.equal((await collect()).appended, 0);
+];
+for (const state of ['priced', 'unpriced', 'missing usage'] as const) {
+  const gaps = state === 'priced' ? ['cost/missing_cost'] : ['cost/missing_price'];
+  if (state === 'missing usage') gaps.push('usage/missing_usage');
+  for (const fault of faults) {
+    test(`rollout costs stay on the delivery (attempt: ${state}, clock: ${fault})`, async (t) => {
+      const { world, work, save, marker, collect } = pricedResponses(t, state);
+      const baseline = await collect();
+      assert.equal(baseline.report.figures.unattributed.valued, 2);
+      const uuid = work.job;
+      if (fault === 'non-UUID') work.job = 'example-job';
+      if (fault === 'embedded dots') work.job = 'example..job';
+      save();
+      const layout = fault === 'unknown layout' ? 'v99' : 'v1';
+      const start = marker('started', 0, { layout });
+      const end = marker('ended', fault === 'reversed' ? -1 : 12, {
+        layout,
+        content: fault === 'nonempty' ? 'not empty' : '',
+      });
+      const outside = join(world.root, 'outside');
+      if (fault === 'missing') unlinkSync(end);
+      if (fault === 'hard link') linkSync(end, outside);
+      if (fault === 'symbolic link') {
+        renameSync(end, outside);
+        symlinkSync(outside, end);
+      }
+      if (fault === 'linked directory') {
+        renameSync(dirname(start), outside);
+        symlinkSync(outside, dirname(start), 'junction');
+      }
+      const missing = await collect();
+      assert.equal(workTimes(world.host, work.job), null);
+      assert.deepEqual(missing.gaps, [...gaps, 'time/missing_time'].sort());
+      assert.equal(missing.delivery.time.secondsByPhase.turn, undefined);
+      assert.equal((await collect()).appended, 0);
 
-    if (fault === 'linked directory') renameSync(dirname(start), join(world.root, 'unused-link'));
-    if (fault === 'symbolic link' || fault === 'hard link') unlinkSync(end);
-    if (work.job !== uuid) {
-      // A different job needs its own journal for the valid twin.
-      const twin = setup(t);
-      twin.priceRollout();
-      twin.save();
-      twin.marker('started', 0);
-      twin.marker('ended', 12);
-      assertSameCost(missing, await twin.collect());
-      return;
-    }
-    marker('started', 0);
-    marker('ended', 12);
-    const complete = await collect();
-    assert.equal(complete.appended, 2);
-    assertSameCost(missing, complete);
-  });
+      if (fault === 'linked directory') renameSync(dirname(start), join(world.root, 'unused-link'));
+      if (fault === 'symbolic link' || fault === 'hard link') unlinkSync(end);
+      if (work.job !== uuid) {
+        // A different job needs its own journal for the valid twin.
+        const twin = pricedResponses(t, state);
+        twin.save();
+        twin.marker('started', 0);
+        twin.marker('ended', 12);
+        assertSameCost(missing, await twin.collect(), baseline, state);
+        return;
+      }
+      marker('started', 0);
+      marker('ended', 12);
+      const complete = await collect();
+      assert.equal(complete.appended, 2);
+      assertSameCost(missing, complete, baseline, state);
+    });
+  }
 }
 
 type Reading = Awaited<ReturnType<ReturnType<typeof setup>['collect']>>;
 
-function assertSameCost(missing: Reading, complete: Reading) {
+function assertSameCost(
+  missing: Reading,
+  complete: Reading,
+  baseline: Reading,
+  state: AttemptState,
+) {
   assert.equal(complete.delivery.time.secondsByPhase.turn, 12);
-  assert.deepEqual(complete.gaps, ['cost/missing_cost']);
-  assert.equal(complete.delivery.cost.valued, 4);
+  assert.deepEqual(
+    complete.gaps,
+    missing.gaps.filter((gap) => gap !== 'time/missing_time'),
+  );
+  assert.equal(
+    complete.delivery.cost.valued,
+    baseline.delivery.cost.valued + (state === 'priced' ? 1 : 2),
+  );
+  if (state !== 'priced') {
+    const nano = (amount: string | null) => BigInt(amount!.replace('.', ''));
+    assert.equal(
+      nano(complete.delivery.cost.maxUsd),
+      nano(baseline.delivery.cost.maxUsd) + nano(baseline.report.figures.unattributed.maxUsd),
+    );
+  }
   assert.equal(complete.report.figures.unattributed.valued, 0);
   assert.equal(missing.delivery.delivery, complete.delivery.delivery);
   assert.deepEqual(missing.delivery.cost, complete.delivery.cost);

@@ -395,6 +395,29 @@ export function analysisEvents(journalLines: readonly string[]) {
   };
 }
 
+// Git has already bound each work job. A conversation can identify the delivery
+// even when the job has no usage, price or clock. If jobs name different
+// deliveries, leave the choice to the individual response's window.
+function workDeliveries(events: readonly ObserverEvent[]) {
+  const deliveries = new Map<string, string | null>();
+  for (const event of events) {
+    const { delivery, session, run } = event.context;
+    if (event.source.adapter !== WORK || !session || !run || !delivery) continue;
+    if (
+      event.kind !== 'usage' &&
+      !(event.kind === 'gap' && event.payload.reason === 'missing_usage')
+    )
+      continue;
+    const previous = deliveries.get(session);
+    deliveries.set(session, previous === undefined || previous === delivery ? delivery : null);
+  }
+  return (event: ObserverEvent) => {
+    if (event.kind !== 'usage' || !PER_RESPONSE.has(event.source.adapter)) return;
+    const { session } = event.context;
+    return session === undefined ? undefined : deliveries.get(session);
+  };
+}
+
 // A closed job window reserves its responses even if its attempt is unpriced or
 // missing. Only the remaining responses can belong to a priced job without a clock.
 function workCoverage(
@@ -660,7 +683,8 @@ function spansOf(events: readonly Of<'time_span'>[]) {
  * usage of the same run (`context.run`, or the run its attribution gives) supersedes the attempt;
  * such a response takes the attempt's operation as its part. A work turn keeps its one
  * valued attempt even if a rollout contains some of the same responses. A usage belongs to
- * the delivery its own context names or, for session usage, the delivery its attribution names.
+ * the delivery its own context names or, for responses, the unique delivery of its bound
+ * work conversation. Otherwise a session's window supplies the delivery where available.
  * Every other usage is unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
@@ -689,8 +713,9 @@ export function analyze(input: AnalysisInput): Analysis {
   if (new Set(sources).size !== sources.length)
     throw new TypeError('expectedSources must list distinct adapter ids');
   const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
+  const workDelivery = workDeliveries(events);
   const deliveryOf = (event: ObserverEvent) =>
-    event.context.delivery ?? units.get(event.eventId)?.delivery;
+    event.context.delivery ?? workDelivery(event) ?? units.get(event.eventId)?.delivery;
   const attempts = routerAttempts(events);
   const workValues = new Map<string, Valuation>();
   // The operation of each run's router attempts, so a response that supersedes them keeps its part.

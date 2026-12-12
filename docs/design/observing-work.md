@@ -6,10 +6,12 @@ a review verdict or evidence for the delivery predicate.
 
 ## Which delivery owns the turn
 
-`observe` strips one leading UTF-8 byte order mark from router and verification
-results before routing and reading them. It retains the original file digest for
-matching job records. `--router-results` selects the reader by the exact version
-of `result.json`.
+`observe` skips one leading UTF-8 byte order mark only for candidate lookup.
+The digest, result readers and verification witnesses use the original bytes.
+A marked result can therefore name a candidate while the reader reports
+`source/invalid_record`. It supplies no measurements or approval.
+
+`--router-results` selects the reader by the exact version of `result.json`.
 Version 1 keeps its reader and probe accounting. Version 2 goes to a separate
 `router-work-result` adapter and must pass `parseWorkResult`. A malformed record
 gives `source/invalid_record`, an unsupported version `source/unknown_format_version`.
@@ -56,7 +58,12 @@ status uses in the private state directory. The modification times of
 missing, linked, nonempty or reversed markers yield `time/missing_time`. The
 observer keeps the delivery binding, measured usage and cost in every case.
 
-For valuation, the job and the rollout must share a session pseudonym. Inside
+The job and the rollout share a session pseudonym. When the bound jobs of that
+conversation name a single delivery, its responses belong to that delivery
+even outside a job window or when the attempt has no price or usage. If jobs
+name different deliveries, a response still needs its own binding or a window.
+
+Only a priced attempt can cover a response's value. Inside
 a closed job window that job's priced attempt covers the response. If the
 attempt is unpriced or missing, the response keeps its own value. Outside all
 job windows of the conversation, a priced, bound attempt without a window

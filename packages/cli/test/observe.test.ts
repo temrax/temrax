@@ -17,8 +17,20 @@ import {
 } from 'node:fs';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
+import {
+  fileDestination,
+  readJournal,
+  streamLayout,
+  type ObservationReport,
+} from '@temrax/observer';
+import {
+  readTelemetryRecord,
+  routerProbeGateSource,
+  routerResultSource,
+  verifyResultSource,
+} from '@temrax/telemetry';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
+import { eventsOf } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
@@ -484,7 +496,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
   }
 });
 
-test('a leading UTF-8 mark leaves router and verify bindings, probe gates and event IDs unchanged', async (t) => {
+test('a leading UTF-8 mark permits candidate lookup but leaves the version 1 readers the original bytes', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);
   const fixture = readFileSync(
@@ -500,6 +512,9 @@ test('a leading UTF-8 mark leaves router and verify bindings, probe gates and ev
       { file: verify, text: fixture.replace('1'.repeat(40), head) },
     ];
   });
+  const destination = fileDestination(
+    streamLayout(project.repository, { namespace: 'observation' }, 'operational'),
+  );
   const collect = async (prefix: string) => {
     for (const { file, text } of results) writeFileSync(file, prefix + text);
     assert.equal(
@@ -510,16 +525,50 @@ test('a leading UTF-8 mark leaves router and verify bindings, probe gates and ev
     const report = reportOf(project.repository, line);
     assert.equal(line.verifyResultsAwaitingBinding, 1);
     assert.equal(report.run!.routerResultsAwaitingBinding, 1);
-    assert.equal(report.deliveries[0]!.state, 'checked');
-    assert.ok(report.gaps.some((gap) => gap.id === 'probe_gate_cost'));
-    assert.ok(!report.gaps.some((gap) => gap.adapter === 'verify-result'));
-    return { report, appended: line.appended };
+    return { report, entries: (await readJournal(destination)).entries, appended: line.appended };
   };
   const marked = await collect('\uFEFF');
+  // The original CLI looked up the candidate from decoded text and handed
+  // the untouched files to these three readers, including the probe reader.
+  const caller = {
+    stream: 'operational' as const,
+    observedAt: marked.report.observedAt,
+    context: { delivery: 'TOY.1' },
+  };
+  const sources = [routerResultSource, routerProbeGateSource, verifyResultSource];
+  const expected = sources.flatMap((source) => {
+    const name = source === verifyResultSource ? 'verify-result.json' : 'result.json';
+    const bytes = readFileSync(join(project.runs, 'approve', name));
+    return eventsOf(readTelemetryRecord(source, { bytes }, caller));
+  });
+  const bound = (entries: typeof marked.entries) =>
+    entries
+      .map(({ event }) => event)
+      .filter(
+        (event) =>
+          event.context.delivery === 'TOY.1' &&
+          sources.some((source) => event.source.adapter === source.adapter),
+      );
+  const byId = (a: { eventId: string }, b: { eventId: string }) =>
+    a.eventId.localeCompare(b.eventId);
+  assert.deepEqual(bound(marked.entries).sort(byId), expected.sort(byId));
+  assert.equal(expected.length, 3);
+  for (const event of expected) {
+    assert.equal(event.kind, 'gap');
+    assert.deepEqual(event.payload, { dimension: 'source', reason: 'invalid_record', records: 1 });
+  }
+  assert.equal(marked.report.deliveries[0]!.state, 'not_checked');
+  assert.equal((await collect('\uFEFF')).appended, 0);
   const plain = await collect('');
-  assert.equal(plain.appended, 0);
-  assert.deepEqual(plain.report.deliveries, marked.report.deliveries);
-  assert.deepEqual(plain.report.gaps, marked.report.gaps);
+  const added = bound(plain.entries.slice(marked.entries.length));
+  for (const kind of ['review_outcome', 'verification_outcome', 'usage', 'cost'])
+    assert.ok(
+      added.some((event) => event.kind === kind),
+      kind,
+    );
+  assert.equal(plain.report.deliveries[0]!.state, 'checked');
+  assert.ok(plain.report.gaps.some((gap) => gap.id === 'probe_gate_cost'));
+  assert.equal((await collect('')).appended, 0);
 });
 
 test('verify results are read, bound to their delivery, and a foreign or partial file is a gap', async (t) => {

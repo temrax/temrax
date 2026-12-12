@@ -68,7 +68,7 @@ import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-e
 import { collectRecords } from './observe-records.ts';
 import {
   RESULT_BYTES,
-  resultRecord,
+  candidateRecord,
   resultSources,
   type ResultKind,
   type ResultReading,
@@ -699,8 +699,7 @@ async function readResults(
         continue;
       }
       const digest = sha256(record.bytes);
-      record = resultRecord(record);
-      const reading = kind.inspect(record, digest);
+      const reading = kind.inspect(candidateRecord(record), digest);
       tally(collected, reading.sources[0].adapter).read += 1;
       records.push({ record, digest, ...reading, path: found.path });
     }

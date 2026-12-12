@@ -184,17 +184,18 @@ test('a priced job without a clock covers only responses outside other jobs of i
         journalLines: journal(order),
         attribution: { attributed: [] },
       });
-      // Two priced jobs cover both responses. Otherwise the timed response survives.
+      // The timed response keeps its value on the delivery unless its own
+      // attempt is priced. Only the unrelated conversation stays unassigned.
       assert.equal(
         analysis.deliveries[0]!.cost.maxNano,
-        state === 'priced' ? 12_000_000n : 6_000_000n,
+        state === 'priced' ? 12_000_000n : 9_000_000n,
       );
-      assert.equal(analysis.unattributed.maxNano, state === 'priced' ? 3_000_000n : 6_000_000n);
+      assert.equal(analysis.unattributed.maxNano, 3_000_000n);
     }
   }
 });
 
-test('an unpriced job without a clock never suppresses a priced response', () => {
+test('an unpriced job without a clock assigns the measured response to its delivery', () => {
   const usage = reviewerResponse({});
   const turn = event(
     'usage',
@@ -214,8 +215,50 @@ test('an unpriced job without a clock never suppresses a priced response', () =>
     journalLines: journal([turn, usage]),
     attribution: { attributed: [] },
   });
-  assert.equal(analysis.unattributed.maxNano, 3_000_000n);
+  assert.equal(analysis.unattributed.valued, 0);
+  assert.equal(analysis.deliveries[0]!.cost.maxNano, 3_000_000n);
   assert.equal(analysis.deliveries[0]!.cost.gaps.model_not_in_catalog, 1);
+});
+
+test('a response outside a work window belongs to the conversation even without attempt usage', () => {
+  const adapter = 'router-work-result';
+  const run = sha256('first');
+  const context = { ...one, session, run, role: 'author' };
+  const missing = (job: typeof context) =>
+    event(
+      'gap',
+      {
+        dimension: 'usage',
+        reason: 'missing_usage',
+        records: 1,
+      },
+      { adapter, context: job },
+    );
+  const edges = (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span: run, edge, activity: 'work', phase: 'turn', waitReason: null },
+      { adapter, context, at: edge === 'start' ? '2026-01-02T09:00:00Z' : '2026-01-02T09:01:00Z' },
+    ),
+  );
+  const response = reviewerResponse({});
+  const analyzeJobs = (...jobs: ObserverEvent[]) =>
+    analyze({
+      ...base,
+      journalLines: journal([response, ...edges, ...jobs]),
+      attribution: { attributed: [] },
+    });
+  const first = missing(context);
+  const second = missing({ ...context, run: sha256('second') });
+  for (const reading of [analyzeJobs(first), analyzeJobs(first, second)]) {
+    assert.equal(reading.deliveries[0]!.cost.maxNano, 3_000_000n);
+    assert.equal(reading.unattributed.valued, 0);
+  }
+  const other = missing({ ...context, run: sha256('another'), delivery: 'TOY.2' });
+  for (const reading of [analyzeJobs(first, other), analyzeJobs(other, first)]) {
+    assert.equal(reading.deliveries[0]!.cost.valued, 0);
+    assert.equal(reading.unattributed.maxNano, 3_000_000n);
+  }
 });
 
 test('an event repeated in the journal is valued once; an id with two contents is left out', () => {
