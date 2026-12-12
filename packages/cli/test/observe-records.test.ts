@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -26,6 +26,7 @@ import {
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
@@ -96,6 +97,10 @@ function projectWithRecords(
   const base = rev('main^');
   const tree = rev('main^{tree}');
   const subject = { repository: 'toy-org/toy-repo', pullRequest: 11, base, head };
+  const green = fixtureObject('green-record-v1.json');
+  Object.assign(green.binding, { head: group, base, tree });
+  green.mode = mode;
+  const proof = JSON.stringify(green);
   const verdict = fixtureObject('verdict-v1.json');
   Object.assign(verdict.binding, subject);
   const role = fixtureObject('role-result-v1.json');
@@ -109,7 +114,7 @@ function projectWithRecords(
   const gate = fixtureObject('decision-212.json');
   gate.subject = { ...subject, tree };
   Object.assign(gate, { decision: 'merge', effectLevel: 'required', disclosures: [], reasons: [] });
-  gate.inputs.verify = '4'.repeat(64);
+  gate.inputs.verify = sha(proof);
   const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
   store(repository, 'decisions', [canonicalGovernanceText(decision)]);
   const queue = fixtureObject('queue-run-212.json');
@@ -130,10 +135,7 @@ function projectWithRecords(
   world.file('queue/queue-run.json', JSON.stringify(queue));
   world.file('queue/decision.json', JSON.stringify(gate));
 
-  const green = fixtureObject('green-record-v1.json');
   const result = fixtureObject('verify-result-v1.json');
-  Object.assign(green.binding, { head: group, base, tree });
-  green.mode = mode;
   Object.assign(result, {
     mode,
     run: sha(green.run),
@@ -146,7 +148,6 @@ function projectWithRecords(
   result.plan.basePlan = green.binding.basePlan;
   if (change === 'other-tree') result.tree = 'e'.repeat(40);
   world.file('results/verify-result.json', JSON.stringify(result));
-  const proof = JSON.stringify(green);
   mkdirSync(join(world.root, 'evidence', sha(proof).slice(0, 2)), { recursive: true });
   world.file('evidence/' + sha(proof).slice(0, 2) + '/' + sha(proof), proof);
   const step = JSON.stringify(fixtureObject('step-record-v1.json'));
@@ -169,8 +170,14 @@ function projectWithRecords(
     '--verify-evidence',
     join(world.root, 'evidence'),
   ];
-  return async (withRecords = true) => {
-    assert.equal(await run(withRecords ? args : args.slice(0, 7), world.host), EXIT.passed);
+  const collect = async (
+    options: readonly string[] = args.slice(7),
+    host: Host = world.host,
+    main = MAIN,
+  ) => {
+    const baseArgs = args.slice(0, 7);
+    baseArgs[4] = main;
+    assert.equal(await run([...baseArgs, ...options], host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
     const report: ObservationReport = JSON.parse(
       readFileSync(join(repository, line.reportJson), 'utf8'),
@@ -183,10 +190,21 @@ function projectWithRecords(
       line,
       delivery: report.deliveries[0]!,
       events: journal.entries.map((item) => item.event),
+      sources: report.run!.sources,
       group,
       head,
     };
   };
+  return Object.assign(collect, {
+    world,
+    project,
+    subject,
+    group,
+    green,
+    result,
+    verdict,
+    options: args.slice(7),
+  });
 }
 
 test('Q keeps its own candidate and binds through the queue entry to H and the landed pull', async (t) => {
@@ -215,7 +233,10 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
     ['review-verdict', 'role-result'],
   );
   assert.equal((await collect()).line.appended, 0);
-  assert.equal((await collect(false)).delivery.gateAgreement, 'equal');
+  const replay = await collect([]);
+  assert.equal(replay.delivery.gateAgreement, 'equal');
+  assert.equal(replay.line.appended, 0);
+  assert.deepEqual(replay.events, events);
 });
 
 test('the observing writer leaves the gate unknown and the same delivery unchecked', async (t) => {
@@ -293,3 +314,257 @@ for (const failure of ['missing', 'damaged'] as const)
       events.some((event) => event.kind === 'gap' && event.source.adapter === 'verify-step'),
     );
   });
+
+type Project = ReturnType<typeof projectWithRecords>;
+type Reading = Awaited<ReturnType<Project>>;
+
+function rounds(collect: Project, result?: string) {
+  const { project, verdict } = collect;
+  const earlier = structuredClone(verdict);
+  earlier.binding.assignment.round = 1;
+  earlier.job.result = '9'.repeat(64);
+  earlier.verdictLine = 'VERDICT: REQUEST_CHANGES';
+  if (result) verdict.job.result = result;
+  store(project.repository, 'verdicts', [JSON.stringify(verdict), JSON.stringify(earlier)]);
+}
+
+test('only the last round of a store-only assignment decides the review', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  rounds(collect);
+  const { delivery, events } = await collect();
+  assert.equal(delivery.state, 'checked');
+  const reviews = events.filter(
+    (event) => event.kind === 'review_outcome' && event.source.adapter === 'review-verdict',
+  );
+  assert.equal(reviews.length, 2);
+  assert.ok(reviews.every((event) => event.occurredAt === null));
+});
+
+function baseline(collect: Project) {
+  const { world, project, subject, result } = collect;
+  // A result on H already binds through Git without the new sources.
+  world.file('results/verify-result.json', JSON.stringify({ ...result, candidate: subject.head }));
+  return [
+    '--verify-results',
+    join(world.root, 'results'),
+    '--router-results',
+    join(project.runs, 'approve'),
+  ];
+}
+
+function originalFacts({ delivery, events }: Reading) {
+  return {
+    state: delivery.state,
+    reasons: delivery.reasons,
+    measurements: events.filter(
+      (event) =>
+        event.kind === 'verification_outcome' ||
+        (event.kind === 'review_outcome' && event.source.adapter === 'router-result'),
+    ),
+  };
+}
+
+test('a router approval keeps its identity and answer with and without its own store verdict', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { project, subject, options } = collect;
+  const original = baseline(collect);
+  const before = await collect(original);
+  assert.equal(before.delivery.state, 'checked');
+  assert.equal(originalFacts(before).measurements.length, 2);
+  const routerOnly = await collect([...original, '--record-repository', subject.repository]);
+  assert.deepEqual(originalFacts(routerOnly), originalFacts(before));
+  assert.ok(!routerOnly.events.some((event) => event.source.adapter === 'review-verdict'));
+  const digest = sha(readFileSync(join(project.runs, 'approve', 'result.json'), 'utf8'));
+  rounds(collect, digest);
+  // Even when only the store is read again, the router outcome is still in the journal.
+  const linked = await collect(options.slice(0, 4));
+  assert.ok(
+    linked.events.some(
+      (event) =>
+        event.kind === 'review_outcome' &&
+        event.source.adapter === 'review-verdict' &&
+        event.payload.result === digest,
+    ),
+  );
+  assert.deepEqual(originalFacts(linked), originalFacts(before));
+  assert.equal((await collect([...original, ...options.slice(0, 4)])).line.appended, 0);
+});
+
+for (const mismatch of ['head', 'pull'] as const) {
+  test('a verdict for a different ' + mismatch + ' cannot approve the delivery', async (t) => {
+    const collect = projectWithRecords(t, 'required');
+    const { project, verdict } = collect;
+    if (mismatch === 'head') verdict.binding.head = project.open;
+    else verdict.binding.pullRequest = 12;
+    store(project.repository, 'verdicts', [JSON.stringify(verdict)]);
+    const reading = await collect();
+    assert.equal(reading.delivery.state, 'not_checked');
+    assert.deepEqual(reading.delivery.reasons, ['review_missing']);
+    assert.ok(
+      !reading.events.some(
+        (event) => event.kind === 'review_outcome' && event.payload.operation === 'review',
+      ),
+    );
+    assert.ok(
+      reading.events.some(
+        (event) => event.kind === 'review_outcome' && event.payload.operation === 'qa',
+      ),
+    );
+    assert.equal((await collect()).line.appended, 0);
+  });
+
+  test(
+    'a request for changes on a different ' + mismatch + ' leaves a measured approval intact',
+    async (t) => {
+      const collect = projectWithRecords(t, 'required');
+      const { project, verdict, options } = collect;
+      const original = baseline(collect);
+      const before = await collect(original);
+      assert.equal(before.delivery.state, 'checked');
+      verdict.verdictLine = 'VERDICT: REQUEST_CHANGES';
+      if (mismatch === 'head') verdict.binding.head = project.open;
+      else verdict.binding.pullRequest = 12;
+      store(project.repository, 'verdicts', [JSON.stringify(verdict)]);
+      const withStore = await collect([...original, ...options.slice(0, 4)]);
+      assert.deepEqual(originalFacts(withStore), originalFacts(before));
+      assert.ok(
+        !withStore.events.some(
+          (event) => event.kind === 'review_outcome' && event.source.adapter === 'review-verdict',
+        ),
+      );
+    },
+  );
+}
+
+test('a title alone cannot bind a store, a matching pull timeline can', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { world, subject, project, group, result } = collect;
+  world.file(
+    'results/verify-result.json',
+    JSON.stringify({ ...result, candidate: project.merged }),
+  );
+  const options = [
+    '--record-repository',
+    subject.repository,
+    '--verify-results',
+    join(world.root, 'results'),
+  ];
+  const first = await collect(options);
+  assert.equal(first.delivery.state, 'not_checked');
+  assert.equal(first.line.recordsAwaitingBinding, 3);
+  assert.ok(
+    !first.events.some(
+      (event) => event.kind === 'review_outcome' || event.kind === 'gate_decision',
+    ),
+  );
+  const answers = JSON.parse(
+    readFileSync(
+      new URL('../../ci-github-actions/test/fixtures/pull-facts.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const repo = answers.timeline.data.repository;
+  repo.nameWithOwner = subject.repository;
+  repo.pullRequest.headRefOid = subject.head;
+  repo.pullRequest.mergeCommit.oid = group;
+  const host: Host = {
+    ...world.host,
+    github: () => ({
+      async run(args) {
+        const response =
+          args[1] === 'graphql'
+            ? answers.timeline
+            : args.at(-1)!.includes('event=pull_request')
+              ? answers.ci
+              : answers.group;
+        return { exit: 0, stdout: recordOf(response).bytes };
+      },
+    }),
+  };
+  const linked = await collect([...options, '--github-repository', subject.repository], host);
+  assert.equal(linked.delivery.state, 'checked');
+  assert.equal(linked.line.recordsAwaitingBinding, 0);
+  assert.ok(
+    linked.events.some(
+      (event) => event.kind === 'gate_decision' && event.payload.origin === 'local',
+    ),
+  );
+});
+
+test('a queue pair and store records await landing, then enter the journal once', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { project, world, options, subject } = collect;
+  git(project.repository, null, 'branch', 'before-landing', subject.base);
+  const pending = await collect(options, world.host, 'refs/heads/before-landing');
+  assert.equal(pending.line.recordsAwaitingBinding, 4);
+  const adapters = new Set(['review-verdict', 'role-result', 'gate-local', 'gate-queue']);
+  assert.ok(!pending.events.some((event) => adapters.has(event.source.adapter)));
+  const landed = await collect();
+  assert.equal(landed.delivery.state, 'checked');
+  assert.equal(landed.line.recordsAwaitingBinding, 0);
+  for (const adapter of adapters) {
+    const records = landed.events.filter((event) => event.source.adapter === adapter);
+    assert.equal(records.length, 1, adapter);
+    assert.notEqual(records[0]!.kind, 'gap');
+  }
+  assert.equal((await collect()).line.appended, 0);
+});
+
+test('a refusal added earlier in the walk cannot renumber an unreadable queue entry', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { world } = collect;
+  const root = join(world.root, 'queue');
+  symlinkSync(join(world.root, 'results'), join(root, 'z-unreadable'), 'junction');
+  const first = await collect();
+  const gaps = (reading: Reading) =>
+    reading.events.filter((event) => event.source.adapter === 'gate-queue' && event.kind === 'gap');
+  assert.equal(gaps(first).length, 1);
+  mkdirSync(join(root, 'a-missing'));
+  world.file('queue/a-missing/queue-run.json', '{}');
+  const next = await collect();
+  assert.equal(next.line.appended, 1);
+  assert.equal(gaps(next).length, 2);
+  assert.equal((await collect()).line.appended, 0);
+});
+
+test('a local green pointer selects only its two records in a mixed evidence store', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { world, subject, green, result } = collect;
+  const options = baseline(collect);
+  const before = await collect(options);
+  assert.equal(before.delivery.state, 'checked');
+  green.binding.head = subject.head;
+  const proof = JSON.stringify(green);
+  const folder = join(world.root, 'journal', 'a'.repeat(32), green.run);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'green'), JSON.stringify({ green: sha(proof) }) + '\n');
+  world.file('evidence/' + sha(proof), proof);
+  const bound = [...options, '--verify-evidence', world.root];
+  const first = await collect(bound);
+  assert.deepEqual(originalFacts(first), originalFacts(before));
+  assert.equal(first.events.filter((event) => event.kind === 'verification_step').length, 1);
+  assert.equal(
+    first.events.find((event) => event.kind === 'verification_outcome')!.payload.run,
+    sha('verify-run\n' + result.run),
+  );
+  for (const blob of [
+    'report bytes\0',
+    JSON.stringify({ kind: 'execution', run: green.run }),
+    'x'.repeat(8 * 1024 * 1024 + 1),
+  ])
+    world.file('evidence/' + sha(blob), blob);
+  const mixed = await collect([...bound, '--record-repository', subject.repository]);
+  assert.deepEqual(originalFacts(mixed), originalFacts(first));
+  assert.deepEqual(
+    mixed.events.filter((event) => event.source.adapter === 'verify-step'),
+    first.events.filter((event) => event.source.adapter === 'verify-step'),
+  );
+  assert.deepEqual(
+    mixed.sources.find((source) => source.adapter === 'verify-step'),
+    { adapter: 'verify-step', read: 2, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
+  );
+  assert.ok(
+    !mixed.events.some((event) => event.kind === 'gap' && event.source.adapter === 'verify-step'),
+  );
+  assert.equal((await collect(bound)).line.appended, 0);
+});

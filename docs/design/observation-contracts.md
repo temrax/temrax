@@ -65,11 +65,17 @@ column in Markdown. Its values are `equal`, `different` and `unknown`.
 - With that name, `--queue-runs <folder>` looks for `queue-run.json` and its sibling
   `decision.json` below the folder. An accepted pair can bind a result at Q even though
   Q is already on the main line. Its base and tree must match the landing.
+  The pair establishes the reviewed head H. Alternatively, `--github-repository` can
+  establish H for the selected pull request when the timeline confirms the repository,
+  pull number and merge commit. A title alone cannot bind a governance record.
 - With `--verify-results <folder>`, add `--verify-evidence <folder>` for step detail.
-  Use the local evidence store or the extracted artifact's evidence directory. The reader
-  accepts digest file names in flat and sharded stores and the explicit names
-  `green-record.json` and `step-record.json`. For a failed or stopped run, the step record
-  must match the bound result's run. A passed run also requires the green record's references.
+  Supply the local verification state folder containing `journal` and `evidence`. The
+  collector matches the result's run by hash and follows its `journal/<store>/<run>/green`
+  pointer. With no pointer, a bound gate decision can supply the green digest through
+  `inputs.verify`. In that case the flat or sharded evidence directory alone suffices.
+  An extracted artifact can also supply `green-record.json` and, for a single referenced
+  step, `step-record.json` at its root. For a failed or stopped run, supply an explicit
+  `step-record.json` per folder. The attempt must match the bound result's run.
 
 Both folder options repeat. The corresponding project observation variables are
 `RECORD_REPOSITORY`, `QUEUE_RUNS` and `VERIFY_EVIDENCE` with the namespace's variable prefix.
@@ -81,12 +87,14 @@ The collector supplies bounded bytes, their origin, the stream, observation time
 repository's merge facts. Each adapter declares the record versions it reads and uses the exact
 reader of its kind. The adapters need no checkout, clock, environment, network or running tool.
 The same inputs give the same events on a workstation and on a server. Event IDs use the adapter,
-record digest, event kind and place within the record. Paths, collection time and version
-attributes stay out of identity.
+record digest, event kind and place within the record. Collection time and version
+attributes stay out of identity. For an unreadable entry with no bytes, the gap uses a
+hash of its location. Inserting an earlier refusal cannot renumber existing gaps.
 
 - **Reviews.** Read `verdict` from `refs/temrax/verdicts` and `role-result` from
   `refs/temrax/results`. Check each blob against its digest and use `parseGovernanceRecord`.
-  Bind by repository, pull request and reviewed head. Preserve the assignment's role and round,
+  Bind by repository, pull request and reviewed head. Conflicting head witnesses prevent
+  attribution of reviews, role results and local decisions. Preserve the assignment's role and round,
   the profile used and the job's result digest. That digest links a router result to its review
   so a report counts its findings once. A verdict supplies the three severity counts. QA and
   role results supply a domain state and contribute no approval. A conflicting record for the
@@ -107,7 +115,9 @@ attributes stay out of identity.
   [queue gate's subject](queue-gate.md#the-subject).
 - **Verification.** Keep the existing `verify-result.json` reading with `parseVerifyResult`.
   The result contains aggregate counts. For a green run, follow the green record's step digests
-  into the evidence store or supplied run artifact. Check the digests, read the green and step
+  into the evidence store or supplied run artifact. Only a green record matching the bound
+  result can request those step records. The collector never enumerates the evidence store.
+  Unreferenced output, execution and report blobs stay unread. Check the digests, read the green and step
   records with `parseVerifyRecord`, and match the binding, run and step IDs before
   attributing a step. Preserve the outcome and fresh or reused origin. Never infer individual
   steps from counts or emit a second run for a step.
@@ -122,6 +132,13 @@ The default predicate requires the last verification before merge to have passed
 and at least one such assignment. An observing run with `gateValid: null` fails that test. Only an
 actual landing supplies a `merge` with delivery, commit and merge time. A gate's `would-merge`
 alone supplies no landing. The project predicate stays unchanged.
+
+The default predicate counts a review once by its job result digest. A matching router
+result keeps its original role and time, even when the store is collected in a later run.
+For a role with router measurements the original time ordering still applies. For a
+store-only assignment use the highest recorded round within one repository, pull request,
+reviewed head and role. Collection time never orders reviews. Version 1 journals keep
+their original ordering, including an unknown order when untimed outcomes disagree.
 
 For each landed delivery, pair the local and queue decisions on repository, pull request, B, H
 and T using the queue binding above. Compare their canonical digests for exact agreement as in
@@ -138,7 +155,10 @@ Its value has no effect on either delivery predicate.
 
 An unlisted record version yields `source/unknown_format_version`. A malformed record, mismatched
 digest or throwing decoder yields `source/invalid_record`. Missing evidence yields
-`source/missing_source`. An unresolved delivery link leaves an attribution gap. A void queue run
+`source/missing_source`. A valid queue pair or store record awaiting a landing, or a store
+record still awaiting proof of H, counts towards `recordsAwaitingBinding` and stays out of
+the journal. Collection retries it on the next read. A conflicting binding on a known
+landing leaves an attribution gap. A void queue run
 provides no binding decision, even when `entry_landed` preserves a decision for diagnosis.
 Keep unrelated valid events, leave unknown figures unknown and
 use `null` for an absent occurrence time. Only allow-listed fields reach the inbox. No prompt,

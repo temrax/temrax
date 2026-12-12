@@ -4,15 +4,7 @@ import { parseVerifyResult, type VerifyResult } from '@temrax/schema/verify-resu
 import { eventLine, gapLine, pseudonym } from './event-line.ts';
 import { readTelemetryRecord } from './read.ts';
 import { checkRecord, recordLimit, recordSource } from './record-source.ts';
-import { readJsonObject, recordText, sha256 } from './record.ts';
-
-/** For locating possible witnesses only. Every binding is checked again by its exact reader. */
-export function evidenceIndex(record: TelemetryRecord) {
-  const { kind, run } = readJsonObject(record, recordLimit).document;
-  if (kind !== 'green-record' && kind !== 'step-record') return null;
-  checkRecord(typeof run === 'string');
-  return { kind, run: sha256(run), digest: sha256(record.bytes) };
-}
+import { recordText, sha256 } from './record.ts';
 
 function checkGreen(green: GreenRecord, result: VerifyResult, delivery: string | undefined) {
   const { binding } = green;
@@ -75,37 +67,47 @@ export function attemptSourceFor(outcome: TelemetryRecord) {
   });
 }
 
-/** Read the green record and only the steps it names. Each step fails independently.
- * The aggregate outcome is a separate source, even if no evidence was supplied. */
+/** Only a green record bound to this result can request bytes from the collector.
+ * The adapter itself has no store. Each returned reader checks one exact reference. */
+export function greenStepPlan(
+  outcome: TelemetryRecord,
+  proof: TelemetryRecord,
+  telemetry: TelemetryContext,
+) {
+  const steps: { digest: string; read(child: TelemetryRecord | undefined): readonly string[] }[] =
+    [];
+  const source = recordSource('verify-step', '1', (record, frame) => {
+    const result = parseVerifyResult(recordText(outcome, recordLimit));
+    const green = parseVerifyRecord(recordText(record, recordLimit), 'green-record');
+    checkGreen(green, result, frame.telemetry.context.delivery);
+    for (const reference of green.steps) {
+      steps.push({
+        digest: reference.record,
+        read(child) {
+          if (child)
+            return readTelemetryRecord(stepSource(result, reference), child, frame.telemetry);
+          return [
+            gapLine(frame, reference.record, {
+              dimension: 'source',
+              reason: 'missing_source',
+              records: 1,
+            }),
+          ];
+        },
+      });
+    }
+    return [];
+  });
+  const gaps = readTelemetryRecord(source, proof, telemetry);
+  return { gaps, steps };
+}
+
 export function readGreenSteps(
   outcome: TelemetryRecord,
   proof: TelemetryRecord,
   steps: ReadonlyMap<string, TelemetryRecord>,
   telemetry: TelemetryContext,
 ) {
-  const children: string[] = [];
-  const source = recordSource('verify-step', '1', (record, frame) => {
-    const result = parseVerifyResult(recordText(outcome, recordLimit));
-    const green = parseVerifyRecord(recordText(record, recordLimit), 'green-record');
-    checkGreen(green, result, frame.telemetry.context.delivery);
-    const gaps: string[] = [];
-    for (const reference of green.steps) {
-      const child = steps.get(reference.record);
-      if (!child)
-        gaps.push(
-          gapLine(frame, reference.record, {
-            dimension: 'source',
-            reason: 'missing_source',
-            records: 1,
-          }),
-        );
-      else
-        children.push(
-          ...readTelemetryRecord(stepSource(result, reference), child, frame.telemetry),
-        );
-    }
-    return gaps;
-  });
-  // A child has its own observed version, including on an unsupported-version gap.
-  return [...readTelemetryRecord(source, proof, telemetry), ...children];
+  const plan = greenStepPlan(outcome, proof, telemetry);
+  return [...plan.gaps, ...plan.steps.flatMap((step) => step.read(steps.get(step.digest)))];
 }

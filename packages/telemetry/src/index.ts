@@ -22,4 +22,4 @@ export { routerProbeGateSource } from './router-probe-gate.ts';
 export { routerResultSource, routerResultSourceFor } from './router-result.ts';
 export type { AttemptBilling } from './router-result.ts';
 export { verifyResultSource } from './verify-result.ts';
-export { attemptSourceFor, evidenceIndex, readGreenSteps } from './verify-step.ts';
+export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';

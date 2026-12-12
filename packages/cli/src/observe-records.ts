@@ -1,16 +1,13 @@
 // Host reads live here. Adapters see bounded records and checked attribution only.
 import { createHash } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
 import { storedRecords, type DeliveryMerge } from '@temrax/observer';
 import { governanceRefs, parseGovernanceRecord } from '@temrax/schema/governance';
 import { readObserverEvent } from '@temrax/schema/observer-event';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
 import {
-  attemptSourceFor,
-  evidenceIndex,
   gitMergeSource,
-  readGreenSteps,
   localGateSource,
   queueBinding,
   queueGateSourceFor,
@@ -21,6 +18,8 @@ import {
   roleResultSource,
   verdictSource,
 } from '@temrax/telemetry';
+import type { LandedPull } from './observe-github.ts';
+import { collectVerificationSteps } from './observe-evidence.ts';
 
 type Observation = Omit<TelemetryContext, 'context'>;
 interface RecordInput {
@@ -32,6 +31,7 @@ interface RecordInput {
 interface Collection {
   readonly lines: string[];
   tally(adapter: string): { read: number; refused: number };
+  pending(path: string): void;
   entries(
     root: string,
     match: (name: string) => boolean,
@@ -69,10 +69,29 @@ const stores = {
 };
 type Store = keyof typeof stores;
 
+interface Bindings {
+  readonly merges: readonly DeliveryMerge[];
+  readonly heads: Map<string, string | null>;
+  readonly greens: Map<string, Set<string>>;
+  awaiting: number;
+}
+
+function bindHead(bindings: Bindings, commit: string, head: string) {
+  const previous = bindings.heads.get(commit);
+  bindings.heads.set(commit, previous === undefined || previous === head ? head : null);
+}
+
+function rememberGreen(bindings: Bindings, candidate: string, green: string | null) {
+  if (green === null) return;
+  const digests = bindings.greens.get(candidate) ?? new Set<string>();
+  digests.add(green);
+  bindings.greens.set(candidate, digests);
+}
+
 async function collectStore(
   collection: Collection,
   input: RecordInput,
-  merges: readonly DeliveryMerge[],
+  bindings: Bindings,
   kind: Store,
 ) {
   const source = stores[kind];
@@ -101,11 +120,20 @@ async function collectStore(
         continue;
       }
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
-      const landing =
-        binding.repository === input.recordRepository
-          ? landingOf(merges, binding.pullRequest)
-          : undefined;
-      if (!landing) {
+      const landing = landingOf(bindings.merges, binding.pullRequest);
+      // A title is a lookup hint. Only a checked queue entry or pull timeline establishes H.
+      if (
+        binding.repository === input.recordRepository &&
+        (!landing || !bindings.heads.has(landing.commit))
+      ) {
+        bindings.awaiting++;
+        continue;
+      }
+      if (
+        !landing ||
+        binding.repository !== input.recordRepository ||
+        bindings.heads.get(landing.commit) !== binding.head
+      ) {
         collection.lines.push(
           recordGap(
             adapter,
@@ -119,6 +147,7 @@ async function collectStore(
       }
       const { delivery } = landing;
       if (parsed.kind === 'gate-decision') {
+        rememberGreen(bindings, binding.head, parsed.inputs.verify);
         collection.lines.push(
           ...readTelemetryRecord(source, record, {
             ...collection.telemetry,
@@ -161,18 +190,14 @@ interface Group {
 }
 type Groups = Map<string, Group | null>;
 
-function collectQueue(
-  collection: Collection,
-  input: RecordInput,
-  merges: readonly DeliveryMerge[],
-) {
+function collectQueue(collection: Collection, input: RecordInput, bindings: Bindings) {
   const groups: Groups = new Map();
   const adapter = 'gate-queue';
   for (const root of input.queueRuns) {
     const counts = collection.tally(adapter);
     for (const entry of collection.entries(root, (name) => name === 'queue-run.json')) {
       if (entry.kind === 'refused') {
-        refuse(collection, adapter, 'unreadable-' + counts.refused, 'invalid_record');
+        refuse(collection, adapter, entry.path, 'invalid_record');
         continue;
       }
       let record, paired;
@@ -180,12 +205,7 @@ function collectQueue(
         record = readRecordFile(root, entry.path, recordLimit);
         paired = readRecordFile(root, join(dirname(entry.path), 'decision.json'), recordLimit);
       } catch {
-        refuse(
-          collection,
-          adapter,
-          record ? digestOf(record) : 'unreadable-' + counts.refused,
-          'missing_source',
-        );
+        refuse(collection, adapter, record ? digestOf(record) : entry.path, 'missing_source');
         continue;
       }
       counts.read++;
@@ -201,7 +221,12 @@ function collectQueue(
       }
       const { decision, group, run } = binding;
       const { repository, pullRequest, base, tree, head } = decision.subject;
-      const merge = landingOf(merges, pullRequest);
+      const merge = landingOf(bindings.merges, pullRequest);
+      if (!merge && repository === input.recordRepository) {
+        bindings.awaiting++;
+        collection.pending(entry.path);
+        continue;
+      }
       if (
         !merge ||
         repository !== input.recordRepository ||
@@ -227,6 +252,8 @@ function collectQueue(
       });
       collection.lines.push(...lines);
       if (lines[0] && readObserverEvent(lines[0]).kind === 'gate_decision') {
+        bindHead(bindings, group, head);
+        rememberGreen(bindings, group, decision.inputs.verify);
         const previous = groups.get(group);
         groups.set(
           group,
@@ -238,120 +265,20 @@ function collectQueue(
   return groups;
 }
 
-interface EvidenceFile {
-  readonly root: string;
-  readonly path: string;
-}
-interface Evidence {
-  readonly green: Map<string, EvidenceFile>;
-  readonly steps: Map<string, EvidenceFile>;
-}
-const digestName = /^[0-9a-f]{64}$/u;
-function collectEvidence(collection: Collection, roots: readonly string[]) {
-  // The store may cover many years. Keep locations, never all the evidence bytes.
-  const byRun = new Map<string, Evidence>();
-  for (const root of roots) {
-    const counts = collection.tally('verify-step');
-    for (const entry of collection.entries(
-      root,
-      (name) =>
-        digestName.test(name) || name === 'green-record.json' || name === 'step-record.json',
-    )) {
-      try {
-        if (entry.kind === 'refused') throw new Error('refused entry');
-        const record = readRecordFile(root, entry.path, recordLimit);
-        const index = evidenceIndex(record);
-        if (!index) continue;
-        const name = basename(entry.path);
-        if (
-          (digestName.test(name) && name !== index.digest) ||
-          (!digestName.test(name) && name !== index.kind + '.json')
-        ) {
-          refuse(collection, 'verify-step', index.digest, 'invalid_record');
-          continue;
-        }
-        counts.read++;
-        const run = byRun.get(index.run) ?? { green: new Map(), steps: new Map() };
-        (index.kind === 'green-record' ? run.green : run.steps).set(index.digest, {
-          root,
-          path: entry.path,
-        });
-        byRun.set(index.run, run);
-      } catch {
-        refuse(collection, 'verify-step', 'unreadable-' + counts.refused, 'invalid_record');
-      }
-    }
-  }
-  return byRun;
-}
-
-function loadEvidence(
-  collection: Collection,
-  files: ReadonlyMap<string, EvidenceFile>,
-  delivery: string,
-) {
-  const records = new Map<string, TelemetryRecord>();
-  for (const [digest, file] of files) {
-    try {
-      const record = readRecordFile(file.root, file.path, recordLimit);
-      if (digestOf(record) === digest) records.set(digest, record);
-      else refuse(collection, 'verify-step', digest, 'invalid_record', delivery);
-    } catch {
-      refuse(collection, 'verify-step', digest, 'missing_source', delivery);
-    }
-  }
-  return records;
-}
-
-/** Optional witnesses cannot replace, suppress or alter a verification outcome. */
-function writeSteps(
-  collection: Collection,
-  byRun: ReadonlyMap<string, Evidence>,
-  record: TelemetryRecord,
-  delivery: string,
-) {
-  const telemetry = { ...collection.telemetry, context: { delivery } };
-  try {
-    const result = parseVerifyResult(decode(record));
-    const evidence = byRun.get(result.run);
-    if (result.verdict === 'passed') {
-      if (!evidence || evidence.green.size !== 1) {
-        refuse(
-          collection,
-          'verify-step',
-          result.run,
-          evidence?.green.size ? 'invalid_record' : 'missing_source',
-          delivery,
-        );
-        return;
-      }
-      const [green] = loadEvidence(collection, evidence.green, delivery).values();
-      if (green)
-        collection.lines.push(
-          ...readGreenSteps(
-            record,
-            green,
-            loadEvidence(collection, evidence.steps, delivery),
-            telemetry,
-          ),
-        );
-    } else if (evidence) {
-      const source = attemptSourceFor(record);
-      for (const step of loadEvidence(collection, evidence.steps, delivery).values())
-        collection.lines.push(...readTelemetryRecord(source, step, telemetry));
-    } else if (result.counts.fresh + result.counts.reused > 0) {
-      refuse(collection, 'verify-step', result.run, 'missing_source', delivery);
-    }
-  } catch {
-    refuse(collection, 'verify-step', digestOf(record), 'invalid_record', delivery);
-  }
-}
-
 export async function collectRecords(
   collection: Collection,
   input: RecordInput,
   merges: readonly DeliveryMerge[],
+  pull: LandedPull | null,
 ) {
+  const bindings: Bindings = { merges, heads: new Map(), greens: new Map(), awaiting: 0 };
+  if (
+    pull &&
+    pull.repository === input.recordRepository &&
+    landingOf(merges, pull.pullRequest)?.commit === pull.commit
+  )
+    bindHead(bindings, pull.commit, pull.head);
+  const groups = collectQueue(collection, input, bindings);
   if (input.recordRepository !== null) {
     const counts = collection.tally(gitMergeSource.adapter);
     for (const merge of merges) {
@@ -367,16 +294,21 @@ export async function collectRecords(
       );
     }
     for (const kind of ['gate-decision', 'verdict', 'role-result'] as const)
-      await collectStore(collection, input, merges, kind);
+      await collectStore(collection, input, bindings, kind);
   }
-  const groups = collectQueue(collection, input, merges);
-  const evidence = collectEvidence(collection, input.verifyEvidence);
   return {
+    awaiting: bindings.awaiting,
     queueDelivery(record: TelemetryRecord, candidate: string) {
       const group = groups.get(candidate);
-      if (group === undefined) return undefined;
+      if (group === undefined) return null;
       const result = parseVerifyResult(decode(record));
-      if (group && result.base === group.base && result.tree === group.tree) return group.delivery;
+      if (
+        group &&
+        bindings.heads.get(candidate) === group.head &&
+        result.base === group.base &&
+        result.tree === group.tree
+      )
+        return group.delivery;
       collection.lines.push(
         recordGap(
           'verify-result',
@@ -389,7 +321,24 @@ export async function collectRecords(
       return null;
     },
     steps(record: TelemetryRecord, delivery: string) {
-      if (input.verifyEvidence.length) writeSteps(collection, evidence, record, delivery);
+      if (!input.verifyEvidence.length) return;
+      const counts = collection.tally('verify-step');
+      const telemetry = { ...collection.telemetry, context: { delivery } };
+      try {
+        const result = parseVerifyResult(decode(record));
+        const evidence = collectVerificationSteps(
+          record,
+          result,
+          input.verifyEvidence,
+          bindings.greens.get(result.candidate),
+          telemetry,
+        );
+        counts.read += evidence.read;
+        counts.refused += evidence.refused;
+        collection.lines.push(...evidence.lines);
+      } catch {
+        refuse(collection, 'verify-step', digestOf(record), 'invalid_record', delivery);
+      }
     },
   };
 }

@@ -702,9 +702,10 @@ async function readResults(
   for (const { record, readable, candidate, path } of records) {
     const digest = sha256(record.bytes);
     const verify = kind.adapter === verifyResultSource.adapter;
-    const queue = verify && candidate ? witnesses.queueDelivery(record, candidate) : undefined;
     const delivery =
-      queue !== undefined ? queue : candidate === null ? null : (bound.get(candidate) ?? null);
+      candidate === null
+        ? null
+        : (bound.get(candidate) ?? (verify ? witnesses.queueDelivery(record, candidate) : null));
     if (candidate !== null && delivery === null) {
       awaiting += 1;
       unstored(collected, path);
@@ -956,15 +957,21 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     decided,
   });
   collected.lines.push(...windows.lines);
+  const github =
+    request.github === null
+      ? null
+      : await collectGitHub(host, request.github, merges.merges, telemetry);
   const witnesses = await collectRecords(
     {
       lines: collected.lines,
       tally: (adapter) => tally(collected, adapter),
       entries: entriesBelow,
+      pending: (path) => unstored(collected, path),
       telemetry,
     },
     request,
     merges.merges,
+    github?.pull ?? null,
   );
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
@@ -992,12 +999,11 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
   const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
   const verifyAwaiting = awaitingBy.get(verifyResultSource.adapter) ?? 0;
-  if (request.github !== null) {
-    const facts = await collectGitHub(host, request.github, merges.merges, telemetry);
-    const counts = tally(collected, facts.adapter);
-    counts.read += facts.read;
-    counts.refused += facts.refused;
-    collected.lines.push(...facts.lines);
+  if (github !== null) {
+    const counts = tally(collected, github.adapter);
+    counts.read += github.read;
+    counts.refused += github.refused;
+    collected.lines.push(...github.lines);
   }
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
@@ -1084,6 +1090,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       // for a later run are named here.
       routerJobRecordsAwaiting: jobRecordsAwaiting,
       verifyResultsAwaitingBinding: verifyAwaiting,
+      ...(request.recordRepository === null ? {} : { recordsAwaitingBinding: witnesses.awaiting }),
       staleness,
       stalenessLine: stalenessLineOf(staleness),
       // The delivery's measurement line, only when asked for (REQ-OBS-019: off by default).
