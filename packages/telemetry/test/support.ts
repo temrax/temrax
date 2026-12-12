@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
-import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
 
 export const observedAt = '2030-01-02T03:04:05.000Z';
 export const session = 'c'.repeat(64);
@@ -22,11 +23,21 @@ export const fixtureObject = (name: string): Record<string, any> => JSON.parse(f
 
 /** Each line read back through the schema; a line the schema refuses fails the test. */
 export const eventsOf = (lines: readonly string[]): ObserverEvent[] =>
-  lines.map((line) => parseObserverEvent(line));
+  lines.map((line) => readObserverEvent(line));
 
 export const gapsOf = (lines: readonly string[]) =>
   eventsOf(lines)
     .filter((event) => event.kind === 'gap')
     .map((event) => ({ ...event.payload, formatVersion: event.source.formatVersion }));
+
+export function clientVersion(event: ObserverEvent) {
+  assert.equal(event.schemaVersion, 2);
+  return event.source.clientVersion;
+}
+
+export const clientGapsOf = (lines: readonly string[]) =>
+  eventsOf(lines)
+    .filter((event) => event.kind === 'gap')
+    .map((event) => ({ ...event.payload, clientVersion: clientVersion(event) }));
 
 export const kindsOf = (lines: readonly string[]) => eventsOf(lines).map((event) => event.kind);

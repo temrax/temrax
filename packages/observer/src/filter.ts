@@ -5,7 +5,7 @@
 // what the note mentions.
 import {
   ObserverEventRefusal,
-  parseObserverEvent,
+  readObserverEvent,
   type ObserverEvent,
   type ObserverEventRefusalCode,
 } from '@temrax/schema/observer-event';
@@ -32,7 +32,7 @@ export type FilterRefusalReason = ObserverEventRefusalCode | 'not_an_object';
 export type FilterOutcome =
   | {
       readonly status: 'kept';
-      /** The exact line that `parseObserverEvent` accepted; this is what gets written. */
+      /** The exact line that `readObserverEvent` accepted; this is what gets written. */
       readonly line: string;
       readonly event: ObserverEvent;
       readonly changes: FilterChanges;
@@ -228,7 +228,7 @@ type Parsed =
 function parse(record: Record<string, unknown>, freeText: boolean): Parsed {
   const line = JSON.stringify(record);
   try {
-    return { line, event: parseObserverEvent(line, { freeText }) };
+    return { line, event: readObserverEvent(line, { freeText }) };
   } catch (error) {
     if (error instanceof ObserverEventRefusal) return { refusal: error.code };
     throw error;
@@ -269,7 +269,7 @@ function pseudonymizeIdentifiers(
 }
 
 /**
- * Makes a candidate observer event safe to write, then validates it with `parseObserverEvent`.
+ * Makes a candidate observer event safe to write, then validates it with `readObserverEvent`.
  * The candidate is never changed. Order: copy, session pseudonym, identifiers of the UUID form,
  * free-text gate, note filter, validation; a fixed secret shape the reader finds in an admitted
  * note drops the note and the record is validated again without it. A candidate's

@@ -11,6 +11,15 @@ Each attempt records its sent view and request digests, applied model and effort
 
 Version 1 is frozen. Any widening or narrowing of accepted instances or change in field meaning requires a new integer version. Keep old readers and version-stamped examples. Hand-written discriminated types avoid a generator. JSON Schema defines structure, and unsupported schema keywords, references or dialects fail at reader initialization. A frozen fixture corpus, independently authored decision table and comparison with a reference JSON Schema evaluator test the contract without adding a package dependency.
 
+## Work results
+
+Version 2 is the [work result](../../docs/design/work-result.md). The package exports
+`./result-v2.schema.json` and `@temrax/schema/work-result` with `parseWorkResult(text)`,
+`WorkResult`, `WorkAttempt` and `WorkResultRefusal`. The reader accepts only version 2 and
+checks the whole turn, including the delivery and both commits, the single subscription
+attempt and the report state. It uses the same refusal codes as version 1 plus `secret_value`
+for a fixed secret pattern. The version 1 reader and its accepted documents stay unchanged.
+
 # Configuration versions
 
 `@temrax/schema/config` exports `parseConfig(text)`, which reads the exact integer `schemaVersion` and selects the matching schema from `config-v1.schema.json` through `config-v7.schema.json`. Version 1 is frozen and its schema file is pinned by hash in the tests. Version 2 equals version 1 except for its version constant and the opened `observation` section: `destination` (`file` or `git-ref`), `namespace` (lowercase words joined by single hyphens, at most 32 characters), `freeText` (boolean), `paths` (`shorten` or `pseudonymize`) and `predicate` (identifier). All fields are optional; the loader in `@temrax/core/config` fills the defaults, which this entry exports as `observationDefaults` beside `observationVariablePrefix`. Version 2 refuses credential names that begin with `TEMRAX_OBS_`, the prefix reserved for observation variables. Versions 1 and 2 are frozen; both schema files are pinned by hash in the tests.
@@ -125,6 +134,10 @@ All fields are required: `schemaVersion` 1; `kind` `verify-result`; `run` (a dig
 Both versions are frozen on merge.
 
 # Observer event contract
+
+Use `readObserverEvent(text, options?)` and `readJournalEntry(text, options?)` from `@temrax/schema/observer-event` for mixed journals. They select the exact version on each line and require matching entry and event versions. The [version 2 contract](../../docs/design/observation-contracts.md#observer-event-version-2) defines the additional sources, fields and replay rules. The published schema is `./observer-event-v2.schema.json`. Older entries keep their values and their original hashes.
+
+## Version 1 readers
 
 `@temrax/schema/observer-event` exports `parseObserverEvent(text, options?)`, `parseJournalEntry(text, options?)`, `ObserverEventRefusal` and the types; `./observer-event-v1.schema.json` is the published schema. A refusal carries a `code`: `invalid_json`, `invalid_document`, `unsupported_version`, `secret_value` or `free_text_refused`. The reader checks size (one line of at most 64 KiB, else `invalid_document`), JSON syntax, duplicate and prototype keys (`invalid_document`) and fixed secret shapes over every decoded key and string (`secret_value`), then the exact version, the closed structure and the rules below. As in the result and configuration readers, the version token is compared by its exact decimal value: `1`, `1.0` and `10e-1` read as 1, a fraction or anything below 1 is `invalid_document`, any other positive integer is `unsupported_version`. The observer excludes a refused record and reports a gap; it never blocks.
 

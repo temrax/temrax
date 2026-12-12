@@ -199,7 +199,7 @@ export function prepare(root: string, state: State, outcomes: string): Record<st
       const inbox = join(stream, 'inbox');
       mkdirSync(inbox, { recursive: true });
       writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
-      writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
+      writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":3,"kind":"usage"}\n');
       return {};
     }
   }

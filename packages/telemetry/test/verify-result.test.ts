@@ -6,9 +6,10 @@ import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '../src/index.ts';
 import { eventsOf, fixtureObject, fixtureText, gapsOf, recordOf, telemetry } from './support.ts';
 
+const bound = { ...telemetry, context: { delivery: 'example-delivery-7' } };
 const name = 'verify-result-recorded.json';
 const read = (value: string | object) =>
-  readTelemetryRecord(verifyResultSource, recordOf(value), telemetry);
+  readTelemetryRecord(verifyResultSource, recordOf(value), bound);
 const twin = (change: (record: Record<string, any>) => void) => {
   const record = fixtureObject(name);
   change(record);
@@ -28,10 +29,11 @@ test('the recorded example gives one verification outcome with a pseudonymous ru
   assert.equal(event!.kind, 'verification_outcome');
   assert.deepEqual(event!.source, {
     adapter: 'verify-result',
-    adapterVersion: 2,
+    adapterVersion: 3,
+    clientVersion: null,
     formatVersion: 'recorded-1',
   });
-  assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
+  assert.deepEqual(event!.context, { ...bound.context, client: 'verify' });
   assert.equal(event!.occurredAt, null);
   assert.deepEqual(event!.payload, {
     run: sha256('verify-run\nexample-verify-run-1'),
@@ -39,6 +41,9 @@ test('the recorded example gives one verification outcome with a pseudonymous ru
     complete: true,
     gateValid: null,
     candidate: '6'.repeat(40),
+    mode: null,
+    base: '8'.repeat(40),
+    tree: '7'.repeat(40),
   });
 });
 
@@ -53,7 +58,12 @@ test('verdicts map to statuses; an exit record without a plan is incomplete', ()
   assert.deepEqual([exit.status, exit.complete], ['blocked', false]);
   assert.equal(outcome((record) => (record.base_count = 0)).complete, true);
   assert.equal(outcome((record) => (record.gate = true)).gateValid, true);
-  assert.equal(outcome((record) => (record.candidate = 'a'.repeat(64))).candidate, 'a'.repeat(64));
+  assert.equal(
+    outcome((record) => {
+      record.candidate = record.tree = record.base_sha = 'a'.repeat(64);
+    }).candidate,
+    'a'.repeat(64),
+  );
 });
 
 test('a record that carries a verifier plan, step list or working state is another format', () => {
@@ -96,6 +106,38 @@ test('a record without a candidate is an attribution gap, not an outcome', () =>
   assert.deepEqual(gapsOf(read(twin((record) => (record.candidate = null)))), [
     gap('attribution', 'missing_source', 'recorded-1'),
   ]);
+});
+
+test('a missing candidate keeps the version 1 gap ID even without a delivery', () => {
+  const text = JSON.stringify(twin((record) => (record.candidate = null)));
+  const unbound = readTelemetryRecord(verifyResultSource, recordOf(text), {
+    ...telemetry,
+    context: {},
+  });
+  for (const lines of [read(text), unbound]) {
+    assert.deepEqual(gapsOf(lines), [gap('attribution', 'missing_source', 'recorded-1')]);
+    assert.equal(
+      eventsOf(lines)[0]!.eventId,
+      sha256(`verify-result\n${sha256(text)}\ngap\ncandidate`),
+    );
+  }
+});
+
+test('a recorded binding of another Git width loses only the incompatible added fact', () => {
+  const [clean] = eventsOf(read(fixtureObject(name)));
+  assert.ok(clean?.kind === 'verification_outcome' && clean.schemaVersion === 2);
+  for (const [field, fact] of [
+    ['base_sha', 'base'],
+    ['tree', 'tree'],
+  ] as const) {
+    const text = JSON.stringify({ ...fixtureObject(name), [field]: 'a'.repeat(64) });
+    const [event] = eventsOf(read(text));
+    assert.equal(
+      event!.eventId,
+      sha256(`verify-result\n${sha256(text)}\nverification_outcome\noutcome`),
+    );
+    assert.deepEqual(event!.payload, { ...clean.payload, [fact]: null });
+  }
 });
 
 test('claim 8: the valid twin is read; an invalid twin and an unknown version are gaps', () => {
@@ -148,22 +190,26 @@ test('a verify result of format version 1 gives one outcome; only its read field
   assert.equal(event!.kind, 'verification_outcome');
   assert.deepEqual(event!.source, {
     adapter: 'verify-result',
-    adapterVersion: 2,
+    adapterVersion: 3,
+    clientVersion: null,
     formatVersion: '1',
   });
   // The run's end is the event's time, so a predicate can place it before or after a merge.
   assert.equal(event!.occurredAt, '2026-12-04T10:03:12.500Z');
-  assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
+  assert.deepEqual(event!.context, { ...bound.context, client: 'verify' });
   assert.deepEqual(event!.payload, {
     run: sha256('verify-run\n' + 'a'.repeat(64)),
     status: 'passed',
     complete: true,
     gateValid: true,
     candidate: '1'.repeat(40),
+    mode: 'required',
+    base: '3'.repeat(40),
+    tree: '2'.repeat(40),
   });
-  // Nothing of the plan digests, counts, tree, base or timing reaches the event.
+  // Nothing of the plan digests, counts or start time reaches the event.
   const text = JSON.stringify(event);
-  for (const digit of ['2', '3', '4', '5', '6']) assert.ok(!text.includes(digit.repeat(40)), digit);
+  for (const digit of ['4', '5', '6']) assert.ok(!text.includes(digit.repeat(40)), digit);
 });
 
 test('verdicts, the gate and the binding of a version 1 result are read as written', () => {
@@ -194,8 +240,28 @@ test('verdicts, the gate and the binding of a version 1 result are read as writt
     record.plan = { basePlan: '4'.repeat(64), scaffold: null, approval: null, bound: false };
   });
   assert.deepEqual([blocked.status, blocked.complete], ['blocked', false]);
-  const observing = outcome((record) => (record.gateValid = null));
+  const observing = outcome((record) => {
+    record.mode = 'observing';
+    record.gateValid = null;
+  });
   assert.equal(observing.gateValid, null);
+});
+
+test('observing results keep the version 1 outcome, gate value and ID even with a boolean gate', () => {
+  for (const gateValid of [null, true, false]) {
+    const text = JSON.stringify({ ...fixtureObject(live), mode: 'observing', gateValid });
+    const [event, ...rest] = eventsOf(read(text));
+    assert.deepEqual(rest, []);
+    assert.ok(event?.kind === 'verification_outcome' && event.schemaVersion === 2);
+    assert.equal(
+      event.eventId,
+      sha256(`verify-result\n${sha256(text)}\nverification_outcome\noutcome`),
+    );
+    assert.equal(event.payload.mode, gateValid === null ? 'observing' : null);
+    assert.equal(event.payload.gateValid, gateValid);
+    assert.equal(event.payload.status, 'passed');
+    assert.equal(event.payload.complete, true);
+  }
 });
 
 test('claim 8 for version 1: foreign, partial and invalid files are gaps, never outcomes', () => {
@@ -221,4 +287,12 @@ test('claim 8 for version 1: foreign, partial and invalid files are gaps, never 
   assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 2)))), [
     gap('source', 'unknown_format_version', '2'),
   ]);
+});
+
+test('an unbound delivery cannot become an invented verification attribution', () => {
+  const lines = readTelemetryRecord(verifyResultSource, recordOf(fixtureText(live)), {
+    ...telemetry,
+    context: {},
+  });
+  assert.deepEqual(gapsOf(lines), [gap('attribution', 'missing_source', '1')]);
 });

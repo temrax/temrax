@@ -63,14 +63,15 @@ test('plan, approve and run: a green run and its result read by telemetry', asyn
     {
       stream: 'operational',
       observedAt: '2030-01-01T00:00:00Z',
-      context: {},
+      context: { delivery: 'TOY.1' },
     },
   );
   const [event] = lines.map((line) => JSON.parse(line));
   assert.equal(event.kind, 'verification_outcome');
   assert.deepEqual(event.source, {
     adapter: 'verify-result',
-    adapterVersion: 2,
+    adapterVersion: 3,
+    clientVersion: null,
     formatVersion: '1',
   });
   assert.deepEqual(

@@ -1,8 +1,7 @@
 # Design note: the review starter onto the review path
 
-Scope: Temrax's own reviews move from `temrax route` to `temrax review run`, so that the own gate
-finds a verdict record (REQ-REVIEW-005 for the own repository, REQ-GATE-007 for the guard), and the
-command guard covers the new merge entrances. It is tooling that enforces the start text's rules.
+Temrax's own reviews move from `temrax route` to `temrax review run` so that the gate can read
+the verdict record (REQ-REVIEW-005). Agents use `scripts/checked-gh.ts` for public GitHub texts.
 Not here: the switch of the pin and the configuration (a rule change of its own) and the first own
 pull request with the gate in use. Since `pin-8` the review path passes one role for every author,
 `review` ([the role](#the-role)), so that the configuration's required set holds whoever wrote the
@@ -157,32 +156,6 @@ route path no exit is such a failure. `starter.json` records `path`, the
 deciding inputs (`decision`), the pull request, the author model, the authors file, both argument
 lists, the exit and `failure`.
 
-## The guard
-
-`scripts/gh-guard.ts` runs before every shell call of both clients:
-
-- `node scripts/pinned-gate.ts …` passes: it is the entrance once the stage plan names the gate. A
-  line that names `gh`, also as the value of `--gh`, stays refused as before; agents use the default.
-- `temrax gate …` and `temrax gate accept …`, with any adapter, are refused, and so is
-  `temrax review run …`: a review must run from the pinned tool, because the gate counts the record
-  it writes. `review status`, `route` and `verify` pass.
-- Recognition: the line is split into command segments at unquoted `;`, `&`, `|`, redirections,
-  brackets and line breaks, with quoted text as one word; as in PowerShell, a quote opened by a
-  straight or typographic mark closes with any mark of its family (double or single). A segment
-  whose first word (after variable assignments) is the Temrax CLI, a runner (`node`, `pnpm`, `npx`,
-  …) or a shell (`bash`, `cmd`, `pwsh`, …) is refused when a word naming the CLI is directly
-  followed by `gate`, or by `review run`; a shell's later words are also judged as lines of their
-  own (`bash -c "…"`). A word names the CLI when its last path part is `temrax`,
-  `temrax.cmd|.exe|.ps1` (bare, in any folder, or as a package specifier, scoped or not, with a
-  version or none, such as `temrax@0.4.0` or `@scope/temrax@1`; a scope alone is no program) or
-  it ends in a checkout's `cli/src/main.ts` or the installed package's `temrax/dist/src/main.js`. A
-  commit message that names the command is one quoted word and passes. A folder that is merely
-  called `temrax` and is directly followed by `gate` is refused too: a cheap false positive.
-- `pr merge` stays refused by the checked command, `gh pr merge` and `gh api` writes by the guard,
-  and a direct merge to `main` is impossible by the repository's rules (merge queue only).
-
-The guard prevents accidental use; it is no boundary against a deliberate bypass.
-
 ## Trust boundaries
 
 External, read exactly: the starter's and the CLI's arguments; the pin record and the base
@@ -201,7 +174,6 @@ of scope: values passed between Temrax modules.
   process): `review run --vcs github` writes a verdict bound to (merge base, head); the gate's
   validity rule keeps it effective while main moves outside the view and turns it stale when main
   moves inside, after which no round runs; `base_moved_in_view` before any job and its twin.
-- The guard: a refusal and its twin per form.
 - The role ([the role](#the-role)): a Claude author and a Codex author each get `--role review` in
   both review-path argument lists, and the review command's assignment over this repository's
   configuration leaves each one a reviewer of the other family. The route path under a base before

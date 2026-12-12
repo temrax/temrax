@@ -1,27 +1,29 @@
 // What the structure readings of the client sources share (REQ-OBS-018): the client version as an
 // attribute, the closed reading of a holder's members, the names of members outside it, and a
 // record identity that no version decides. A client version never decides what is read.
-import { ObserverEventRefusal, parseObserverEvent } from '@temrax/schema/observer-event';
+import { ObserverEventRefusal, readObserverEvent } from '@temrax/schema/observer-event';
 import { sha256, textOf } from './record.ts';
 
-/** The version attribute of a line that names none, or names one the event schema cannot hold. */
-export const NO_CLIENT_VERSION = 'unversioned';
-
-// A version the event reader accepts as `source.formatVersion`: its form and its secret checks.
+// Check the client attribute with the same shape and secret rules as the writer.
 const accepted = new Map<string, boolean>();
 function isAcceptedVersion(version: string): boolean {
   let known = accepted.get(version);
   if (known === undefined) {
     try {
-      parseObserverEvent(
+      readObserverEvent(
         JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 2,
           kind: 'gap',
           eventId: '0'.repeat(64),
           occurredAt: null,
           observedAt: '2000-01-01T00:00:00Z',
           stream: 'operational',
-          source: { adapter: 'version-check', adapterVersion: 1, formatVersion: version },
+          source: {
+            adapter: 'claude-transcript',
+            adapterVersion: 2,
+            formatVersion: 'structure-1',
+            clientVersion: version,
+          },
           context: {},
           payload: { dimension: 'source', reason: 'invalid_record', records: 1 },
         }),
@@ -37,9 +39,9 @@ function isAcceptedVersion(version: string): boolean {
 }
 
 /** The client version a holder names under `key`, as an event attribute only. */
-export function clientVersionOf(holder: unknown, key: string): string {
+export function clientVersionOf(holder: unknown, key: string): string | null {
   const version = textOf(holder, key);
-  return version !== null && isAcceptedVersion(version) ? version : NO_CLIENT_VERSION;
+  return version !== null && isAcceptedVersion(version) ? version : null;
 }
 
 // A member or line type name as the run facts may show it, never a value: a key of a plain name

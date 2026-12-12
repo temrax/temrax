@@ -444,6 +444,7 @@ test('the router starts no process and opens no socket; only the declared packag
     '@temrax/schema',
     '@temrax/schema/config',
     '@temrax/schema/json-text',
+    '@temrax/schema/work-result',
   ]);
   for (const file of files) {
     const text = readFileSync(new URL(`file://${file}`), 'utf8');

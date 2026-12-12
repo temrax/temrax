@@ -74,6 +74,7 @@ export {
   type ProcessGroups,
   type ProcessState,
 } from './process-state.ts';
+export { compareGateDecisions, type GateAgreement } from './gate-comparison.ts';
 export {
   defaultPredicate,
   mergedWithRouterApprovalPredicate,

@@ -1,6 +1,6 @@
 import {
   ObserverEventRefusal,
-  parseJournalEntry,
+  readJournalEntry,
   type EventContext,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -23,7 +23,7 @@ export interface AttributionResult {
   readonly unattributed: readonly string[];
   /** Usage events that windows of different work units hold at once. */
   readonly ambiguous: readonly string[];
-  /** Journal lines `parseJournalEntry` refused; they attribute nothing. */
+  /** Journal lines `readJournalEntry` refused; they attribute nothing. */
   readonly refusedEntries: number;
 }
 
@@ -86,14 +86,14 @@ function windowsOf(events: readonly ObserverEvent[]): Window[] {
  * the one window of that session holding their time (REQ-SPEC-013). Windows are
  * the time spans of the session whose context names a work unit; a window without its end stays
  * open. A usage without time, without a holding window, or held by windows of different work units
- * is never guessed. Reads journal lines through `parseJournalEntry` only.
+ * is never guessed. Reads journal lines through `readJournalEntry` only.
  */
 export function attributeUsage(journalLines: readonly string[]): AttributionResult {
   const events: ObserverEvent[] = [];
   let refusedEntries = 0;
   for (const line of journalLines)
     try {
-      events.push(parseJournalEntry(line).event);
+      events.push(readJournalEntry(line).event);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refusedEntries++;

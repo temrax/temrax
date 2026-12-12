@@ -21,8 +21,8 @@ export interface EventContext {
   /** A 64-digit hex pseudonym, never the client's own session identifier. */
   readonly session?: string;
 }
-interface Envelope<K extends string, S extends EventSource, P> {
-  readonly schemaVersion: 1;
+interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 = 1> {
+  readonly schemaVersion: V;
   readonly kind: K;
   /** SHA-256 of the emitter's stable source identity; the same record keeps the same id. */
   readonly eventId: string;
@@ -133,7 +133,7 @@ export interface GapPayload {
   readonly records: number;
 }
 
-export type ObserverEvent =
+export type ObserverEventV1 =
   | Envelope<'usage', KnownEventSource, UsagePayload>
   | Envelope<'cost', KnownEventSource, CostPayload>
   | Envelope<'time_span', KnownEventSource, TimeSpanPayload>
@@ -146,15 +146,166 @@ export type ObserverEvent =
   | Envelope<'amendment', KnownEventSource, AmendmentPayload>
   | Envelope<'gap', EventSource, GapPayload>;
 
-export interface JournalEntry {
-  readonly schemaVersion: 1;
+export interface UsagePayloadV2 extends UsagePayload {
+  readonly effort: string | null;
+  readonly contextWindow: Count;
+  readonly contextTokens: Count;
+  readonly cacheWriteTiers: { readonly fiveMinutes: number; readonly oneHour: number } | null;
+}
+
+export interface ReviewBinding {
+  readonly repository: string;
+  readonly pullRequest: number;
+  readonly base: string;
+  readonly head: string;
+}
+
+export type ReviewOutcomePayloadV2 = ReviewOutcomePayload & {
+  readonly record: string | null;
+  readonly binding: ReviewBinding | null;
+  readonly round: number | null;
+  readonly profile: {
+    readonly id: string;
+    readonly provider: string;
+    readonly family: string;
+    readonly model: string;
+    readonly effort: string;
+  } | null;
+  readonly roleState: 'finished' | 'owner_needed' | 'blocked' | null;
+};
+
+export interface VerificationOutcomePayloadV2 extends VerificationOutcomePayload {
+  readonly mode: 'required' | 'observing' | null;
+  readonly base: string | null;
+  readonly tree: string | null;
+}
+
+export type VerificationStepPayload = {
+  readonly run: string;
+  readonly candidate: string;
+  readonly step: string;
+  readonly record: string;
+  readonly class: 'build' | 'static' | 'test';
+  readonly attempt: 1 | 2;
+} & (
+  | { readonly origin: 'fresh'; readonly outcome: 'passed' | 'failed'; readonly original: null }
+  | { readonly origin: 'reused'; readonly outcome: 'passed'; readonly original: string }
+);
+
+export interface MergePayloadV2 extends MergePayload {
+  readonly repository: string | null;
+  readonly pullRequest: number;
+  readonly base: string | null;
+  readonly tree: string;
+}
+
+export type GateDecisionPayload = {
+  readonly subject: ReviewBinding & { readonly tree: string };
+  readonly digest: string;
+  readonly reasonCount: number;
+} & (
+  | { readonly origin: 'local'; readonly group: null; readonly attempt: null }
+  | { readonly origin: 'queue'; readonly group: string; readonly attempt: number }
+) &
+  (
+    | { readonly effectLevel: 'observing'; readonly decision: 'would-merge' | 'would-block' }
+    | { readonly effectLevel: 'required'; readonly decision: 'merge' | 'block' }
+  );
+
+export interface GateReasonPayload {
+  readonly decisionId: string;
+  readonly position: number;
+  readonly code:
+    | 'acceptance_missing'
+    | 'acceptance_stale'
+    | 'acceptance_unlisted'
+    | 'assignment_missing'
+    | 'binding_mismatch'
+    | 'changes_requested'
+    | 'content_omitted'
+    | 'contract_unauthorized'
+    | 'contract_unknown'
+    | 'family_ineligible'
+    | 'first_review_missing'
+    | 'gate_unconfigured'
+    | 'image_changed'
+    | 'kinds_mixed'
+    | 'non_strict_review'
+    | 'record_stale'
+    | 'result_blocked'
+    | 'result_owner_needed'
+    | 'role_unconfigured'
+    | 'round_conflict'
+    | 'state_unknown'
+    | 'validity_unknown'
+    | 'verify_contract_mismatch'
+    | 'verify_missing'
+    | 'verify_observing'
+    | 'verify_stale';
+  readonly role: string | null;
+  readonly surface: string | null;
+  readonly record: string | null;
+}
+
+type Billing = 'api' | 'subscription';
+
+export type RouterStepPayload = {
+  readonly result: string | null;
+  readonly position: number;
+} & (
+  | {
+      readonly step: 'probe_outcome';
+      readonly channel: string;
+      readonly billing: Billing;
+      readonly passed: boolean;
+      /** One of the closed probe outcome classes in the job record. */
+      readonly outcome: string | null;
+      readonly qualification: 'remembered' | 'qualified' | 'probed' | 'failed' | null;
+    }
+  | {
+      readonly step: 'billing_switch';
+      readonly from: Billing;
+      readonly to: Billing;
+      readonly reason: 'unavailable' | 'credit_exhausted' | 'spending_limit';
+    }
+);
+
+type EventV2<K extends string, P> = Envelope<
+  K,
+  (K extends 'gap' ? EventSource : KnownEventSource) & { readonly clientVersion: string | null },
+  P,
+  2
+>;
+
+export type ObserverEventV2 =
+  | EventV2<'usage', UsagePayloadV2>
+  | EventV2<'cost', CostPayload>
+  | EventV2<'time_span', TimeSpanPayload>
+  | EventV2<'intervention', InterventionPayload>
+  | EventV2<'review_outcome', ReviewOutcomePayloadV2>
+  | EventV2<'verification_outcome', VerificationOutcomePayloadV2>
+  | EventV2<'verification_step', VerificationStepPayload>
+  | EventV2<'gate_decision', GateDecisionPayload>
+  | EventV2<'gate_reason', GateReasonPayload>
+  | EventV2<'router_step', RouterStepPayload>
+  | EventV2<'merge', MergePayloadV2>
+  | EventV2<'spec_run', SpecRunPayload>
+  | EventV2<'delivery_cut', DeliveryCutPayload>
+  | EventV2<'amendment', AmendmentPayload>
+  | EventV2<'gap', GapPayload>;
+
+export type ObserverEvent = ObserverEventV1 | ObserverEventV2;
+
+export type JournalEntry = (
+  | { readonly schemaVersion: 1; readonly event: ObserverEventV1 }
+  | { readonly schemaVersion: 2; readonly event: ObserverEventV2 }
+) & {
   /** Position in the append-only journal, starting at 0. */
   readonly sequence: number;
   readonly recordedAt: string;
   /** SHA-256 of the previous entry's exact line; `null` only at sequence 0. */
   readonly previous: string | null;
-  readonly event: ObserverEvent;
-}
+};
 
 export interface ObserverEventOptions {
   /** Admit the free-text `note` fields. Off unless the observation settings switch it on. */

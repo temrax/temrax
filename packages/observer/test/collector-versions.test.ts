@@ -7,7 +7,9 @@ import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readJournal, type CollectResult } from '../src/index.ts';
+import { readObserverEvent } from '@temrax/schema/observer-event';
+import { readEvents } from '../src/event-content.ts';
+import { journalLines, readJournal, type CollectResult } from '../src/index.ts';
 import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
 
 const kinds = ['file', 'git-ref'] as const;
@@ -362,4 +364,120 @@ test('an inbox file read again unchanged is the same event, even where the filte
     (await entriesOf(observer)).map((event) => event.kind),
     ['intervention', 'usage', 'gap'],
   );
+});
+
+test('mixed versions keep the first usage, ignore the client release and detect a changed measurement', async (t) => {
+  const observer = observation(world(t, { repository: false }));
+  const old: Candidate = {
+    ...usage(),
+    context: { client: 'codex', session: 'a'.repeat(64) },
+    source: { adapter: 'codex-rollout', adapterVersion: 1, formatVersion: 'old' },
+  };
+  const current = {
+    ...old,
+    schemaVersion: 2,
+    source: {
+      adapter: 'codex-rollout',
+      adapterVersion: 2,
+      formatVersion: 'structure-1',
+      clientVersion: 'new',
+    },
+    payload: {
+      ...(old.payload as object),
+      contextWindow: 200,
+      contextTokens: 10,
+      effort: 'high',
+      cacheWriteTiers: null,
+    },
+  };
+  const first = { ...current, eventId: 'c'.repeat(64) };
+  observer.emit(old);
+  observer.emit(first);
+  assert.equal((await observer.collect()).appended, 2);
+  const original = await readJournal(observer.destination);
+  assert.deepEqual(
+    original.entries.map((row) => [row.schemaVersion, row.event.source, row.event.payload]),
+    [
+      [1, old.source, old.payload],
+      [2, first.source, first.payload],
+    ],
+  );
+  observer.emit(current);
+  observer.emit({ ...first, source: { ...first.source, clientVersion: null } });
+  const twice = await observer.collect();
+  assert.deepEqual([twice.duplicates, twice.refused, twice.appended], [2, 0, 0]);
+  const journal = await readJournal(observer.destination);
+  assert.deepEqual(journal, original);
+  observer.emit({ ...first, payload: { ...first.payload, effort: 'low' } });
+  assert.equal((await observer.collect()).olderReadingKept, 1);
+});
+
+test('the old verification stays unchanged when a new reading supplies the mode, base and tree', async (t) => {
+  const observer = observation(world(t, { repository: false }));
+  const old = {
+    ...intervention(),
+    kind: 'verification_outcome',
+    context: { delivery: 'TOY.1', client: 'verify' },
+    source: { adapter: 'verify-result', adapterVersion: 2, formatVersion: '1' },
+    payload: {
+      run: 'c'.repeat(64),
+      candidate: 'd'.repeat(40),
+      status: 'passed',
+      complete: true,
+      gateValid: null,
+    },
+  };
+  observer.emit(old);
+  assert.equal((await observer.collect()).appended, 1);
+  observer.emit({
+    ...old,
+    schemaVersion: 2,
+    source: { ...old.source, adapterVersion: 3, clientVersion: null },
+    payload: { ...old.payload, mode: 'observing', base: 'b'.repeat(40), tree: 'a'.repeat(40) },
+  });
+  assert.equal((await observer.collect()).duplicates, 1);
+  assert.deepEqual(await entriesOf(observer), [old]);
+});
+
+test('a version 1 reading cannot hide a conflict between two version 2 readings in any order', async (t) => {
+  const old = usage();
+  const current = (effort: string) => ({
+    ...old,
+    schemaVersion: 2,
+    source: { ...(old.source as object), clientVersion: null },
+    payload: {
+      ...(old.payload as object),
+      effort,
+      contextTokens: null,
+      contextWindow: null,
+      cacheWriteTiers: null,
+    },
+  });
+  const a = current('high');
+  const b = current('low');
+  for (const order of [
+    [old, a, b],
+    [a, old, b],
+    [a, b, old],
+    [old, b, a],
+    [b, old, a],
+    [b, a, old],
+  ]) {
+    const events = order.map((value) => readObserverEvent(JSON.stringify(value)));
+    const { lines } = journalLines(null, events, events[0]!.observedAt, false);
+    assert.deepEqual(readEvents(lines), { events: [], refused: 0, duplicates: 1, conflicting: 1 });
+
+    const observer = observation(world(t, { repository: false }));
+    for (const event of events) observer.emit(event);
+    assert.deepEqual(facts(await observer.collect()), {
+      status: 'collected',
+      appended: 2,
+      duplicates: 1,
+      refused: 1,
+      olderReadingKept: 1,
+    });
+    const [kept, disclosure] = await entriesOf(observer);
+    assert.deepEqual(kept, events[0]);
+    assert.equal(disclosure!.kind, 'gap');
+  }
 });

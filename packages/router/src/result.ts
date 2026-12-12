@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Usage } from '@temrax/pricing';
 import { parseResult } from '@temrax/schema';
 import type { Result } from '@temrax/schema';
+import { parseWorkResult, type WorkAttempt, type WorkResult } from '@temrax/schema/work-result';
 import type { AttemptRecord, DispatchResult } from './dispatch.ts';
 import type { Operation, Outcome, Route } from './types.ts';
 import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
@@ -189,16 +190,79 @@ export function dispatchedResult(input: DispatchedInput): Result {
   });
 }
 
+export interface WorkResultInput {
+  readonly job: string;
+  readonly binding: WorkResult['binding'];
+  readonly worktreeClean: boolean;
+  readonly conversation: string | null;
+  readonly attempt: Pick<AttemptRecord, 'model' | 'effort' | 'outcome' | 'usage' | 'cost'> & {
+    readonly channel: WorkAttempt['channel'];
+    readonly billing: 'subscription';
+  };
+  readonly priceCatalog: string | null;
+  readonly text: string | null;
+  // A tool failure, for example a refused commit after the client completed.
+  readonly cause?: string;
+}
+
+function workAttempt(input: WorkResultInput): WorkAttempt {
+  const { attempt } = input;
+  if (attempt.billing !== 'subscription') throw new TypeError('work requires a subscription');
+  const usage = usageOf(attempt.usage);
+  const priceCatalog = attempt.cost.note === 'MODEL_NOT_IN_CATALOG' ? null : input.priceCatalog;
+  return {
+    model: attempt.model,
+    effort: attempt.effort,
+    channel: attempt.channel,
+    outcome: SCHEMA_OUTCOME[attempt.outcome],
+    usage,
+    priceCatalog,
+    apiEquivalentCostUsd:
+      usage === null || priceCatalog === null ? null : amount(attempt.cost.apiEquivalentUsd),
+    amountPaidUsd: null,
+  };
+}
+
+// A stopped client can leave a partial answer. Only a completed, clean turn can act on it.
+function workReport(input: WorkResultInput) {
+  if (input.cause !== undefined) return { cause: input.cause };
+  if (input.attempt.outcome !== 'completed') return { cause: input.attempt.outcome };
+  if (!input.worktreeClean) return { cause: 'worktree_dirty' };
+  if (input.conversation === null) return { cause: 'conversation_missing' };
+  const reportState = parseReportState(input.text);
+  return reportState === null ? { cause: 'state_missing' } : { reportState };
+}
+
+/** The result of one work attempt, with the head observed after the tool's commit step. */
+export function workResult(input: WorkResultInput): WorkResult {
+  const report = workReport(input);
+  const document = {
+    schemaVersion: 2,
+    job: input.job,
+    operation: 'work',
+    route: 'subscription-only',
+    binding: input.binding,
+    worktreeClean: input.worktreeClean,
+    conversation: input.conversation,
+    attempts: [workAttempt(input)],
+    ...('cause' in report
+      ? { status: 'blocked', reportState: 'blocked', cause: report.cause }
+      : { status: 'finished', reportState: report.reportState }),
+  };
+  return parseWorkResult(JSON.stringify(document));
+}
+
 // The `result.json` text of a result, checked by the schema reader of `@temrax/schema` before it
 // leaves the router; an invalid document is a router fault and is never written.
-export function resultText(result: Result): string {
+export function resultText(result: Result | WorkResult): string {
   const text = `${JSON.stringify(result, null, 2)}\n`;
-  parseResult(text);
+  if (result.schemaVersion === 2) parseWorkResult(text);
+  else parseResult(text);
   return text;
 }
 
 // Writes `result.json` to a new file; an existing file is never replaced.
-export function writeResultFile(file: string, result: Result): string {
+export function writeResultFile(file: string, result: Result | WorkResult): string {
   const text = resultText(result);
   writeFileSync(file, text, { flag: 'wx' });
   return text;
