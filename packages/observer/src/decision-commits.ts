@@ -28,6 +28,28 @@ export type DecisionReader = (
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
+/** Only immutable blobs under their exact content address reach a record reader.
+ * A damaged entry cannot take healthy siblings out of collection. */
+export async function* storedRecords(repository: string, ref: string) {
+  const listing = await recordStore(repository, ref);
+  for (const line of listing.split('\n')) {
+    if (line === '') continue;
+    const entry = entryForm.exec(line);
+    if (!entry) {
+      yield { digest: sha256(line), text: null };
+      continue;
+    }
+    const digest = entry[2]!;
+    try {
+      const text = await recordBlob(repository, entry[1]!);
+      yield { digest, text: sha256(text) === digest ? text : null };
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      yield { digest, text: null };
+    }
+  }
+}
+
 export interface DecisionCommits {
   /** Each commit off the main line that a decided head holds, with the one delivery it serves. */
   readonly commits: ReadonlyMap<string, string>;
@@ -55,34 +77,25 @@ export async function readDecisionCommits(
   const byPull = new Map(
     checkMerges(input.merges).map((merge) => [merge.pullRequest, merge.delivery]),
   );
-  let listing: string;
+  const heads = new Map<string, Set<string>>();
+  let refused = 0;
   try {
-    listing = await recordStore(repository, DECISION_STORE);
+    for await (const { text } of storedRecords(repository, DECISION_STORE)) {
+      // A record is read only under its own digest, by the exact reader of its kind.
+      const record = text === null ? null : input.read(text);
+      if (record === null || !fullId.test(record.head)) {
+        refused += 1;
+        continue;
+      }
+      const delivery = byPull.get(record.pullRequest);
+      if (delivery === undefined) continue;
+      const deliveries = heads.get(record.head) ?? new Set<string>();
+      deliveries.add(delivery);
+      heads.set(record.head, deliveries);
+    }
   } catch (error) {
     if (error instanceof GitReadFailure) return { commits: new Map(), refused: 0 };
     throw error;
-  }
-  const heads = new Map<string, Set<string>>();
-  let refused = 0;
-  for (const line of listing.split('\n')) {
-    if (line === '') continue;
-    const entry = entryForm.exec(line);
-    if (entry === null) {
-      refused += 1;
-      continue;
-    }
-    const text = await recordBlob(repository, entry[1]!);
-    // A record is read only under its own digest, by the exact reader of its kind.
-    const record = sha256(text) === entry[2] ? input.read(text) : null;
-    if (record === null || !fullId.test(record.head)) {
-      refused += 1;
-      continue;
-    }
-    const delivery = byPull.get(record.pullRequest);
-    if (delivery === undefined) continue;
-    const deliveries = heads.get(record.head) ?? new Set<string>();
-    deliveries.add(delivery);
-    heads.set(record.head, deliveries);
   }
   const bound = new Map<string, Set<string>>();
   const bind = (commit: string, deliveries: ReadonlySet<string>) => {

@@ -27,6 +27,7 @@ import type {
   DeliveryAnalysis,
   SharedPart,
 } from './analysis.ts';
+import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import type { CollectStatus } from './collector.ts';
@@ -115,6 +116,7 @@ export interface UnattributedView extends AmountView {
 }
 
 export interface DeliveryView {
+  readonly gateAgreement: GateAgreement;
   readonly delivery: string;
   readonly state: 'checked' | 'not_checked';
   readonly reasons: readonly string[];
@@ -336,8 +338,13 @@ function reportedOperations(item: DeliveryAnalysis, operations: readonly Observe
   return [...seen].sort();
 }
 
-function deliveryOf(item: DeliveryAnalysis, operations: readonly ObserverEvent[]): DeliveryView {
+function deliveryOf(
+  item: DeliveryAnalysis,
+  operations: readonly ObserverEvent[],
+  gateAgreement: GateAgreement,
+): DeliveryView {
   return {
+    gateAgreement,
     delivery: item.delivery,
     state: item.judgement.checked ? 'checked' : 'not_checked',
     reasons: [...item.judgement.reasons],
@@ -418,7 +425,10 @@ export function buildReport(given: ReportInput): ObservationReport {
   const lines = input.journalLines;
   const { events } = analysisEvents(lines);
   const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
-  const deliveries = analysis.deliveries.map((item) => deliveryOf(item, operations));
+  const agreement = gateComparisons(events, stream);
+  const deliveries = analysis.deliveries.map((item) =>
+    deliveryOf(item, operations, agreement(item.delivery)),
+  );
   const cuts = analysis.cuts.map((cut): CutView => ({
     cut: cut.cut,
     runs: cut.runs,
@@ -594,8 +604,8 @@ export function renderReport(report: ObservationReport): string {
   if (report.deliveries.length === 0) out.push('none');
   else {
     out.push(
-      '| delivery | state | origin | cost | review share | time (`delivery`) | interventions | coverage |',
-      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| delivery | state | origin | cost | review share | time (`delivery`) | interventions | coverage | gate agreement |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     );
     for (const item of report.deliveries) {
       const missing = Object.entries(item.coverage.sources)
@@ -619,7 +629,7 @@ export function renderReport(report: ObservationReport): string {
         `operations ${item.coverage.operations.map(cell).join(', ') || '`unknown`'}`,
       ].join('; ');
       out.push(
-        `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} |`,
+        `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
       );
     }
   }

@@ -50,6 +50,7 @@ import {
   codexRolloutSource,
   readRecordFile,
   readTelemetryRecord,
+  repositoryName,
   routerJobRecordSource,
   routerResultSource,
   TelemetryRecordRefusal,
@@ -63,6 +64,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
+import { collectRecords } from './observe-records.ts';
 import { RESULT_BYTES, resultSources, type ResultKind } from './observe-sources.ts';
 import {
   collectGitHub,
@@ -91,6 +93,9 @@ export const OBSERVE_OPTIONS = {
   '--router-results': 'list',
   '--router-job-records': 'list',
   '--verify-results': 'list',
+  '--verify-evidence': 'list',
+  '--queue-runs': 'list',
+  '--record-repository': 'value',
   '--expect': 'list',
 } as const;
 
@@ -126,6 +131,9 @@ interface ObserveRequest {
   readonly routerResults: readonly string[];
   readonly routerJobRecords: readonly string[];
   readonly verifyResults: readonly string[];
+  readonly verifyEvidence: readonly string[];
+  readonly queueRuns: readonly string[];
+  readonly recordRepository: string | null;
   readonly expected: readonly string[];
 }
 
@@ -273,6 +281,14 @@ function observeRequest(
     `${prefix}ROUTER_JOB_RECORDS`,
   );
   const verifyResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
+  const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
+  const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
+  const recordRepository =
+    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`] ?? null;
+  if (recordRepository !== null && !repositoryName.test(recordRepository))
+    throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
+  if (queueRuns.length && !recordRepository)
+    throw new CliRefusal('invalid_option', 'option --queue-runs needs --record-repository');
   const line = options.value('--measurement-line');
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
@@ -293,6 +309,9 @@ function observeRequest(
     routerResults,
     routerJobRecords,
     verifyResults,
+    verifyEvidence,
+    queueRuns,
+    recordRepository,
     expected,
   };
   for (const [path, name] of [
@@ -305,6 +324,8 @@ function observeRequest(
     ...routerResults.map((path) => [path, '--router-results']),
     ...routerJobRecords.map((path) => [path, '--router-job-records']),
     ...verifyResults.map((path) => [path, '--verify-results']),
+    ...verifyEvidence.map((path) => [path, '--verify-evidence']),
+    ...queueRuns.map((path) => [path, '--queue-runs']),
   ] as const) {
     const state = rootState(host.platform, path);
     if (state === 'absent')
@@ -622,6 +643,7 @@ async function readResults(
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
   places: ResultPlaces,
   decided: ReadonlyMap<string, string>,
+  witnesses: Awaited<ReturnType<typeof collectRecords>>,
 ): Promise<number> {
   const records: {
     record: { bytes: Uint8Array };
@@ -679,7 +701,10 @@ async function readResults(
   let awaiting = 0;
   for (const { record, readable, candidate, path } of records) {
     const digest = sha256(record.bytes);
-    const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
+    const verify = kind.adapter === verifyResultSource.adapter;
+    const queue = verify && candidate ? witnesses.queueDelivery(record, candidate) : undefined;
+    const delivery =
+      queue !== undefined ? queue : candidate === null ? null : (bound.get(candidate) ?? null);
     if (candidate !== null && delivery === null) {
       awaiting += 1;
       unstored(collected, path);
@@ -690,6 +715,7 @@ async function readResults(
     const context = delivery === null ? {} : { delivery };
     for (const source of kind.sources(readable, digest))
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
+    if (verify && delivery) witnesses.steps(record, delivery);
   }
   return awaiting;
 }
@@ -930,6 +956,16 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     decided,
   });
   collected.lines.push(...windows.lines);
+  const witnesses = await collectRecords(
+    {
+      lines: collected.lines,
+      tally: (adapter) => tally(collected, adapter),
+      entries: entriesBelow,
+      telemetry,
+    },
+    request,
+    merges.merges,
+  );
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
   // Every result source of the list, read alike; the router's places bind its job records.
@@ -949,6 +985,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       telemetry,
       resultPlaces,
       decided,
+      witnesses,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }

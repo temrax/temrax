@@ -52,9 +52,28 @@ unless the caller passes `{ freeText: true }`, which the observer derives from t
 
 ## Review, gate and verification records as sources
 
-This package extends the collection of `temrax observe` (REQ-OBS-004, REQ-OBS-005). The journal
-must support the same analysis after a queue artifact expires (REQ-OBS-020). Version 1 can
-record outcomes and landings. It cannot preserve the two gate decisions needed to compare them.
+The collection of `temrax observe` (REQ-OBS-004, REQ-OBS-005) records both gate decisions in
+event version 2. The journal supports the same analysis after a queue artifact expires
+(REQ-OBS-020). The report gives `gateAgreement` per delivery in JSON and a gate agreement
+column in Markdown. Its values are `equal`, `different` and `unknown`.
+
+### Selecting the sources
+
+- `--record-repository <name>` selects local governance stores and first-parent landings.
+  Supply the repository name used by the project, for example `toy-org/toy-repo`. This is
+  independent of the checkout path and requires no platform call.
+- With that name, `--queue-runs <folder>` looks for `queue-run.json` and its sibling
+  `decision.json` below the folder. An accepted pair can bind a result at Q even though
+  Q is already on the main line. Its base and tree must match the landing.
+- With `--verify-results <folder>`, add `--verify-evidence <folder>` for step detail.
+  Use the local evidence store or the extracted artifact's evidence directory. The reader
+  accepts digest file names in flat and sharded stores and the explicit names
+  `green-record.json` and `step-record.json`. For a failed or stopped run, the step record
+  must match the bound result's run. A passed run also requires the green record's references.
+
+Both folder options repeat. The corresponding project observation variables are
+`RECORD_REPOSITORY`, `QUEUE_RUNS` and `VERIFY_EVIDENCE` with the namespace's variable prefix.
+Collection never downloads an artifact. Rereading the journal needs none of these options.
 
 ### Records and their bindings
 
@@ -111,13 +130,9 @@ name different reasons. Their digests then differ even though the decision words
 Retain each side's reasons for the separate stage-specific comparison. A missing or ambiguous
 pair leaves agreement unknown.
 
-**Schema dependency.** The closed `merge` payload has only `delivery` and `commit`. Neither
-captures a gate decision. The verification's `gateValid` describes one run and cannot distinguish
-the two decisions, their effect levels or their reasons. The review payload also lacks the
-round, profile and role's domain state, and the verification payload has no step records.
-Replaying the journal therefore requires a versioned representation of these facts before
-collection can cover them. A comparison kept only in the current report would disappear from
-later analyses once the artifact expires. Identifiers and free text keep their existing meanings.
+The verification's `gateValid` describes one run. The comparison uses only the two decision
+origins, their complete reason lists and the landing in the selected journal stream.
+Its value has no effect on either delivery predicate.
 
 ### Gaps and checks
 
@@ -130,10 +145,10 @@ use `null` for an absent occurrence time. Only allow-listed fields reach the inb
 response, raw run ID, path or diagnostic text is needed. The collector never writes evidence or
 changes the outcome of review, gate or verification.
 
-Contract tests should pair each recorded input with malformed and unsupported versions, then
-replay the journal without the source files. Check a recorded decision pair and a changed reason,
-a missing queue entry, and a bound green run with approvals before merge alongside its observing
-twin. A source that throws must leave the other measurements and the measured operation intact.
+Contract tests pair each recorded input with malformed and unsupported versions and replay
+the journal without the source files. The recorded comparison uses pull request 212.
+Its local and queue decisions have the same canonical digest. Removing one reason from the
+local block changes agreement to `different`. Losing a reason line leaves it `unknown`.
 
 ## Observer event, version 2
 
