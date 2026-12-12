@@ -5,7 +5,7 @@ export { attributeUsage } from './attribution.ts';
 export type { Attribution, AttributionResult, WorkUnit } from './attribution.ts';
 export { claudeHookSource, projectClaudeHookInput } from './claude-hook.ts';
 export { claudeTranscriptSource } from './claude-transcript.ts';
-export { codexRolloutSource } from './codex-rollout.ts';
+export { codexRolloutSource, createCodexRolloutReading } from './codex-rollout.ts';
 export { githubPullSource } from './github-pull.ts';
 export { gitMergeSource } from './git-merge.ts';
 export { localGateSource, roleResultSource, verdictSource } from './governance-record.ts';

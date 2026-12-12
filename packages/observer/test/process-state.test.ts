@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { changedGroups, checkProcessGroups, readProcessState } from '../src/index.ts';
+import {
+  changedGroups,
+  checkProcessGroups,
+  GitReadFailure,
+  readProcessHistory,
+  readProcessState,
+} from '../src/index.ts';
 import { git, toy } from './support/deliveries.ts';
 
 const groups = { rules: ['RULES.md', 'rules'], prices: ['prices.json'], roles: ['roles'] };
@@ -69,4 +75,65 @@ test('a commit id of another form is refused before Git runs', async (t) => {
   const repo = toy(t);
   await assert.rejects(readProcessState(repo.repository, 'HEAD', groups), TypeError);
   await assert.rejects(readProcessState(repo.repository, '--output=x', groups), TypeError);
+});
+
+test('first-parent sizes and process states agree with independent readings of the landed trees', async (t) => {
+  const repo = toy(t);
+  repo.write('2026-01-01T01:00:00Z', 'rules/first', 'one\ntwo\n', 'toy rules');
+  const base = head(repo.repository);
+  repo.write('2026-01-01T02:00:00Z', 'rules/first', 'two\nthree\nfour\n', 'change rules');
+  repo.write('2026-01-01T03:00:00Z', 'picture', 'binary\0example', 'add binary');
+  git(repo.repository, null, 'rm', 'rules/first');
+  git(repo.repository, '2026-01-01T04:00:00Z', 'commit', '-m', 'remove rules');
+  git(repo.repository, '2026-01-01T05:00:00Z', 'commit', '--allow-empty', '-m', 'empty');
+  const tip = head(repo.repository);
+  repo.write('2026-01-01T06:00:00Z', 'rules/last', 'later\n', 'after the last delivery');
+  const history = await readProcessHistory(repo.repository, { base, tip }, groups);
+  assert.equal(history[0]!.commit, base);
+  assert.equal(history.at(-1)!.commit, tip);
+  assert.deepEqual(
+    history.map((item) => item.size),
+    [
+      null,
+      { files: 1, additions: 2, deletions: 1 },
+      { files: 1, additions: null, deletions: null },
+      { files: 1, additions: 0, deletions: 3 },
+      { files: 0, additions: 0, deletions: 0 },
+    ],
+  );
+  for (const item of history)
+    assert.deepEqual(
+      item.groups,
+      (await readProcessState(repo.repository, item.commit, groups)).groups,
+    );
+  await assert.rejects(
+    readProcessHistory(repo.repository, { base, tip: '--all' }, groups),
+    TypeError,
+  );
+  await assert.rejects(
+    readProcessHistory(repo.repository, { base: tip, tip: base }, groups),
+    GitReadFailure,
+  );
+  const boundary = await readProcessHistory(repo.repository, { base, tip: base }, groups);
+  assert.deepEqual(boundary, [history[0]]);
+});
+
+test('a merge brings in the side branch once, against the first parent only', async (t) => {
+  const repo = toy(t);
+  const base = head(repo.repository);
+  const branch = repo.worktree('side', 'toy/side', '2026-01-01T01:00:00Z');
+  repo.commitIn(branch, '2026-01-01T01:01:00Z', 'rules/a', 'new\nrule\n', 'add rule');
+  repo.write('2026-01-01T01:02:00Z', 'other', 'changed\n', 'advance main');
+  git(repo.repository, '2026-01-01T01:03:00Z', 'merge', '--no-ff', 'toy/side', '-m', 'land');
+  const history = await readProcessHistory(
+    repo.repository,
+    { base, tip: head(repo.repository) },
+    groups,
+  );
+  assert.equal(history.length, 3);
+  assert.deepEqual(history[2]!.size, { files: 1, additions: 2, deletions: 0 });
+  assert.deepEqual(
+    history[2]!.groups,
+    (await readProcessState(repo.repository, head(repo.repository), groups)).groups,
+  );
 });
