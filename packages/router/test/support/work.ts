@@ -58,6 +58,8 @@ function initialize(root: string, prepare?: PrepareClient) {
   git(main, 'init', '-b', 'codex/main');
   git(main, 'config', 'user.name', 'Example');
   git(main, 'config', 'user.email', 'worker@example.invalid');
+  // These short-lived repositories never need a maintenance process after a commit.
+  git(main, 'config', 'maintenance.auto', 'false');
   const hooks = join(main, '.githooks');
   mkdirSync(hooks);
   for (const name of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit'])
@@ -69,6 +71,7 @@ function initialize(root: string, prepare?: PrepareClient) {
   git(main, 'commit', '-m', 'Initial');
   git(main, 'config', 'core.hooksPath', hooks);
   const clientHome = prepare?.({ root, main, git: (...args) => git(main, ...args) });
+  git(main, 'branch', 'codex/package');
   return { main, clientHome, base: git(main, 'rev-parse', 'HEAD') };
 }
 
@@ -78,7 +81,7 @@ function copyCheckout(template: ReturnType<typeof initialize>, root: string) {
   const { main, tree, state, git } = checkout(root);
   cpSync(template.main, main, { recursive: true });
   git(main, 'config', 'core.hooksPath', join(main, '.githooks'));
-  git(main, 'worktree', 'add', '-b', 'codex/package', tree);
+  git(main, 'worktree', 'add', tree, 'codex/package');
   mkdirSync(state);
   if (template.clientHome)
     cpSync(template.clientHome, join(root, basename(template.clientHome)), { recursive: true });

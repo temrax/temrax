@@ -7,12 +7,21 @@ import { workFixture, type WorkFixture } from './work.ts';
 type Change = (fixture: WorkFixture) => void;
 export type Refusal = readonly [fact: string, code: string, change: Change];
 
-export async function checkRefusal([, code, change]: Refusal) {
-  const refused = workFixture();
-  change(refused);
-  await assert.rejects(runWorkTurn(refused.request()), { code });
-  assert.equal(refused.starts, 0);
+async function runTwin() {
   const allowed = workFixture();
   await runWorkTurn(allowed.request());
-  assert.equal(allowed.starts, 1);
+  return allowed.starts;
+}
+
+// Only the unchanged positive control is identical across the table.
+export function refusalOracle() {
+  let control: Promise<number> | undefined;
+  return async ([, code, change]: Refusal) => {
+    const refused = workFixture();
+    change(refused);
+    await assert.rejects(runWorkTurn(refused.request()), { code });
+    assert.equal(refused.starts, 0);
+    control ??= runTwin();
+    assert.equal(await control, 1);
+  };
 }

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+import { refusalOracle, type Refusal } from './support/work-refusal.ts';
 import { removeWorkFixtures } from './support/work.ts';
 
 after(removeWorkFixtures);
@@ -49,5 +49,6 @@ const refused: readonly Refusal[] = [
   ],
 ];
 
+const checkRefusal = refusalOracle();
 for (const row of refused)
   test('public refusal and twin: ' + row[0], compiledToyOptions(), (t) => checkRefusal(t, row));
