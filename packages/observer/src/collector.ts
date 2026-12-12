@@ -37,6 +37,7 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
+import { workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
@@ -72,6 +73,8 @@ export interface CollectOptions {
   readonly destination: JournalDestination;
   /** Additional roles for operation spans, from the project's router assignments. */
   readonly assignmentRoles?: readonly string[];
+  /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
+  readonly workResults?: ReadonlyMap<string, string>;
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
 }
@@ -143,6 +146,12 @@ function readInbox(
     return kept.status === 'kept' ? [event, kept.event] : [event];
   };
   const known = new Map<string, (readonly ObserverEvent[])[]>();
+  const workIds = options.workResults?.size
+    ? workGapLinks(
+        journal.entries.map(({ event }) => event),
+        options.workResults,
+      )
+    : undefined;
   for (const { event } of journal.entries) {
     const prior = known.get(event.eventId);
     if (prior) prior.push(forms(event));
@@ -233,7 +242,14 @@ function readInbox(
       continue;
     }
     // The same event identity with other content: the first record stands.
-    if (!add(filtered.event)) {
+    const links =
+      event.kind === 'gap' && event.source.adapter === 'router-work-result'
+        ? workIds?.get(event.eventId)
+        : undefined;
+    const accepted = links
+      ? [...links].every((eventId) => add({ ...filtered.event, eventId }))
+      : add(filtered.event);
+    if (!accepted) {
       read.olderReadingKept++;
       disclose(conflictGap(filtered.event), 'invalid_record');
     }
