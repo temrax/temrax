@@ -49,9 +49,7 @@ import {
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { select, type RepositoryTree } from './select.ts';
-import { PACKAGE_TEST, readTimes, windowsParts } from './windows-parts.ts';
-
-const WINDOWS_TIMES = 'scripts/ci/windows-times.json';
+import { TIMES_FILE, isSuiteFile, readTimes, testParts, type Platform } from './test-parts.ts';
 
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
@@ -135,32 +133,28 @@ export function admit(answer: unknown, event: EventPullRequest): Admission {
   return { admitted: true, reason: `pull request #${event.number} is ready at its current head` };
 }
 
-/**
- * The parts of the Windows package tests when the run owes them: every package test file of the
- * tree, balanced by the measured times; unreadable times weigh every file the same.
- */
-function windowsPartsFor(
-  jobs: Readonly<Record<Obligation, boolean>>,
-  sources: PlanSources,
+/** Missing Windows times give uniform weights. Linux keeps Node's five shards in that case. */
+function partsFor(
+  platform: Platform,
+  tree: RepositoryTree,
+  selection: readonly string[] | null = null,
 ): string[][] | null {
-  if (!jobs['windows-test-part']) return null;
-  const tree = sources.tree();
-  let times: string | undefined;
+  let text: string | undefined;
   try {
-    times = tree.read(WINDOWS_TIMES);
+    text = tree.read(TIMES_FILE[platform]);
   } catch {
-    times = undefined;
+    text = undefined;
   }
-  return windowsParts(
-    tree.files.filter((file) => PACKAGE_TEST.test(file)),
-    readTimes(times),
-  );
+  const times = readTimes(text);
+  if (platform === 'linux' && times === undefined) return null;
+  const files = selection ?? tree.files.filter((file) => isSuiteFile(platform, file));
+  return testParts(platform, files, times ?? {});
 }
 
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
 export async function plan(input: PlanInput, sources: PlanSources): Promise<Contract> {
   const sha = fullSha(input.sha, 'the commit of the run');
-  const base = { version: 4 as const, sha };
+  const base = { version: 5 as const, sha };
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
@@ -194,6 +188,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           boolean
         >,
         linuxTests: null,
+        linuxParts: null,
         windowsParts: null,
         typecheck: false,
         reasons: [`admission only (${admission.reason}); the merge group runs the suites`],
@@ -207,14 +202,18 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       const head = fullSha(textAt(group, 'head_sha'), 'the merge group head');
       if (head !== sha) throw new PlanRefused('the commit of the run is not the merge group head');
       const groupBase = fullSha(textAt(group, 'base_sha'), 'the merge group base');
-      const selection = select(await sources.changedPaths(groupBase, head), sources.tree());
+      const tree = sources.tree();
+      const selection = select(await sources.changedPaths(groupBase, head), tree);
       return {
         ...base,
         event: 'merge_group',
         admission: null,
         jobs: selection.jobs,
         linuxTests: selection.linuxTests,
-        windowsParts: windowsPartsFor(selection.jobs, sources),
+        linuxParts: selection.jobs['test-part']
+          ? partsFor('linux', tree, selection.linuxTests)
+          : null,
+        windowsParts: selection.jobs['windows-test-part'] ? partsFor('windows', tree) : null,
         typecheck: selection.typecheck,
         reasons: ['merge group: the jobs the change set owes', ...selection.reasons],
       };

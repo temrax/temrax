@@ -1,4 +1,4 @@
-// The Windows parts of the plan (scripts/ci/windows-parts.ts) and the per-file times they are
+// The Windows parts of the plan (scripts/ci/test-parts.ts) and the per-file times they are
 // balanced by (scripts/ci/windows-times.ts). The partition is checked by an oracle written here: a
 // count of every file over the parts, independent of the balancer.
 import assert from 'node:assert/strict';
@@ -15,8 +15,8 @@ import {
   partitionProblem,
   predictedEnd,
   readTimes,
-  windowsParts,
-} from '../ci/windows-parts.ts';
+  testParts,
+} from '../ci/test-parts.ts';
 import reporter, { MARKER, fileTimeLines } from '../ci/test-file-times-reporter.ts';
 import { measurementsFromLog, medianTimes, weightsFor } from '../ci/windows-times.ts';
 
@@ -57,30 +57,34 @@ function fileSet(seed: number): { files: string[]; times: Record<string, number>
 test('parts: every file lands in exactly one part, for many random sets', () => {
   for (let seed = 1; seed <= 60; seed++) {
     const { files, times } = fileSet(seed);
-    const parts = windowsParts(files, times);
-    assert.ok(parts.length >= 1 && parts.length <= MAX_PARTS, `seed ${seed}`);
+    const parts = testParts('windows', files, times);
+    assert.ok(parts.length >= 1 && parts.length <= MAX_PARTS.windows, `seed ${seed}`);
     assertPartition(parts, files);
-    assert.equal(partitionProblem(parts, [...new Set(files)]), undefined, `seed ${seed}`);
+    assert.equal(
+      partitionProblem('windows', parts, [...new Set(files)]),
+      undefined,
+      `seed ${seed}`,
+    );
   }
 });
 
 test('parts: deterministic, whatever the order of the files', () => {
   const { files, times } = fileSet(7);
-  const once = windowsParts(files, times);
-  assert.deepEqual(windowsParts([...files].reverse(), times), once);
-  assert.deepEqual(windowsParts([...files, ...files], times), once);
+  const once = testParts('windows', files, times);
+  assert.deepEqual(testParts('windows', [...files].reverse(), times), once);
+  assert.deepEqual(testParts('windows', [...files, ...files], times), once);
 });
 
 test('parts: a small set gets one part; long files go to different parts', () => {
   const small = ['packages/a/test/a.test.ts', 'packages/b/test/b.test.ts'];
-  assert.deepEqual(windowsParts(small, { [small[0]!]: 500, [small[1]!]: 700 }), [small]);
+  assert.deepEqual(testParts('windows', small, { [small[0]!]: 500, [small[1]!]: 700 }), [small]);
   const long = Array.from({ length: 4 }, (_, at) => `packages/a/test/long-${at}.test.ts`);
   const short = Array.from({ length: 20 }, (_, at) => `packages/a/test/short-${at}.test.ts`);
   const times = Object.fromEntries([
     ...long.map((file) => [file, 300_000]),
     ...short.map((file) => [file, 1_000]),
   ]);
-  const parts = windowsParts([...long, ...short], times);
+  const parts = testParts('windows', [...long, ...short], times);
   const partsWithLong = parts.filter((part) => part.some((file) => file.includes('long')));
   assert.ok(partsWithLong.length >= 2, 'the long files are spread');
   assertPartition(parts, [...long, ...short]);
@@ -88,12 +92,12 @@ test('parts: a small set gets one part; long files go to different parts', () =>
 
 test('parts: unknown files weigh UNKNOWN_MS and are placed like any other', () => {
   const files = Array.from({ length: 30 }, (_, at) => `packages/a/test/new-${at}.test.ts`);
-  const parts = windowsParts(files, {});
+  const parts = testParts('windows', files, {});
   assertPartition(parts, files);
   const weight = () => UNKNOWN_MS;
   const ends = parts.map((part) => predictedEnd(part, weight));
   assert.ok(Math.max(...ends) - Math.min(...ends) <= UNKNOWN_MS, 'equal files spread evenly');
-  assert.deepEqual(windowsParts([], {}), []);
+  assert.deepEqual(testParts('windows', [], {}), []);
 });
 
 test('parts: on the real suite and times, balanced parts end before the old shard and in time', () => {
@@ -101,8 +105,9 @@ test('parts: on the real suite and times, balanced parts end before the old shar
     .split('\0')
     .filter((file) => /^packages\/[^/]+\/test\/.+\.test\.ts$/.test(file));
   const times = readTimes(readFileSync(path.join(ROOT, 'scripts/ci/windows-times.json'), 'utf8'));
+  assert.ok(times);
   const weight = (file: string) => (Object.hasOwn(times, file) ? times[file]! : UNKNOWN_MS);
-  const parts = windowsParts(files, times);
+  const parts = testParts('windows', files, times);
   assertPartition(parts, files);
   const balanced = Math.max(...parts.map((part) => predictedEnd(part, weight)));
   const sorted = [...files].sort();
@@ -115,30 +120,37 @@ test('parts: on the real suite and times, balanced parts end before the old shar
 
 test('partition proof: duplicates, missing, foreign and empty parts are refused', () => {
   const suite = ['packages/a/test/a.test.ts', 'packages/a/test/b.test.ts'];
-  assert.equal(partitionProblem([[suite[0]], [suite[1]]], suite), undefined);
-  assert.match(partitionProblem([[suite[0], suite[1]], [suite[1]]], suite)!, /in parts 1 and 2/);
-  assert.match(partitionProblem([[suite[0]]], suite)!, /in no part/);
+  assert.equal(partitionProblem('windows', [[suite[0]], [suite[1]]], suite), undefined);
   assert.match(
-    partitionProblem([suite, ['packages/a/test/c.test.ts']], suite)!,
+    partitionProblem('windows', [[suite[0], suite[1]], [suite[1]]], suite)!,
+    /in parts 1 and 2/,
+  );
+  assert.match(partitionProblem('windows', [[suite[0]]], suite)!, /in no part/);
+  assert.match(
+    partitionProblem('windows', [suite, ['packages/a/test/c.test.ts']], suite)!,
     /not a test file of the suite/,
   );
-  assert.match(partitionProblem([suite, []], suite)!, /empty/);
-  assert.match(partitionProblem([['scripts/x.test.ts']], suite)!, /not a package test file/);
-  assert.match(partitionProblem([], suite)!, /not a list/);
+  assert.match(partitionProblem('windows', [suite, []], suite)!, /empty/);
+  assert.match(
+    partitionProblem('windows', [['scripts/x.test.ts']], suite)!,
+    /not a windows test file/,
+  );
+  assert.match(partitionProblem('windows', [], suite)!, /not a list/);
   assert.match(
     partitionProblem(
-      Array.from({ length: MAX_PARTS + 1 }, () => suite),
+      'windows',
+      Array.from({ length: MAX_PARTS.windows + 1 }, () => suite),
       suite,
     )!,
     /not a list/,
   );
-  assert.match(partitionProblem('[]', suite)!, /not a list/);
+  assert.match(partitionProblem('windows', '[]', suite)!, /not a list/);
 });
 
 test('times: unreadable or wrong entries count as unmeasured', () => {
-  assert.deepEqual(readTimes(undefined), {});
-  assert.deepEqual(readTimes('not json'), {});
-  assert.deepEqual(readTimes('[1]'), {});
+  assert.equal(readTimes(undefined), undefined);
+  assert.equal(readTimes('not json'), undefined);
+  assert.equal(readTimes('[1]'), undefined);
   assert.deepEqual(readTimes('{"a": 1, "b": -1, "c": "2", "d": null}'), { a: 1 });
 });
 
@@ -312,6 +324,7 @@ test('times: a file without a measured weight is refused with its name, nothing 
 
 test('times: the real weights file gives every file a weight above 0', () => {
   const times = readTimes(readFileSync(path.join(ROOT, 'scripts/ci/windows-times.json'), 'utf8'));
+  assert.ok(times);
   assert.ok(Object.keys(times).length > 0);
   for (const [file, ms] of Object.entries(times)) assert.ok(ms > 0, `${file} weighs ${ms}`);
 });

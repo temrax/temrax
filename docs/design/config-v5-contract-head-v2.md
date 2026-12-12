@@ -43,7 +43,8 @@ the contract authorization below have no effect level and always apply.
 the gate, the verdict and the plan to `required` below the project layer. A layer that states
 `operation.mode` `team` together with any of the three at `observing` is refused `invalid_document`
 in that layer; the effective result states all of them, so no team configuration runs below its
-guarantee (REQ-TEAM-006).
+guarantee (REQ-TEAM-006). The [operating presets](operating-presets.md) also require an
+explicit server gate decision and approver accounts for a team.
 
 ## Contract head version 2
 
