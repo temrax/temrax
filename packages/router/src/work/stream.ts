@@ -9,6 +9,7 @@ export interface WorkAttempt {
   readonly conversation: string | null;
   readonly usage: Usage | null;
   readonly text: string | null;
+  readonly reason?: 'client_error_unclassified' | 'turn_incomplete';
   readonly cause:
     | 'aborted'
     | 'deadline'
@@ -32,6 +33,7 @@ export function workStream(progress: (value: Progress) => void) {
   let answer: string | null = null;
   let usage: Usage | null = null;
   let completed = false;
+  let clientError = false;
   let ended = false;
   let failed = false;
   let seen = 0;
@@ -63,7 +65,8 @@ export function workStream(progress: (value: Progress) => void) {
       completed = true;
       usage = codexUsage(field(event, 'usage'));
     }
-    if (lastEvent === 'error' || lastEvent === 'turn.failed') failed = true;
+    // Both exec error events carry only a message. Its wording cannot prove a failed login.
+    if (lastEvent === 'error' || lastEvent === 'turn.failed') clientError = true;
     const total =
       usage?.input_tokens !== undefined && usage.output_tokens !== undefined
         ? usage.input_tokens + usage.output_tokens
@@ -96,14 +99,13 @@ export function workStream(progress: (value: Progress) => void) {
       failed = true;
     }
     line(pending);
+    const fields = { conversation, usage, text: answer };
+    if (clientError)
+      return { ...fields, cause: 'invalid_response', reason: 'client_error_unclassified' };
+    if (!completed) return { ...fields, cause: 'invalid_response', reason: 'turn_incomplete' };
     return {
-      conversation,
-      usage,
-      text: answer,
-      cause:
-        failed || !completed || conversation === null || answer === null
-          ? 'invalid_response'
-          : null,
+      ...fields,
+      cause: failed || conversation === null || answer === null ? 'invalid_response' : null,
     };
   }
   return { output, finish };
