@@ -8,15 +8,19 @@ Both sides of a rename count. Even a whole-suite selection gives a docs-only cha
 work. Without the option the host command and its output stay the same.
 
 The command sends Git objects for the resolved head and its tree to a temporary repository
-in the distribution. A real index lets tests inspect tracked files. A frozen install
-in that repository takes about two seconds of the ten-minute budget and supplies Linux
-packages and workspace links from the committed lockfile without changing host modules. Run with
-a fresh home, temporary directory and Linux tool path. This runs trusted branch code with
-the distribution user's rights.
+in the distribution. A real index lets tests inspect tracked files. The command checks
+the host workspace links against the committed manifests and recreates them between
+packages in the temporary checkout. Setup installs nothing, runs no package manager
+and needs no network access. Tests run with the distribution user's rights, a temporary
+directory and a fixed Linux tool path.
 
-The distribution needs Node, Git, pnpm (on the Linux path or cached by Windows Corepack)
-and standard Linux utilities including GNU `timeout`. The command leaves the workflow's
-pytest and Docker integrations to CI. The hook tests need `gitleaks`
+The checkout normally lacks the native Linux TypeScript compiler. If its platform
+package or binary is missing, the command names the package and leaves the router README
+example, the dependency direction checks and the stack-node compiler checks to CI.
+The packed consumer test always stays in CI because it runs npm and pnpm.
+
+The distribution needs Node, Git and standard Linux utilities including GNU `timeout`.
+The command leaves the workflow's pytest and Docker integrations to CI. The hook tests need `gitleaks`
 on the Linux path and the review starter test needs `/usr/bin/gh`. A missing tool
 keeps its test in CI with the reason shown. Up to three files run at once and share a
 ten-minute limit. The summary gives the WSL duration and either part can fail the command.

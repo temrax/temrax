@@ -4,7 +4,13 @@ import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isContractTestPath, needsGitleaks } from './gate.ts';
-import { cachedPnpm, probeWslTools, runWsl, wslDistribution, type WslTools } from './local-wsl.ts';
+import {
+  installedLinks,
+  probeWslTools,
+  runWsl,
+  wslDistribution,
+  type WslTools,
+} from './local-wsl.ts';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
 
 const SELECTOR = 'scripts/test/ci-select.test.ts';
@@ -82,12 +88,13 @@ export function localPlan(changes: readonly string[], tree: RepositoryTree): Loc
   return partitionTests(selected, tree.files);
 }
 
-// Dedicated integration jobs use tools outside the lockfile.
+// Dedicated integration jobs and tests that run package managers stay in CI.
 const CI_TOOLS = new Map([
   ['packages/cli/test/synthetic-suite.test.ts', 'pytest'],
   ['packages/cli/test/stack-adapter.test.ts', 'pytest'],
   ['packages/runner-pytest/test/real-pytest.test.ts', 'pytest'],
   ['packages/bench/test/resources-docker.test.ts', 'Docker'],
+  ['packages/core/test/packed.test.ts', 'npm'],
 ]);
 
 function requiredTool(file: string): keyof WslTools | undefined {
@@ -389,7 +396,7 @@ async function main(): Promise<void> {
             head,
             files: run,
             pack: headPack(env, head),
-            pnpm: cachedPnpm(tree, process.env),
+            links: installedLinks(tree),
           })
         : { run: 0, failed: 0, left: 0 };
     const summary = selectionSummary({

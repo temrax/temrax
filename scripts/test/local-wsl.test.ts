@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { localPlan, planWithTools, runSelection, wslPlan } from '../ci/local-selection.ts';
-import { cachedPnpm, runWslFiles, wslDistribution, wslTestArguments } from '../ci/local-wsl.ts';
+import {
+  installedLinks,
+  readCompilerProbe,
+  runWslFiles,
+  wslDistribution,
+  wslTestArguments,
+} from '../ci/local-wsl.ts';
 
 const script = 'scripts/test/pinned-gate.test.ts';
 const guard = 'scripts/test/ci-select.test.ts';
@@ -65,7 +71,7 @@ test('only selected tool users under a changed root cause a tool probe', (t) => 
   assert.equal(probe.mock.callCount(), 2);
 });
 
-test('only the dedicated Docker job stays out of the frozen workspace', () => {
+test('Docker and npm stay in CI before the compiler probe', () => {
   const changes = ['packages/bench/package.json', 'packages/core/README.md'];
   const files = [
     'packages/bench/test/resources-docker.test.ts',
@@ -76,8 +82,11 @@ test('only the dedicated Docker job stays out of the frozen workspace', () => {
   ];
   const deferred = files.map((file) => ({ file, reason: 'host' }));
   const plan = wslPlan(changes, deferred, { gitleaks: true, gh: true });
-  assert.deepEqual(plan.run, files.slice(1));
-  assert.deepEqual(plan.left, [{ file: files[0], reason: 'needs Docker' }]);
+  assert.deepEqual(plan.run, [files[1], ...files.slice(3)]);
+  assert.deepEqual(plan.left, [
+    { file: files[0], reason: 'needs Docker' },
+    { file: files[2], reason: 'needs npm' },
+  ]);
   assert.deepEqual(wslPlan([], deferred, { gitleaks: true, gh: true }).left, deferred);
 });
 
@@ -98,10 +107,9 @@ test('each Linux child gets a fresh environment, a timeout and one literal file 
     '--exec',
     '/usr/bin/env',
     '-i',
-    'PATH=/tmp/preview/bin:/usr/local/bin:/usr/bin:/bin',
-    'HOME=/tmp/preview/home',
+    'PATH=/usr/local/bin:/usr/bin:/bin',
+    'HOME=/dev/null',
     'TMPDIR=/tmp/preview/tmp',
-    'COREPACK_ENABLE_NETWORK=0',
     'timeout',
     '--kill-after=5',
     '1.25s',
@@ -112,18 +120,37 @@ test('each Linux child gets a fresh environment, a timeout and one literal file 
   ]);
 });
 
-test('only the exact pnpm version in the committed manifest selects a cached CLI', () => {
-  function tree(packageManager: string) {
-    return { files: ['package.json'], read: () => JSON.stringify({ packageManager }) };
-  }
-  const pinned = tree('pnpm@11.0.1');
-  const cli = 'v1\\pnpm\\11.0.1\\bin\\pnpm.mjs';
-  const defaults = { ['LOCALAPPDATA']: 'cache' };
-  assert.equal(cachedPnpm(pinned, defaults), `cache\\node\\corepack\\${cli}`);
-  assert.equal(cachedPnpm(pinned, { COREPACK_HOME: 'custom' }), `custom\\${cli}`);
-  assert.equal(cachedPnpm(pinned, {}), '');
-  for (const value of ['pnpm@latest', 'pnpm@../11.0.1', 'npm@11.0.1'])
-    assert.throws(() => cachedPnpm(tree(value), {}), /exact pnpm version/);
+test('only verified links to committed members can be reproduced in Linux', () => {
+  const root = 'packages/demo/package.json';
+  const files = [root, 'packages/core/package.json', 'packages/schema/package.json'];
+  const read = (file: string) =>
+    file === root
+      ? JSON.stringify({
+          dependencies: { '@temrax/core': 'workspace:0.4.0' },
+          devDependencies: { '@temrax/schema': 'workspace:0.4.0' },
+        })
+      : '{}';
+  const resolve = (link: string) => link.replace('demo/node_modules/@temrax/', '');
+  assert.deepEqual(installedLinks({ files, read }, resolve), [
+    'packages/demo/node_modules/@temrax/core',
+    'packages/demo/node_modules/@temrax/schema',
+  ]);
+  assert.throws(
+    () => installedLinks({ files, read }, () => 'elsewhere'),
+    /unexpected workspace link/,
+  );
+  assert.throws(
+    () => installedLinks({ files: files.slice(0, 2), read }, resolve),
+    /workspace dependency/,
+  );
+});
+
+test('an empty or unexpected compiler probe cannot authorize a run', () => {
+  assert.equal(readCompilerProbe('present'), undefined);
+  const name = '@typescript/typescript-linux-arm64';
+  assert.equal(readCompilerProbe(name), name);
+  for (const output of ['', 'unknown', 'present\nextra', '@typescript/typescript-win32-x64'])
+    assert.throws(() => readCompilerProbe(output), /unexpected WSL compiler probe/);
 });
 
 test('a missing compiler leaves the remaining time for unrelated tests', async () => {

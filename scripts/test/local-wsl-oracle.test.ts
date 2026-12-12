@@ -102,31 +102,46 @@ test('a WSL failure alone changes a successful command to a failure, as does a h
   assert.equal(selectionSummary({ ...result, host: { ...host, failed: 1 } }).exitCode, 1);
 });
 
+test('the packed consumer stays with CI even if the Linux compiler is available', () => {
+  const packed = 'packages/core/test/packed.test.ts';
+  const unit = 'packages/core/test/evidence-seams.test.ts';
+  const changes = ['packages/core/package.json'];
+  assert.deepEqual(wslPlan(changes, [deferred(unit), deferred(packed)], tools), {
+    run: [unit],
+    left: [deferred(packed, 'needs npm')],
+  });
+  assert.deepEqual(wslPlan(changes, [deferred(unit)], tools), { run: [unit], left: [] });
+});
+
 test('a missing Linux compiler leaves each selected consumer to CI without a pass', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'compiler-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const compiler = `@typescript/typescript-linux-${process.arch}`;
-  function install(root: string, name: string) {
+  function manifest(root: string, name: string) {
     const folder = join(root, 'node_modules', name);
     mkdirSync(join(folder, 'lib'), { recursive: true });
     writeFileSync(join(folder, 'package.json'), '{}');
-    writeFileSync(join(folder, 'lib', 'tsc'), '');
+    return folder;
   }
-  install(scratch, compiler);
+  // Even a complete copy above the checkout cannot satisfy the probe.
+  writeFileSync(join(manifest(scratch, compiler), 'lib', 'tsc'), '');
+  const bare = join(scratch, 'workspace-links-only');
+  mkdirSync(bare);
   const absent = join(scratch, 'absent');
+  const incomplete = join(scratch, 'incomplete');
   const present = join(scratch, 'present');
-  for (const root of [absent, present]) install(root, 'typescript');
-  install(present, compiler);
+  for (const root of [absent, incomplete, present]) manifest(root, 'typescript');
+  manifest(incomplete, compiler);
+  writeFileSync(join(manifest(present, compiler), 'lib', 'tsc'), '');
   for (const file of [
     'packages/router/test/readme-example.test.ts',
     'packages/bench/test/directions.test.ts',
-    'packages/core/test/packed.test.ts',
     'packages/stack-node/test/checks.test.ts',
   ]) {
     const left = [deferred(file)];
     const plan = wslPlan([file], left, tools);
     assert.deepEqual(plan, { run: [file], left: [] });
-    for (const root of [absent, present]) {
+    for (const root of [bare, absent, incomplete, present]) {
       const started: string[] = [];
       const lines: string[] = [];
       const counts = await runWslFiles(
@@ -138,7 +153,7 @@ test('a missing Linux compiler leaves each selected consumer to CI without a pas
         (line) => lines.push(line),
         { missing: missingCompiler(root), now: () => 0 },
       );
-      if (root === absent) {
+      if (root !== present) {
         assert.deepEqual(counts, { run: 0, failed: 0, left: 1 });
         assert.deepEqual(started, []);
         assert.deepEqual(lines, [`left to CI: ${file} (needs ${compiler})`]);
