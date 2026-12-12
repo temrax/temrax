@@ -61,6 +61,15 @@ function workReading(input: ResultSourceInput, record: TelemetryRecord): ResultR
   }
 }
 
+// The CLI accepts one UTF-8 signature on result files. Routing and both readers
+// must see the same bytes. Leave a second mark for the strict readers to reject.
+export function resultRecord(record: TelemetryRecord): TelemetryRecord {
+  const { bytes } = record;
+  return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+    ? { bytes: bytes.subarray(3) }
+    : record;
+}
+
 const textOf = (record: TelemetryRecord) =>
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(record.bytes);
 

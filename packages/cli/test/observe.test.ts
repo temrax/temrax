@@ -484,6 +484,44 @@ test('a default telemetry root that is a link is refused and counted; a given on
   }
 });
 
+test('a leading UTF-8 mark leaves router and verify bindings, probe gates and event IDs unchanged', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const fixture = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-v1.json', import.meta.url),
+    'utf8',
+  );
+  const results = ['approve', 'open'].flatMap((name) => {
+    const router = join(project.runs, name, 'result.json');
+    const verify = join(project.runs, name, 'verify-result.json');
+    const head = name === 'approve' ? project.merged : project.open;
+    return [
+      { file: router, text: readFileSync(router, 'utf8') },
+      { file: verify, text: fixture.replace('1'.repeat(40), head) },
+    ];
+  });
+  const collect = async (prefix: string) => {
+    for (const { file, text } of results) writeFileSync(file, prefix + text);
+    assert.equal(
+      await run(args(project, ['--verify-results', project.runs]), world.host),
+      EXIT.passed,
+    );
+    const line = last(world);
+    const report = reportOf(project.repository, line);
+    assert.equal(line.verifyResultsAwaitingBinding, 1);
+    assert.equal(report.run!.routerResultsAwaitingBinding, 1);
+    assert.equal(report.deliveries[0]!.state, 'checked');
+    assert.ok(report.gaps.some((gap) => gap.id === 'probe_gate_cost'));
+    assert.ok(!report.gaps.some((gap) => gap.adapter === 'verify-result'));
+    return { report, appended: line.appended };
+  };
+  const marked = await collect('\uFEFF');
+  const plain = await collect('');
+  assert.equal(plain.appended, 0);
+  assert.deepEqual(plain.report.deliveries, marked.report.deliveries);
+  assert.deepEqual(plain.report.gaps, marked.report.gaps);
+});
+
 test('verify results are read, bound to their delivery, and a foreign or partial file is a gap', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

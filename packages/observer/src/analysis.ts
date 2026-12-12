@@ -30,6 +30,7 @@ import {
 import { readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { readList } from './read-list.ts';
+import { resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -308,12 +309,46 @@ export function supersededProbeGates(events: readonly ObserverEvent[]): Readonly
   return superseded;
 }
 
+interface WorkWindow {
+  readonly run: string;
+  readonly session: string | undefined;
+  readonly start: string;
+  readonly end: string;
+}
+
+// Compare UTC instants at the same precision as the telemetry attribution.
+const instant = (at: string) =>
+  at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
+
+function workWindows(events: readonly ObserverEvent[]): Map<string, WorkWindow> {
+  const starts = new Map<string, Of<'time_span'>>();
+  const ends = new Map<string, Of<'time_span'>>();
+  for (const event of events) {
+    const { run, delivery } = event.context;
+    if (event.source.adapter !== WORK || !run || !delivery) continue;
+    if (event.kind === 'time_span' && event.occurredAt !== null && event.payload.span === run)
+      (event.payload.edge === 'start' ? starts : ends).set(run, event);
+  }
+  const windows = new Map<string, WorkWindow>();
+  for (const [run, first] of starts) {
+    const last = ends.get(run);
+    const { delivery, session } = first.context;
+    if (!last || last.context.delivery !== delivery || last.context.session !== session) continue;
+    const start = instant(first.occurredAt!);
+    const end = instant(last.occurredAt!);
+    if (start <= end) windows.set(run, { run, session, start, end });
+  }
+  return windows;
+}
+
 // Collection can precede the landing or the job's end marker. Only the corresponding
 // facts of this same job retire those gaps from the report. The journal is unchanged.
-function resolvedWorkGaps(events: readonly ObserverEvent[]): Set<string> {
-  const resolved = new Set<string>();
-  const starts = new Set<string>();
-  const ends = new Set<string>();
+function resolvedWorkGaps(
+  events: readonly ObserverEvent[],
+  windows: ReadonlyMap<string, WorkWindow>,
+): Set<string> {
+  const resolved = resolvedVersions(events);
+  const bound = new Set<string>();
   for (const event of events) {
     const { run, delivery } = event.context;
     if (event.source.adapter !== WORK || !run || !delivery) continue;
@@ -321,12 +356,20 @@ function resolvedWorkGaps(events: readonly ObserverEvent[]): Set<string> {
       event.kind === 'usage' ||
       (event.kind === 'gap' && event.payload.reason === 'missing_usage')
     )
-      resolved.add(adapterEventId(WORK, run, 'gap', 'binding'));
-    if (event.kind === 'time_span' && event.occurredAt !== null && event.payload.span === run)
-      (event.payload.edge === 'start' ? starts : ends).add(run);
+      bound.add(run);
   }
-  for (const run of starts)
-    if (ends.has(run)) resolved.add(adapterEventId(WORK, run, 'gap', 'turn'));
+  for (const event of events)
+    if (
+      event.source.adapter === WORK &&
+      event.kind === 'gap' &&
+      event.payload.dimension === 'attribution' &&
+      event.payload.reason === 'missing_source' &&
+      !event.context.delivery &&
+      event.context.run &&
+      bound.has(event.context.run)
+    )
+      resolved.add(event.eventId);
+  for (const run of windows.keys()) resolved.add(adapterEventId(WORK, run, 'gap', 'turn'));
   return resolved;
 }
 
@@ -335,14 +378,54 @@ function resolvedWorkGaps(events: readonly ObserverEvent[]): Set<string> {
 export function analysisEvents(journalLines: readonly string[]) {
   const read = readEvents(journalLines);
   const replaced = supersededProbeGates(read.events);
-  const resolved = resolvedWorkGaps(read.events);
+  const windows = workWindows(read.events);
+  const resolved = resolvedWorkGaps(read.events, windows);
   return {
     ...read,
+    windows,
     events: read.events.filter(
       (event) =>
         !replaced.has(event.eventId) &&
-        !(event.source.adapter === WORK && event.kind === 'gap' && resolved.has(event.eventId)),
+        !(
+          event.kind === 'gap' &&
+          (event.source.adapter === WORK || event.source.adapter === ROUTER) &&
+          resolved.has(event.eventId)
+        ),
     ),
+  };
+}
+
+// A closed job window reserves its responses even if its attempt is unpriced or
+// missing. Only the remaining responses can belong to a priced job without a clock.
+function workCoverage(
+  windows: ReadonlyMap<string, WorkWindow>,
+  attempts: ReadonlyMap<string, RouterAttempt>,
+  values: ReadonlyMap<string, Valuation>,
+) {
+  const timed = new Map<string, WorkWindow[]>();
+  for (const window of windows.values()) {
+    if (!window.session) continue;
+    const group = timed.get(window.session) ?? [];
+    group.push(window);
+    timed.set(window.session, group);
+  }
+  const untimed = new Set<string>();
+  for (const attempt of attempts.values()) {
+    const { delivery, run, session } = attempt.usage.context;
+    if (attempt.operation !== 'work' || !delivery || !run || !session) continue;
+    if (!windows.has(run) && values.get(run)?.status === 'valued') untimed.add(session);
+  }
+  return (response: Of<'usage'>) => {
+    const { session } = response.context;
+    if (!session) return false;
+    const at = response.occurredAt && instant(response.occurredAt);
+    let inside = false;
+    for (const window of timed.get(session) ?? []) {
+      if (!at || at < window.start || at > window.end) continue;
+      inside = true;
+      if (values.get(window.run)?.status === 'valued') return true;
+    }
+    return !inside && untimed.has(session);
   };
 }
 
@@ -581,7 +664,7 @@ function spansOf(events: readonly Of<'time_span'>[]) {
  * Every other usage is unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
-  const { events, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
+  const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
   const facts = readList(
     input.deliveries,
@@ -625,6 +708,7 @@ export function analyze(input: AnalysisInput): Analysis {
       );
     operations.set(run, new Set([...(operations.get(run) ?? []), attempt.operation]));
   }
+  const coveredByWork = workCoverage(windows, attempts, workValues);
   const partOf = (operation: RouterAttempt['operation'] | undefined): SharedPart | null =>
     operation === 'review' ? 'review' : operation === 'qa' ? 'qa' : null;
   const runsWithResponses = new Set(
@@ -649,7 +733,7 @@ export function analyze(input: AnalysisInput): Analysis {
     let valuation: Valuation;
     let part: SharedPart | null = null;
     if (PER_RESPONSE.has(event.source.adapter)) {
-      if (work?.status === 'valued') continue;
+      if (coveredByWork(event)) continue;
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);

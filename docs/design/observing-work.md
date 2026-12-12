@@ -6,7 +6,10 @@ a review verdict or evidence for the delivery predicate.
 
 ## Which delivery owns the turn
 
-`observe --router-results` selects the reader by the exact version of `result.json`.
+`observe` strips one leading UTF-8 byte order mark from router and verification
+results before routing and reading them. It retains the original file digest for
+matching job records. `--router-results` selects the reader by the exact version
+of `result.json`.
 Version 1 keeps its reader and probe accounting. Version 2 goes to a separate
 `router-work-result` adapter and must pass `parseWorkResult`. A malformed record
 gives `source/invalid_record`, an unsupported version `source/unknown_format_version`.
@@ -22,10 +25,18 @@ replace its provisional gap in the report. Branch names are never evidence.
 ## What the journal retains
 
 The run and span identifier is SHA-256 of `work-job`, a newline and the job ID.
-Event IDs use this digest, the adapter, kind and position. A copy of the file
-or a later collection therefore adds nothing. Two jobs in one conversation
+Measurement IDs use this digest, the adapter, kind and position. A copy of the
+file or a later collection therefore adds nothing. Two jobs in one conversation
 remain distinct even when the head stays put. Only a session pseudonym leaves
 the adapter. For a rollout this is the same thread pseudonym the client source uses.
+
+An older journal can hold a `router-result` version gap for a version 2 file.
+The collector reconstructs that gap's ID from the SHA-256 of the original file
+bytes. On an exact match it uses the old ID as the record identity for the work
+reader's binding or cost gap. This links the more specific disclosure to the
+earlier one in the append-only journal. On replay the report retires only the
+linked version gap, even after the file is gone. Each spelling of a file can
+resolve its own old gap. The report counts each disclosure once per job.
 
 The single attempt supplies [version 2 events](observation-contracts.md#observer-event-version-2)
 with role `author`. Keep the input and output totals, model, effort and subscription
@@ -45,9 +56,10 @@ status uses in the private state directory. The modification times of
 missing, linked, nonempty or reversed markers yield `time/missing_time`. The
 observer keeps the delivery binding, measured usage and cost in every case.
 
-For valuation, a priced attempt covers client responses in that job's closed
-window of the same session. A job can refine a Git window for the same delivery.
-A continuation outside it remains independent. Without a common run or a matching
-window, the session alone cannot establish overlap. The journal retains both
-sources so the report can reconcile them in either arrival order. A missing or
-unpriced attempt cannot displace a measured client response.
+For valuation, the job and the rollout must share a session pseudonym. Inside
+a closed job window that job's priced attempt covers the response. If the
+attempt is unpriced or missing, the response keeps its own value. Outside all
+job windows of the conversation, a priced, bound attempt without a window
+covers the remaining responses. With no such attempt, each response still
+counts on its own. This rule assigns no guessed time or branch. The journal
+retains both sources so replay works in either arrival order.

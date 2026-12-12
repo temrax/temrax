@@ -1,16 +1,29 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
+  collect as drain,
+  createInbox,
   fileDestination,
   readJournal,
   streamLayout,
   type ObservationReport,
 } from '@temrax/observer';
+import { readTelemetryRecord, routerResultSource } from '@temrax/telemetry';
 import { run } from '../src/cli.ts';
+import { workTimes } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
@@ -30,6 +43,21 @@ function setup(t: test.TestContext) {
   work.binding.head = git(project.worktree, null, 'rev-parse', 'HEAD~1');
   const review = JSON.parse(readFileSync(join(project.runs, 'approve', 'result.json'), 'utf8'));
   work.attempts[0].model = review.attempts[0].model;
+  const priceRollout = () => {
+    const file = join(
+      world.home,
+      '.codex',
+      'sessions',
+      '2030',
+      '01',
+      '02',
+      'rollout-2030-01-02T04-00-00-toy.jsonl',
+    );
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replaceAll('example-model-b', work.attempts[0].model),
+    );
+  };
   const folder = join(project.runs, 'work');
   mkdirSync(folder);
   const save = () => writeFileSync(join(folder, 'result.json'), JSON.stringify(work));
@@ -44,6 +72,7 @@ function setup(t: test.TestContext) {
     writeFileSync(path, content);
     const time = new Date(Date.UTC(2030, 0, 2, 4, 0, second));
     utimesSync(path, time, time);
+    return path;
   };
   const collect = async (main = MAIN) => {
     const args = [
@@ -68,7 +97,7 @@ function setup(t: test.TestContext) {
       .sort();
     return { appended, report, delivery: report.deliveries[0]!, gaps };
   };
-  return { project, work, save, marker, collect };
+  return { world, project, work, save, marker, collect, priceRollout };
 }
 
 test('an earlier work head binds to the landing, charges one attempt beside the review and survives a reread', async (t) => {
@@ -157,6 +186,62 @@ test('a missing binding is disclosed until Git records the landing', async (t) =
   assert.equal((await collect()).appended, 0);
 });
 
+test('only the old version gap for the same result bytes retires, including on journal replay', async (t) => {
+  const { project, work, save, marker, collect } = setup(t);
+  const root = project.repository;
+  const settings = observationDefaults;
+  const stream = 'operational';
+  const destination = fileDestination(streamLayout(root, settings, stream));
+  const inbox = createInbox({ root, settings });
+  const gapCount = (report: ObservationReport) =>
+    report.gaps.find(
+      (gap) => gap.adapter === 'router-result' && gap.key === 'source/unknown_format_version',
+    )?.records;
+  // The toy project already contains one unrelated legacy result.
+  const baseline = await collect();
+  assert.equal(gapCount(baseline.report), 1);
+  const formatted = JSON.stringify(work, null, 2);
+  for (const text of [
+    JSON.stringify(work),
+    formatted,
+    JSON.stringify({ ...work, job: randomUUID() }),
+  ]) {
+    const [old] = readTelemetryRecord(
+      routerResultSource,
+      {
+        bytes: new TextEncoder().encode(text),
+      },
+      { stream, observedAt: baseline.report.observedAt, context: {} },
+    );
+    assert.equal(inbox.emit(JSON.parse(old!)).status, 'written');
+  }
+  assert.equal((await drain({ root, settings, stream, destination })).appended, 3);
+  const previous = (await readJournal(destination)).entries;
+  assert.equal(gapCount((await collect()).report), 4);
+  save();
+  marker('started', 0);
+  marker('ended', 12);
+  const current = await collect();
+  assert.equal(gapCount(current.report), 3);
+  assert.deepEqual(current.gaps, ['cost/missing_cost']);
+  assert.equal(current.report.journal.conflictingEventIds, 0);
+  assert.equal((await collect()).appended, 0);
+  const file = join(project.runs, 'work', 'result.json');
+  // A second old gap belongs to a different spelling of the very same job.
+  writeFileSync(file, formatted);
+  const second = await collect();
+  assert.equal(gapCount(second.report), 2);
+  assert.deepEqual(second.delivery, current.delivery);
+  assert.equal((await collect()).appended, 0);
+  writeFileSync(file, formatted + '\n');
+  assert.equal((await collect()).appended, 0);
+  unlinkSync(file);
+  const replay = await collect();
+  assert.equal(gapCount(replay.report), 2);
+  assert.deepEqual(replay.report.figures, second.report.figures);
+  assert.deepEqual((await readJournal(destination)).entries.slice(0, previous.length), previous);
+});
+
 test('an unknown job layout leaves the author usage and cost intact with a time gap', async (t) => {
   const { project, save, marker, collect } = setup(t);
   save();
@@ -183,21 +268,105 @@ test('an unknown job layout leaves the author usage and cost intact with a time 
   assert.ok(!events.some((event) => event.kind === 'time_span'));
 });
 
-test('missing or nonempty markers leave measured cost intact, a later complete pair resolves the time gap', async (t) => {
-  const { work, save, marker, collect } = setup(t);
-  work.conversation = 'another-thread';
-  save();
-  marker('started', 0);
-  const missing = await collect();
-  assert.equal(missing.delivery.cost.valued, 4);
-  assert.deepEqual(missing.gaps, ['cost/missing_cost', 'time/missing_time']);
-  assert.equal(missing.delivery.time.secondsByPhase.turn, undefined);
-  marker('ended', 12, { content: 'not empty' });
-  assert.equal((await collect()).appended, 0);
+test('the marker reader accepts only a UUID as a single job directory name', (t) => {
+  const { world, work, marker } = setup(t);
+  const jobs = dirname(dirname(marker('started', 0)));
   marker('ended', 12);
-  const complete = await collect();
-  assert.equal(complete.appended, 2);
+  const valid = workTimes(world.host, work.job);
+  assert.ok(valid && valid.ended - valid.started === 12000);
+  // A separator is refused by the result schema too. Exercise the path check independently.
+  const outside = join(world.root, 'outside');
+  for (const job of [
+    'nested/job',
+    'nested\\job',
+    '..',
+    'example..job',
+    'example-job',
+    relative(jobs, outside),
+  ]) {
+    work.job = job;
+    marker('started', 0);
+    marker('ended', 12);
+    assert.equal(workTimes(world.host, job), null, job);
+  }
+});
+
+for (const fault of [
+  'missing',
+  'nonempty',
+  'reversed',
+  'hard link',
+  'linked directory',
+  'unknown layout',
+  'non-UUID',
+  'embedded dots',
+  ...(process.platform === 'win32' ? [] : ['symbolic link']),
+]) {
+  test(`turn cost with a priced rollout is unchanged when the clock is unusable: ${fault}`, async (t) => {
+    const { world, work, save, marker, collect, priceRollout } = setup(t);
+    priceRollout();
+    const uuid = work.job;
+    if (fault === 'non-UUID') work.job = 'example-job';
+    if (fault === 'embedded dots') work.job = 'example..job';
+    save();
+    const layout = fault === 'unknown layout' ? 'v99' : 'v1';
+    const start = marker('started', 0, { layout });
+    const end = marker('ended', fault === 'reversed' ? -1 : 12, {
+      layout,
+      content: fault === 'nonempty' ? 'not empty' : '',
+    });
+    const outside = join(world.root, 'outside');
+    if (fault === 'missing') unlinkSync(end);
+    if (fault === 'hard link') linkSync(end, outside);
+    if (fault === 'symbolic link') {
+      renameSync(end, outside);
+      symlinkSync(outside, end);
+    }
+    if (fault === 'linked directory') {
+      renameSync(dirname(start), outside);
+      symlinkSync(outside, dirname(start), 'junction');
+    }
+    const missing = await collect();
+    assert.equal(workTimes(world.host, work.job), null);
+    assert.deepEqual(missing.gaps, ['cost/missing_cost', 'time/missing_time']);
+    assert.equal(missing.delivery.time.secondsByPhase.turn, undefined);
+    assert.equal((await collect()).appended, 0);
+
+    if (fault === 'linked directory') renameSync(dirname(start), join(world.root, 'unused-link'));
+    if (fault === 'symbolic link' || fault === 'hard link') unlinkSync(end);
+    if (work.job !== uuid) {
+      // A different job needs its own journal for the valid twin.
+      const twin = setup(t);
+      twin.priceRollout();
+      twin.save();
+      twin.marker('started', 0);
+      twin.marker('ended', 12);
+      assertSameCost(missing, await twin.collect());
+      return;
+    }
+    marker('started', 0);
+    marker('ended', 12);
+    const complete = await collect();
+    assert.equal(complete.appended, 2);
+    assertSameCost(missing, complete);
+  });
+}
+
+type Reading = Awaited<ReturnType<ReturnType<typeof setup>['collect']>>;
+
+function assertSameCost(missing: Reading, complete: Reading) {
   assert.equal(complete.delivery.time.secondsByPhase.turn, 12);
   assert.deepEqual(complete.gaps, ['cost/missing_cost']);
-  assert.deepEqual(complete.delivery.cost, missing.delivery.cost);
-});
+  assert.equal(complete.delivery.cost.valued, 4);
+  assert.equal(complete.report.figures.unattributed.valued, 0);
+  assert.equal(missing.delivery.delivery, complete.delivery.delivery);
+  assert.deepEqual(missing.delivery.cost, complete.delivery.cost);
+  assert.deepEqual(missing.delivery.costByPart, complete.delivery.costByPart);
+  const expected = complete.report.figures;
+  const actual = missing.report.figures;
+  assert.deepEqual(actual.unattributed, expected.unattributed);
+  for (const key of ['costPerCheckedDelivery', 'fullCostPerSuccessfulDelivery'] as const) {
+    assert.deepEqual(actual[key].total, expected[key].total);
+    assert.deepEqual(actual[key].perDelivery, expected[key].perDelivery);
+  }
+}

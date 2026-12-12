@@ -66,6 +66,7 @@ import { hostPath } from './settings.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import {
   RESULT_BYTES,
+  resultRecord,
   resultSources,
   type ResultKind,
   type ResultReading,
@@ -414,6 +415,8 @@ interface Collected {
   /** The time of the oldest source file read but left for a later run, in ms since the epoch. */
   oldestUnstored: number | null;
   readonly lines: string[];
+  /** Original file digest to job pseudonym for results the work reader accepted. */
+  readonly workResults: Map<string, string>;
   readonly sessions: Map<string, { worktree: string; since: string }>;
   readonly tallies: Map<string, SourceTally>;
 }
@@ -619,7 +622,7 @@ const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 
 // Work status uses the modification times of two fixed, empty markers. Nothing else
 // in the job directory is a source, and even a valid result need not have a local clock.
-function workTimes(host: Host, job: string): WorkTimes | null {
+export function workTimes(host: Host, job: string): WorkTimes | null {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(job)) return null;
   const folder = join(placesOf(host.home).state, 'work', 'v1', 'jobs', job);
   try {
@@ -628,6 +631,7 @@ function workTimes(host: Host, job: string): WorkTimes | null {
     const ended = lstatSync(join(folder, 'ended'));
     if (![started, ended].every((entry) => entry.isFile() && entry.nlink === 1 && entry.size === 0))
       return null;
+    if (ended.mtimeMs < started.mtimeMs) return null;
     return { job, started: started.mtimeMs, ended: ended.mtimeMs };
   } catch {
     return null;
@@ -673,6 +677,7 @@ async function readResults(
         continue;
       }
       const digest = sha256(record.bytes);
+      record = resultRecord(record);
       const reading = kind.inspect(record, digest);
       tally(collected, reading.sources[0].adapter).read += 1;
       records.push({ record, digest, ...reading, path: found.path });
@@ -692,6 +697,7 @@ async function readResults(
         });
   let awaiting = 0;
   for (const { record, digest, sources, candidate, work, path } of records) {
+    if (work) collected.workResults.set(digest, work.run);
     const resolved = candidate === null ? null : (bound.get(candidate) ?? null);
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
@@ -934,6 +940,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const collected: Collected = {
     oldestUnstored: null,
     lines: [],
+    workResults: new Map(),
     sessions: new Map(),
     tallies: new Map(),
   };
@@ -994,6 +1001,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
+    workResults: collected.workResults,
     assignmentRoles,
     stream: request.stream,
     destination,

@@ -146,6 +146,78 @@ test('a priced turn covers its rollout once in either order and an unpriced one 
   }
 });
 
+test('a priced job without a clock covers only responses outside other jobs of its conversation', () => {
+  const adapter = 'router-work-result';
+  const attempt = (run: string, priced: boolean) =>
+    event(
+      'usage',
+      {
+        provider: 'openai',
+        model: priced ? 'invented-reviewer' : 'invented-unlisted',
+        billing: 'subscription',
+        tokens: tokens(2000, 200),
+      },
+      { adapter, context: { ...one, role: 'author', run, session } },
+    );
+  const timed = sha256('timed');
+  const untimed = sha256('untimed');
+  const edges = (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span: timed, edge, activity: 'work', phase: 'turn', waitReason: null },
+      {
+        adapter,
+        context: { ...one, run: timed, session },
+        at: edge === 'start' ? '2026-01-02T09:04:00Z' : '2026-01-02T09:06:00Z',
+      },
+    ),
+  );
+  const inside = reviewerResponse({});
+  const outside = { ...reviewerResponse({}), occurredAt: '2026-01-02T09:06:00.000000001Z' };
+  const unrelated = reviewerResponse({ session: sha256('unrelated') });
+  for (const state of ['priced', 'unpriced', 'missing']) {
+    const events = [inside, outside, unrelated, ...edges, attempt(untimed, true)];
+    if (state !== 'missing') events.push(attempt(timed, state === 'priced'));
+    for (const order of [events, events.toReversed()]) {
+      const analysis = analyze({
+        ...base,
+        journalLines: journal(order),
+        attribution: { attributed: [] },
+      });
+      // Two priced jobs cover both responses. Otherwise the timed response survives.
+      assert.equal(
+        analysis.deliveries[0]!.cost.maxNano,
+        state === 'priced' ? 12_000_000n : 6_000_000n,
+      );
+      assert.equal(analysis.unattributed.maxNano, state === 'priced' ? 3_000_000n : 6_000_000n);
+    }
+  }
+});
+
+test('an unpriced job without a clock never suppresses a priced response', () => {
+  const usage = reviewerResponse({});
+  const turn = event(
+    'usage',
+    {
+      provider: 'openai',
+      model: 'invented-unlisted',
+      billing: 'subscription',
+      tokens: tokens(2000, 200),
+    },
+    {
+      adapter: 'router-work-result',
+      context: { ...one, role: 'author', run: sha256('job'), session },
+    },
+  );
+  const analysis = analyze({
+    ...base,
+    journalLines: journal([turn, usage]),
+    attribution: { attributed: [] },
+  });
+  assert.equal(analysis.unattributed.maxNano, 3_000_000n);
+  assert.equal(analysis.deliveries[0]!.cost.gaps.model_not_in_catalog, 1);
+});
+
 test('an event repeated in the journal is valued once; an id with two contents is left out', () => {
   const usage = event(
     'usage',
