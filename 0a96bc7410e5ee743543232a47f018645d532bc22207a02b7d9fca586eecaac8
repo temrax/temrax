@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M0.CD2","previous":null,"protective":false,"revision":1,"risks":["public-text"],"schemaVersion":2,"scope":["AGENTS.md","docs/delivery/","scripts/test/"],"surfaces":[]}
