@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.15","previous":null,"protective":false,"revision":1,"risks":["team-mode"],"schemaVersion":2,"scope":["bench/","docs/design/","packages/bench/src/","packages/bench/test/"],"surfaces":[]}
