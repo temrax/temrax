@@ -72,6 +72,7 @@ export function projectClaudeHookRecord(
   input: TelemetryRecord,
   at: string,
   platform: NodeJS.Platform,
+  realpath: (folder: string) => string,
 ): string | null {
   const { document } = readJsonObject(input, HOOK_INPUT_BYTES);
   const event = document.hook_event_name;
@@ -93,7 +94,7 @@ export function projectClaudeHookRecord(
     session: claudeSessionPseudonym(session),
     turn: turn?.trim() ? pseudonym('claude-turn', session, turn) : null,
     agent: child ? pseudonym('claude-agent', session, agent!) : null,
-    worktree: hookWorktree(platform, textOf(document, 'cwd')),
+    worktree: hookWorktree(platform, textOf(document, 'cwd'), realpath),
     clientVersion: version !== null && /^v?[0-9]/u.test(version) ? version : null,
   };
   const text = JSON.stringify(marker);

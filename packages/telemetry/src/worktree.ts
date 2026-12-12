@@ -24,8 +24,20 @@ export function folderKey(platform: NodeJS.Platform, folder: string): string | n
   return folds(platform) ? trimmed.toLowerCase() : trimmed;
 }
 
-/** The same lexical comparison for a client cwd and a trusted worktree root. */
-export function hookWorktree(platform: NodeJS.Platform, cwd: string | null): string | null {
-  const folder = cwd === null ? null : folderKey(platform, cwd);
-  return folder === null ? null : pseudonym('worktree', folder);
+/** Resolve the live folder before folding its spelling. Recorded paths stay text only. */
+export function hookWorktree(
+  platform: NodeJS.Platform,
+  cwd: string | null,
+  realpath: (folder: string) => string,
+): string | null {
+  if (!cwd || cwd.includes('\0')) return null;
+  // A drive-relative name depends on process state. Never resolve a share or device name.
+  if (platform === 'win32' ? !/^[A-Za-z]:[\\/]/u.test(cwd) : !posix.isAbsolute(cwd)) return null;
+  try {
+    const folder = folderKey(platform, realpath(cwd));
+    return folder === null ? null : pseudonym('worktree', folder);
+  } catch {
+    // An unavailable folder supplies no placement evidence. The time edge still stands.
+    return null;
+  }
 }

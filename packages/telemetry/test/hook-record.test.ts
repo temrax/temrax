@@ -31,8 +31,9 @@ const input = {
   turn_id: 'example',
   cwd: '/example/./',
 };
+const unchanged = (folder: string) => folder;
 const project = (values: object) =>
-  projectClaudeHookRecord(recordOf({ ...input, ...values }), at, 'linux');
+  projectClaudeHookRecord(recordOf({ ...input, ...values }), at, 'linux', unchanged);
 const read = (record: object | string) => {
   const events = eventsOf(
     readTelemetryRecord(claudeHookSource, recordOf(record), { ...telemetry, context: {} }),
@@ -95,9 +96,37 @@ test('all six markers use the right span and require the child only at child edg
   assert.equal(project({ hook_event_name: 'SubagentStart' }), null);
   assert.equal(project({ session_id: '' }), null);
   assert.equal(project({ hook_event_name: 'PostToolUse' }), null);
-  assert.equal(hookWorktree('win32', 'D:/EXAMPLE/Folder/../'), hookWorktree('win32', 'd:/example'));
-  assert.notEqual(hookWorktree('linux', '/EXAMPLE'), worktree);
-  assert.equal(hookWorktree('linux', '/bad\0location'), null);
+  assert.equal(
+    hookWorktree('win32', 'D:/EXAMPLE/Folder/../', unchanged),
+    hookWorktree('win32', 'd:/example', unchanged),
+  );
+  assert.notEqual(hookWorktree('linux', '/EXAMPLE', unchanged), worktree);
+  assert.equal(hookWorktree('linux', '/bad\0location', unchanged), null);
+});
+
+test('Windows hook and Git spellings identify one real folder and distinguish its neighbour', () => {
+  const short = 'D:/WORKSP~1/Repo';
+  const long = 'd:\\Workspace Projects\\REPO\\';
+  const other = 'D:/Workspace Projects/Other';
+  const resolved: string[] = [];
+  const realpath = (folder: string) => {
+    resolved.push(folder);
+    if (folder === short) return 'D:\\Workspace Projects\\Repo';
+    if (folder === long || folder === other) return folder;
+    throw new Error('missing folder');
+  };
+  const fromHook = (cwd: string) =>
+    JSON.parse(projectClaudeHookRecord(recordOf({ ...input, cwd }), at, 'win32', realpath)!)
+      .worktree;
+  const root = hookWorktree('win32', long, realpath);
+  assert.ok(root);
+  assert.equal(fromHook(short), root);
+  const neighbour = fromHook(other);
+  assert.ok(neighbour);
+  assert.notEqual(neighbour, root);
+  assert.equal(fromHook('D:/missing'), null);
+  assert.equal(fromHook('\\\\example.invalid\\share\\repo'), null);
+  assert.deepEqual(resolved, [long, short, other, 'D:/missing']);
 });
 
 test('a malformed marker or unknown format discloses one gap with no extra value', () => {

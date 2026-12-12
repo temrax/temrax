@@ -1,4 +1,4 @@
-import { readdirSync, unlinkSync } from 'node:fs';
+import { readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { observationDefaults, observationNamespace } from '@temrax/core/observation';
@@ -74,7 +74,7 @@ export async function observeHook(
     if (remaining <= 0) return EXIT.passed;
     const bytes = await readInput(host.stdin(), remaining);
     if (bytes === null) return EXIT.passed;
-    const marker = projectClaudeHookRecord({ bytes }, at, host.platform);
+    const marker = projectClaudeHookRecord({ bytes }, at, host.platform, realpathSync.native);
     if (marker !== null) publishHook(layout, marker);
   } catch {
     // The hook is optional. Even an error message could disclose part of the input.

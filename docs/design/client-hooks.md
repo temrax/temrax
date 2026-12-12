@@ -20,8 +20,11 @@ folder and client version. The rest of the input is discarded in memory. Only Se
 SessionEnd, UserPromptSubmit, Stop, SubagentStart and SubagentStop mark edges. Child edges
 need an agent. No string from message content, tool arguments, tool results or paths goes to
 disk. Session hashes agree with transcript hashes. The other identifiers have separate SHA-256
-domains. Folder comparison uses absolute normalized names, with platform case and separator
-rules, without resolving a path from the client.
+domains. The writer resolves the live working folder and the collector resolves only roots
+listed by Git. Both apply platform case and separator rules to the real path before hashing,
+so a Windows short name and its long spelling agree. An unavailable folder gives a null
+worktree. Windows shares, device paths and names without an absolute drive are left unresolved.
+The collector never looks up a folder from a stored marker or transcript.
 
 ## Two boundaries
 

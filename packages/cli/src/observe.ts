@@ -982,7 +982,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   readClients(host, request, worktrees, collected, telemetry);
   const roots = new Map<string, string | null>();
   for (const worktree of worktrees) {
-    const key = hookWorktree(request.platform, worktree);
+    const key = hookWorktree(request.platform, worktree, realpathSync.native);
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
   const github =

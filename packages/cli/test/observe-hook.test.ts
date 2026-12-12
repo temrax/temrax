@@ -2,10 +2,18 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
-import test, { type TestContext } from 'node:test';
+import test, { before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -14,7 +22,7 @@ import {
   streamLayout,
   type ObservationReport,
 } from '@temrax/observer';
-import { attributeUsage } from '@temrax/telemetry';
+import { attributeUsage, hookWorktree } from '@temrax/telemetry';
 import { allBytes } from '../../observer/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { git, MAIN, observed, PATTERN, SESSION_CANARY } from './support/observed.ts';
@@ -39,10 +47,15 @@ const input = {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const at = '2030-01-04T00:00:00.000Z';
 const args = ['observe', 'hook', '--client'];
-function setup(t: TestContext) {
-  const world = makeWorld(t);
-  const root = join(world.root, 'observations');
-  mkdirSync(root);
+
+let world: ReturnType<typeof makeWorld>;
+before((t) => {
+  assert.ok('after' in t);
+  world = makeWorld(t, { personal: null });
+});
+
+function setup() {
+  const root = mkdtempSync(join(world.root, 'observations-'));
   const hooks = join(root, '.temrax', 'observation', 'operational', 'hooks');
   const host = { ...world.host, environment: { TEMRAX_OBS_OBSERVATION_ROOT: root } };
   const send = async (message: object | string | Buffer, when = at, client = 'claude-code') => {
@@ -67,12 +80,17 @@ function setup(t: TestContext) {
   return { world, root, hooks, host, send, privateValuesAbsent };
 }
 
-test('the background hook publishes one closed marker, and ignores unrelated events and reserved clients', async (t) => {
-  const { root, hooks, send, privateValuesAbsent } = setup(t);
+test('the background hook publishes one closed marker, and ignores unrelated events and reserved clients', async () => {
+  const { root, hooks, host, send, privateValuesAbsent } = setup();
+  const folder = join(world.root, canaries[3]!);
+  mkdirSync(folder);
+  const cwd = folder.replaceAll('\\', '/') + '/.';
+  const expected = hookWorktree(host.platform, cwd, realpathSync.native);
+  assert.ok(expected);
   for (const client of ['codex', 'antigravity', 'other']) await send(input, at, client);
   await send({ ...input, hook_event_name: 'PostToolUse' });
   assert.deepEqual(readdirSync(root), []);
-  await send(input);
+  await send({ ...input, cwd });
   const files = readdirSync(hooks);
   assert.equal(files.length, 1);
   assert.match(files[0]!, /^[0-9a-f-]+\.json$/u);
@@ -84,14 +102,14 @@ test('the background hook publishes one closed marker, and ignores unrelated eve
     session: hash('claude-session\n' + SESSION_CANARY),
     turn: hash(['claude-turn', SESSION_CANARY, 'example-turn'].join('\n')),
     agent: null,
-    worktree: hash('worktree\n' + input.cwd),
+    worktree: expected,
     clientVersion: null,
   });
   privateValuesAbsent();
 });
 
-test('the CLI writes without a temporary directory and releases a stalled pipe', async (t) => {
-  const { world, root, hooks, privateValuesAbsent } = setup(t);
+test('the CLI writes without a temporary directory and releases a stalled pipe', async () => {
+  const { world, root, hooks, privateValuesAbsent } = setup();
   const missing = join(world.root, 'missing');
   const env = {
     HOME: world.home,
@@ -134,8 +152,8 @@ test('the CLI writes without a temporary directory and releases a stalled pipe',
   privateValuesAbsent();
 });
 
-test('an absent, relative, linked or non-directory root never opens stdin or falls back to the repository', async (t) => {
-  const { world, root, host } = setup(t);
+test('an absent, relative, linked or non-directory root never opens stdin or falls back to the repository', async () => {
+  const { world, root, host } = setup();
   const link = join(world.root, 'alias');
   symlinkSync(root, link, 'junction');
   const file = world.file('ordinary-file', 'ordinary');
@@ -176,8 +194,8 @@ test('an absent, relative, linked or non-directory root never opens stdin or fal
   assert.deepEqual(world.output, { stdout: '', stderr: '' });
 });
 
-test('malformed, truncated, oversized and stalled input leave no file', async (t) => {
-  const { root, send, host } = setup(t);
+test('malformed, truncated, oversized and stalled input leave no file', async () => {
+  const { root, send, host } = setup();
   for (const value of [
     '{',
     'null',
@@ -196,8 +214,8 @@ test('malformed, truncated, oversized and stalled input leave no file', async (t
   assert.deepEqual(readdirSync(root), []);
 });
 
-test('a blocked or linked staging folder leaves neither a partial marker nor a diagnostic', async (t) => {
-  const { root, hooks, send, privateValuesAbsent } = setup(t);
+test('a blocked or linked staging folder leaves neither a partial marker nor a diagnostic', async () => {
+  const { root, hooks, send, privateValuesAbsent } = setup();
   const stream = join(root, '.temrax', 'observation', 'operational');
   mkdirSync(stream, { recursive: true });
   writeFileSync(hooks, 'blocked');
@@ -206,7 +224,7 @@ test('a blocked or linked staging folder leaves neither a partial marker nor a d
   await send(input);
   assert.ok(performance.now() - started < 2000);
   assert.equal(allBytes(root), before);
-  const linked = setup(t);
+  const linked = setup();
   mkdirSync(join(linked.hooks, '..'), { recursive: true });
   symlinkSync(root, linked.hooks, 'junction');
   await linked.send(input);
@@ -214,8 +232,10 @@ test('a blocked or linked staging folder leaves neither a partial marker nor a d
   privateValuesAbsent();
 });
 
-function projectWithHooks(t: TestContext) {
-  const { world, host, root, hooks, privateValuesAbsent } = setup(t);
+// Keep the worktrees registered once. Two refs expose the history immediately
+// before and after the second landing. Each test writes to its own observation root.
+const firstLanding = 'refs/heads/first-landing';
+function projectHistory() {
   const { repository, worktree } = observed(world, {
     schemaVersion: 2,
     observation: { predicate: 'merged-router-approval' },
@@ -232,6 +252,17 @@ function projectWithHooks(t: TestContext) {
     readFileSync(transcript, 'utf8').replaceAll('2030-01-02T03:', '2030-01-04T00:'),
   );
   const second = join(world.root, 'wt-toy-two');
+  git(repository, at, 'branch', 'first-landing', 'main');
+  git(repository, at, 'merge', '--squash', '--quiet', 'toy/two');
+  git(repository, at, 'commit', '--quiet', '--no-gpg-sign', '-m', `TOY.2 Second delivery (#${12})`);
+  return { repository, worktree, second };
+}
+
+let history: ReturnType<typeof projectHistory> | undefined;
+function projectWithHooks() {
+  const { host, root, hooks, privateValuesAbsent } = setup();
+  const { repository, worktree, second } = (history ??= projectHistory());
+  let main = firstLanding;
   const hostAt = (target: string) => ({
     ...host,
     environment: { TEMRAX_OBS_OBSERVATION_ROOT: target },
@@ -239,7 +270,7 @@ function projectWithHooks(t: TestContext) {
   const collect = async (target = root) => {
     assert.equal(
       await run(
-        ['observe', '--repository', repository, '--main', MAIN, '--delivery-pattern', PATTERN],
+        ['observe', '--repository', repository, '--main', main, '--delivery-pattern', PATTERN],
         hostAt(target),
       ),
       0,
@@ -283,22 +314,13 @@ function projectWithHooks(t: TestContext) {
     );
   };
   const land = () => {
-    git(repository, at, 'merge', '--squash', '--quiet', 'toy/two');
-    git(
-      repository,
-      at,
-      'commit',
-      '--quiet',
-      '--no-gpg-sign',
-      '-m',
-      `TOY.2 Second delivery (#${12})`,
-    );
+    main = MAIN;
   };
   return { world, worktree, second, hooks, collect, mark, land };
 }
 
-test('one worktree gives one window, and replay after staged input is gone is byte stable', async (t) => {
-  const { worktree, mark, collect, hooks } = projectWithHooks(t);
+test('one worktree gives one window, and replay after staged input is gone is byte stable', async () => {
+  const { worktree, mark, collect, hooks } = projectWithHooks();
   await mark(0, worktree, 'SessionStart');
   await mark(1, worktree, 'UserPromptSubmit');
   await mark(5, worktree, 'Stop');
@@ -320,8 +342,8 @@ test('one worktree gives one window, and replay after staged input is gone is by
   }
 });
 
-test('a late marker leaves the file end and hook visit intact and discloses one gap', async (t) => {
-  const { world, worktree, mark, collect } = projectWithHooks(t);
+test('a late marker leaves the file end and hook visit intact and discloses one gap', async () => {
+  const { world, worktree, mark, collect } = projectWithHooks();
   const batch = join(world.root, 'together');
   mkdirSync(batch);
   // Identical publication order and Git history. Only the collection boundary differs.
@@ -370,8 +392,8 @@ test('a late marker leaves the file end and hook visit intact and discloses one 
   );
 });
 
-test('two worktrees bind to separate deliveries, including a late merge and a revisit', async (t) => {
-  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+test('two worktrees bind to separate deliveries, including a late merge and a revisit', async () => {
+  const { worktree, second, mark, collect, land } = projectWithHooks();
   await mark(10, second, 'Stop');
   await mark(0, worktree, 'UserPromptSubmit');
   await mark(10, second, 'Stop');
@@ -412,12 +434,14 @@ test('two worktrees bind to separate deliveries, including a late merge and a re
   assert.deepEqual((await collect()).lines, three.lines);
 });
 
-test('usage at a switch belongs to the new worktree, an unmatched child folder closes it', async (t) => {
-  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+test('usage at a switch belongs to the new worktree, an unmatched child folder closes it', async () => {
+  const { worktree, second, mark, collect, land } = projectWithHooks();
   land();
+  const child = join(second, 'nested');
+  mkdirSync(child);
   await mark(0, worktree, 'SessionStart');
   await mark(10, second, 'UserPromptSubmit');
-  await mark(20, join(second, 'nested'), 'Stop');
+  await mark(20, child, 'Stop');
   const { windows, entries, lines } = await collect();
   assert.equal(windows.length, 4);
   const session = windows[0]!.context.session;
@@ -444,8 +468,8 @@ test('usage at a switch belongs to the new worktree, an unmatched child folder c
   assert.ok(outcome.unattributed.includes(hash('usage-2')));
 });
 
-test('contradictory markers at one instant cannot leave a previously open window in effect', async (t) => {
-  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+test('contradictory markers at one instant cannot leave a previously open window in effect', async () => {
+  const { worktree, second, mark, collect, land } = projectWithHooks();
   land();
   await mark(0, worktree, 'SessionStart');
   await collect();
