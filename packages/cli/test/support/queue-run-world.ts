@@ -20,7 +20,7 @@ import {
 } from '../../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../../vcs-github/test/support/queue-world.ts';
 import { ok, type Answer } from '../../../vcs-github/test/support/world.ts';
-import { gitPath, makeWorld } from './world.ts';
+import { gitPath, makeWorld, RELEASE } from './world.ts';
 
 export const NAME = 'example-org/example-repo';
 export const PULL = 7;
@@ -62,7 +62,11 @@ export async function queueWorld(t: TestContext) {
   writeFiles(work, {
     'src/a.ts': 'export const a = 1;\n',
     'docs/a.md': 'A document.\n',
-    'temrax.config.json': projectText({ gateEffect: 'observing' }),
+    'temrax.config.json': projectText({
+      gateEffect: 'observing',
+      version: 6,
+      extra: { security: { providerData: RELEASE } },
+    }),
   });
   git(work, ['add', '--all']);
   git(work, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Base']);

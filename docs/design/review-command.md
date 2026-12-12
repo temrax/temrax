@@ -182,9 +182,12 @@ then the head, which is exactly what the pull request introduces. The view, the 
 and the record's binding use that pair. Validity is judged as the gate judges it, against the tip
 and the head, so a record stays effective while the base branch changes no path of its view.
 
-If the base branch changed a path of the pair's view since the merge base, every record of the pair
-is stale at the gate (`base_moved_in_view`), and a round on it could never count: both subcommands
-refuse before any job with `base_moved_in_view` (exit 3), and the base branch is merged first. Two
+Both subcommands first check the newest record under the [provider release](config-v6-provider-data.md)
+at the tip. A change outside that record's view leaves it effective even when the global planning
+view includes the path. A missing release for the provider and operation blocks planning with
+`view_refused`. When a new round is needed and the base branch changed a path of the planning view
+since the merge base, both subcommands refuse before any job with `base_moved_in_view` (exit 3).
+The base branch is then merged first. Two
 commits without a common ancestor refuse `no_merge_base`; commits missing from the records
 repository refuse `git_failed`. With the local adapter nothing changes: its pair is the request's
 base and head.

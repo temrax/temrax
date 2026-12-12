@@ -52,7 +52,7 @@ unless the caller passes `{ freeText: true }`, which the observer derives from t
 
 ## Review, gate and verification records as sources
 
-This proposal extends the collection of `temrax observe` (REQ-OBS-004, REQ-OBS-005). The journal
+This package extends the collection of `temrax observe` (REQ-OBS-004, REQ-OBS-005). The journal
 must support the same analysis after a queue artifact expires (REQ-OBS-020). Version 1 can
 record outcomes and landings. It cannot preserve the two gate decisions needed to compare them.
 
@@ -135,11 +135,81 @@ replay the journal without the source files. Check a recorded decision pair and 
 a missing queue entry, and a bound green run with approvals before merge alongside its observing
 twin. A source that throws must leave the other measurements and the measured operation intact.
 
+## Observer event, version 2
+
+[Version 2](../../packages/schema/observer-event-v2.schema.json) adds measurements while keeping
+the version 1 privacy, exact number, line size and timestamp rules. The schema freezes on merge.
+`readObserverEvent` and `readJournalEntry` in `@temrax/schema/observer-event` select version 1 or
+2 by the exact integer on the line. The journal writer uses the event's version for its wrapper.
+The two versions must match within an entry. They can alternate in one hash chain. Readers keep
+the original bytes and values of old entries. Facts absent in version 1 remain unknown.
+
+The version 1 readers `parseObserverEvent` and `parseJournalEntry` still refuse a version 2
+line with `unsupported_version`. For an inbox reader this is a `source/unknown_format_version`
+gap and the file stays pending. The same holds for versions above 2 at the dual reader. An
+invalid line of a known version gives `source/invalid_record`. Neither case stops collection.
+
+From this change, transcript, rollout, router result, router job and verification result adapters
+write version 2. The inbox collector also writes its own gaps in version 2. Existing time, hook,
+platform, operation and probe-gate writers and the generic telemetry reader's own failure gaps
+can still write version 1. The record adapters below use version 2 when introduced. No upgrade
+backfills events. Event IDs exclude versions. On reread the collector compares the fields common
+to both versions, ignoring observation time and all version attributes including `clientVersion`.
+It keeps the first reading. Within the journal and the current batch, two version 2 readings
+compare the added facts too, even if a version 1 reading came first. A discarded duplicate is
+never written back to the journal.
+
+An added fact never costs a measured one. For the same input, keep the event ID, kind, measured
+values and place of any gap that version 1 journaled. When a source value cannot represent a new
+optional fact, the writer sets that fact alone to `null` on the same line. The reader still
+rejects malformed event lines. The original checks on the source and its counters still apply.
+
+### Usage, router steps and unchanged kinds
+
+The envelope below applies to all kinds. For client lines `source.clientVersion` is the version
+string of the line or `null` when absent, unrepresentable or shared by several lines of unknown
+versions. Neither selection nor grouping depends on it. `source.formatVersion` names Temrax's
+own reading, `"structure-1"` for the two structural projections. On all other sources the
+client version is `null`. The general context keeps the six optional fields of version 1.
+Transcripts and rollouts supply the client and a session pseudonym. Router sources set
+`client` to `router` and retain known attribution.
+
+- `usage` keeps provider, model, billing and the five token counts. It adds required, nullable
+  `effort` (key), `contextWindow` (positive token capacity), `contextTokens` (count of input
+  tokens in the reported response context) and `cacheWriteTiers`. The last is either `null`
+  or a closed pair of counts `fiveMinutes` and `oneHour` whose sum equals the reported
+  `tokens.cacheWrite`. A transcript gives its message input and tier split. A rollout gives
+  the reported window and the last response's input. Neither uses a cumulative total as
+  context size. An aggregate router call has no per-response context or tier split.
+  All four writers use `null` for an effort outside the key grammar or refused by the privacy
+  rules. A missing or inexact context count, a nonpositive window and a split without a matching
+  cache-write total leave just that field unknown. The rollout chain continues. Transcript
+  copies agree on model and exact usage. Effort comes from the first copy and never groups them.
+- `router_step` comes from `router-job-record`, format `"2"`, without a time. Each step has
+  `result` (digest or `null` for a standalone job) and `position` (one-based index in its
+  source list). A `step` of `probe_outcome` carries `channel` (key), `billing` (`api` or
+  `subscription`), `passed` (boolean), `qualification` (`remembered`, `qualified`, `probed`,
+  `failed` or `null`) and `outcome` (the closed job record v2 outcome class or `null`,
+  always `null` on success). Count probes even without a call. A `step` of `billing_switch`
+  carries `from` and `to` billing values and `reason` (`unavailable`, `credit_exhausted` or
+  `spending_limit`). Billing must change. Omit model switches, diagnostics and raw job IDs.
+- `cost` (basis, amountUsd, priceCatalog), `time_span` (span, edge, phase, activity,
+  waitReason), `intervention` (class, count, optional note), `spec_run` (cut, edge),
+  `delivery_cut` (delivery, link, cut), `amendment` (cut, subject, class, optional note) and
+  `gap` (dimension, reason, records) keep the version 1 payloads, context and note policy.
+  The platform's version 1 landing remains readable without the additional Git binding.
+  It cannot supply that binding for comparison.
+
 ### What M2.O5 needs from event schema version 2
 
 The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue
 `gate_decision` links it to the reviewed head, and a local `gate_decision` completes the pair.
 The journal holds both inputs so a later report can repeat the comparison.
+
+Bind a queue decision only when both queue entry reads identify the same current entry,
+pull request and reviewed head. Check the decision digest and subject against the run's
+repository, pull request, base B, head H and tree T. The queue group commit Q links to the
+landing. Form event IDs from the adapter, stable record digest, kind and place in the record.
 
 #### Field conventions
 
@@ -161,7 +231,7 @@ for `repository` throughout. No path, URL or raw repository name enters an event
 | Envelope field    | Type and meaning                                                                                                                                   |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `schemaVersion`   | Integer `2`                                                                                                                                        |
-| `kind`, `payload` | One of the seven kind strings below and the corresponding object                                                                                   |
+| `kind`, `payload` | One of the kind strings in this section and the corresponding object                                                                               |
 | `eventId`         | Digest using the stable source identity above                                                                                                      |
 | `occurredAt`      | UTC timestamp from the record, otherwise `null`                                                                                                    |
 | `observedAt`      | UTC timestamp supplied by the collector                                                                                                            |
@@ -188,7 +258,7 @@ It never falls back to an unnumbered reading. No version participates in event i
 The queue run pseudonym is `hash("queue-run\n" + repository + "\n" + id)` with the positive
 run ID in decimal. The verification run is already in its payload. These adapters omit `cut`
 and `session`. An unresolved delivery never gets a placeholder. The context table applies to
-these adapters only, so existing router and earlier verification readings remain readable.
+these adapters only. Use `"1"` for the local gate and `"queue-run-1"` for the paired queue reading, including all reason lines. A router-only outcome keeps its router context and leaves the five additions null.
 
 #### `review_outcome` (changed)
 
@@ -222,15 +292,17 @@ Neither governance record supplies a time. Link by `result` to count a job's fin
 | `status`              | `passed`, `failed` or `blocked`                                               |
 | `complete`            | Boolean from `plan.bound`                                                     |
 | `gateValid`           | Boolean or `null` for an unknown or observing gate                            |
-| `mode`                | `required`, `observing` or `null` when unreported                             |
+| `mode`                | `required`, `observing` or `null` when unknown                                |
 | `base`, `tree`        | Each a Git object ID or `null` when unreported                                |
 
-A live result requires non-null `mode`, `base` and `tree` and supplies `timing.endedAt` as
-`occurredAt`.
-In this projection `observing` requires `gateValid: null`, as emitted by the writer. An
-inconsistent pair gives an `invalid_record` gap. Only `true` can satisfy the default predicate.
+A live result requires non-null `base` and `tree` and supplies `timing.endedAt` as `occurredAt`.
+It carries the reported mode except when an observing source reports a boolean `gateValid`.
+In that case preserve the version 1 gate value and outcome ID and write `mode: null`. An event
+with `mode: observing` still requires `gateValid: null`. Only `true` can satisfy the default predicate.
 The older `recorded-1` format keeps its existing status and completeness mapping, uses
-`base_sha` and `tree` where present and has no mode or end time. A reread keeps the original
+`base_sha` and `tree` where present and of the candidate's width and has no mode or end time.
+Check for a missing candidate before delivery attribution. Its gap stays at `candidate` even
+when the delivery is also missing. A reread keeps the original
 outcome ID. When the journal already holds the version 1 reading, its missing fields stay
 unknown under the collector's first-reading rule. The step link works with either version.
 
@@ -318,6 +390,8 @@ the comparison unknown even if no gap was recorded.
 
 #### Replaying the comparison
 
+Use `compareGateDecisions(journalLines, stream, delivery)` on the chain-checked journal. A version 1 platform landing for the same delivery and commit adds no second landing. An unmatched version 1 landing leaves the comparison unknown.
+
 1. Read one stream of the validated journal. Deduplicate identical readings by event ID and
    exclude conflicting readings. Reassemble each decision by `decisionId`. Require the same
    adapter and context as the parent and exactly one child at each position from 1 through
@@ -341,6 +415,71 @@ the comparison unknown even if no gap was recorded.
 
 This is a derived measurement. It needs no artifact, Git query or additional event at replay
 time and has no effect on the delivery predicate.
+
+## Reporting an operation with `temrax observe emit`
+
+When an operation has no result file, its caller can record one fact at the point it occurs
+(REQ-OBS-002, REQ-OBS-011, REQ-SPEC-013). These examples use the host's configured inbox.
+
+```text
+temrax observe emit --kind intervention --delivery TOY.1 --class correction --count 2
+temrax observe emit --kind delivery_cut --delivery TOY.1 --cut plan-3
+temrax observe emit --kind spec_run --cut plan-3 --run draft-1 --edge start
+temrax observe emit --kind time_span --cut plan-3 --role architect --phase planning --span p1 --edge start
+temrax observe emit --kind amendment --cut plan-3 --subject late_question --class avoidable
+```
+
+The command reads the same `--repository`, `--config-dir`, `--root` and `--stream` as collection.
+The repository can come from `TEMRAX_OBS_REPOSITORY`, the root from the configured namespace's
+`ROOT` variable. The CLI reads the project configuration and samples the clock once. It writes
+one event through the filtered inbox of that stream and returns without taking the journal lock,
+reading Git or client files, starting a process or running collection. The next ordinary collection
+appends the event and reports it. Only the collector writes the journal.
+
+The `observe-emit` adapter reads format `1` (the default for `--format-version`). Its input is the
+operation's arguments in a fixed order, with a UTC occurrence time (`--at`, defaulting to the
+sampled time). The caller may give a run identifier with `--run`. The CLI supplies the assignment
+roles from the effective project configuration alongside the observation context. The adapter
+has no clock, environment, file or repository lookup. The event ID hashes the adapter name,
+kind, occurrence time, attribution and payload. Both the hash and `occurredAt` use UTC with
+three fractional digits and any further significant digits through nanoseconds. Replaying
+`08:00:00Z` as `08:00:00.000Z` on the same date thus records a single occurrence. Use distinct
+run or span identifiers for concurrent work. To close a span, repeat its attribution, phase,
+span and wait reason with `--edge end`.
+
+| `--kind`       | Fields in addition to the common options                                                                                                                                                                                                                                     |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intervention` | `--delivery`, `--class` and a positive decimal `--count`. Classes are `approval`, `clarification`, `correction`, `scope_change`, `unblock`, `stop` and `unknown`.                                                                                                            |
+| `amendment`    | `--cut`, optional `--delivery`, `--subject` (`amendment` by default, or `late_question`) and `--class` (`avoidable`, `unavoidable` or `unknown`). Report once per triggering record.                                                                                         |
+| `delivery_cut` | `--delivery` and exactly one of `--cut <id>` and `--no-spec`. Only the latter records `no_spec`.                                                                                                                                                                             |
+| `spec_run`     | `--cut` and `--edge start` or `--edge end`. Use the same run ID at both ends.                                                                                                                                                                                                |
+| `time_span`    | `--delivery` or `--cut` or both, `--role`, `--phase`, `--span` and `--edge start` or `--edge end`. Give the same span ID at both ends. A `--wait-reason` (`owner`, `review`, `ci`, `slot`, `host`, `capacity` or `unknown`) marks waiting. Otherwise the span measures work. |
+
+Both span options use closed, case-sensitive lists.
+
+- `--phase` accepts `delivery`, `review`, `qa`, `verification`, `gate`, `owner`, `ci`, `queue`,
+  `planning`, `spec`, `define`, `ship`, `claim`, `build`, `visual_acceptance` and `merge`.
+- `--role` accepts `owner`, `approver`, `architect`, `author`, `implementer`, `reviewer`, `qa`
+  and the exact `role` values in `router.assignments` that fit the event schema's key pattern.
+
+The emitter and the collector both check these lists for `observe-emit` spans. A misspelling
+in a command or an inbox record produces an `invalid_record` gap. It cannot add a phase or
+role to the totals. Other adapters retain their own vocabularies.
+
+Only these five kinds enter through this command. It accepts no note, prompt, answer, session
+or arbitrary event JSON. The existing event reader checks the projected version 1 event.
+An invalid record or unsupported operation format yields one source gap (`invalid_record` or
+`unknown_format_version`) in place of a measurement. A malformed command line, an unavailable
+destination or a refused record gives a reason on standard error without repeating input.
+Every path exits 0, including an inbox write failure (claim 7).
+
+In the report, `coverage.operations` lists the kinds observed per delivery. For a run or span
+it lists each observed edge separately, for example `spec_run.start`. Presence alone cannot
+prove that the edges pair. An operation naming only a cut is visible through an unambiguous link
+to that cut. The cut's totals are counted once. Missing intervention counts and missing origin
+stay `unknown`, including on a delivery that ended before merge. A gap cannot supply a count, an
+edge or an origin. A total outside the exact integer range stays unknown. Parallel work can
+exceed the delivery window, in which case the report retains seconds and leaves the share unknown.
 
 ## Configuration version 2 and what the pinned router reads
 
@@ -371,7 +510,7 @@ effective configuration.
 and the observer (row 10) both import it and never each other:
 
 - `TelemetrySource`: `adapter`, `adapterVersion` and a `reading`, returning candidate events
-  that the caller validates with `parseObserverEvent`:
+  that the caller validates with `readObserverEvent`:
   - `versioned`, for a record format Temrax writes and versions itself: exact `formatVersions`,
     `observeVersion(record)`, `decode(record, version, context)`; an unobserved or unlisted
     version yields a `gap` `unknown_format_version`, never a decode;
@@ -385,6 +524,56 @@ and the observer (row 10) both import it and never each other:
 - `observationNamespace(settings)`: the declaration verification excludes (record 0013 decision 3):
   Git refs below `refs/temrax/<namespace>/`, repository files below `.temrax/<namespace>/`, variables
   with prefix `TEMRAX_OBS_<NAMESPACE>_`; each stream gets its own subpath.
+
+## Pull request facts from GitHub
+
+`temrax observe --github-repository owner/name` opts into one read of the latest registered
+merge on the selected main line. The observation namespace variable `GITHUB_REPOSITORY` has the
+same effect when the option is absent. Use `--github-pull-request <number>` to collect an older
+landing. This bounds the work of the detached collection independently of repository age. With
+no repository name the source is off. Local Git still supplies the delivery, pull request number
+and landed commit for the predicate. Platform time can differ from the commit's committer time.
+
+The CLI supplies the existing GitHub runner (`gh`, or the absolute path in `--gh`). A fixed
+[GraphQL query](https://docs.github.com/en/graphql/reference/pulls) reads creation, draft state,
+head, merge time and commit, and just the ready, draft and merge queue transitions. The repository,
+number and landed commit must match. The Actions adapter reads
+[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) by GET at the final pull
+request head and, for a queued landing, the group commit that landed. Each list must fit one
+page. Earlier heads and discarded group commits have no run coverage here. Queue removals are
+visible even when their group commit is unknown.
+
+The `github-pull` adapter reads a version 1 projection in memory. It emits these schema 1 events
+for the delivery, without a session, so none of these spans attributes client usage.
+
+- A `merge` at the platform merge time, and paired `time_span` edges for `opened_to_merge` and
+  `ready_to_merge`. These elapsed intervals overlap. Neither is a worktree window or an estimate
+  of owner wait. The last ready transition after any return to draft starts the latter interval.
+  Without that transition, or for a draft at merge, it is unknown. The opening time cannot
+  substitute for readiness.
+- Each queue entry lasts until its removal or the merge (phase `queue`). The span distinguishes
+  a drop from a landing. Parallel workflow attempts retain their individual durations.
+- A completed pull request or group run starts at `run_started_at`. Only an explicit completion
+  time (`completed_at`, when supplied) closes a measured `ci` span. The usual listing supplies
+  only `updated_at`, which can change after completion. Schema 1 uses a separate phase,
+  `ci_estimated`, to keep this useful estimate visible on both edges and in the report without
+  adding it to measured CI seconds or waiting time. The CI wait counts overlapping queue
+  stays and measured runs once. A future schema 2 estimate flag could replace this phase.
+- A run without a link to the requested pull request leaves its own gap. Other bound runs in
+  the same listing still count. An invalid repository name gives `source_refused` before a call.
+- An absent time or empty run listing leaves a `missing_time` gap. An invalid or incomplete
+  answer or an unknown projection version is a source gap. A failed call, including missing
+  authentication or network, ends the read with one `missing_source` gap. The local collection
+  and its exit are unchanged.
+
+Only the repository and number and the platform's own commit IDs parameterize the reads.
+No journal content, delivery label, host path or free text goes to GitHub. No platform text,
+actor or response body is stored. The reader needs only a runner and an explicit target. The
+decoder takes bytes, attribution, stream and observation time, with no host lookups. Stable
+event IDs derive from the landing and the fact (including run ID and attempt), independent of
+list order, read time and version attributes. The run ID is pseudonymised with an unsalted hash
+and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
+receives ordinary events through its inbox and has no network dependency.
 
 ## Threat model and evidence
 

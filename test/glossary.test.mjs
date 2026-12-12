@@ -75,6 +75,7 @@ const terms = [
   'effect level',
   'control',
   'event',
+  'operation event',
   'inbox',
   'journal',
   'namespace',

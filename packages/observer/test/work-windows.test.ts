@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import { parseObserverEvent } from '@temrax/schema/observer-event';
 import {
   readDeliveryMerges,
   readWorkWindows,
@@ -18,9 +18,7 @@ const session = (name: string) => createHash('sha256').update(`toy-session\n${na
 const windowsOf = (lines: readonly string[]) =>
   lines
     .map((line) => parseObserverEvent(line))
-    .filter(
-      (event): event is Extract<ObserverEvent, { kind: 'time_span' }> => event.kind === 'time_span',
-    )
+    .filter((event) => event.kind === 'time_span')
     .map((event) => [
       event.context.session,
       event.context.delivery,

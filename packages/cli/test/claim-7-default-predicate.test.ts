@@ -54,7 +54,7 @@ test('an invalid record is excluded and disclosed in the report while the delive
   // JSON.
   const inbox = join(project.repository, ...STREAM, 'inbox');
   writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
-  writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
+  writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":3,"kind":"usage"}\n');
   mkdirSync(join(project.runs, 'broken'));
   writeFileSync(join(project.runs, 'broken', 'result.json'), '{"schemaVersion":1,\n');
   const before = results();

@@ -10,12 +10,12 @@ import {
   type JobRecordProbe,
   type RouterJobRecord,
 } from '@temrax/schema/router-job-record';
-import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
+import { eventLine, gapLine, usageEffort, type RecordFrame } from './event-line.ts';
 import type { AttemptBilling } from './router-result.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
 const adapter = 'router-job-record';
-const adapterVersion = 1;
+const adapterVersion = 2;
 // A job record holds at most 64 probes; a larger file is not one.
 const maximumRecordBytes = 1024 * 1024;
 
@@ -28,7 +28,7 @@ function amountPaidOf(probe: JobRecordProbe): number | null {
 
 // One probe's model call: its usage and its cost, or a gap where the record has none, never a zero
 // for a missing value. A probe without a call (a remembered qualification, a probe that stopped
-// before its client started) gives no event.
+// before its client started) gives no usage or cost.
 function probeLines(frame: RecordFrame, probe: JobRecordProbe, index: number): string[] {
   const { call } = probe;
   if (call === null || probe.provider === null || probe.model === null) return [];
@@ -43,6 +43,10 @@ function probeLines(frame: RecordFrame, probe: JobRecordProbe, index: number): s
       eventLine(frame, 'usage', place, {
         provider: probe.provider,
         model: probe.model,
+        effort: usageEffort(probe.effort),
+        contextTokens: null,
+        contextWindow: null,
+        cacheWriteTiers: null,
         billing: probe.billing satisfies UsagePayload['billing'],
         tokens: {
           input: call.usage.inputTokens,
@@ -117,6 +121,7 @@ function decodeJobRecord(
     throw error;
   }
   const frame: RecordFrame = {
+    schemaVersion: 2,
     adapter,
     adapterVersion,
     formatVersion,
@@ -124,15 +129,42 @@ function decodeJobRecord(
     telemetry,
     client: 'router',
   };
-  return job.probes.flatMap((probe, index) => probeLines(frame, probe, index));
+  const calls = job.probes.flatMap((probe, index) => probeLines(frame, probe, index));
+  const probes = job.probes.map((probe, index) =>
+    eventLine(frame, 'router_step', 'probe-' + index, {
+      step: 'probe_outcome',
+      position: index + 1,
+      result: job.result,
+      channel: probe.channel,
+      billing: probe.billing,
+      passed: probe.passed,
+      outcome: probe.outcome,
+      qualification: probe.qualification ?? null,
+    }),
+  );
+  const switches = (job.switches ?? []).flatMap((change, index) =>
+    change.kind === 'billing'
+      ? [
+          eventLine(frame, 'router_step', 'switch-' + index, {
+            step: 'billing_switch',
+            position: index + 1,
+            result: job.result,
+            from: change.from.billing,
+            to: change.to.billing,
+            reason: change.reason,
+          }),
+        ]
+      : [],
+  );
+  return [...calls, ...probes, ...switches];
 }
 
 /**
  * The router's job record (record schema version 2) as telemetry: per probe that made a model call,
  * its usage (provider, model, billing, tokens) and its cost (the API equivalent and the amount
  * paid), or a gap where the record has none; an unknown amount paid is a gap beside a known API
- * equivalent. No event for a probe outcome, a billing switch or a model fallback: those stay in the
- * record. A record of version 1 (never schema'd) is an unknown version, a gap.
+ * equivalent. Probe outcomes and billing switches are separate steps.
+ * A record of version 1 (never schema'd) is an unknown version, a gap.
  */
 export const routerJobRecordSource: VersionedTelemetrySource = Object.freeze({
   adapter,

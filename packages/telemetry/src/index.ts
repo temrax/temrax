@@ -5,6 +5,7 @@ export type { Attribution, AttributionResult, WorkUnit } from './attribution.ts'
 export { claudeHookSource, projectClaudeHookInput } from './claude-hook.ts';
 export { claudeTranscriptSource } from './claude-transcript.ts';
 export { codexRolloutSource } from './codex-rollout.ts';
+export { githubPullSource } from './github-pull.ts';
 export { readTelemetryRecord } from './read.ts';
 export { readRecordFile } from './record-file.ts';
 export { TelemetryRecordRefusal } from './record.ts';

@@ -93,6 +93,43 @@ const reviewer = (input: number, output: number, recordedUsd: number | null) => 
   recordedUsd,
 });
 
+test('parallel runs and a queue stay have separate durations and one delivery wait', () => {
+  const wait = (
+    name: string,
+    phase: string,
+    from: number,
+    until: number,
+    context: ObserverEvent['context'] = one,
+  ) =>
+    (['start', 'end'] as const).map((edge) =>
+      event(
+        'time_span',
+        { span: name, edge, phase, activity: 'wait', waitReason: 'ci' },
+        {
+          context,
+          at: new Date(Date.UTC(2026, 0, 2, 9, 0, edge === 'start' ? from : until)).toISOString(),
+        },
+      ),
+    );
+  const [item] = analyze({
+    journalLines: journal([
+      ...wait('inside', 'ci', 25, 30),
+      ...wait('queue', 'queue', 20, 45),
+      ...wait('overlaps', 'ci', 10, 23),
+      ...wait('later', 'ci', 50, 60),
+      ...wait('session', 'ci', 12, 15, { ...one, session }),
+    ]),
+    attribution: { attributed: [] },
+    deliveries: [merged],
+    predicate: defaultPredicate,
+    catalog,
+    expectedSources: [],
+  }).deliveries;
+  assert.deepEqual(item!.secondsByPhase, { ci: 5 + 13 + 10 + 3, queue: 25 });
+  // The union is [10,45] and [50,60]. The three seconds of session wait stay separate.
+  assert.deepEqual(item!.waitSecondsByReason, { ci: 35 + 10 + 3 });
+});
+
 // One delivery with a failed review round, an approval, a QA call, a verification, an owner wait,
 // classified interventions and one expected source that never reported; an open second delivery;
 // one usage that no window holds.

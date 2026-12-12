@@ -26,7 +26,7 @@ import {
 import { namespaceFolder, ObservationPathError, type StreamLayout } from './layout.ts';
 import { readLines } from './lines.ts';
 
-/** The longest line a reader keeps; `parseJournalEntry` itself accepts at most 64 Ki characters. */
+/** The longest line a reader keeps; `readJournalEntry` itself accepts at most 64 Ki characters. */
 export const lineByteLimit = 4 * 64 * 1024;
 
 const segmentPattern = /^(\d{16})\.jsonl$/u;

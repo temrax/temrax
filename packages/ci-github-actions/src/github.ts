@@ -97,8 +97,8 @@ export interface ActionsApi {
 }
 
 /** At most 8 MiB of JSON per answer; a page holds at most 100 entries. */
-const answerLimit = 8 * 1024 * 1024;
-const pageSize = 100;
+export const answerLimit = 8 * 1024 * 1024;
+export const pageSize = 100;
 const invalid = () => new CiRefusal('invalid_response');
 type Json = Record<string, unknown>;
 
@@ -111,7 +111,7 @@ class NumberToken {
 }
 const integerToken = /^(?:0|[1-9][0-9]{0,15})$/u;
 
-function isObject(value: unknown): value is Json {
+export function isObject(value: unknown): value is Json {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -123,13 +123,13 @@ function member(object: Json, key: string): unknown {
   if (!Object.hasOwn(object, key)) throw invalid();
   return object[key];
 }
-function text(object: Json, key: string, pattern?: RegExp): string {
+export function text(object: Json, key: string, pattern?: RegExp): string {
   const value = member(object, key);
   if (typeof value !== 'string' || (pattern && !pattern.test(value))) throw invalid();
   return value;
 }
 /** An integer written as plain decimal digits, never rounded from a fraction or an exponent. */
-function count(object: Json, key: string, minimum: number): number {
+export function count(object: Json, key: string, minimum: number): number {
   const value = member(object, key);
   if (!(value instanceof NumberToken) || !integerToken.test(value.source)) throw invalid();
   const number = Number(value.source);
@@ -147,7 +147,7 @@ function choice<T extends string>(object: Json, key: string, allowed: readonly T
   if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) throw invalid();
   return value as T;
 }
-function object(value: Json, key: string): Json {
+export function object(value: Json, key: string): Json {
   const nested = member(value, key);
   if (!isObject(nested)) throw invalid();
   return nested;
@@ -172,7 +172,7 @@ export function readAnswer(bytes: Uint8Array): Json {
   return document;
 }
 
-function readRun(value: unknown): WorkflowRun {
+export function readRun(value: unknown): WorkflowRun {
   if (!isObject(value)) throw invalid();
   const status = choice(value, 'status', statuses);
   const rawConclusion = member(value, 'conclusion');
@@ -211,7 +211,7 @@ function readArtifact(value: unknown): RunArtifact {
 }
 
 /** One page of a list answer; a longer list than one page refuses rather than read a part. */
-function readPage<T>(document: Json, key: string, read: (value: unknown) => T): T[] {
+export function readPage<T>(document: Json, key: string, read: (value: unknown) => T): T[] {
   const entries = member(document, key);
   const total = count(document, 'total_count', 0);
   if (!Array.isArray(entries) || entries.length > pageSize) throw invalid();
@@ -227,8 +227,29 @@ const headers = [
   'X-GitHub-Api-Version: 2022-11-28',
 ];
 
-/** The GitHub calls of the CI adapter on `repository` (`owner/name`) through `runner`. */
-export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
+/** Shared by the REST calls and the fixed pull request timeline query. */
+export async function githubCall(
+  runner: GhRunner,
+  args: readonly string[],
+  input: Uint8Array | null,
+  limit: number,
+): Promise<Uint8Array> {
+  // No argument may carry a value in the form of a secret, whatever passed its own check.
+  if (args.some((arg) => fixedSecretPatterns.some((pattern) => pattern.test(arg))))
+    throw new CiRefusal('invalid_request');
+  let answer;
+  try {
+    answer = await runner.run(args, input, limit);
+  } catch {
+    throw new CiRefusal('call_failed');
+  }
+  if (answer.exit !== 0 || !(answer.stdout instanceof Uint8Array))
+    throw new CiRefusal('call_failed');
+  if (answer.stdout.length > limit) throw new CiRefusal('call_failed');
+  return answer.stdout;
+}
+
+export function repositoryApi(repository: string, runner: GhRunner) {
   if (typeof repository !== 'string' || !forms.repository.test(repository))
     throw new CiRefusal('invalid_request');
   const base = `repos/${repository}`;
@@ -241,22 +262,16 @@ export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
     const args = ['api', '--hostname', 'github.com', '--method', method, ...headers];
     if (input !== null) args.push('--input', '-');
     args.push(base + endpoint);
-    // No argument may carry a value in the form of a secret, whatever passed its own check.
-    if (args.some((arg) => fixedSecretPatterns.some((pattern) => pattern.test(arg))))
-      throw new CiRefusal('invalid_request');
-    let answer;
-    try {
-      answer = await runner.run(args, input, limit);
-    } catch {
-      throw new CiRefusal('call_failed');
-    }
-    if (answer.exit !== 0 || !(answer.stdout instanceof Uint8Array))
-      throw new CiRefusal('call_failed');
-    if (answer.stdout.length > limit) throw new CiRefusal('call_failed');
-    return answer.stdout;
+    return githubCall(runner, args, input, limit);
   }
   const get = async (endpoint: string) =>
     readAnswer(await call('GET', endpoint, null, answerLimit));
+  return { call, get };
+}
+
+/** The GitHub calls of the CI adapter on `repository` (`owner/name`) through `runner`. */
+export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
+  const { get, call } = repositoryApi(repository, runner);
   const checked = (value: string, pattern: RegExp) => {
     if (typeof value !== 'string' || !pattern.test(value)) throw new CiRefusal('invalid_request');
     return value;

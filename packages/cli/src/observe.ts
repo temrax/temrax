@@ -1,7 +1,6 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, posix, resolve, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
-import type { EffectiveConfig } from '@temrax/core/config';
 import {
   observationNamespace,
   observationSettings,
@@ -29,7 +28,6 @@ import {
   GitReadFailure,
   type CollectResult,
   type DeliveryMerge,
-  type DeliveryPredicate,
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
@@ -38,7 +36,7 @@ import {
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
-import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
+import { readObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import {
   parseRouterJobRecord,
   RouterJobRecordRefusal,
@@ -64,16 +62,28 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath } from './settings.ts';
+import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { RESULT_BYTES, resultSources, type ResultKind } from './observe-sources.ts';
+import {
+  collectGitHub,
+  githubObservation,
+  GITHUB_OBSERVATION_OPTIONS,
+  type GitHubObservation,
+} from './observe-github.ts';
 
-export const OBSERVE_OPTIONS = {
+const TARGET_OPTIONS = {
   '--repository': 'value',
-  '--project-folder': 'list',
-  '--codex-home': 'list',
-  '--measurement-line': 'value',
   '--root': 'value',
   '--config-dir': 'value',
   '--stream': 'value',
+} as const;
+
+export const OBSERVE_OPTIONS = {
+  ...TARGET_OPTIONS,
+  ...GITHUB_OBSERVATION_OPTIONS,
+  '--project-folder': 'list',
+  '--codex-home': 'list',
+  '--measurement-line': 'value',
   '--main': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
@@ -97,6 +107,7 @@ const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
+  readonly github: GitHubObservation;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
@@ -266,6 +277,7 @@ function observeRequest(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request: ObserveRequest = {
+    github: githubObservation(host, options, prefix),
     platform: host.platform,
     repository,
     root: root.path,
@@ -307,13 +319,16 @@ function observeRequest(
 // the documented defaults in version 1. The file is only read, never changed.
 async function observeSettings(request: { readonly configDir: string }): Promise<{
   readonly settings: ObservationSettings;
-  readonly predicate: DeliveryPredicate;
+  readonly assignmentRoles: readonly string[];
 }> {
-  let config: EffectiveConfig;
-  let settings: ObservationSettings;
   try {
-    config = await loadConfig({ source: { kind: 'installation', directory: request.configDir } });
-    settings = observationSettings(config);
+    const config = await loadConfig({
+      source: { kind: 'installation', directory: request.configDir },
+    });
+    return {
+      settings: observationSettings(config),
+      assignmentRoles: config.router.assignments.map((assignment) => assignment.role),
+    };
   } catch (error) {
     if (error instanceof ConfigRefusal)
       throw new CliRefusal(
@@ -322,10 +337,6 @@ async function observeSettings(request: { readonly configDir: string }): Promise
       );
     throw error;
   }
-  const predicate = predicateById(settings.predicate);
-  if (predicate === null)
-    throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
-  return { settings, predicate };
 }
 
 // Every entry below a folder: a regular file whose name passes the test is `file`; a link (never
@@ -441,7 +452,7 @@ function readClientRecord(
   };
   for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside)) {
     collected.lines.push(line);
-    const event = parseObserverEvent(line);
+    const event = readObserverEvent(line);
     const session = event.context.session;
     if (worktree === null || session === undefined || event.occurredAt === null) continue;
     const known = collected.sessions.get(session);
@@ -809,6 +820,45 @@ async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
   return lines;
 }
 
+// An emitter needs only the destination. In particular it never checks collection inputs,
+// reads a worktree, acquires a lock or waits for the collector.
+async function emitOperation(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const warn = (reason: string) => {
+    try {
+      host.output('stderr', Buffer.from(`observe emit: ${reason}\n`));
+    } catch {
+      // A closed diagnostic channel must not change the outcome of the caller either.
+    }
+  };
+  try {
+    const options = parseOptions(argv, { ...TARGET_OPTIONS, ...OPERATION_OPTIONS });
+    const stream = choice(options, '--stream', STREAMS, 'operational');
+    const observedAt = (host.now?.() ?? new Date()).toISOString();
+    const base = observeBase(host, options);
+    const { settings, assignmentRoles } = await observeSettings(base);
+    const event = operationEvent(options, stream, observedAt, assignmentRoles);
+    if (event.kind === 'gap') warn(event.payload.reason);
+    const prefix = observationNamespace(settings).variablePrefix;
+    const { path: root } = folderOption(host, options, '--root', `${prefix}ROOT`, base.repository);
+    const state = rootState(host.platform, root);
+    if (state !== 'folder') {
+      warn(state === 'absent' ? 'source_missing' : 'source_refused');
+      return EXIT.passed;
+    }
+    const inbox = createInbox({ root, settings });
+    let outcome = inbox.emit(event);
+    if (outcome.status === 'refused') {
+      warn(outcome.reason);
+      outcome = inbox.emit(refusedOperation(event));
+    }
+    if (outcome.status === 'refused') warn(outcome.reason);
+    if (outcome.status === 'failed') warn('inbox write failed');
+  } catch (error) {
+    warn(error instanceof CliRefusal ? error.code : 'observation failed');
+  }
+  return EXIT.passed;
+}
+
 /**
  * `temrax observe`: reads this host's telemetry of the repository (Claude Code transcripts and
  * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
@@ -817,9 +867,13 @@ async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
  * procedure package, and it writes nothing outside the namespace.
  */
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options);
-  const { settings, predicate } = await observeSettings(base);
+  const { settings, assignmentRoles } = await observeSettings(base);
+  const predicate = predicateById(settings.predicate);
+  if (predicate === null)
+    throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
   const request = observeRequest(
     host,
     options,
@@ -901,6 +955,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
   const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
   const verifyAwaiting = awaitingBy.get(verifyResultSource.adapter) ?? 0;
+  if (request.github !== null) {
+    const facts = await collectGitHub(host, request.github, merges.merges, telemetry);
+    const counts = tally(collected, facts.adapter);
+    counts.read += facts.read;
+    counts.refused += facts.refused;
+    collected.lines.push(...facts.lines);
+  }
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });
@@ -913,6 +974,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const collection: CollectResult = await collect({
     root: request.root,
     settings,
+    assignmentRoles,
     stream: request.stream,
     destination,
   });
