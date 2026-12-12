@@ -50,6 +50,9 @@ import { stripTypeScriptTypes } from 'node:module';
 import { posix } from 'node:path';
 
 import { OBLIGATIONS, isContractTestPath, type Obligation } from './gate.ts';
+import { isRunnableTest } from './test-parts.ts';
+
+export { isRunnableTest };
 
 /** The repository at the commit of the run. */
 export interface RepositoryTree {
@@ -175,13 +178,6 @@ const CODE_EXTENSIONS = new Set([
   '.bat',
 ]);
 
-const RUNNABLE_TESTS = [
-  /^test\/[^/]+\.test\.mjs$/,
-  /^packages\/[^/]+\/test\/.+\.test\.ts$/,
-  /^\.githooks\/test\/.+\.test\.ts$/,
-  /^scripts\/test\/.+\.test\.ts$/,
-];
-
 const REASON_LINES = 40;
 
 /** Whether a path is in a folder (`a/`) or is the path itself. */
@@ -197,10 +193,6 @@ export function isBroad(path: string): boolean {
     BROAD_FILES.has(path) ||
     BROAD_FOLDERS.some((folder) => path.startsWith(folder))
   );
-}
-
-export function isRunnableTest(path: string): boolean {
-  return RUNNABLE_TESTS.some((pattern) => pattern.test(path));
 }
 
 function isTestSide(path: string): boolean {

@@ -1,5 +1,5 @@
 // A `node --test` reporter that writes the measured time of every test file, one line per file, at
-// the end of the run. The `windows-test-part` job runs it next to the spec reporter, so the job log
+// the end of the run. Linux and Windows run it beside the spec reporter, so each job log
 // keeps both the readable result lines and these machine-readable ones, and
 // scripts/ci/windows-times.ts reads them back.
 //

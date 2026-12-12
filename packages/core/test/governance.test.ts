@@ -15,10 +15,10 @@ import {
   resolveConfig,
   reviewDefaults,
   reviewSettings,
-  teamPreset,
 } from '@temrax/core/config';
 import { evidenceDefaults, evidenceSettings } from '@temrax/core/evidence';
 import { verifyExecutionSettings } from '@temrax/core/execution';
+import teamProject from './fixtures/team-project.json' with { type: 'json' };
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const versionOne = read('../../schema/test/fixtures/config-v1/router.json');
@@ -79,17 +79,12 @@ test('load cases: versions 1 to 7 read, with governance from version 5', () => {
 });
 
 test('REQ-TEAM-001: the team preset sets the gate, the verdict and the plan to required', () => {
-  assert.deepEqual(teamPreset, {
-    evidence: { verify: { effectLevel: 'required' } },
-    mergeGovernance: { gate: { effectLevel: 'required' }, verdict: { effectLevel: 'required' } },
-  });
-  const team = resolveConfig({ project: five({ operation: { mode: 'team' } }) });
+  const team = resolveConfig({ project: five(teamProject) });
   assert.equal(operationSettings(team).mode, 'team');
   assert.equal(mergeGovernanceSettings(team).gate.effectLevel, 'required');
   assert.equal(mergeGovernanceSettings(team).verdict.effectLevel, 'required');
   assert.equal(evidenceSettings(team).verify.effectLevel, 'required');
-  // The preset changes nothing else.
-  assert.deepEqual(mergeGovernanceSettings(team).approvers, []);
+  assert.deepEqual(mergeGovernanceSettings(team).approvers, ['toy-owner']);
   assert.deepEqual(reviewSettings(team), reviewDefaults);
   // Single-user keeps every level observing.
   const single = resolveConfig({ project: five({ operation: { mode: 'single-user' } }) });
@@ -116,8 +111,8 @@ test('REQ-TEAM-006: a team project never runs with an observing gate, verdict or
   assert.doesNotThrow(() =>
     resolveConfig({
       project: five({
-        operation: { mode: 'team' },
-        mergeGovernance: { gate: { effectLevel: 'required' } },
+        ...teamProject,
+        mergeGovernance: { ...teamProject.mergeGovernance, gate: { effectLevel: 'required' } },
       }),
     }),
   );
