@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { join, posix, resolve, win32 } from 'node:path';
+import { basename, join, posix, resolve, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import {
   measurementLineEnabled,
@@ -45,6 +45,7 @@ import {
 } from '@temrax/schema/router-job-record';
 import { createHash } from 'node:crypto';
 import {
+  antigravityTranscriptSourceFor,
   attemptBillingsOf,
   attributeUsage,
   claudeTranscriptSource,
@@ -85,6 +86,7 @@ export const OBSERVE_OPTIONS = {
   ...TARGET_OPTIONS,
   ...GITHUB_OBSERVATION_OPTIONS,
   '--project-folder': 'list',
+  '--antigravity-conversation': 'list',
   '--codex-home': 'list',
   '--measurement-line': 'value',
   '--main': 'value',
@@ -123,6 +125,7 @@ interface ObserveRequest {
   readonly deliveryPattern: string;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
+  readonly antigravityConversations: readonly string[];
   /** Rollout folders: `sessions` and `archived_sessions` of every Codex home, and any given one. */
   readonly codexFolders: readonly string[];
   /** Folders below which a client record is read whether or not its worktree still exists. */
@@ -304,6 +307,12 @@ function observeRequest(
     deliveryPattern,
     claudeProjects: claude.path,
     claudeGiven: claude.given,
+    antigravityConversations: folderList(
+      host,
+      options,
+      '--antigravity-conversation',
+      `${prefix}ANTIGRAVITY_CONVERSATIONS`,
+    ),
     codexFolders,
     projectFolders,
     measurementLine: line ?? null,
@@ -535,6 +544,24 @@ function readClients(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
+  // Each named folder binds exactly one conversation. No discovery or Git work window.
+  for (const folder of new Set(request.antigravityConversations)) {
+    const id = basename(folder);
+    const source = antigravityTranscriptSourceFor(folds(host.platform) ? id.toLowerCase() : id);
+    const logs = join(folder, '.system_generated', 'logs');
+    let state;
+    try {
+      state = id ? rootState(host.platform, logs) : 'refused';
+    } catch {
+      state = 'refused';
+    }
+    if (state !== 'folder') {
+      tally(collected, source.adapter).refused += 1;
+      continue;
+    }
+    const record = readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'));
+    if (record !== null) readClientRecord(collected, source, record, null, telemetry);
+  }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
   const claudeNames = new Set<string>();

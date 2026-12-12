@@ -204,7 +204,7 @@ rejects malformed event lines. The original checks on the source and its counter
 The envelope below applies to all kinds. For client lines `source.clientVersion` is the version
 string of the line or `null` when absent, unrepresentable or shared by several lines of unknown
 versions. Neither selection nor grouping depends on it. `source.formatVersion` names Temrax's
-own reading, `"structure-1"` for the two structural projections. On all other sources the
+own reading, `"structure-1"` for the structural projections. On all other sources the
 client version is `null`. The general context keeps the six optional fields of version 1.
 Transcripts and rollouts supply the client and a session pseudonym. Router sources set
 `client` to `router` and retain known attribution.
@@ -234,6 +234,28 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   `gap` (dimension, reason, records) keep the version 1 payloads, context and note policy.
   The platform's version 1 landing remains readable without the additional Git binding.
   It cannot supply that binding for comparison.
+
+### Antigravity input observations
+
+Use `temrax observe --antigravity-conversation <folder>` once per conversation belonging to
+this project. Give the absolute conversation folder ending in `brain/<conversation-id>`.
+Without the option, the host can supply the same folders as a path list in the observation
+namespace's `ANTIGRAVITY_CONVERSATIONS` variable. With neither, the source is off. The collector
+opens only `.system_generated/logs/transcript.jsonl` in each selected folder. It installs no hook
+and never searches for conversations or follows references to children.
+
+The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
+with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
+content and attachment metadata. A malformed input or an unexpected member gives a gap.
+The report masks unknown names. Model responses and tool calls supply no input or end.
+
+Each distinct input gives one version 2 `time_span` start in phase `input` at the recorded
+instant. The client is `antigravity` and `clientVersion` is `null`. The conversation ID yields
+the session pseudonym. Session and step determine the span and event identity, even for
+simultaneous inputs. Disagreeing times for one step in a transcript give a gap. The schema
+requires an activity (`work`, with no wait reason). The start has no matching end, work unit
+or Git window, so it contributes no elapsed time, waiting time or author cost. Session and
+turn durations remain unknown.
 
 ### What M2.O5 needs from event schema version 2
 
