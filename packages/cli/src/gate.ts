@@ -7,7 +7,6 @@
 // `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { operationSettings } from '@temrax/core/config';
 import {
   AdapterRefusal,
   teamMergePath,
