@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  type EffectiveConfigV7,
+  fromVersion7,
   mergeGovernanceSettings,
   operationSettings,
   resolveConfig,
@@ -236,7 +238,7 @@ test('the queue gate observes from pin-9: its stage record, read alike by admiss
   assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'observing' });
 });
 
-test('configuration version 5 states the lean review rule, the approver and the contract store', () => {
+test('the review rule, the approver and the contract store stay in place for worker turns', () => {
   const config = resolveConfig({ project: read('temrax.config.json') });
   assert.equal(operationSettings(config).mode, 'single-user');
   const review = reviewSettings(config);
@@ -252,11 +254,11 @@ test('configuration version 5 states the lean review rule, the approver and the 
   assert.deepEqual(review.fixLevels, ['blocker', 'major']);
   assert.deepEqual(review.second.tags, []);
   assert.equal(review.acceptNonStrict, false);
-  // Every role list of the router has a family policy: the authors' roles of the route path and
-  // the neutral role of the review path.
+  // Only the review roles have family policies. The worker cannot take a review.
+  assert.ok(fromVersion7(config));
   assert.deepEqual(
     config.router.assignments.map((assignment) => assignment.role),
-    review.familyPolicy.map((entry) => entry.role),
+    [...review.familyPolicy.map((entry) => entry.role), ...config.work.roles],
   );
   // One approver, a dedicated machine account (owner decision): it authorizes a narrowing contract
   // revision and accepts surfaces; the architect role writes the rest.
@@ -392,13 +394,61 @@ test('a different stage in the README table fails the comparison', () => {
   );
 });
 
-test("the data release (REQ-SEC-003): exactly the owner's release, both sides, no attachments, no exclusions of its own; every provider the file assigns is released for review", () => {
+function assertWorkerRoles(config: EffectiveConfigV7) {
+  const workers = [
+    { role: 'work-codex', id: 'openai-work', effort: 'high' },
+    { role: 'work-codex-xhigh', id: 'openai-work-xhigh', effort: 'xhigh' },
+  ];
+  assert.deepEqual(config.work, {
+    roles: workers.map((worker) => worker.role),
+    timeoutMs: 10_800_000,
+    maxConcurrentTurns: 4,
+  });
+  for (const { role, id, effort } of workers) {
+    const assignment = config.router.assignments.find((entry) => entry.role === role);
+    assert.deepEqual(assignment?.profiles, [id], role);
+    assert.ok(!config.review.familyPolicy.some((entry) => entry.role === role), role);
+    assert.deepEqual(
+      config.models.find((model) => model.id === id),
+      { id, provider: 'openai', family: 'gpt', model: 'gpt-6.3-astra', effort },
+    );
+  }
+}
+
+test('the subscription workers have separate profiles and share the project limits', () => {
   const config = resolveConfig({ project: read('temrax.config.json') });
-  const release = (config.security as { providerData?: unknown }).providerData;
+  assert.ok(fromVersion7(config));
+  assertWorkerRoles(config);
+
+  for (const profile of ['openai-work', 'openai-review']) {
+    const assignments = config.router.assignments.map((entry) =>
+      entry.role === 'work-codex-xhigh' ? { ...entry, profiles: [profile] } : entry,
+    );
+    const router = { ...config.router, assignments };
+    assert.throws(() => assertWorkerRoles({ ...config, router }), assert.AssertionError, profile);
+  }
+  const models = config.models.map((model) =>
+    model.id === 'openai-work' ? { ...model, effort: 'xhigh' } : model,
+  );
+  assert.throws(() => assertWorkerRoles({ ...config, models }), assert.AssertionError);
+});
+
+test('the measurement line stays off', () => {
+  const text = read('temrax.config.json');
+  const config = resolveConfig({ project: text });
+  assert.ok(fromVersion7(config));
+  assert.equal(Object.hasOwn(JSON.parse(text).observation, 'measurementLine'), false);
+  assert.equal(config.observation.measurementLine, false);
+});
+
+test('the data release (REQ-SEC-003) covers each assigned operation and grants work only to openai', () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  assert.ok(fromVersion7(config));
+  const release = config.security.providerData;
   assert.deepEqual(release, [
     {
       provider: 'openai',
-      operations: ['review', 'role'],
+      operations: ['review', 'role', 'work'],
       sides: ['base', 'candidate'],
       attachments: false,
     },
@@ -409,18 +459,13 @@ test("the data release (REQ-SEC-003): exactly the owner's release, both sides, n
       attachments: false,
     },
   ]);
-  // Every role of the router runs a review: each of its profiles' providers is released for it.
   const providers = new Map(config.models.map((model) => [model.id, model.provider]));
-  const released = new Map(
-    (release as { provider: string; operations: string[] }[]).map((entry) => [
-      entry.provider,
-      entry.operations,
-    ]),
-  );
-  for (const assignment of config.router.assignments)
+  for (const assignment of config.router.assignments) {
+    const operation = config.work.roles.includes(assignment.role) ? 'work' : 'review';
     for (const profile of assignment.profiles) {
       const provider = providers.get(profile);
-      assert.ok(provider !== undefined, profile);
-      assert.ok(released.get(provider)?.includes('review'), `${assignment.role}: ${provider}`);
+      const grant = release?.find((entry) => entry.provider === provider);
+      assert.ok(grant?.operations.includes(operation), `${assignment.role}: ${profile}`);
     }
+  }
 });
