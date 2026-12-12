@@ -1119,8 +1119,7 @@ enforcing path with product code is refused by G, reported in stage 1a and block
 raise. **The mixed-change test (row M7.3b):** a group commit changing `scripts/ci/gate.ts` and a
 package file is refused, naming both paths. Its twins pass: the same change of `scripts/ci/gate.ts`
 alone, as a tool change, and the package change alone. Widening mandatory review to more paths is
-the owner's decision and is not proposed here. The command guard of the merge entrances stays
-defence in depth; the protection of the merge path is the protected check.
+the owner's decision and is not proposed here. The required check protects the merge path.
 
 ## The queue run of `temrax gate`
 
@@ -1342,7 +1341,7 @@ They enter the published guarantee table at the raise.
 - That the person at `temrax gate accept` is the approver is a text rule.
 - Every agent acts under the owner's administrator account, which can change the rulesets and the
   record refs; that the stores only grow is a client property, detected in part by the run.
-- `ci-gate` stays required and defined by the candidate; the command guard is defence in depth.
+- The candidate defines `ci-gate`, which remains required.
 - The owner's repoint or removal of the rule entry lowers the protection while it lasts and lies
   outside the merge guarantee.
 - The would-run check cannot exclude a wrapper failure that shows only at run time; its way back is
