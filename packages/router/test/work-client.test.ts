@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
-import { compileStarter } from '../../cli/test/support/stub-cli.ts';
+import { writer } from './support/work-client.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { codexWorker } from '../src/work/codex.ts';
 import { readWorkStatus } from '../src/work/files.ts';
@@ -14,41 +14,8 @@ import { workStream } from '../src/work/stream.ts';
 import { runWorkTurn } from '../src/work/turn.ts';
 import { workFixture, type WorkFixture } from './support/work.ts';
 
-const stub = String.raw`
-const fs = require('node:fs');
-const { join } = require('node:path');
-const args = process.argv.slice(2);
-const home = process.env.CODEX_HOME;
-const input = fs.readFileSync(0, 'utf8');
-const call = { args, input, cwd: process.cwd(), scratch: process.env.TMPDIR, account: process.env.OPENAI_API_KEY };
-fs.appendFileSync(join(home, 'calls'), JSON.stringify(call) + '\n');
-if (args[0] === 'login') process.exit(0);
-const send = (event) => console.log(JSON.stringify(event));
-const id = args.includes('resume') ? args.at(-2) : require('node:crypto').randomUUID();
-send({ type: 'thread.started', thread_id: id });
-send({ type: 'turn.started' });
-fs.writeFileSync('original', input === 'stop' ? 'partial' : 'changed');
-send({ type: 'item.completed', item: { type: 'agent_message', text: 'private first message' } });
-if (input === 'stop') {
-  setInterval(() => {}, 1000);
-} else {
-  fs.mkdirSync(join(home, 'sessions'), { recursive: true });
-  const session = [
-    { type: 'session_meta', payload: { id } },
-    { type: 'turn_context', payload: { model: 'example-model', effort: 'high' } },
-  ];
-  fs.writeFileSync(join(home, 'sessions', id + '.jsonl'), session.map(row => JSON.stringify(row)).join('\n'));
-  send({ type: 'item.completed', item: { type: 'agent_message', text: 'finished\nprivate last message' } });
-  send({ type: 'turn.completed', usage: { input_tokens: 101, cached_input_tokens: 11, output_tokens: 23 } });
-}
-`;
-
-function writer(f: WorkFixture) {
-  const home = join(f.root, 'worker-home');
-  mkdirSync(home);
-  const script = join(home, 'stub.cjs');
-  writeFileSync(script, '#!' + process.execPath + '\n' + stub, { mode: 0o755 });
-  const executable = process.platform === 'win32' ? compileStarter(home, 'writer') : script;
+function nativeWriter(f: WorkFixture) {
+  const { executable, home, calls } = writer(f);
   const request = f.request();
   const adapter = codexWorker({
     executable,
@@ -56,23 +23,7 @@ function writer(f: WorkFixture) {
     personalHost: f.host,
     environment: { ...request.environment, OPENAI_API_KEY: 'invented' },
   });
-  return {
-    request: { ...request, adapter },
-    calls: () =>
-      readFileSync(join(home, 'calls'), 'utf8')
-        .trim()
-        .split('\n')
-        .map(
-          (line) =>
-            JSON.parse(line) as {
-              args: string[];
-              input: string;
-              cwd: string;
-              scratch: string;
-              account?: string;
-            },
-        ),
-  };
+  return { request: { ...request, adapter }, calls };
 }
 
 test(
@@ -80,7 +31,7 @@ test(
   compiledToyOptions(),
   async (t) => {
     const f = workFixture(t);
-    const { request, calls } = writer(f);
+    const { request, calls } = nativeWriter(f);
     const result = await runWorkTurn(request);
     assert.equal(result.cause, null);
     assert.equal(result.reportState, 'finished');
@@ -151,7 +102,7 @@ test(
   compiledToyOptions(),
   async (t) => {
     const f = workFixture(t);
-    const { request } = writer(f);
+    const { request } = nativeWriter(f);
     const stop = new AbortController();
     const running = runWorkTurn({ ...request, brief: 'stop', signal: stop.signal });
     const read = () => readWorkStatus(f.state, request.job);

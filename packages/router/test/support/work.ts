@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
+import type { ReleasedOperation } from '@temrax/schema/config';
 import type { PersonalHostAllowance } from '../../src/host.ts';
 import type { WorkerInput, WorkRequest } from '../../src/work/turn.ts';
 import { personalHost } from './personal-host.ts';
@@ -19,7 +20,7 @@ export interface WorkFixture {
   write: boolean;
   confirmed: boolean;
   location: 'remote' | 'native';
-  releases: string[] | null;
+  releases: ReleasedOperation[] | null;
   starts: number;
   onStart: (input: WorkerInput) => void | Promise<void>;
   git(...args: string[]): string;
@@ -90,6 +91,7 @@ export function workFixture(t: TestContext): WorkFixture {
         git: testGit,
         environment,
         deadline: Date.now() + 120_000,
+        maxConcurrentTurns: 1,
         personalHost: f.host,
         model: 'example-model',
         effort: 'high',
@@ -99,14 +101,21 @@ export function workFixture(t: TestContext): WorkFixture {
           secretPatterns: [],
           exclude: [],
           readProfile: { denyPaths: [], allowedTools: [] },
-        },
-        releaseFor(provider, operation) {
-          if (!f.releases) return { released: false, refusal: 'provider_data_missing' };
-          if (provider !== 'openai' || !f.releases.includes(operation))
-            return { released: false, refusal: 'provider_data_unreleased' };
-          return { released: true, release: { provider, sides: ['candidate'] } };
+          ...(f.releases
+            ? {
+                providerData: [
+                  {
+                    provider: 'openai',
+                    operations: f.releases,
+                    sides: ['candidate'] as const,
+                    attachments: false,
+                  },
+                ],
+              }
+            : {}),
         },
         adapter: {
+          client: ['fixture'],
           provider: 'openai',
           execution: {
             read: true,

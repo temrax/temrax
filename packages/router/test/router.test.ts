@@ -435,6 +435,8 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:os',
     '@temrax/core',
     '@temrax/supervisor/execution',
+    '@temrax/supervisor/posix',
+    '@temrax/supervisor/windows',
     'node:path',
     'node:timers',
     'node:timers/promises',

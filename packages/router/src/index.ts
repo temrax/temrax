@@ -116,6 +116,8 @@ export type { Launcher, PathControls } from './launchers/index.ts';
 export type { ExecutionCapabilities } from './types.ts';
 export { readWorkStatus, reapWork } from './work/files.ts';
 export type { WorkStatus } from './work/files.ts';
+export { runCodexWork } from './work/route.ts';
+export type { WorkCommand } from './work/route.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';
 export {

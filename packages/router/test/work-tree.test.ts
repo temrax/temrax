@@ -149,8 +149,13 @@ test('unconfirmed end retains changes and lock until reap proves this job ended'
   assert.equal(readWorkStatus(f.state, request.job)?.state, 'end_unconfirmed');
   assert.equal(reapWork(f.state, f.tree, randomUUID()), false);
   await assert.rejects(runWorkTurn(f.request()), { code: 'worktree_busy' });
+  const other = join(f.root, 'other');
+  f.git('worktree', 'add', '-b', 'codex/other', other);
+  await assert.rejects(runWorkTurn({ ...f.request(), worktree: other }), { code: 'work_limit' });
+  assert.equal(f.starts, 1);
   assert.equal(reapWork(f.state, f.tree, request.job), true);
   f.onStart = () => {};
+  assert.equal((await runWorkTurn({ ...f.request(), worktree: other })).cause, null);
   assert.equal((await runWorkTurn(f.request())).cause, null);
   assert.equal(reapWork(f.state, f.tree, request.job), false);
 });

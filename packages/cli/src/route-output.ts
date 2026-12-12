@@ -1,0 +1,78 @@
+import { existsSync, statSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
+import type { ReadConfinement } from '@temrax/core/config';
+import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
+import type { Result } from '@temrax/schema';
+import type { RouterJobRecord } from '@temrax/schema/router-job-record';
+import type { Host } from './host.ts';
+import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
+import type { DenyEvidence } from './job-run.ts';
+import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import type { JobProbeEntry } from './qualification.ts';
+
+// The output files of a job, checked before it starts, so that no write after a paid job fails for
+// a reason known before: each is a new file in an existing folder, and no two name the same file.
+export function checkOutputFiles(host: Host, files: readonly (string | null)[]): void {
+  const path = host.platform === 'win32' ? win32 : posix;
+  const named = files.filter((file): file is string => file !== null);
+  const identity = (file: string) =>
+    host.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+  if (new Set(named.map(identity)).size !== named.length)
+    throw new CliRefusal(
+      'invalid_option',
+      'the result, answer and probe record files must be different files',
+    );
+  for (const file of named) {
+    if (existsSync(file))
+      throw new CliRefusal(
+        'output_exists',
+        'the result, answer and probe record files must be new',
+      );
+    if (statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory() !== true)
+      throw new CliRefusal(
+        'output_folder_missing',
+        'the folder of the result, answer and probe record files must exist',
+      );
+  }
+}
+
+// The exit code of a written result: a blocked job, or a finished one whose domain answer allows
+// or blocks.
+export function resultExit(result: Result | WorkResult): ExitCode {
+  if (result.status === 'blocked') return EXIT.jobBlocked;
+  if (result.operation === 'review')
+    return result.verdictLine === 'VERDICT: APPROVE' ? EXIT.passed : EXIT.domainBlocked;
+  return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
+}
+
+// Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
+// the result. `route` and `review run` share it, so both give one form. It answers the file, or null
+// when the record could not be written; the job's result and exit stay as they are (claim 7).
+export function writeJobRecordOf(
+  jobId: string,
+  resultFile: string,
+  resultText: string,
+  named: string | null,
+  job: {
+    readonly probes: readonly JobProbeEntry[];
+    readonly probeExceptions: readonly ProbeException[];
+    readonly deny: DenyEvidence;
+    // The router's answer of a job that ran; null when it was refused before dispatch.
+    readonly job: Pick<JobResult, 'attempts' | 'switches'> | null | undefined;
+  },
+  readConfinement: ReadConfinement,
+): { readonly file: string | null; readonly record: RouterJobRecord } {
+  // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
+  const record = jobRecord({
+    job: jobId,
+    result: resultDigest(resultText),
+    readConfinement,
+    probes: job.probes,
+    probeExceptions: job.probeExceptions,
+    deny: job.deny,
+    attempts: job.job?.attempts ?? [],
+    switches: job.job?.switches ?? [],
+  });
+  const file = jobRecordPath(resultFile, named);
+  return { file: writeJobRecord(file, record) ? file : null, record };
+}

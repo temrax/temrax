@@ -1,28 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { ConfigSource, ReadConfinement } from '@temrax/core/config';
 import { readPersonalHost, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
-import type { JobResult, ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
+import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
-import type { JobRecordProbe, RouterJobRecord } from '@temrax/schema/router-job-record';
+import type { JobRecordProbe } from '@temrax/schema/router-job-record';
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
 import type { DenyEvidence, JobConfig } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
+import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import type { JobProbeEntry } from './qualification.ts';
 import { routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
+import { workRoute } from './work-route.ts';
 
 // The job helpers moved to the shared job runner; their names stay importable from here.
+export { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
 export {
   codexJobSettings,
   credentialFiles,
@@ -73,32 +73,6 @@ interface RouteRequest {
   readonly confinementOverride: ReadConfinement | null;
   readonly callerProvider: string | null;
   readonly git: string;
-}
-
-// The output files of a job, checked before it starts, so that no write after a paid job fails for
-// a reason known before: each is a new file in an existing folder, and no two name the same file.
-export function checkOutputFiles(host: Host, files: readonly (string | null)[]): void {
-  const path = host.platform === 'win32' ? win32 : posix;
-  const named = files.filter((file): file is string => file !== null);
-  const identity = (file: string) =>
-    host.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
-  if (new Set(named.map(identity)).size !== named.length)
-    throw new CliRefusal(
-      'invalid_option',
-      'the result, answer and probe record files must be different files',
-    );
-  for (const file of named) {
-    if (existsSync(file))
-      throw new CliRefusal(
-        'output_exists',
-        'the result, answer and probe record files must be new',
-      );
-    if (statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory() !== true)
-      throw new CliRefusal(
-        'output_folder_missing',
-        'the folder of the result, answer and probe record files must exist',
-      );
-  }
 }
 
 // Reads the request from the command line. Every refusal here happens before any job exists.
@@ -215,15 +189,6 @@ function assignedProfiles(config: JobConfig, role: string): ModelProfile[] {
   return assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
 }
 
-// The exit code of a written result: a blocked job, or a finished one whose domain answer allows
-// or blocks.
-export function resultExit(result: Result): ExitCode {
-  if (result.status === 'blocked') return EXIT.jobBlocked;
-  if (result.operation === 'review')
-    return result.verdictLine === 'VERDICT: APPROVE' ? EXIT.passed : EXIT.domainBlocked;
-  return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
-}
-
 function summary(
   result: Result,
   request: RouteRequest,
@@ -257,41 +222,11 @@ function summary(
   };
 }
 
-// Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
-// the result. `route` and `review run` share it, so both give one form. It answers the file, or null
-// when the record could not be written; the job's result and exit stay as they are (claim 7).
-export function writeJobRecordOf(
-  jobId: string,
-  resultFile: string,
-  resultText: string,
-  named: string | null,
-  job: {
-    readonly probes: readonly JobProbeEntry[];
-    readonly probeExceptions: readonly ProbeException[];
-    readonly deny: DenyEvidence;
-    // The router's answer of a job that ran; null when it was refused before dispatch.
-    readonly job: Pick<JobResult, 'attempts' | 'switches'> | null | undefined;
-  },
-  readConfinement: ReadConfinement,
-): { readonly file: string | null; readonly record: RouterJobRecord } {
-  // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
-  const record = jobRecord({
-    job: jobId,
-    result: resultDigest(resultText),
-    readConfinement,
-    probes: job.probes,
-    probeExceptions: job.probeExceptions,
-    deny: job.deny,
-    attempts: job.job?.attempts ?? [],
-    switches: job.job?.switches ?? [],
-  });
-  const file = jobRecordPath(resultFile, named);
-  return { file: writeJobRecord(file, record) ? file : null, record };
-}
-
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'status' || argv[0] === 'reap') return workControl(argv[0], argv.slice(1), host);
+  const operation = argv.indexOf('--operation');
+  if (operation >= 0 && argv[operation + 1] === 'work') return workRoute(argv, host);
   const options = parseOptions(argv, ROUTE_OPTIONS);
   const request = routeRequest(host, options);
   const settings = clientSettings(host, options);

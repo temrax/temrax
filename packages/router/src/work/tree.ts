@@ -42,6 +42,7 @@ function checkHooks(expected: string, paths: readonly string[]): void {
 }
 
 interface Checkpoint {
+  readonly common: string;
   readonly head: string;
   readonly branch: string;
   readonly hooks: string;
@@ -189,6 +190,7 @@ export function workGit(input: WorkTree, directory: string) {
       !COMMIT.test(input.base) ||
       input.base.length !== head.length ||
       lstatSync(join(common, 'info', 'grafts'), { throwIfNoEntry: false }) ||
+      (await required(tree, 'cat-file', '-t', input.base)) !== 'commit' ||
       (await git(tree, 'merge-base', '--is-ancestor', input.base, head)).code !== 0
     )
       throw new RouterRefusal(
@@ -208,7 +210,7 @@ export function workGit(input: WorkTree, directory: string) {
     const values = configured.code === 0 ? configured.stdout.split('\0').slice(0, -1) : [];
     checkHooks(hooks, [effective, ...values]);
     await checkProjectFiles();
-    return { head, branch: ref, hooks };
+    return { head, branch: ref, hooks, common };
   }
 
   async function status(): Promise<{ head: string; clean: boolean }> {

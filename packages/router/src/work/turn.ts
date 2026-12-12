@@ -1,11 +1,12 @@
 import { relative, isAbsolute, sep } from 'node:path';
 import { realpathSync } from 'node:fs';
+import type { ProviderRelease } from '@temrax/schema/config';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { THREAD } from '../launchers/evidence.ts';
 import { CODEX_EFFORTS } from '../providers/codex-cli.ts';
 import { RouterRefusal } from '../refusal.ts';
-import type { ReleaseAnswer } from '../release.ts';
+import { providerDataOf, releaseFor } from '../release.ts';
 import { MODEL_PATTERN, type ExecutionCapabilities } from '../types.ts';
 import { parseReportState } from '../verdict.ts';
 import { readProfiles, type ReadProfileInput } from '../view/read-profile.ts';
@@ -31,12 +32,12 @@ export interface WorkerInput {
 }
 
 export interface WorkAdapter {
+  readonly client: readonly string[];
   readonly provider: string;
   readonly execution: ExecutionCapabilities;
   run(input: WorkerInput): Promise<WorkAttempt>;
 }
 
-// Internal until the CLI can supply the base project's releaseFor and write a work result.
 export interface WorkRequest extends WorkTree {
   readonly state: string;
   readonly job: string;
@@ -47,20 +48,10 @@ export interface WorkRequest extends WorkTree {
   readonly conversation: string | null;
   readonly personalHost: PersonalHostAllowance | null;
   readonly adapter: WorkAdapter;
-  readonly releaseFor: (
-    provider: string,
-    operation: 'work',
-  ) =>
-    | Extract<ReleaseAnswer, { released: false }>
-    | {
-        readonly released: true;
-        readonly release: {
-          readonly provider: string;
-          readonly sides: readonly string[];
-          readonly exclude?: readonly string[];
-        };
-      };
+  readonly maxConcurrentTurns: number;
+  readonly onStart?: () => void;
   readonly security: {
+    readonly providerData?: readonly ProviderRelease[];
     readonly secretPatterns: readonly string[];
     readonly exclude: readonly string[];
     readonly readProfile: ReadProfileInput;
@@ -69,7 +60,7 @@ export interface WorkRequest extends WorkTree {
 
 function admission(request: WorkRequest) {
   const { adapter, security, model, effort, conversation } = request;
-  const permission = request.releaseFor(adapter.provider, 'work');
+  const permission = releaseFor(providerDataOf(security), adapter.provider, 'work');
   if (!permission.released)
     throw new RouterRefusal(permission.refusal, 'the project has not released work');
   const release = permission.release;
@@ -169,13 +160,20 @@ export async function runWorkTurn(request: WorkRequest) {
   let uncertain: Stage | undefined;
   let status: 'blocked' | 'finished' = 'blocked';
   try {
+    request.onStart?.();
     const git = workGit({ ...request, worktree: tree }, job.directory);
     const checkpoint = await git.inspect();
+    const binding = job.reserve(checkpoint.common, request.maxConcurrentTurns, [
+      checkpoint.branch,
+      request.delivery,
+      ...request.adapter.client,
+    ]);
+    if (request.conversation !== null) binding.check(request.conversation);
     writePrivate(job.directory, 'head', checkpoint.head + '\n');
     if (request.signal?.aborted || Date.now() >= request.deadline)
       throw new RouterRefusal('invalid_request', 'the turn stopped before launch');
     stage = 'client';
-    const attempt = await runWorker(request.adapter, {
+    let attempt = await runWorker(request.adapter, {
       directory: job.directory,
       scratch: job.scratch,
       progress: job.progress,
@@ -191,6 +189,14 @@ export async function runWorkTurn(request: WorkRequest) {
         stage = next;
       },
     });
+    if (attempt.conversation !== null && request.conversation === null) {
+      try {
+        if (!THREAD.test(attempt.conversation)) throw new Error();
+        binding.remember(attempt.conversation, request.job);
+      } catch {
+        attempt = { ...attempt, conversation: null, cause: attempt.cause ?? 'invalid_response' };
+      }
+    }
     const reason = stopReason(request, attempt);
     if (reason !== 'end_unconfirmed') stage = 'git';
     const saved = await saveChanges(git, checkpoint, request.delivery, reason);

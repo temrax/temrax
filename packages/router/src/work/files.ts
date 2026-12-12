@@ -1,16 +1,9 @@
-import {
-  mkdirSync,
-  lstatSync,
-  readdirSync,
-  renameSync,
-  rmdirSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, lstatSync, readdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { RouterRefusal } from '../refusal.ts';
+import { conversationBinding, folderId, freeSlot, reserveSlot } from './reservations.ts';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const STATES = ['running', 'finished', 'blocked', 'end_unconfirmed'] as const;
@@ -49,10 +42,7 @@ function jobPath(state: string, job: string): string {
 }
 
 function lockPath(state: string, tree: string): string {
-  const entry = statSync(tree, { bigint: true, throwIfNoEntry: false });
-  if (!entry?.isDirectory() || !entry.ino)
-    throw new RouterRefusal('worktree_invalid', 'no worktree directory');
-  return join(state, 'work', 'v1', 'locks', entry.dev + '-' + entry.ino);
+  return join(state, 'work', 'v1', 'locks', folderId(tree));
 }
 
 // One empty entry, renamed in place. Its name holds only closed labels and counts. Its
@@ -96,7 +86,8 @@ export type Stage = 'git' | 'client' | 'login';
 
 // The job-specific child must be removed first. A delayed second release can never
 // remove a newer job's lock, even if it observed the previous end proof.
-function release(lock: string, owner: string): void {
+function release(root: string, lock: string, owner: string, job: string): void {
+  freeSlot(root, join(lock, owner), job);
   rmdirSync(join(lock, owner));
   rmdirSync(lock);
 }
@@ -131,7 +122,7 @@ export function openWorkJob(state: string, job: string, tree: string) {
     writePrivate(directory, 'started', '');
     writePrivate(progress, marker('running', current), '');
   } catch (error) {
-    release(lock, job);
+    release(root, lock, job, job);
     throw error;
   }
   function publish(state: State, next: Progress) {
@@ -148,6 +139,11 @@ export function openWorkJob(state: string, job: string, tree: string) {
   return {
     directory,
     scratch,
+    reserve(common: string, limit: number, context: readonly string[]) {
+      const project = folderId(common);
+      reserveSlot(root, join(lock, job), job, project, limit);
+      return conversationBinding(root, [project, folderId(tree), ...context]);
+    },
     progress(next: Progress) {
       if (!closed) publish('running', next);
     },
@@ -158,7 +154,7 @@ export function openWorkJob(state: string, job: string, tree: string) {
         publish(uncertain ? 'end_unconfirmed' : state, current);
       } finally {
         if (uncertain) renameSync(join(lock, job), join(lock, 'reap-' + uncertain + '-' + job));
-        else release(lock, job);
+        else release(root, lock, job, job);
       }
     },
   };
@@ -178,7 +174,7 @@ export function reapWork(state: string, tree: string, job: string): boolean {
       if (!ticket) return false;
       const result = supervisor.reap(ticket);
       if (!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(result.state)) return false;
-      release(lock, owner);
+      release(join(state, 'work', 'v1'), lock, owner, job);
       return true;
     }
   } catch {

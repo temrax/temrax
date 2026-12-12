@@ -22,17 +22,21 @@ writable roots.
 Each row below changes one fact of an admitted turn. Every row must produce zero client
 starts. Restoring that fact must admit one turn.
 
-| Changed fact                                                        | Decision                    |
-| ------------------------------------------------------------------- | --------------------------- |
-| Project release absent                                              | `provider_data_missing`     |
-| Provider absent or released only for review                         | `provider_data_unreleased`  |
-| Personal allowance absent, for another provider or on CI            | `subscription_not_personal` |
-| Adapter lacks write, a native location or confirmed end             | `route_unsupported`         |
-| Main checkout, unregistered tree or foreign repository              | `worktree_invalid`          |
-| Detached head or branch outside `refs/heads/codex/` for this client | `branch_invalid`            |
-| Base is missing or outside the history of the current head          | `base_unrelated`            |
-| Git selects another hooks folder, or a hook cannot run              | `hooks_invalid`             |
-| Same physical worktree already held, including through an alias     | `worktree_busy`             |
+| Changed fact                                                         | Decision                    |
+| -------------------------------------------------------------------- | --------------------------- |
+| Project release absent                                               | `provider_data_missing`     |
+| Provider absent or released only for review                          | `provider_data_unreleased`  |
+| Personal allowance absent, for another provider or on CI             | `subscription_not_personal` |
+| Adapter lacks write, a native location or confirmed end              | `route_unsupported`         |
+| Main checkout, unregistered tree or foreign repository               | `worktree_invalid`          |
+| Detached head or branch outside `refs/heads/codex/` for this client  | `branch_invalid`            |
+| Base is missing or outside the history of the current head           | `base_unrelated`            |
+| Git selects another hooks folder, or a hook cannot run               | `hooks_invalid`             |
+| Same physical worktree already held, including through an alias      | `worktree_busy`             |
+| All project slots held by active turns or pending recovery           | `work_limit`                |
+| Version 6 or role absent from the project's work roles               | `role_unassigned`           |
+| Unknown conversation or a change of tree, branch, delivery or client | `continuation_invalid`      |
+| Model or effort cannot identify an attempt in the result             | `invalid_request`           |
 
 The repository's first worktree identifies the main checkout. Match Git's NUL-delimited
 registration against the worktree root, common Git directory, symbolic branch and actual
@@ -53,6 +57,19 @@ A job has a fresh UUID, its own supervisor records, an empty scratch directory a
 outputs. Git's starting head is the checkpoint. A continuation can repair a partial turn
 in that same package tree, including staged changes left by a hook refusal. The caller
 must dedicate the tree to the package. All pending changes there belong to the turn.
+
+After the tree check, reserve one of `work.maxConcurrentTurns` numbered slots by
+exclusive directory creation. The common Git directory's device and file number
+identify the project across linked trees. Keep the job's name in the slot and its
+slot reference in the tree lock. An uncertain end retains both reservations. Only
+the same recovery proof releases them. With one slot freed another tree can start.
+
+Index a new conversation once in private state by the UUID the client returned.
+The index leads to the originating job. Its empty marker binds the conversation to
+the physical project and tree, full branch ref, delivery, client channel, executable
+and subscription home by digest. Before login, match the new turn against that
+marker under the tree lock. A continuation cannot supply or replace the original
+binding. A stopped turn can leave a conversation for a repair.
 
 The native supervisor runs Git and the client. Pass the deadline to the keeper and cancel
 the tree on interruption. A signal, CLI exit or closed output alone cannot authorize a
@@ -108,6 +125,14 @@ before an attempt has no invented attempt. Read the report state from the answer
 line as for `role`. A technical failure forces both states to `blocked`. A finished turn
 can itself report `owner_needed` or `blocked`.
 
-The first implementation keeps the writer internal and tests it with a stub. Public
-`route --operation work`, base configuration, project limits, release integration and
-the version 2 writer follow together once their contracts are available.
+Run `temrax route --operation work --repository <path> --base <commit> --worktree <path>
+--role <role> --delivery <id> --prompt-file <file> --codex <executable>`. Use absolute
+paths. Optional `--git` and `--codex-home` select the native installation. The default
+subscription home is the native review home under `.temrax/codex-native`. Pass
+`--conversation <uuid>` to resume. The job ID goes to standard error at startup for
+status reads. Interrupt the command to cancel the supervised tree. Standard output
+has one JSON summary. By default the private job directory holds `result.json`,
+`job-record.json` and the answer. Use `--result <file>` to place the result and
+record together elsewhere and `--answer <file>` to request a copy of the answer.
+The empty `started` and `ended` entries in `work/v1/jobs/<job>` retain their own
+modification times independently of progress, results and recovery.

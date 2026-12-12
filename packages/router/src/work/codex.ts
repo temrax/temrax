@@ -11,6 +11,20 @@ import { runNativeWork } from './native.ts';
 import { stopped } from './stream.ts';
 import type { WorkAdapter } from './turn.ts';
 
+function clientPath(path: string): string {
+  try {
+    if (isAbsolute(path)) return realpathSync.native(path);
+  } catch {
+    // A missing client or home cannot identify a subscription session.
+  }
+  throw new RouterRefusal('invalid_request', 'the worker needs existing absolute client paths');
+}
+
+function inside(root: string, path: string) {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+}
+
 export function codexWorker(options: {
   readonly executable: string;
   readonly home: string;
@@ -19,10 +33,11 @@ export function codexWorker(options: {
 }): WorkAdapter {
   if (!coversSubscription(options.personalHost, 'openai'))
     throw new RouterRefusal('subscription_not_personal', 'work needs a personal subscription');
-  if (!isAbsolute(options.executable) || !isAbsolute(options.home))
-    throw new RouterRefusal('invalid_request', 'the worker requires absolute paths');
+  const executable = clientPath(options.executable);
+  const home = clientPath(options.home);
   return {
     provider: 'openai',
+    client: ['codex-cli', executable, home],
     execution: {
       read: true,
       write: true,
@@ -31,11 +46,10 @@ export function codexWorker(options: {
       confirmedEnd: true,
     },
     async run(input) {
-      const home = relative(input.tree, realpathSync.native(options.home));
-      if (!isAbsolute(home) && home !== '..' && !home.startsWith('..' + sep))
+      if (inside(input.tree, home) || inside(home, input.tree) || inside(input.tree, executable))
         throw new RouterRefusal(
           'invalid_request',
-          'the subscription home must be outside the tree',
+          'the worker tree must be separate from the client and subscription home',
         );
       for (const path of input.profile.deny)
         if (!isAbsolute(path) || (await denyPathMissing(path, 'native')))
@@ -44,13 +58,13 @@ export function codexWorker(options: {
         ...childEnvironment(options.environment, (name) =>
           /^(?:CODEX_|GIT_|TEMP$|TMP$|TMPDIR$)/iu.test(name),
         ),
-        CODEX_HOME: options.home,
+        CODEX_HOME: home,
         TEMP: input.scratch,
         TMP: input.scratch,
         TMPDIR: input.scratch,
       };
       const common = {
-        executable: options.executable,
+        executable,
         cwd: input.tree,
         env,
         signal: input.signal,
@@ -75,13 +89,13 @@ export function codexWorker(options: {
         },
         input.progress,
       );
-      if (result.cause !== null) return result;
       const thread = result.conversation;
-      if (!thread || (input.conversation !== null && thread !== input.conversation))
-        return { ...result, conversation: null, cause: 'invalid_response' };
+      if (input.conversation && thread !== input.conversation)
+        return { ...result, conversation: null, cause: result.cause ?? 'invalid_response' };
+      if (result.cause !== null || !thread) return result;
       try {
         const evidence = await withinPathControls(input, (signal) =>
-          nativeModelEvidence(options.home, thread, signal),
+          nativeModelEvidence(home, thread, signal),
         );
         if (
           !evidence ||
