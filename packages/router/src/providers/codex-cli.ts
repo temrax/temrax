@@ -3,7 +3,8 @@ import { launcherBinding, checkPathControls, PathResolutionStopped } from '../la
 import type { PathControls } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
 import { lstat, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { PROJECT_FILES } from '../work/tree.ts';
 import { coversSubscription } from '../host.ts';
 import type { PersonalHostAllowance } from '../host.ts';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
@@ -211,8 +212,12 @@ export function codexNonStrictConfig(credentials: readonly string[]): string[] {
 }
 
 // The configuration around a filesystem table: the subscription login, the named permission
-// profile with no network, the process-isolation backend, and the client features off.
-function permissionConfig(name: string, filesystem: string): string[] {
+// profile with no network, the process-isolation backend, and the selected client features.
+function permissionConfig(
+  name: string,
+  filesystem: string,
+  features = TOOLS_OFF.map((feature) => `${feature}=false`),
+): string[] {
   return [
     '-c',
     'forced_login_method="chatgpt"',
@@ -231,7 +236,52 @@ function permissionConfig(name: string, filesystem: string): string[] {
     '-c',
     'include_environment_context=false',
     '-c',
-    `features={${TOOLS_OFF.map((feature) => `${feature}=false`).join(',')}}`,
+    `features={${features.join(',')}}`,
+  ];
+}
+
+// A work profile grants only the two named directories. No write grant follows an
+// extra workspace root from project configuration. The review builder stays separate.
+export function codexWorkArgs(input: {
+  readonly tree: string;
+  readonly scratch: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly conversation: string | null;
+  readonly profile: CodexProfile;
+}): string[] {
+  const { tree, scratch, profile, conversation } = input;
+  const names = profile.denyNames.flatMap((name) => [`**/${name}`, `**/${name}/**`]);
+  const filesystem = inline([
+    [':minimal', '"read"'],
+    ['glob_scan_max_depth', String(GLOB_DEPTH)],
+    [tree, '"write"'],
+    [scratch, '"write"'],
+    ...PROJECT_FILES.map((name) => [join(tree, name), '"read"'] as const),
+    [':workspace_roots', inline(names.map((name) => [name, '"deny"'] as const))],
+    ...profile.deny.map((path) => [path, '"deny"'] as const),
+  ]);
+  const features = TOOLS_OFF.map((name) => name + (name === 'hooks' ? '=true' : '=false'));
+  return [
+    'exec',
+    '--ignore-user-config',
+    '--strict-config',
+    '-C',
+    tree,
+    '-m',
+    input.model,
+    '-c',
+    'model_reasoning_effort=' + JSON.stringify(input.effort),
+    '-c',
+    'projects=' + inline([[tree, '{trust_level="trusted"}']]),
+    ...permissionConfig('temrax_work', filesystem, features),
+    '-c',
+    'approval_policy="never"',
+    '-c',
+    'web_search="disabled"',
+    '--json',
+    ...(conversation === null ? [] : ['resume', conversation]),
+    '-',
   ];
 }
 

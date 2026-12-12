@@ -214,6 +214,7 @@ test('two roles and two rounds, each result counted once, one wait and one inter
     interventionsByClass: { correction: 1 },
     amendments: { amendment: { avoidable: 1 } },
     size,
+    sizeClass: null,
     atStart: before,
     atMerge: after,
     startToMergeSeconds: 3600,
@@ -224,7 +225,7 @@ test('two roles and two rounds, each result counted once, one wait and one inter
     targetBasis: 'excluding_owner_wait',
     aboveTarget: true,
     ciSeconds: 120,
-    gaps: {},
+    gaps: { sizeClass: 'class_unknown' },
   });
   const text = renderReport(report);
   for (const part of [
@@ -498,9 +499,10 @@ test('the size input cannot carry a path or text, and a binary change leaves onl
 test('the version 2 projection retains all previous fields and omits the process section', () => {
   const report = replay(linesOf(measured));
   const legacy = reportVersion2(report);
+  const { processComparisons: _comparisons, ...oldSections } = report;
   const { process: _process, ...previous } = report.deliveries[0]!;
   assert.deepEqual(JSON.parse(reportJson(legacy)), {
-    ...report,
+    ...oldSections,
     format: 'temrax-observation-report/2',
     deliveries: [previous],
   });

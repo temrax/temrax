@@ -12,6 +12,10 @@ import {
 } from '@temrax/schema/observer-event';
 import { isText, readList } from './read-list.ts';
 
+// Compare UTC instants at the same precision as the telemetry attribution.
+export const instant = (at: string) =>
+  at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (typeof value === 'object' && value !== null) {

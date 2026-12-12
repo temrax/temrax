@@ -1,4 +1,5 @@
 import type { ProcessView } from './process-view.ts';
+import type { ProcessComparisons } from './process-comparisons.ts';
 import type { ProcessState } from './process-state.ts';
 
 const id = (value: string | null) => `\`${value ?? 'unknown'}\``;
@@ -50,10 +51,58 @@ export function processMarkdown(delivery: string, view: ProcessView): string[] {
     `- Review rounds ${count(view.reviewRounds)} · findings ${breakdown(view.findings)}`,
     `- Interventions · ${breakdown(view.interventionsByClass)}`,
     `- Amendments and late questions · ${changes ?? id(null)}`,
-    `- Size · ${size ? `${size.files} files · additions ${count(size.additions)} · deletions ${count(size.deletions)}` : id(null)}`,
+    `- Size · ${size ? `${size.files} files · additions ${count(size.additions)} · deletions ${count(size.deletions)}` : id(null)} · class ${id(view.sizeClass)}`,
     ...(runs ?? [id(null)]).map((run) => `- Role ${run}`),
     `- Process at start · ${state(view.atStart)}`,
     `- Process at merge · ${state(view.atMerge)}`,
     `- Gaps · ${gapList.join(', ') || 'none'}`,
   ];
+}
+
+function figure(value: { median: number | string | null; excluded: number }) {
+  return `${value.median ?? id('too few')} (${value.excluded} excluded)`;
+}
+
+export function comparisonMarkdown(comparisons: ProcessComparisons): string[] {
+  const { classUnknown, large, unplacedChanges, windows } = comparisons;
+  const lines = [
+    '',
+    '## `processComparisons`',
+    '',
+    `Excluded deliveries · class unknown ${classUnknown} · class L ${large} · unplaced changes ${unplacedChanges}`,
+  ];
+  if (!windows.length) return [...lines, '', 'No comparisons available.'];
+  lines.push('', 'Medians for S and M deliveries. Working and ready times exclude owner waiting.');
+  for (const { boundary, before, after, overlapped, aboveTarget } of windows) {
+    const label =
+      boundary.kind === 'mark'
+        ? `Mark ${id(boundary.name)}`
+        : `Change ${id(boundary.commit)} · ${boundary.groups.map(id).join(', ')}`;
+    lines.push(
+      '',
+      `### ${label} · ${boundary.at}${overlapped ? ' · **overlapped**' : ''}`,
+      '',
+      '| Side | Count | Deliveries | Upper cost (USD) | Working (s) | Ready to merge (s) | Review rounds | Review time (ppm) |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    );
+    for (const [name, side] of [
+      ['Before', before],
+      ['After', after],
+    ] as const) {
+      const count = `${side.count}${side.tooFew ? ' (too few)' : ''}`;
+      const values = [
+        side.costUpperUsd,
+        side.workingSeconds,
+        side.readySeconds,
+        side.reviewRounds,
+        side.reviewSharePpm,
+      ];
+      lines.push(
+        `| ${name} | ${count} | ${side.deliveries.map(id).join(', ') || 'none'} | ${values.map(figure).join(' | ')} |`,
+      );
+    }
+    if (aboveTarget)
+      lines.push('', 'Hint · The median from ready to merge after this point exceeds 30 minutes.');
+  }
+  return lines;
 }

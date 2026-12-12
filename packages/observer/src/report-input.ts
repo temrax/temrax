@@ -277,7 +277,11 @@ export function copyHistory(value: unknown): readonly ProcessRevision[] {
 }
 
 function copyProcessFacts(value: unknown, where: string): ProcessFacts {
-  const facts = object(value, ['roles', 'mergedAt', 'size', 'atStart', 'atMerge'], where);
+  const facts = object(
+    value,
+    ['roles', 'mergedAt', 'comparisonAt', 'size', 'atStart', 'atMerge'],
+    where,
+  );
   return {
     roles: list(
       facts.roles,
@@ -293,6 +297,7 @@ function copyProcessFacts(value: unknown, where: string): ProcessFacts {
       where,
     ),
     mergedAt: facts.mergedAt === null ? null : text(facts.mergedAt, TIMESTAMP, where),
+    comparisonAt: facts.comparisonAt === null ? null : text(facts.comparisonAt, TIMESTAMP, where),
     size: facts.size === null ? null : copySize(facts.size, where),
     atStart: copyState(facts.atStart, where),
     atMerge: copyState(facts.atMerge, where),
@@ -476,6 +481,7 @@ export function copyAnalysis(value: unknown): Analysis {
   const analysis = object(
     value,
     [
+      'mainLine',
       'deliveries',
       'costPerCheckedDelivery',
       'fullCostPerSuccessfulDelivery',
@@ -495,6 +501,7 @@ export function copyAnalysis(value: unknown): Analysis {
   if (new Set(deliveries.map((item) => item.delivery)).size !== deliveries.length)
     fail('analysis.deliveries');
   return {
+    mainLine: identifiers(analysis.mainLine, fullId, 'analysis.mainLine'),
     deliveries,
     costPerCheckedDelivery: copyFigure(
       analysis.costPerCheckedDelivery,
