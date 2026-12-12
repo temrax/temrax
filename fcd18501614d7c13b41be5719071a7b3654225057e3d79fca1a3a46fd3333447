@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M2.O19","previous":null,"protective":false,"revision":1,"risks":["observer"],"schemaVersion":2,"scope":["docs/design/","packages/cli/src/","packages/cli/test/","packages/telemetry/src/","packages/telemetry/test/"],"surfaces":[]}
