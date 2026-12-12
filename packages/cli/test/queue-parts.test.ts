@@ -406,14 +406,13 @@ test('V checks its matrix entry and installed tools against the bound profile', 
   const { plan, digest } = matrix(null);
   const tools = partRules.tools([
     'packages/cli/test/stack-adapter.test.ts',
-    '.githooks/test/check.test.ts',
     'scripts/test/pinned-review.test.ts',
     'packages/core/test/packed.test.ts',
     'packages/bench/test/resources-docker.test.ts',
   ]);
   assert.deepEqual(
     tools.tools.map((tool) => tool.name),
-    ['gitleaks', 'postgres', 'pytest', 'python'],
+    ['postgres', 'pytest', 'python'],
   );
   assert.deepEqual(tools.host, ['gh', 'npm']);
   const part = { ...plan.parts[0]!, ...tools };

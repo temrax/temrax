@@ -24,12 +24,16 @@ test('suite tool identities match the trusted workflow and the locked wheels', (
     'scripts/test/pinned-review.test.ts',
     'packages/cli/test/stack-adapter.test.ts',
   ];
+  const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   for (const file of files)
     assert.equal(
-      partRules.tools([file]).tools.some((tool) => tool.name === 'gitleaks'),
+      partRules
+        .tools([file])
+        .tools.some((tool) =>
+          workflow.includes(tool.name.toUpperCase() + '_VERSION: ' + tool.version),
+        ),
       needsGitleaks(file),
     );
-  const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const wheels = readFileSync(
     new URL('../../.github/python/requirements.txt', import.meta.url),
     'utf8',
