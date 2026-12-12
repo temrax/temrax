@@ -8,6 +8,8 @@ import dispatchV1 from '../ci-dispatch-v1.schema.json' with { type: 'json' };
 import shardResultV1 from '../ci-shard-result-v1.schema.json' with { type: 'json' };
 import verifyPlanV1 from '../ci-verify-plan-v1.schema.json' with { type: 'json' };
 import verifyRunV1 from '../ci-verify-run-v1.schema.json' with { type: 'json' };
+import verifyPlanV2 from '../ci-verify-plan-v2.schema.json' with { type: 'json' };
+import verifyRunV2 from '../ci-verify-run-v2.schema.json' with { type: 'json' };
 import historyRunV1 from '../ci-history-run-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, readSchemaVersion } from './json-text.ts';
@@ -64,7 +66,7 @@ export interface CiCaseInventory {
  * the plan it ran (digests), the obligations P expected, the cases it counted, the green record (or
  * none) and every record its artifact carries.
  */
-export interface CiVerifyRun {
+export interface CiVerifyRunV1 {
   readonly schemaVersion: 1;
   readonly kind: 'ci-verify-run';
   readonly repository: string;
@@ -101,7 +103,7 @@ export interface CiVerifyRun {
  * and the records the artifact carries (the base plan, the contract head, the confirmation and the
  * scaffold and base plan it names).
  */
-export interface CiVerifyPlan {
+export interface CiVerifyPlanV1 {
   readonly schemaVersion: 1;
   readonly kind: 'ci-verify-plan';
   readonly repository: string;
@@ -144,6 +146,45 @@ export interface CiHistoryRun {
   /** SHA-256 of every record file the artifact carries, sorted, each once. */
   readonly records: readonly string[];
 }
+/** Downloads pinned by the trusted installation. The digest identifies the archive, setup
+ * action, requirements file or image respectively. Host programs are supplied by the runner. */
+export interface CiPartTool {
+  readonly name: 'gitleaks' | 'python' | 'pytest' | 'postgres';
+  readonly version: string;
+  readonly digest: string;
+}
+export interface CiVerifyPart {
+  readonly index: number;
+  readonly files: string;
+  readonly tools: readonly CiPartTool[];
+  readonly host: readonly ('gh' | 'npm')[];
+  readonly obligations: readonly string[];
+}
+export interface CiVerifyPlanV2 extends Omit<CiVerifyPlanV1, 'schemaVersion'> {
+  readonly schemaVersion: 2;
+  readonly executionPlan: string;
+  readonly parts: readonly CiVerifyPart[];
+}
+export interface CiPartStep {
+  readonly step: string;
+  readonly record: string;
+  readonly files: readonly {
+    readonly path: string;
+    readonly cases: number;
+    readonly failed: number;
+  }[];
+}
+export interface CiVerifyRunV2 extends Omit<CiVerifyRunV1, 'schemaVersion'> {
+  readonly schemaVersion: 2;
+  readonly manifest: string;
+  readonly part: Omit<CiVerifyPart, 'obligations'> & { readonly count: number };
+  /** Every assigned step passed. For multiple parts only G may issue green. */
+  readonly complete: boolean;
+  readonly steps: readonly CiPartStep[];
+}
+export type CiVerifyPlan = CiVerifyPlanV1 | CiVerifyPlanV2;
+export type CiVerifyRun = CiVerifyRunV1 | CiVerifyRunV2;
+
 export interface CiRecords {
   readonly 'ci-dispatch': CiDispatchRecord;
   readonly 'ci-shard-result': CiShardResult;
@@ -172,6 +213,10 @@ const schemas = new Map<CiRecordKind, Check>([
   ['ci-verify-run', compileResultSchema(verifyRunV1)],
   ['ci-verify-plan', compileResultSchema(verifyPlanV1)],
   ['ci-history-run', compileResultSchema(historyRunV1)],
+]);
+const secondVersions = new Map<CiRecordKind, Check>([
+  ['ci-verify-run', compileResultSchema(verifyRunV2)],
+  ['ci-verify-plan', compileResultSchema(verifyPlanV2)],
 ]);
 /**
  * Size limits on the UTF-8 bytes. A dispatch travels as a workflow input, and GitHub refuses
@@ -211,6 +256,14 @@ function checkShardResult(record: CiShardResult): void {
   }
 }
 
+function checkTools(part: Pick<CiVerifyPart, 'tools' | 'host'>): void {
+  invalidUnless(ascending(part.host) && ascending(part.tools.map((tool) => tool.name)));
+  const names = new Set(part.tools.map((tool) => tool.name));
+  invalidUnless(names.has('python') === names.has('pytest'));
+  for (const tool of part.tools)
+    invalidUnless(tool.digest.length === (tool.name === 'python' ? 40 : 64));
+}
+
 function checkVerifyRun(record: CiVerifyRun): void {
   invalidUnless(Number.isSafeInteger(Number(record.run.id)));
   invalidUnless(ascending(record.obligations) && ascending(record.records));
@@ -218,6 +271,22 @@ function checkVerifyRun(record: CiVerifyRun): void {
   invalidUnless(ascending(record.inventory.groups.map(({ group }) => group)));
   // The green record, when there is one, is a record the artifact carries.
   invalidUnless(record.green === null || record.records.includes(record.green));
+  if (record.schemaVersion === 1) return;
+  const { part, steps, obligations, records } = record;
+  checkTools(part);
+  invalidUnless(part.index <= part.count);
+  invalidUnless((record.green !== null) === (part.count === 1 && record.complete));
+  invalidUnless(ascending(steps.map((step) => step.step)));
+  const selected = new Set(obligations);
+  const named = new Set(records);
+  invalidUnless(!record.complete || steps.length === obligations.length);
+  invalidUnless(new Set(steps.map((row) => row.record)).size === steps.length);
+  for (const row of steps) {
+    invalidUnless(selected.has(row.step) && named.has(row.record));
+    invalidUnless(ascending(row.files.map((file) => file.path)));
+    for (const file of row.files)
+      invalidUnless(file.failed <= file.cases && (!record.complete || file.failed === 0));
+  }
 }
 
 function checkVerifyPlan(record: CiVerifyPlan): void {
@@ -233,6 +302,20 @@ function checkVerifyPlan(record: CiVerifyPlan): void {
   // The base plan, the contract head and the confirmation travel in the artifact.
   for (const digest of [record.binding.basePlan, record.binding.contract, record.confirmation])
     invalidUnless(record.records.includes(digest));
+  if (record.schemaVersion === 1) return;
+  invalidUnless(record.records.includes(record.executionPlan));
+  const ids = record.parts.flatMap((part) => part.obligations);
+  invalidUnless(ids.length <= 4096 && new Set(ids).size === ids.length);
+  for (const [at, part] of record.parts.entries()) {
+    invalidUnless(part.index === at + 1 && ascending(part.obligations));
+    checkTools(part);
+  }
+  if (record.parts.length === 1)
+    invalidUnless(
+      record.executionPlan === record.binding.basePlan &&
+        JSON.stringify(ids) === JSON.stringify(record.obligations),
+    );
+  else invalidUnless(record.executionPlan !== record.binding.basePlan);
 }
 
 function checkHistoryRun(record: CiHistoryRun): void {
@@ -254,8 +337,10 @@ export function parseCiRecord<K extends CiRecordKind>(text: string, kind: K): Ci
   if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > limit)
     throw new CiRecordRefusal('invalid_document');
   const document = decodeJsonText(text, limit, refuse);
-  readSchemaVersion(document, [1], refuse);
-  invalidUnless(isRecord(document) && document.kind === kind && matches(document));
+  const second = secondVersions.get(kind);
+  const version = readSchemaVersion(document, second ? [1, 2] : [1], refuse);
+  const check = version === 2 ? second! : matches;
+  invalidUnless(isRecord(document) && document.kind === kind && check(document));
   const record: CiRecords[K] = JSON.parse(text);
   if (kind === 'ci-dispatch') checkDispatch(record as CiDispatchRecord);
   else if (kind === 'ci-shard-result') checkShardResult(record as CiShardResult);

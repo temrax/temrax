@@ -112,6 +112,30 @@ green record. One part retains the existing `verify run` path and both growth ch
 The per-job digest binds each upload to its slot. It cannot prove what happened inside that
 runner. Each part depends on its own isolation. P and G execute no candidate code.
 
+## Calling the three commands
+
+The original calls keep version 1. The matrix uses all three version 2 calls together.
+
+- Add `--parts` to `gate queue-plan`. The answer gives `manifest` (the digest), `parts`
+  (the same array as in the manifest) and `slowestMs` for the Node tests, or `null` without
+  an estimate. The installed runner carries the Linux calculation so that it never imports
+  repository scripts. A test compares it with CI-16.
+- Add `--plan-digest D --part I --parts N` to `verify queue-run`, even for N = 1. In the
+  order of the assigned part's `tools`, pass one `--part-tool name@version:digest` for each
+  verified installation. The wrapper verifies downloads. V matches the installation identities
+  against the plan and its own tool policy and checks that the programs are executable.
+  The Python identity pins the setup action and interpreter version. The pytest digest covers
+  the complete wheel requirements file. The other two digests cover the Linux gitleaks archive
+  and the postgres image. The `host` list names additional runner programs.
+- Use the same home and original PATH for P and all V jobs. Under that home install
+  `.temrax/suite/bin/gitleaks` and `.temrax/suite/venv/bin/{python,pytest}` only where needed.
+  The CLI sets the paths and Docker settings for the union of requirements in the plan.
+  Each V outputs `part` and `manifest` (the run manifest digest). Its `ran` means its steps
+  passed. For a split, `green` stays null.
+- Add one `--part-digest I:D` to `gate queue-run` for each V output, in ascending order
+  starting at 1, alongside P's `--plan-digest`. Only use outputs from the corresponding
+  successful jobs. Missing outputs leave verification unsatisfied.
+
 ## Join truth table
 
 Take two passing parts with files `[a, b]` and `[c, d]`, both fixed checks in the first,

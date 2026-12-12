@@ -54,6 +54,7 @@ import {
   type OwnEntry,
 } from '@temrax/verify';
 import { enforcingValues } from './enforcing.ts';
+import { partRules } from './queue-parts.ts';
 import { historyDonor } from './gate-queue-plan.ts';
 import { pairViews } from './gate-views.ts';
 import type { Host } from './host.ts';
@@ -88,6 +89,7 @@ export const GATE_QUEUE_RUN_OPTIONS = {
   // Stage 1b: the digest of P's manifest (P's job output), the workflow and the pin of the run.
   // Without `--plan-digest` the run planned no V and verify stays missing.
   '--plan-digest': 'value',
+  '--part-digest': 'list',
   '--workflow-ref': 'value',
   '--workflow-sha': 'value',
   '--pin-tag': 'value',
@@ -123,6 +125,7 @@ interface Run {
   /** What G needs to judge V (stage 1b); `null` when the run planned no V. */
   readonly verify: {
     readonly planDigest: string;
+    readonly partDigests: readonly string[];
     readonly workflow: { readonly ref: string; readonly sha: string };
     readonly pin: { readonly tag: string; readonly commit: string };
     readonly historyOut: string;
@@ -172,12 +175,26 @@ function verifyOf(host: Host, options: ParsedOptions): Run['verify'] {
     '--pin-commit',
     '--history-out',
   ].filter((name) => options.value(name) !== undefined);
+  const partDigests = options.values('--part-digest').map((pair, at) => {
+    if (
+      at >= 8 ||
+      !pair.startsWith(String(at + 1) + ':') ||
+      !DIGEST.test(pair.slice(2)) ||
+      !options.value('--plan-digest')
+    )
+      throw new CliRefusal(
+        'invalid_option',
+        'part digests need the plan digest and one ordered index per part',
+      );
+    return pair.slice(2);
+  });
   if (options.value('--plan-digest') === undefined) {
     if (named.length > 0)
       throw new CliRefusal('invalid_option', `option ${named[0]} needs --plan-digest`);
     return null;
   }
   return {
+    partDigests,
     planDigest: matchingValue(options, '--plan-digest', DIGEST, 'a SHA-256 digest'),
     workflow: {
       ref: matchingValue(options, '--workflow-ref', WORKFLOW_REF, 'a workflow ref'),
@@ -221,6 +238,7 @@ function runOf(host: Host, options: ParsedOptions): Run {
  * an unreadable artifact: verify stays missing.
  */
 function serverVerify(
+  host: Host,
   run: Run,
   verify: NonNullable<Run['verify']>,
   runner: Parameters<typeof actionsApi>[1],
@@ -243,7 +261,8 @@ function serverVerify(
       } catch (error) {
         if (!(error instanceof HistoryRefusal)) throw error;
       }
-    const threshold = (await baseConfiguration(git, run.base)).settings.verify.growthApproval;
+    const settings = (await baseConfiguration(git, run.base)).settings.verify;
+    const threshold = settings.growthApproval;
     const target = { id: String(run.id), head: run.group };
     const context: RunContext = {
       repository: run.name,
@@ -257,6 +276,16 @@ function serverVerify(
         pullRequest: subject.pullRequest,
       },
       pin: verify.pin,
+      ...(verify.partDigests.length
+        ? {
+            matrix: {
+              digests: verify.partDigests,
+              rules: partRules,
+              mode: settings.effectLevel,
+              now: host.now ?? (() => new Date()),
+            },
+          }
+        : {}),
     };
     try {
       const plans = await collectPlanArtifacts(api, target);
@@ -608,7 +637,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       ...(run.verify === null
         ? {}
         : {
-            serverVerify: serverVerify(run, run.verify, runner, git, kept),
+            serverVerify: serverVerify(host, run, run.verify, runner, git, kept),
             storeTips: async (tips) =>
               kept.history === null
                 ? { outcome: 'grown' as const }

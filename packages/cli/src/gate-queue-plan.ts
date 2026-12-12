@@ -47,6 +47,7 @@ import {
 } from '@temrax/verify';
 import { resolveQueueSubject } from '@temrax/gate';
 import { ownRepository, queueSubjectSeams } from './gate-queue-run.ts';
+import { scheduleParts, suiteEnvironment } from './queue-parts.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
@@ -66,6 +67,7 @@ import {
 
 /** The options of `temrax gate queue-plan`; none answers for a check. */
 export const GATE_QUEUE_PLAN_OPTIONS = {
+  '--parts': 'flag',
   '--repository': 'value',
   // Row M7.6e: the repository Q, H and the published records are fetched from, as G's `--remote`.
   // With it P resolves the pull request, its head and the chosen contract itself, with G's readers;
@@ -523,8 +525,18 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
         if (revision.head.package === contract.package)
           texts.set(recordDigest(revision.head), canonicalText(revision.head));
     }
+    const schedule = options.flag('--parts')
+      ? await scheduleParts(target, planned.basePlan, decided.obligations)
+      : null;
+    if (schedule) texts.set(recordDigest(schedule.execution), canonicalText(schedule.execution));
     const manifest: CiVerifyPlan = {
-      schemaVersion: 1,
+      ...(schedule
+        ? {
+            schemaVersion: 2 as const,
+            executionPlan: recordDigest(schedule.execution),
+            parts: schedule.parts,
+          }
+        : { schemaVersion: 1 as const }),
       kind: 'ci-verify-plan',
       repository,
       run: context.run,
@@ -532,7 +544,15 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       subject: { base, head, group, tree, pullRequest },
       pin: context.pin,
       plannedAt,
-      binding,
+      binding: schedule
+        ? {
+            ...binding,
+            profile: environmentProfileDigest(
+              suiteEnvironment(host.home, environment, schedule.parts),
+              tools,
+            ),
+          }
+        : binding,
       confirmation: chosen.digest,
       path: decided.path,
       groups: decided.groups,
@@ -554,6 +574,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       writeFileSync(join(out, 'evidence', digest), record, { flag: 'wx' });
     return line(EXIT.passed, {
       outcome: 'planned',
+      ...(schedule ? { parts: schedule.parts, slowestMs: schedule.slowestMs } : {}),
       // The digest of the manifest's bytes: P's job output, by which G binds P's artifact.
       manifest: createHash('sha256').update(text, 'utf8').digest('hex'),
       path: decided.path,

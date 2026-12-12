@@ -8,7 +8,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
+import type {
+  CiCaseInventory,
+  CiVerifyPlan,
+  CiVerifyPlanV2,
+  CiVerifyRun,
+  CiPartStep,
+} from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
 import type { BasePlan, ContractHead, PlanApprovalV2 } from '@temrax/schema/verify';
 import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
@@ -21,6 +27,10 @@ import {
   HistoryRefusal,
   installCarriedChain,
   localEvidenceStore,
+  matchesParts,
+  partRunId,
+  planServerRun,
+  type ExecutionRun,
   planScaffold,
   recordDigest,
   readCarriedBasis,
@@ -33,6 +43,14 @@ import {
   type ToolCommand,
 } from '@temrax/verify';
 import { mergeGovernanceSettings } from '@temrax/core/config';
+import {
+  assignment,
+  checkPartTools,
+  forExecution,
+  partRules,
+  suiteEnvironment,
+  type MatrixInput,
+} from './queue-parts.ts';
 import type { Host } from './host.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
@@ -44,6 +62,7 @@ import {
   stepEnvironment,
   verifyPlaces,
   type Profile,
+  type PlannedChange,
 } from './verify-plan.ts';
 
 /** What V asks of `verify run`: the approval stored, the obligations it covers. */
@@ -62,6 +81,34 @@ export type RunVerify = (
   host: Host,
   request: QueueRunRequest,
 ) => Promise<{ readonly exit: ExitCode; readonly line: Record<string, unknown> | null }>;
+
+type RunPart = (
+  request: QueueRunRequest,
+  queue: {
+    plan: CiVerifyPlanV2;
+    index: number;
+    run: string;
+    planned: PlannedChange;
+    profile: Profile;
+    inventory: Awaited<ReturnType<typeof countInventory>>;
+  },
+) => Promise<{ green: string | null; execution: ExecutionRun | null }>;
+
+/** Keep the final fresh receipt and the per-file evidence even when the command failed. */
+export function partSteps(run: ExecutionRun | null): CiPartStep[] {
+  if (run?.outcome !== 'executed') return [];
+  const steps: CiPartStep[] = [];
+  for (const result of run.obligations) {
+    if (result.outcome !== 'passed' && result.outcome !== 'failed') continue;
+    const record = result.attempts.at(-1)?.record;
+    if (!record) continue;
+    const files = (result.evidence?.files ?? [])
+      .map(({ path, cases, failed }) => ({ path, cases, failed }))
+      .sort((a, b) => (a.path < b.path ? -1 : 1));
+    steps.push({ step: result.step, record, files });
+  }
+  return steps.sort((a, b) => (a.step < b.step ? -1 : 1));
+}
 
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -106,10 +153,13 @@ async function installChain(
 }
 
 /** P's manifest and the records its artifact carries, each under the digest of its bytes. */
-function readPlan(folder: string): { plan: CiVerifyPlan; records: Map<string, string> } {
+function readPlan(folder: string) {
   let plan: CiVerifyPlan;
+  let digest: string;
   try {
-    plan = parseCiRecord(readFileSync(join(folder, 'manifest.json'), 'utf8'), 'ci-verify-plan');
+    const bytes = readFileSync(join(folder, 'manifest.json'));
+    digest = sha256(bytes);
+    plan = parseCiRecord(exactUtf8.decode(bytes), 'ci-verify-plan');
   } catch {
     throw new CliRefusal('plan_unreadable', 'the plan artifact has no readable manifest');
   }
@@ -120,7 +170,12 @@ function readPlan(folder: string): { plan: CiVerifyPlan; records: Map<string, st
       throw new CliRefusal('plan_unreadable', 'a plan record is not under its digest');
     records.set(name, exactUtf8.decode(bytes));
   }
-  return { plan, records };
+  if (
+    plan.schemaVersion === 2 &&
+    canonicalJson([...records.keys()].sort()) !== canonicalJson(plan.records)
+  )
+    throw new CliRefusal('plan_unreadable', 'the plan carries a different set of records');
+  return { plan, records, digest };
 }
 
 /**
@@ -134,17 +189,20 @@ export async function verifyQueueRun(
     readonly repository: string;
     readonly git: string;
     readonly planFolder: string;
+    readonly matrix?: MatrixInput;
     readonly out: string;
     /** V's own attempt of the run; P may have run in an earlier one. */
     readonly attempt: number;
     readonly tools: ReadonlyMap<string, ToolCommand>;
   },
   runVerify: RunVerify,
+  runPart?: RunPart,
 ): Promise<ExitCode> {
   if (existsSync(input.out))
     throw new CliRefusal('invalid_option', 'option --out names a folder that exists');
-  const { plan, records } = readPlan(input.planFolder);
-  const record = <K extends 'base-plan' | 'contract-head' | 'plan-approval'>(
+  const { plan, records, digest } = readPlan(input.planFolder);
+  const part = assignment(plan, digest, input.matrix);
+  const record = <K extends 'base-plan' | 'contract-head' | 'plan-approval' | 'plan-scaffold'>(
     digest: string,
     kind: K,
   ) => {
@@ -153,11 +211,33 @@ export async function verifyQueueRun(
       throw new CliRefusal('plan_unreadable', `the plan does not carry ${kind}`);
     return parseVerifyRecord(text, kind);
   };
-  const basePlan: BasePlan = record(plan.binding.basePlan, 'base-plan');
+  const original: BasePlan = record(plan.binding.basePlan, 'base-plan');
+  const basePlan = plan.schemaVersion === 2 ? record(plan.executionPlan, 'base-plan') : original;
+  const binding = { ...plan.binding, basePlan: recordDigest(basePlan) };
   const contract: ContractHead = record(plan.binding.contract, 'contract-head');
   const confirmation = record(plan.confirmation, 'plan-approval');
   if (confirmation.schemaVersion !== 2)
     throw new CliRefusal('plan_unreadable', 'the confirmation is no version-2 approval');
+  if (plan.schemaVersion === 2) {
+    const decision = planServerRun(
+      {
+        approval: confirmation,
+        basePlan: record(confirmation.binding.basePlan, 'base-plan'),
+        scaffold: record(confirmation.scaffold, 'plan-scaffold'),
+      },
+      { binding: plan.binding, basePlan: original, head: plan.subject.head },
+    );
+    if (
+      !runPart ||
+      input.attempt < plan.run.attempt ||
+      decision.outcome !== 'run' ||
+      decision.path !== plan.path ||
+      canonicalJson(decision.groups) !== canonicalJson(plan.groups) ||
+      canonicalJson(decision.obligations) !== canonicalJson(plan.obligations) ||
+      !matchesParts(plan, original, basePlan, partRules)
+    )
+      throw new CliRefusal('plan_unreadable', 'the partition differs from the confirmed selection');
+  }
   // The basis P carried: the one history index among its records and the records its entries
   // name, read exactly; none means a missing basis. V chooses the basis from it as P did.
   let history: History | null = null;
@@ -193,14 +273,20 @@ export async function verifyQueueRun(
     );
   await installChain(target, plan, records, contract);
 
-  const environment = stepEnvironment(host.platform, host.environment);
+  let environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
     throw new CliRefusal(
       'environment_ambiguous',
       'a variable of the step environment is given twice',
     );
+  if (plan.schemaVersion === 2) {
+    environment = suiteEnvironment(host.home, environment, plan.parts);
+    checkPartTools(part!, environment);
+  }
   const profile: Profile = { environment, tools: input.tools };
   const profileDigest = environmentProfileDigest(environment, input.tools);
+  if (plan.schemaVersion === 2 && profileDigest !== binding.profile)
+    throw new CliRefusal('environment_mismatch', 'the step environment differs from the plan');
   const places = verifyPlaces(placesOf(host.home).state);
   for (const folder of [places.root, places.evidence, places.journal, places.results, places.jobs])
     mkdirSync(folder, { recursive: true });
@@ -209,27 +295,43 @@ export async function verifyQueueRun(
   let inventory: CiCaseInventory = { total: 0, kinds: [], groups: [] };
   let approvalDigest = '0'.repeat(64);
   const evidence = new Map<string, Uint8Array>();
-  const write = (green: string | null) => {
+  const run = { id: plan.run.id, attempt: input.attempt };
+  const write = (green: string | null, steps: CiPartStep[] = [], complete = false) => {
     const manifest: CiVerifyRun = {
-      schemaVersion: 1,
+      ...(plan.schemaVersion === 2
+        ? {
+            schemaVersion: 2 as const,
+            manifest: digest,
+            steps,
+            complete,
+            part: {
+              index: part!.index,
+              count: plan.parts.length,
+              files: part!.files,
+              tools: part!.tools,
+              host: part!.host,
+            },
+          }
+        : { schemaVersion: 1 as const }),
       kind: 'ci-verify-run',
       repository: plan.repository,
-      run: { id: plan.run.id, attempt: input.attempt },
+      run,
       workflow: plan.workflow,
       subject: plan.subject,
       pin: plan.pin,
       plan: {
-        basePlan: plan.binding.basePlan,
+        basePlan: binding.basePlan,
         serverApproval: approvalDigest,
         confirmation: plan.confirmation,
         contract: plan.binding.contract,
         profile: plan.binding.profile,
       },
-      obligations: plan.obligations,
+      obligations: part?.obligations ?? plan.obligations,
       inventory,
       green,
       records: [...evidence.keys()].sort(),
     };
+    if (plan.schemaVersion === 2) parseCiRecord(canonicalJson(manifest), 'ci-verify-run');
     mkdirSync(join(input.out, 'evidence'), { recursive: true });
     writeFileSync(join(input.out, 'manifest.json'), canonicalJson(manifest), { flag: 'wx' });
     for (const [digest, bytes] of evidence)
@@ -238,7 +340,7 @@ export async function verifyQueueRun(
 
   try {
     // Count the cases in V's checkout: this runs candidate code.
-    const planned = await planCandidate({
+    let planned = await planCandidate({
       host,
       candidate: target,
       base: plan.subject.base,
@@ -251,16 +353,15 @@ export async function verifyQueueRun(
       write(null);
       return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'plan_mismatch' });
     }
-    const count = countCases(
-      planned.basePlan,
-      await countInventory(host, planned, profile, places),
-    );
+    if (plan.schemaVersion === 2) planned = forExecution(planned, basePlan);
+    const answer = await countInventory(host, planned, profile, places);
+    const count = countCases(planned.basePlan, answer);
     if (count.outcome !== 'counted') {
       write(null);
       return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'inventory_missing' });
     }
     inventory = count.inventory;
-    const scaffold = planScaffold({ binding: plan.binding, basePlan, inventory });
+    const scaffold = planScaffold({ binding, basePlan, inventory });
     const approval: PlanApprovalV2 = serverApproval(confirmation, scaffold, {
       head: plan.subject.head,
       plannedAt: plan.plannedAt,
@@ -273,7 +374,7 @@ export async function verifyQueueRun(
       { ...target, ref: configuration.settings.git.approvalRef },
       { contract, basePlan, scaffold, approval },
     );
-    const ran = await runVerify(host, {
+    const request: QueueRunRequest = {
       repository: input.repository,
       git: input.git,
       base: plan.subject.base,
@@ -281,7 +382,45 @@ export async function verifyQueueRun(
       tools: input.tools,
       approval: approvalDigest,
       history: growthHistory(history, basis),
-    });
+    };
+    if (plan.schemaVersion === 2) {
+      const result = await runPart!(request, {
+        plan,
+        index: part!.index,
+        run: partRunId(digest, run),
+        planned,
+        profile,
+        inventory: answer,
+      });
+      const steps = partSteps(result.execution);
+      const store = localEvidenceStore(places.evidence);
+      const take = async (id: string) => {
+        const bytes = await store.get(id);
+        if (bytes === null || sha256(bytes) !== id)
+          throw new CliRefusal('evidence_missing', 'a record of the part is missing');
+        evidence.set(id, bytes);
+        return exactUtf8.decode(bytes);
+      };
+      if (result.green) await take(result.green);
+      for (const entry of steps) {
+        const step = parseVerifyRecord(await take(entry.record), 'step-record');
+        if (step.receipt) await take(step.receipt.dispatch);
+      }
+      const complete =
+        result.execution?.outcome === 'executed' &&
+        result.execution.verdict === 'passed' &&
+        (plan.parts.length > 1 || result.green !== null);
+      write(result.green, steps, complete);
+      const manifest = sha256(readFileSync(join(input.out, 'manifest.json')));
+      return line(complete ? EXIT.passed : EXIT.domainBlocked, {
+        outcome: complete ? 'ran' : 'failed',
+        part: part!.index,
+        manifest,
+        green: result.green,
+        reason: result.execution?.reason ?? (complete ? null : 'verification_blocked'),
+      });
+    }
+    const ran = await runVerify(host, request);
     const green = typeof ran.line?.['green'] === 'string' ? (ran.line['green'] as string) : null;
     if (green === null) {
       write(null);
