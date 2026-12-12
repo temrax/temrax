@@ -87,7 +87,13 @@ test('two closed turns give 15 working seconds and 40 seconds between stop and p
   const alone = figures([]);
   assert.equal(alone.secondsByPhase.turn, 15);
   assert.deepEqual(alone.waitSecondsByReason, { owner: 40 });
-  const review = figures(pair('review', 20, 35));
+  const edges = pair('review', 20, 35);
+  const open = figures([edges[0]!]);
+  assert.equal(open.openSpans, 1);
+  assert.deepEqual(open.waitSecondsByReason, { owner: 10 });
+  assert.equal(open.secondsByPhase.review, undefined);
+  const review = figures(edges);
+  assert.equal(review.openSpans, 0);
   assert.equal(review.secondsByPhase.turn, 15);
   assert.equal(review.secondsByPhase.review, 15);
   assert.deepEqual(review.waitSecondsByReason, { review: 15, owner: 25 });

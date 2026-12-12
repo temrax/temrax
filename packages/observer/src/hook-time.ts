@@ -118,7 +118,11 @@ type Closed = { readonly start: Edge; readonly seconds: number };
 
 /** Preserve observed waits outside idle intervals. Inside, partition the elapsed time
  * once, even for concurrent jobs and waits already represented by their own spans. */
-export function waitSeconds(closed: readonly Closed[], activity: HookActivity | undefined) {
+export function waitSeconds(
+  closed: readonly Closed[],
+  open: readonly Edge[],
+  activity: HookActivity | undefined,
+) {
   const waits = new Map<string, number>();
   const evidence = new Map<string, Interval[]>();
   const ci: Interval[] = [];
@@ -140,7 +144,14 @@ export function waitSeconds(closed: readonly Closed[], activity: HookActivity | 
   }
   const outside = uncovered(union(ci), idle);
   if (outside.length || (ci.length && !idle.length)) add('ci', duration(outside));
-  let remaining = idle;
+  // From the first unfinished job onwards there is no known end to its overlap.
+  // Withhold that part of the idle time before assigning any reason, including input.
+  let unknownFrom = Infinity;
+  for (const { payload, occurredAt } of open) {
+    if (reasons.some((key) => key === payload.phase || key === payload.waitReason))
+      unknownFrom = Math.min(unknownFrom, Date.parse(occurredAt!));
+  }
+  let remaining = uncovered(idle, [{ from: unknownFrom, until: Infinity }]);
   for (const reason of reasons) {
     const rest = uncovered(remaining, union(evidence.get(reason) ?? []));
     const covered = duration(remaining) - duration(rest);

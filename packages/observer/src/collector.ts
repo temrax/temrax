@@ -37,7 +37,7 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
-import { priorClosures, sessionVisits } from './visits.ts';
+import { instant, priorClosures, sessionVisits } from './visits.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { workGapLinks } from './work-gaps.ts';
 
@@ -126,6 +126,12 @@ const fileGap = (name: string, bytes: Uint8Array) =>
 const conflictGap = (event: ObserverEvent) =>
   pseudonym('inbox-conflict', `${event.eventId}\n${sha256(comparableContent(event))}`);
 
+function markerPosition(event: ObserverEvent) {
+  if (event.schemaVersion !== 3 || event.context.worktree === null) return null;
+  const { session, worktree } = event.context;
+  return { key: `${session}\n${worktree}`, at: instant(event.occurredAt) };
+}
+
 /** The format gap is retryable, a malformed line of a supported version is final. */
 export function readInboxEvent(
   text: string,
@@ -155,6 +161,7 @@ async function readInbox(
     return kept.status === 'kept' ? [event, kept.event] : [event];
   };
   const known = new Map<string, (readonly ObserverEvent[])[]>();
+  const journalTimes = new Map<string, string>();
   const workIds = options.workResults?.size
     ? workGapLinks(
         journal.entries.map(({ event }) => event),
@@ -162,6 +169,9 @@ async function readInbox(
       )
     : undefined;
   for (const { event } of journal.entries) {
+    const marker = event.stream === stream ? markerPosition(event) : null;
+    if (marker && marker.at > (journalTimes.get(marker.key) ?? ''))
+      journalTimes.set(marker.key, marker.at);
     const prior = known.get(event.eventId);
     if (prior) prior.push(forms(event));
     else known.set(event.eventId, [forms(event)]);
@@ -193,7 +203,7 @@ async function readInbox(
   // Each refused record is disclosed once as a gap. A record refused by the reader or the filter
   // takes the gap's identity from its file; one refused because its id names other content takes
   // it from the event id and the compared content, since every run writes its inbox files anew.
-  const disclose = (identity: string, reason: GapReason): void => {
+  const disclose = (identity: string, reason: GapReason | 'late_marker'): void => {
     read.refused++;
     const gap = filterEvent(
       {
@@ -204,13 +214,16 @@ async function readInbox(
         observedAt,
         stream,
         source: {
-          adapter: 'observer-inbox',
+          adapter: reason === 'late_marker' ? 'late-marker' : 'observer-inbox',
           adapterVersion: 2,
           formatVersion: null,
           clientVersion: null,
         },
         context: {},
-        payload: { dimension: 'source', reason, records: 1 },
+        payload:
+          reason === 'late_marker'
+            ? { dimension: 'time', reason: 'missing_time', records: 1 }
+            : { dimension: 'source', reason, records: 1 },
       },
       settings,
     );
@@ -248,6 +261,14 @@ async function readInbox(
         !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
     ) {
       disclose(fileGap(name, bytes), 'invalid_record');
+      continue;
+    }
+    // Test only new identities against the journal tip. Replaying an older accepted
+    // marker is a duplicate. A new backdated position must never reach either the
+    // file window's end or the next visit's start.
+    const marker = markerPosition(filtered.event);
+    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
+      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
       continue;
     }
     // The same event identity with other content: the first record stands.

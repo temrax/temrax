@@ -593,7 +593,7 @@ export function closedSpans(events: readonly Of<'time_span'>[]) {
       seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
     });
   }
-  return { closed, open: starts.size, unpaired };
+  return { closed, open: [...starts.values()], unpaired };
 }
 
 // SPEC runs of one cut: by `context.run` (or none), in time order, each start opens a run and the
@@ -667,7 +667,11 @@ function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | un
   const secondsByPhase = new Map<string, number>();
   for (const { start, seconds } of closed) add(secondsByPhase, start.payload.phase, seconds);
   if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
-  return { secondsByPhase, waitSecondsByReason: waitSeconds(closed, activity), open };
+  return {
+    secondsByPhase,
+    waitSecondsByReason: waitSeconds(closed, open, activity),
+    open: open.length,
+  };
 }
 
 /**
@@ -1014,14 +1018,14 @@ function analyzeCuts(
         .map((item) => item.delivery),
       coverage: {
         gapEvents: recordOf(gapEvents),
-        openSpans: spans.open,
+        openSpans: spans.open.length,
         untimedSpanEdges,
         unpairedSpanEdges: spans.unpaired,
         complete:
           runs.closed > 0 &&
           runs.unpairedEdges === 0 &&
           spans.unpaired === 0 &&
-          spans.open === 0 &&
+          spans.open.length === 0 &&
           untimedSpanEdges === 0 &&
           runs.open === 0 &&
           runs.untimedEdges === 0 &&

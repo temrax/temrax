@@ -9,6 +9,31 @@ export const instant = (at: string) =>
 type Point = { readonly at: string; readonly folder: string | null; readonly hook?: string };
 type Timeline = { readonly session: string; readonly files: Point[]; readonly markers: Point[] };
 
+// Within a visit the first published position fixes its opening, even if a marker
+// stamped earlier was still reading stdin. Walk backwards in time to see whether a
+// later point was published first. Never skip a switch or conflicting evidence.
+function orderedMarkers(markers: readonly Point[]): Point[] {
+  const sorted = markers.map((point, order) => ({ ...point, order })).sort(byTime);
+  const kept: Point[] = [];
+  let firstPublished = Infinity;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const point = sorted[i]!;
+    const next = sorted[i + 1];
+    const previous = sorted[i - 1];
+    if (
+      !point.hook ||
+      point.hook !== next?.hook ||
+      byTime(point, next) === 0 ||
+      (previous && byTime(previous, point) === 0)
+    )
+      firstPublished = Infinity;
+    if (point.order > firstPublished) continue;
+    firstPublished = point.order;
+    kept.push(point);
+  }
+  return kept.reverse();
+}
+
 /** A file names its starting folder. Once markers are available only they can prove a visit. */
 export function sessionVisits(
   files: readonly SessionPlace[],
@@ -43,7 +68,7 @@ export function sessionVisits(
   const switches = new Map<string, Point[]>();
   let unplaced = 0;
   for (const [stored, { session, files: starts, markers }] of timelines) {
-    const ordered = markers.sort(byTime);
+    const ordered = orderedMarkers(markers);
     const first = ordered[0];
     const changes: Point[] = [];
     if (first) switches.set(stored, changes);

@@ -48,12 +48,19 @@ Repeated observations of the same root continue a visit. A switch ends it and a 
 a new visit with a distinct start. An unknown or conflicting place breaks continuity. Session
 end closes the visit. A file's starting folder alone cannot override later hook evidence.
 
+The writer timestamps a marker before reading its input, so publication can occur out of
+order. Within one visit the first published position fixes the opening. A batch retains
+both time edges. If a new marker predates a journaled marker for the same session and
+worktree, the collector records a single `late-marker` gap (`time/missing_time`) keyed by
+its event digest. This preserves both the preceding file window and the hook window.
+
 Intersect each visit with the intervals during which the Git history proves a single
 delivery. Use half-open intervals so usage at a switch belongs only to the arriving side.
 Keep usage without evidence in the totals. An open interval supplies no invented duration.
 The delivery binding and the measurements remain readable after removal of the source file.
 
-Count closed turns as work. For the interval from a stop to the next prompt, count the
-overlap with review, CI and slot activity in that order, counting each instant once. The
-uncovered part is waiting for input (`owner`). Only evidence for the same delivery applies.
+Count closed turns as work. Between a stop and the next prompt, leave any overlap with
+unfinished review, CI or slot activity unknown. Assign the remaining time to closed review,
+CI and slot spans in that order, counting each instant once. The uncovered part is waiting
+for input (`owner`). Only evidence for the same delivery applies.
 Keep the full job durations by phase even when they overlap a wait.

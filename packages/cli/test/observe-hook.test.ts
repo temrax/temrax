@@ -60,8 +60,8 @@ function setup(t: TestContext) {
     assert.deepEqual(world.lines, []);
     assert.deepEqual(world.output, { stdout: '', stderr: '' });
   };
-  const privateValuesAbsent = () => {
-    const written = allBytes(root) + JSON.stringify([world.lines, world.output]);
+  const privateValuesAbsent = (target = root) => {
+    const written = allBytes(target) + JSON.stringify([world.lines, world.output]);
     for (const value of canaries) assert.ok(!written.includes(value));
   };
   return { world, root, hooks, host, send, privateValuesAbsent };
@@ -232,21 +232,24 @@ function projectWithHooks(t: TestContext) {
     readFileSync(transcript, 'utf8').replaceAll('2030-01-02T03:', '2030-01-04T00:'),
   );
   const second = join(world.root, 'wt-toy-two');
-  const layout = streamLayout(root, observationDefaults, 'operational');
-  const collect = async () => {
+  const hostAt = (target: string) => ({
+    ...host,
+    environment: { TEMRAX_OBS_OBSERVATION_ROOT: target },
+  });
+  const collect = async (target = root) => {
     assert.equal(
       await run(
         ['observe', '--repository', repository, '--main', MAIN, '--delivery-pattern', PATTERN],
-        host,
+        hostAt(target),
       ),
       0,
     );
-    privateValuesAbsent();
+    privateValuesAbsent(target);
     const result = JSON.parse(world.lines.pop()!);
     const report: ObservationReport = JSON.parse(
-      readFileSync(join(root, result.reportJson), 'utf8'),
+      readFileSync(join(target, result.reportJson), 'utf8'),
     );
-    const destination = fileDestination(layout);
+    const destination = fileDestination(streamLayout(target, observationDefaults, 'operational'));
     const { entries, invalid, outOfChain } = await readJournal(destination);
     assert.deepEqual([invalid, outOfChain], [0, 0]);
     const marker = entries.find(({ event }) => event.schemaVersion === 3);
@@ -261,12 +264,18 @@ function projectWithHooks(t: TestContext) {
     const lines = await Array.fromAsync(destination.lines());
     return { windows, lines, entries, report, appended: result.appended };
   };
-  const mark = async (seconds: number, cwd: string, event: string, version?: string) => {
+  const mark = async (
+    seconds: number,
+    cwd: string,
+    event: string,
+    version?: string,
+    target = root,
+  ) => {
     const when = new Date(Date.parse(at) + seconds * 1000);
     const message = { ...input, cwd, hook_event_name: event, version };
     assert.equal(
       await run([...args, 'claude-code'], {
-        ...host,
+        ...hostAt(target),
         now: () => when,
         stdin: () => Readable.from([Buffer.from(JSON.stringify(message))]),
       }),
@@ -309,6 +318,56 @@ test('one worktree gives one window, and replay after staged input is gone is by
     assert.deepEqual(replay.lines, first.lines);
     assert.deepEqual(replay.report.deliveries, first.report.deliveries);
   }
+});
+
+test('a late marker leaves the file end and hook visit intact and discloses one gap', async (t) => {
+  const { world, worktree, mark, collect } = projectWithHooks(t);
+  const batch = join(world.root, 'together');
+  mkdirSync(batch);
+  // Identical publication order and Git history. Only the collection boundary differs.
+  await mark(16, worktree, 'Stop', undefined, batch);
+  await mark(15, worktree, 'UserPromptSubmit', undefined, batch);
+  const together = await collect(batch);
+  await mark(16, worktree, 'Stop');
+  const before = await collect();
+  await mark(15, worktree, 'UserPromptSubmit');
+  const after = await collect();
+
+  const edges = (result: typeof before) =>
+    result.windows.map(({ eventId, occurredAt }) => [eventId, occurredAt]);
+  assert.equal(before.windows.length, 3);
+  assert.deepEqual(
+    before.windows.slice(1).map((edge) => edge.occurredAt),
+    ['2030-01-04T00:00:16.000Z', '2030-01-04T00:00:16.000Z'],
+  );
+  assert.deepEqual(after.windows, before.windows);
+  assert.deepEqual(edges(after), edges(together));
+  assert.equal(after.report.run?.olderReadingKept, 0);
+  assert.equal(after.appended, 1);
+  const gap = after.entries.at(-1)!.event;
+  assert.equal(gap.kind, 'gap');
+  assert.equal(gap.source.adapter, 'late-marker');
+  assert.deepEqual(gap.payload, { dimension: 'time', reason: 'missing_time', records: 1 });
+  const earlier = together.entries.find(
+    ({ event }) => event.schemaVersion === 3 && event.payload.edge === 'start',
+  )!.event;
+  assert.equal(gap.eventId, hash('late-marker\n' + earlier.eventId));
+  assert.deepEqual(
+    after.report.gaps.filter((item) => item.adapter === 'late-marker'),
+    [{ id: 'source_gap', adapter: 'late-marker', key: 'time/missing_time', records: 1 }],
+  );
+  assert.ok(!together.report.gaps.some((item) => item.adapter === 'late-marker'));
+  await mark(15, worktree, 'UserPromptSubmit', '7.5.2');
+  assert.deepEqual((await collect()).lines, after.lines);
+
+  await mark(20, worktree, 'SessionEnd');
+  const closed = await collect();
+  assert.equal(closed.windows.length, 4);
+  assert.equal(
+    closed.report.deliveries[0]!.time.secondsByPhase.delivery,
+    (Date.parse(closed.windows[3]!.occurredAt!) - Date.parse(closed.windows[0]!.occurredAt!)) /
+      1000,
+  );
 });
 
 test('two worktrees bind to separate deliveries, including a late merge and a revisit', async (t) => {
