@@ -1,0 +1,344 @@
+// Host reads live here. Adapters see bounded records and checked attribution only.
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
+import { storedRecords, type DeliveryMerge } from '@temrax/observer';
+import { governanceRefs, parseGovernanceRecord } from '@temrax/schema/governance';
+import { readObserverEvent } from '@temrax/schema/observer-event';
+import { parseVerifyResult } from '@temrax/schema/verify-result';
+import {
+  gitMergeSource,
+  localGateSource,
+  queueBinding,
+  queueGateSourceFor,
+  readRecordFile,
+  readTelemetryRecord,
+  recordGap,
+  recordLimit,
+  roleResultSource,
+  verdictSource,
+} from '@temrax/telemetry';
+import type { LandedPull } from './observe-github.ts';
+import { collectVerificationSteps } from './observe-evidence.ts';
+
+type Observation = Omit<TelemetryContext, 'context'>;
+interface RecordInput {
+  readonly repository: string;
+  readonly recordRepository: string | null;
+  readonly queueRuns: readonly string[];
+  readonly verifyEvidence: readonly string[];
+}
+interface Collection {
+  readonly lines: string[];
+  tally(adapter: string): { read: number; refused: number };
+  pending(path: string): void;
+  entries(
+    root: string,
+    match: (name: string) => boolean,
+  ): Iterable<{ path: string; kind: 'file' | 'refused' }>;
+  readonly telemetry: Observation;
+}
+
+const bytesOf = (text: string) => ({ bytes: new TextEncoder().encode(text) });
+const digestOf = (record: TelemetryRecord) =>
+  createHash('sha256').update(record.bytes).digest('hex');
+const decode = (record: TelemetryRecord) =>
+  new TextDecoder('utf-8', { fatal: true }).decode(record.bytes);
+
+function refuse(
+  collection: Collection,
+  adapter: string,
+  identity: string,
+  reason: 'invalid_record' | 'missing_source',
+  delivery?: string,
+) {
+  collection.tally(adapter).refused++;
+  const context = delivery ? { delivery } : {};
+  collection.lines.push(recordGap(adapter, { ...collection.telemetry, context }, identity, reason));
+}
+
+function landingOf(merges: readonly DeliveryMerge[], pullRequest: number) {
+  const matches = merges.filter((merge) => merge.pullRequest === pullRequest);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+const stores = {
+  'gate-decision': localGateSource,
+  verdict: verdictSource,
+  'role-result': roleResultSource,
+};
+type Store = keyof typeof stores;
+
+interface Bindings {
+  readonly merges: readonly DeliveryMerge[];
+  readonly heads: Map<string, string | null>;
+  readonly greens: Map<string, Set<string>>;
+  awaiting: number;
+}
+
+function bindHead(bindings: Bindings, commit: string, head: string) {
+  const previous = bindings.heads.get(commit);
+  bindings.heads.set(commit, previous === undefined || previous === head ? head : null);
+}
+
+function rememberGreen(bindings: Bindings, candidate: string, green: string | null) {
+  if (green === null) return;
+  const digests = bindings.greens.get(candidate) ?? new Set<string>();
+  digests.add(green);
+  bindings.greens.set(candidate, digests);
+}
+
+async function collectStore(
+  collection: Collection,
+  input: RecordInput,
+  bindings: Bindings,
+  kind: Store,
+) {
+  const source = stores[kind];
+  const { adapter } = source;
+  const counts = collection.tally(adapter);
+  const rounds = new Map<
+    string,
+    { digest: string; delivery: string; lines: readonly string[]; conflict: boolean }
+  >();
+  try {
+    for await (const { digest, text } of storedRecords(input.repository, governanceRefs[kind])) {
+      if (text === null) {
+        refuse(collection, adapter, digest, 'invalid_record');
+        continue;
+      }
+      counts.read++;
+      const record = bytesOf(text);
+      let parsed;
+      try {
+        parsed = parseGovernanceRecord(text, kind);
+      } catch {
+        // Let the versioned reader distinguish an unlisted format from bad bytes.
+        collection.lines.push(
+          ...readTelemetryRecord(source, record, { ...collection.telemetry, context: {} }),
+        );
+        continue;
+      }
+      const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
+      const landing = landingOf(bindings.merges, binding.pullRequest);
+      // A title is a lookup hint. Only a checked queue entry or pull timeline establishes H.
+      if (
+        binding.repository === input.recordRepository &&
+        (!landing || !bindings.heads.has(landing.commit))
+      ) {
+        bindings.awaiting++;
+        continue;
+      }
+      if (
+        !landing ||
+        binding.repository !== input.recordRepository ||
+        bindings.heads.get(landing.commit) !== binding.head
+      ) {
+        collection.lines.push(
+          recordGap(
+            adapter,
+            { ...collection.telemetry, context: {} },
+            digest,
+            'missing_source',
+            'attribution',
+          ),
+        );
+        continue;
+      }
+      const { delivery } = landing;
+      if (parsed.kind === 'gate-decision') {
+        rememberGreen(bindings, binding.head, parsed.inputs.verify);
+        collection.lines.push(
+          ...readTelemetryRecord(source, record, {
+            ...collection.telemetry,
+            context: { delivery },
+          }),
+        );
+        continue;
+      }
+      const { role, round } = parsed.binding.assignment;
+      const key = JSON.stringify([binding.pullRequest, role, round]);
+      const previous = rounds.get(key);
+      if (previous) {
+        if (previous.digest !== digest) previous.conflict = true;
+        continue;
+      }
+      try {
+        const lines = readTelemetryRecord(source, record, {
+          ...collection.telemetry,
+          context: { delivery, role },
+        });
+        rounds.set(key, { digest, delivery, lines, conflict: false });
+      } catch {
+        refuse(collection, adapter, digest, 'invalid_record', delivery);
+      }
+    }
+  } catch {
+    refuse(collection, adapter, governanceRefs[kind], 'missing_source');
+  }
+  for (const [key, round] of rounds) {
+    if (round.conflict) refuse(collection, adapter, key, 'invalid_record', round.delivery);
+    else collection.lines.push(...round.lines);
+  }
+}
+
+interface Group {
+  readonly delivery: string;
+  readonly base: string;
+  readonly tree: string;
+  readonly head: string;
+}
+type Groups = Map<string, Group | null>;
+
+function collectQueue(collection: Collection, input: RecordInput, bindings: Bindings) {
+  const groups: Groups = new Map();
+  const adapter = 'gate-queue';
+  for (const root of input.queueRuns) {
+    const counts = collection.tally(adapter);
+    for (const entry of collection.entries(root, (name) => name === 'queue-run.json')) {
+      if (entry.kind === 'refused') {
+        refuse(collection, adapter, entry.path, 'invalid_record');
+        continue;
+      }
+      let record, paired;
+      try {
+        record = readRecordFile(root, entry.path, recordLimit);
+        paired = readRecordFile(root, join(dirname(entry.path), 'decision.json'), recordLimit);
+      } catch {
+        refuse(collection, adapter, record ? digestOf(record) : entry.path, 'missing_source');
+        continue;
+      }
+      counts.read++;
+      const source = queueGateSourceFor(paired);
+      let binding;
+      try {
+        binding = queueBinding(record, paired);
+      } catch {
+        collection.lines.push(
+          ...readTelemetryRecord(source, record, { ...collection.telemetry, context: {} }),
+        );
+        continue;
+      }
+      const { decision, group, run } = binding;
+      const { repository, pullRequest, base, tree, head } = decision.subject;
+      const merge = landingOf(bindings.merges, pullRequest);
+      if (!merge && repository === input.recordRepository) {
+        bindings.awaiting++;
+        collection.pending(entry.path);
+        continue;
+      }
+      if (
+        !merge ||
+        repository !== input.recordRepository ||
+        merge.commit !== group ||
+        merge.base !== base ||
+        merge.tree !== tree
+      ) {
+        collection.lines.push(
+          recordGap(
+            adapter,
+            { ...collection.telemetry, context: { run } },
+            digestOf(record),
+            'missing_source',
+            'attribution',
+          ),
+        );
+        continue;
+      }
+      const { delivery } = merge;
+      const lines = readTelemetryRecord(source, record, {
+        ...collection.telemetry,
+        context: { delivery, run },
+      });
+      collection.lines.push(...lines);
+      if (lines[0] && readObserverEvent(lines[0]).kind === 'gate_decision') {
+        bindHead(bindings, group, head);
+        rememberGreen(bindings, group, decision.inputs.verify);
+        const previous = groups.get(group);
+        groups.set(
+          group,
+          previous !== undefined && previous?.head !== head ? null : { delivery, base, tree, head },
+        );
+      }
+    }
+  }
+  return groups;
+}
+
+export async function collectRecords(
+  collection: Collection,
+  input: RecordInput,
+  merges: readonly DeliveryMerge[],
+  pull: LandedPull | null,
+) {
+  const bindings: Bindings = { merges, heads: new Map(), greens: new Map(), awaiting: 0 };
+  if (
+    pull &&
+    pull.repository === input.recordRepository &&
+    landingOf(merges, pull.pullRequest)?.commit === pull.commit
+  )
+    bindHead(bindings, pull.commit, pull.head);
+  const groups = collectQueue(collection, input, bindings);
+  if (input.recordRepository !== null) {
+    const counts = collection.tally(gitMergeSource.adapter);
+    for (const merge of merges) {
+      const record = bytesOf(
+        JSON.stringify({ ...merge, base: merge.base ?? null, repository: input.recordRepository }),
+      );
+      counts.read++;
+      collection.lines.push(
+        ...readTelemetryRecord(gitMergeSource, record, {
+          ...collection.telemetry,
+          context: { delivery: merge.delivery },
+        }),
+      );
+    }
+    for (const kind of ['gate-decision', 'verdict', 'role-result'] as const)
+      await collectStore(collection, input, bindings, kind);
+  }
+  return {
+    awaiting: bindings.awaiting,
+    queueDelivery(record: TelemetryRecord, candidate: string) {
+      const group = groups.get(candidate);
+      if (group === undefined) return null;
+      const result = parseVerifyResult(decode(record));
+      if (
+        group &&
+        bindings.heads.get(candidate) === group.head &&
+        result.base === group.base &&
+        result.tree === group.tree
+      )
+        return group.delivery;
+      collection.lines.push(
+        recordGap(
+          'verify-result',
+          { ...collection.telemetry, context: {} },
+          digestOf(record),
+          'missing_source',
+          'attribution',
+        ),
+      );
+      return null;
+    },
+    steps(record: TelemetryRecord, delivery: string) {
+      if (!input.verifyEvidence.length) return;
+      const counts = collection.tally('verify-step');
+      const telemetry = { ...collection.telemetry, context: { delivery } };
+      try {
+        const result = parseVerifyResult(decode(record));
+        const evidence = collectVerificationSteps(
+          record,
+          result,
+          input.verifyEvidence,
+          bindings.greens.get(result.candidate),
+          telemetry,
+        );
+        counts.read += evidence.read;
+        counts.refused += evidence.refused;
+        collection.lines.push(...evidence.lines);
+      } catch {
+        refuse(collection, 'verify-step', digestOf(record), 'invalid_record', delivery);
+      }
+    },
+  };
+}

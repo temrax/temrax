@@ -14,6 +14,8 @@ export interface DeliveryMerge {
   readonly delivery: string;
   /** The merge commit on the main line. */
   readonly commit: string;
+  /** The first parent when Git knows it. */
+  readonly base?: string | null;
   readonly tree: string;
   /** The merge commit's committer time in UTC. */
   readonly mergedAt: string;
@@ -77,7 +79,8 @@ export async function readDeliveryMerges(
   let unregistered = 0;
   for (const line of (await firstParentLog(repository, settings.main)).split('\n')) {
     if (line === '') continue;
-    const [commit, tree, committed, subject] = line.split('\0');
+    const [commit, tree, committed, subject, parents] = line.split('\0');
+    const parent = parents?.split(' ')[0];
     if (
       commit === undefined ||
       tree === undefined ||
@@ -95,6 +98,7 @@ export async function readDeliveryMerges(
       merges.push({
         delivery,
         commit,
+        base: parent && COMMIT.test(parent) ? parent : null,
         tree,
         mergedAt: new Date(committed).toISOString(),
         pullRequest: Number.parseInt(number, 10),

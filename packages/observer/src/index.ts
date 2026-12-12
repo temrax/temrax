@@ -43,6 +43,7 @@ export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome }
 export {
   DECISION_STORE,
   readDecisionCommits,
+  storedRecords,
   type DecisionCommits,
   type DecisionReader,
 } from './decision-commits.ts';
