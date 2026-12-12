@@ -292,7 +292,7 @@ export type VerifyRunJudgement =
  * one) and the growth threshold of the base's configuration.
  */
 export interface ServerGrowth {
-  readonly config?: EffectiveConfig;
+  readonly config: EffectiveConfig;
   readonly history: History | null;
   readonly threshold: number;
 }

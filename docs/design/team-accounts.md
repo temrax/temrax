@@ -58,10 +58,16 @@ It supplies no human approval, so its decision needs no account of its own.
 ## What a reader can establish
 
 Readers validate each stored version exactly, including historical entries in a mixed
-store. Single-user readers accept both generations. In team mode a record without the
+store. Admission and confirmation lookup require the protected base configuration and a
+matching operating mode. Single-user mode uses v1 approvals and v2 confirmations marked
+`single-user`. Team mode requires v3 for both operations. In team mode a record without the
 required platform account cannot count, even if an old approval says `team` or a typed
 acceptance names a listed account. The check applies on reuse as well as on first use.
 A refused latest review cannot make an earlier round effective.
+
+When an open pull request switches to team mode with an effective v1 review, the command
+refuses to reuse that review. It cannot start another round while the review is current.
+A new head that makes the review stale allows a fresh team review.
 
 <!-- prettier-ignore -->
 | Context | Guarantee and limit |

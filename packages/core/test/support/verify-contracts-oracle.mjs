@@ -1,9 +1,10 @@
 // Counter-test oracle generator for the verify records and configuration version 4.
-// Written from requirement, architecture record and contract texts only (design note
+// The original rows were written from requirement, architecture record and contract texts (design note
 // docs/design/verify-contracts.md, packages/schema/README.md, packages/core/CONFIGURATION.md,
 // packages/core/README.md, docs/delivery/configuration-contract.md, the requirement tables,
 // ADRs 0004, 0005, 0008, 0011, 0013 and the glossary) plus the invented example fixtures named
-// in the brief. No source, test or schema file of the implementation was read.
+// in the brief. The original author read no implementation, test or schema file.
+// The plan approval v3 rows below use the team accounts design and the original examples.
 //
 // The counter-test imports the rows; run this file directly to print their counts. Changes made
 // after the first comparison are listed in fixtures/verify-contracts-oracle-adjustments.json.
@@ -1784,7 +1785,7 @@ for (const k of kindNames) {
     ['0.1e1', 'accept'],
     ['2', UNS],
     ['2.0', UNS],
-    ['3', UNS],
+    ['3', k === 'plan-approval' ? INV : UNS],
     ['1e400', UNS],
     ['0', INV],
     ['-1', INV],
@@ -3776,6 +3777,84 @@ rec(
 // --- plan-approval --------------------------------------------------------------------------
 const PA = 'plan-approval';
 const pa = (fn) => m(approval, fn);
+
+// Team accounts, from docs/design/team-accounts.md and the account form in governance-records.md.
+// The existing approval supplies the frozen fields. Only a confirmation has a merge subject.
+const teamApproval = {
+  ...approval,
+  schemaVersion: 3,
+  mode: 'team',
+  approver: { role: 'architect', profile: 'toy-architect', account: 'A.user_1-2' },
+  growth: { initial: approval.scaffold, previous: null, decision: 'within', approver: null },
+  subject: null,
+};
+const teamConfirmation = {
+  ...teamApproval,
+  subject: { base: C40, head: H('d', 40), tree: B40 },
+};
+rec('v3 ordinary approval', PA, teamApproval, 'accept');
+rec('v3 confirmation', PA, teamConfirmation, 'accept');
+for (const [name, change] of [
+  ['single-user mode', (d) => (d.mode = 'single-user')],
+  ['missing account', (d) => delete d.approver.account],
+  ['empty account', (d) => (d.approver.account = '')],
+  ['leading punctuation', (d) => (d.approver.account = '-owner')],
+  ['invalid account character', (d) => (d.approver.account = 'two words')],
+  ['account too long', (d) => (d.approver.account = H('a', 101))],
+  ['wrong role', (d) => (d.approver.role = 'owner')],
+  ['null profile', (d) => (d.approver.profile = null)],
+  ['missing subject', (d) => delete d.subject],
+  ['incomplete subject', (d) => delete d.subject.head],
+  ['open subject', (d) => (d.subject.extra = A40)],
+  ['different base', (d) => (d.subject.base = A40)],
+  ['different tree', (d) => (d.subject.tree = A40)],
+  ['mixed object ID lengths', (d) => (d.subject.head = A64)],
+  ['duplicate decision', (d) => d.decisions.push(d.decisions[0])],
+  ['short scaffold digest', (d) => (d.scaffold = A40)],
+  ['missing growth basis', (d) => delete d.growth.initial],
+  ['unknown field', (d) => (d.extra = true)],
+])
+  rec(`v3 ${name}`, PA, m(teamConfirmation, change), INV);
+const teamGrowth = {
+  ...teamApproval,
+  growth: {
+    ...teamApproval.growth,
+    decision: 'approved',
+    approver: { ...teamApproval.approver, account: 'a.user_1-2' },
+  },
+};
+rec('v3 same growth account ignoring case', PA, teamGrowth, 'accept');
+rec(
+  'v3 different growth account',
+  PA,
+  m(teamGrowth, (d) => (d.growth.approver.account = 'another')),
+  INV,
+);
+rec(
+  'v3 missing growth account',
+  PA,
+  m(teamGrowth, (d) => delete d.growth.approver.account),
+  INV,
+);
+rec(
+  'v3 maximum account',
+  PA,
+  m(teamApproval, (d) => (d.approver.account = H('a', 100))),
+  'accept',
+);
+rec(
+  'v3 one-character account',
+  PA,
+  m(teamApproval, (d) => (d.approver.account = '7')),
+  'accept',
+);
+rec(
+  'v3 next version',
+  PA,
+  m(teamApproval, (d) => (d.schemaVersion = 4)),
+  UNS,
+);
+
 rec(
   'binding with 64-digit object IDs',
   PA,

@@ -6,6 +6,7 @@ import { resolveConfig } from '@temrax/core/config';
 import type { PlanApprovalV3 } from '@temrax/schema/verify';
 import {
   admitPlan,
+  checkApproval,
   isConfirmation,
   serverApproval,
   storeApproval,
@@ -50,6 +51,33 @@ test('team admission and confirmation lookup require an account, including in a 
   const digest = await storeApproval(store, { ...bundle, approval: confirmation });
   assert.deepEqual(await lookup(), [digest]);
   assert.ok(isConfirmation(confirmation, config));
+
+  // Use the very same binding and decisions to isolate the protected operating mode.
+  const single = resolveConfig();
+  const context = {
+    ...bundle,
+    config: single,
+    binding: scaffold.binding,
+    evidenceLine: async () => true,
+  };
+  const singleConfirmation = { ...old, schemaVersion: 2, subject } as const;
+  assert.ok((await checkApproval(old, context)).valid);
+  assert.ok(isConfirmation(singleConfirmation, single));
+  for (const record of [approval, confirmation]) {
+    assert.deepEqual(await checkApproval(record, context), {
+      valid: false,
+      reason: 'unsupported_mode',
+    });
+  }
+  assert.equal(isConfirmation(confirmation, single), false);
+  // A caller without the base configuration cannot use either format at runtime.
+  for (const record of [singleConfirmation, confirmation]) {
+    assert.equal(isConfirmation(record, undefined as never), false);
+    assert.deepEqual(await checkApproval(record, { ...context, config: undefined as never }), {
+      valid: false,
+      reason: 'unsupported_mode',
+    });
+  }
   const derived = serverApproval(confirmation, scaffold, {
     head: world.head,
     plannedAt: old.approvedAt,

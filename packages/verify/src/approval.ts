@@ -18,8 +18,9 @@ import { recordDigest } from './canonical.ts';
 import { mandatoryGroups, type MandatoryReason } from './plan.ts';
 
 /** Only an approval that can count under the protected base may be used again. */
-export function approvalAccountAllowed(approval: PlanApproval, config?: EffectiveConfig): boolean {
-  if (!config || operationSettings(config).mode !== 'team') return true;
+export function approvalAccountAllowed(approval: PlanApproval, config: EffectiveConfig): boolean {
+  if (!config || operationSettings(config).mode !== approval.mode) return false;
+  if (approval.mode === 'single-user') return true;
   if (approval.schemaVersion !== 3 || !isVcsAccount(approval.approver.account)) return false;
   const growth = approval.growth.approver;
   return (
@@ -33,7 +34,7 @@ export function approvalAccountAllowed(approval: PlanApproval, config?: Effectiv
 /** A regular team approval has no subject and can never stand in for a confirmation. */
 export function isConfirmation(
   approval: PlanApproval,
-  config?: EffectiveConfig,
+  config: EffectiveConfig,
 ): approval is Confirmation {
   return (
     approval.schemaVersion !== 1 &&
@@ -43,7 +44,7 @@ export function isConfirmation(
 }
 
 export interface ApprovalContext {
-  readonly config?: EffectiveConfig;
+  readonly config: EffectiveConfig;
   /** The binding recomputed from the candidate as it is now. */
   readonly binding: PlanBinding;
   /** The scaffold recomputed under that binding. */
@@ -91,10 +92,7 @@ export async function checkApproval(
   const fields: string[] = bindingDifferences(approval.binding, context.binding);
   if (approval.scaffold !== recordDigest(context.scaffold)) fields.push('scaffold');
   if (fields.length > 0) return { valid: false, reason: 'stale_plan', fields };
-  if (
-    !approvalAccountAllowed(approval, context.config) ||
-    (approval.mode === 'team' && approval.schemaVersion !== 3)
-  )
+  if (!approvalAccountAllowed(approval, context.config))
     return { valid: false, reason: 'unsupported_mode' };
   if (approval.approver.role !== 'architect')
     return { valid: false, reason: 'approver_not_architect' };

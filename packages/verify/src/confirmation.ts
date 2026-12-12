@@ -215,7 +215,7 @@ export async function storedConfirmations(
   store: ApprovalStore,
   subject: PlanSubject,
   contract: string,
-  config?: EffectiveConfig,
+  config: EffectiveConfig,
 ): Promise<string[]> {
   await checkStoreRef(store, broken);
   const tip = await readStoreTip(store, broken);
