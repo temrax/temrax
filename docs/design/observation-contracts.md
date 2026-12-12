@@ -115,6 +115,25 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   The platform's version 1 landing remains readable without the additional Git binding.
   It cannot supply that binding for comparison.
 
+### Codex subagent activity
+
+One collection joins the selected rollouts across folders. A child's session metadata must
+identify its parent through `source.subagent.thread_spawn.parent_thread_id` or the recorded
+`parent_thread_id`. Both must agree when present. In the parent's `item_completed` events,
+read only `SubAgentActivity` items. Check the member names down to the item and the spawn
+record. Exclude inherited ordinals and markers from a fork's previous thread. Leave the turn
+and cumulative usage readings independent of this projection.
+
+Pair one `started` marker with one distinct `completed` marker for the same child in the same
+parent thread and turn. Use each line's UTC timestamp. Repeated copies count once. An interaction
+in a later turn does not start another span. Interleaved, ambiguous or missing evidence leaves
+a time gap. Neither interruption, turn end nor end of file supplies a missing completion.
+
+Both version 2 `time_span` events carry the parent's session pseudonym, client `codex`, the
+marker file's client version when available, phase `subagent`, activity `work` and a null
+wait reason. The parent and child thread pseudonyms identify the span. The edge distinguishes
+the two event IDs. These observations create no delivery window and imply no session shutdown.
+
 ### Record sources and their bindings
 
 The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue

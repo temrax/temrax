@@ -49,6 +49,7 @@ import {
   attributeUsage,
   claudeTranscriptSource,
   codexRolloutSource,
+  createCodexRolloutReading,
   readRecordFile,
   readTelemetryRecord,
   routerJobRecordSource,
@@ -588,7 +589,8 @@ function readClients(
       }
     }
   }
-  const codex = codexRolloutSource.adapter;
+  const rollouts = createCodexRolloutReading();
+  const codex = rollouts.source.adapter;
   for (const folder of request.codexFolders) {
     // A home without archived sessions holds nothing there; a folder that is a link is refused.
     const codexRoot = rootState(host.platform, folder);
@@ -604,9 +606,11 @@ function readClients(
       // A rollout of another folder belongs to another project and is not read.
       const worktree = place(rolloutFolder(record.bytes));
       if (worktree !== undefined)
-        readClientRecord(collected, codexRolloutSource, record, worktree, telemetry);
+        readClientRecord(collected, rollouts.source, record, worktree, telemetry);
     }
   }
+  // These events describe work inside a parent turn. Keep the existing session placements.
+  for (const line of rollouts.subagentLines()) collected.lines.push(line);
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');

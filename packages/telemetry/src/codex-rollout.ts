@@ -5,10 +5,12 @@ import type {
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
+import { CodexSubagents } from './codex-subagents.ts';
 import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
   isPlainObject,
+  isUtcTimestamp,
   readJsonLines,
   textOf,
   type JsonLine,
@@ -121,9 +123,36 @@ const countFree = keys('response_item', 'world_state', 'compacted');
 // only in that shape, with no number in its payload.
 const interAgent = 'inter_agent_communication_metadata';
 const interAgentKeys = keys('trigger_turn');
-// Event types that carry no usage total, measured on recorded lines; they are not read. A completed
-// item names the token count of its own content, which is no usage and not cumulative.
+// A completed item can describe activity. Its own content count is never a usage total.
 const noUsageEvents = keys('item_completed', 'thread_settings_applied');
+const itemCompletedKeys = keys(
+  'type',
+  'thread_id',
+  'turn_id',
+  'item',
+  'content_token_count',
+  'started_at_ms',
+  'completed_at_ms',
+);
+const activityKeys = keys(
+  'type',
+  'id',
+  'kind',
+  'agent_thread_id',
+  'agent_path',
+  'model',
+  'reasoning_effort',
+);
+const sourceKeys = keys('subagent');
+const subagentKeys = keys('thread_spawn');
+const spawnKeys = keys(
+  'parent_thread_id',
+  'depth',
+  'agent_path',
+  'agent_nickname',
+  'agent_role',
+  'agent_type',
+);
 const tokenCountKeys = keys('type', 'info', 'rate_limits');
 const infoKeys = keys(
   'total_token_usage',
@@ -367,6 +396,143 @@ function readTurnContext(
     );
 }
 
+const threadId = (id: string) => pseudonym('codex-thread', id);
+const identifier = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+const optionalText = (value: unknown) => value == null || typeof value === 'string';
+const optionalCount = (json: JsonRecord, holder: Record<string, unknown>, name: string) =>
+  !Object.hasOwn(holder, name) || isExactCount(json, holder, name);
+
+function outsideLink(meta: Record<string, unknown>): string[] {
+  const source = meta.source;
+  if (!isPlainObject(source) || !Object.hasOwn(source, 'subagent')) return [];
+  const subagent = source.subagent;
+  const prefix = 'session_meta.source.';
+  const names = outsideMembers(source, sourceKeys, prefix);
+  if (isPlainObject(subagent)) {
+    names.push(...outsideMembers(subagent, subagentKeys, `${prefix}subagent.`));
+    if (isPlainObject(subagent.thread_spawn))
+      names.push(
+        ...outsideMembers(subagent.thread_spawn, spawnKeys, `${prefix}subagent.thread_spawn.`),
+      );
+  }
+  return names;
+}
+
+// The two parent fields can corroborate one another. A malformed nested claim must not
+// silently fall back to the other field. This check affects only the subagent reading.
+function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | null | undefined {
+  const direct = meta.parent_thread_id;
+  const subagent = isPlainObject(meta.source) ? meta.source.subagent : undefined;
+  if (subagent === undefined) {
+    if (direct == null) return undefined;
+    return identifier(direct) ? direct : null;
+  }
+  if (outsideLink(meta).length > 0) return null;
+  // Other client tasks, such as compaction, use a string instead of a spawn record.
+  if (typeof subagent === 'string' && direct == null) return undefined;
+  if (!isPlainObject(subagent)) return null;
+  const spawn = subagent.thread_spawn;
+  if (
+    !isPlainObject(spawn) ||
+    !identifier(spawn.parent_thread_id) ||
+    (direct != null && direct !== spawn.parent_thread_id) ||
+    !optionalCount(json, spawn, 'depth') ||
+    ![spawn.agent_path, spawn.agent_nickname, spawn.agent_role, spawn.agent_type].every(
+      optionalText,
+    )
+  )
+    return null;
+  return spawn.parent_thread_id;
+}
+
+function invalidActivity(reading: Reading, place: string) {
+  reading.out.push(
+    gapLine(reading.frame, `subagent-invalid\n${place}`, {
+      dimension: 'time',
+      reason: 'invalid_record',
+      records: 1,
+    }),
+  );
+}
+
+interface ActivityReading {
+  readonly subagents: CodexSubagents;
+  readonly outside: OutsideReading;
+  readonly fork: boolean;
+  /** No boundary, a proven boundary, or a malformed boundary. */
+  readonly firstOrdinal: number | undefined | null;
+}
+
+function historyStart(json: JsonRecord, meta: Record<string, unknown>) {
+  const ordinal = meta.subagent_history_start_ordinal;
+  if (ordinal === undefined) return undefined;
+  return typeof ordinal === 'number' && isExactCount(json, meta, 'subagent_history_start_ordinal')
+    ? ordinal
+    : null;
+}
+
+function historyOf(activity: ActivityReading, json: JsonRecord, parent: unknown, thread: string) {
+  if (activity.fork && identifier(parent) && parent !== thread) return 'inherited';
+  const { firstOrdinal } = activity;
+  const { ordinal } = json.document;
+  if (!optionalCount(json, json.document, 'ordinal')) return 'invalid';
+  if (firstOrdinal === undefined) return 'own';
+  if (firstOrdinal === null || typeof ordinal !== 'number') return 'invalid';
+  return ordinal < firstOrdinal ? 'inherited' : 'own';
+}
+
+function readActivity(
+  reading: Reading,
+  activity: ActivityReading,
+  line: JsonLine,
+  payload: Record<string, unknown>,
+) {
+  const item = payload.item;
+  if (!isPlainObject(item) || item.type !== 'SubAgentActivity') return;
+  const json = line.json!;
+  const { document } = json;
+  const { subagents } = activity;
+  const names = [
+    ...outsideMembers(document, lineKeys),
+    ...outsideMembers(payload, itemCompletedKeys, 'item_completed.'),
+    ...outsideMembers(item, activityKeys, 'item_completed.item.'),
+  ];
+  activity.outside(names);
+  const { kind, agent_thread_id: child, id } = item;
+  const { thread_id: parent, turn_id: turn } = payload;
+  const { timestamp } = document;
+  const history = historyOf(activity, json, parent, reading.thread);
+  if (history === 'inherited' && names.length === 0) return;
+  if (
+    names.length > 0 ||
+    history !== 'own' ||
+    !identifier(parent) ||
+    parent !== reading.thread ||
+    !identifier(child) ||
+    child === parent ||
+    !identifier(turn) ||
+    !identifier(id) ||
+    !isUtcTimestamp(timestamp) ||
+    !['started_at_ms', 'completed_at_ms', 'content_token_count'].every((name) =>
+      optionalCount(json, payload, name),
+    ) ||
+    ![item.agent_path, item.model, item.reasoning_effort].every(optionalText) ||
+    (kind !== 'started' && kind !== 'completed' && kind !== 'interacted' && kind !== 'interrupted')
+  ) {
+    if (history !== 'inherited' && identifier(child)) subagents.refuse(threadId(child));
+    return invalidActivity(reading, identifier(id) ? `item\n${id}` : `line\n${line.index}`);
+  }
+  subagents.add({
+    frame: reading.frame,
+    turn: pseudonym('codex-turn', reading.frame.recordDigest, turn),
+    child: threadId(child),
+    item: pseudonym('codex-item', reading.frame.recordDigest, id),
+    kind,
+    at: timestamp,
+  });
+}
+
 // The members of a line this adapter reads that its closed reading does not name, at every level
 // it reads; an unread line of a type not known to be free of counts is named by its type. `null`
 // for a line the reading does not judge.
@@ -382,7 +548,10 @@ function outsideOf(document: Record<string, unknown>, first: boolean): string[] 
     ...(payload === null ? [] : outsideMembers(payload, allowed, prefix, countFreeMembers)),
   ];
   if (first && type === 'session_meta')
-    return read(sessionMetaKeys, 'session_meta.', sessionMetaCountFree);
+    return [
+      ...read(sessionMetaKeys, 'session_meta.', sessionMetaCountFree),
+      ...(payload === null ? [] : outsideLink(payload)),
+    ];
   if (type === 'turn_context') return read(turnContextKeys, 'turn_context.', turnContextCountFree);
   if (type === interAgent)
     return payload === null
@@ -445,6 +614,7 @@ function decodeRollout(
   record: TelemetryRecord,
   telemetry: TelemetryContext,
   outside: OutsideReading,
+  subagents: CodexSubagents,
 ): string[] {
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   for (const line of lines) {
@@ -462,7 +632,7 @@ function decodeRollout(
     !isInside(lines[0]!.json!.document, lineKeys)
   )
     return recordGap(lines, telemetry);
-  const identity = pseudonym('codex-thread', thread);
+  const identity = threadId(thread);
   const frame: RecordFrame = {
     schemaVersion: 2,
     adapter,
@@ -484,6 +654,20 @@ function decodeRollout(
     effort: null,
     previous: null,
     started: false,
+  };
+  const first = lines[0]!.json!;
+  const parent = parentOf(meta, first);
+  if (parent !== undefined) {
+    if (parent === null || parent === thread || !identifier(thread)) {
+      subagents.refuse(identity);
+      invalidActivity(reading, 'link');
+    } else subagents.link(frame, threadId(parent));
+  }
+  const activity: ActivityReading = {
+    subagents,
+    outside,
+    fork: identifier(meta.forked_from_id) || identifier(parent),
+    firstOrdinal: historyStart(first, meta),
   };
   const invalid = lines.filter((line) => line.json === null).length + (incompleteTail ? 1 : 0);
   if (invalid > 0)
@@ -510,6 +694,7 @@ function decodeRollout(
         readTokenCount(reading, line, payload, closed);
       } else if (Object.hasOwn(turnEdges, payload.type))
         readTurnEdge(reading, line, payload, closed);
+      else if (payload.type === 'item_completed') readActivity(reading, activity, line, payload);
       else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
@@ -531,16 +716,29 @@ function decodeRollout(
 }
 
 /**
- * A Codex rollout (one JSON line per entry) as usage per response and turn time spans. Read by
- * structure, whatever client version wrote it (REQ-OBS-018): each line the adapter reads may carry
- * only the members the reading names, and a line with another member is outside the reading. Only
- * the client version (an attribute), the thread id (as a SHA-256 pseudonym), the turn model, the
- * cumulative token totals and the turn start and end are read; messages, reasoning, tool calls and
- * paths are not.
+ * One rollout, read by structure (REQ-OBS-018). A lone file cannot prove a cross-thread pair.
+ * Use createCodexRolloutReading for a collection that can include both parent and child.
  */
 export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
   reading: 'structure',
-  decode: decodeRollout,
+  decode(record: TelemetryRecord, telemetry: TelemetryContext, outside: OutsideReading) {
+    const subagents = new CodexSubagents();
+    return decodeRollout(record, telemetry, outside, subagents).concat(subagents.lines());
+  },
 });
+
+/**
+ * One collection, with one shared telemetry context. Pass each selected file through
+ * readTelemetryRecord with this source, then take the subagent lines once after the last file.
+ * File-local usage and turn events keep their original order and line numbers.
+ */
+export function createCodexRolloutReading() {
+  const subagents = new CodexSubagents();
+  const source: StructureTelemetrySource = {
+    ...codexRolloutSource,
+    decode: (record, telemetry, outside) => decodeRollout(record, telemetry, outside, subagents),
+  };
+  return { source, subagentLines: () => subagents.lines() };
+}

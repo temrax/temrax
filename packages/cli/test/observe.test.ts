@@ -17,7 +17,13 @@ import {
 } from 'node:fs';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
+import { observationDefaults } from '@temrax/core/observation';
+import {
+  fileDestination,
+  readJournal,
+  streamLayout,
+  type ObservationReport,
+} from '@temrax/observer';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -607,4 +613,108 @@ test('REQ-OBS-018: a transcript of any client version is read; the run facts nam
   const again = reportOf(project.repository, last(world));
   assert.equal(again.run!.olderReadingKept, 1);
   assert.equal(again.deliveries[0]!.cost.valued, 2);
+});
+
+test('observe joins selected Codex activity across folders and replays it once', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const home = join(world.root, 'rollouts');
+  const active = join(home, 'sessions', 'turn-one');
+  const archived = join(home, 'archived_sessions', 'turn-two');
+  for (const folder of [active, archived]) mkdirSync(folder, { recursive: true });
+  const put = (folder: string, name: string, ...rows: object[]) =>
+    writeFileSync(
+      join(folder, `rollout-${name}.jsonl`),
+      rows.map((row) => JSON.stringify(row)).join('\n') + '\n',
+    );
+  const parent = 'canary-origin';
+  const child = 'canary-linked';
+  const foreign = 'canary-elsewhere';
+  const header = (id: string, fields: object = {}) => ({
+    type: 'session_meta',
+    payload: { id, cwd: project.worktree, ...fields },
+  });
+  const link = { source: { subagent: { thread_spawn: { parent_thread_id: parent } } } };
+  const marker = (kind: string, second: number, agent = child, extra = {}) => ({
+    type: 'event_msg',
+    timestamp: `2030-01-02T01:00:0${second}Z`,
+    payload: {
+      type: 'item_completed',
+      thread_id: parent,
+      turn_id: 'canary-turn',
+      item: {
+        type: 'SubAgentActivity',
+        kind,
+        id: `canary-item-${second}`,
+        agent_thread_id: agent,
+        ...extra,
+      },
+    },
+  });
+  const start = marker('started', 1);
+  const end = marker('completed', 2);
+  const others = [
+    marker('started', 3, foreign),
+    marker('completed', 4, foreign),
+    marker('started', 5, 'canary-refused', { additional: PROMPT_CANARY }),
+  ];
+  put(active, 'one', header(parent, { cli_version: '4.2.1' }), start);
+  put(archived, 'two', header(parent), end, ...others);
+  put(archived, 'child', header(child, link));
+  put(archived, 'foreign', header(foreign, { ...link, cwd: world.temporary }));
+  const collect = async () => {
+    assert.equal(await run(args(project, ['--codex-home', home]), world.host), EXIT.passed);
+    return reportOf(project.repository, last(world));
+  };
+  const report = await collect();
+  const source = report.run!.sources.find((source) => source.adapter === 'codex-rollout');
+  assert.deepEqual(source, {
+    adapter: 'codex-rollout',
+    read: 3,
+    refused: 0,
+    lines: 8,
+    outside: 1,
+    outsideMembers: ['item_completed.item.additional'],
+  });
+  assert.deepEqual(
+    report.gaps
+      .filter((gap) => gap.adapter === 'codex-rollout')
+      .map((gap) => [gap.key, gap.records])
+      .sort(),
+    [
+      ['time/invalid_record', 1],
+      ['time/missing_time', 1],
+    ],
+  );
+  const journal = await readJournal(
+    fileDestination(streamLayout(project.repository, observationDefaults, 'operational')),
+  );
+  const edges = journal.entries
+    .map((entry) => entry.event)
+    .filter((event) => event.kind === 'time_span' && event.payload.phase === 'subagent');
+  assert.deepEqual(
+    edges
+      .map((event) => [event.occurredAt, event.schemaVersion === 2 && event.source.clientVersion])
+      .sort(),
+    [
+      ['2030-01-02T01:00:01Z', '4.2.1'],
+      ['2030-01-02T01:00:02Z', null],
+    ],
+  );
+
+  assert.deepEqual((await collect()).figures, report.figures);
+  assert.equal(last(world).appended, 0);
+  put(active, 'one', header(parent, { cli_version: '5.0.1' }), start, end, ...others);
+  rmSync(join(archived, 'rollout-two.jsonl'));
+  assert.deepEqual((await collect()).deliveries, report.deliveries);
+  assert.equal(last(world).appended, 0);
+  for (const text of [
+    ...world.lines,
+    world.output.stdout,
+    world.output.stderr,
+    ...namespaceFiles(project.repository).flatMap((path) => [path, readFileSync(path, 'utf8')]),
+  ]) {
+    assert.doesNotMatch(text, /canary-/u);
+    assert.ok(!text.includes(PROMPT_CANARY));
+  }
 });
