@@ -46,7 +46,7 @@ import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
   ADAPTER_NO_ANSWER,
@@ -55,7 +55,8 @@ import {
   verifyDoctorRequest,
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
-import { VCS_DOCTOR_OPTIONS, vcsDoctorRequest, vcsSettingsCheck } from './doctor-vcs.ts';
+import { VCS_DOCTOR_OPTIONS, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
+import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
@@ -113,6 +114,7 @@ export interface DoctorReport {
     readonly state: string;
   };
   readonly checks: readonly Check[];
+  readonly environmentProbes: readonly EnvironmentResult[];
   // Only what passed its probe on this host.
   readonly supportMatrix: {
     readonly launchers: readonly LauncherName[];
@@ -535,12 +537,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  // The probe-only path reads the configuration and the key before any launch; without the option
-  // the configuration is read where it always was.
   const claudeApi = await claudeApiProbe(host, options, specs);
   const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
+  const installed = claudeApi === null ? await installationConfig(host, options) : claudeApi.config;
   const places = placesOf(host.home);
   const checks: Check[] = [];
   const steps: string[] = [];
@@ -639,20 +640,21 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(...(await slotStateChecks(places.state, steps)));
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
-    if (verifyRequest !== null)
-      checks.push(
-        ...(await verifyChecks(
-          host,
-          verifyRequest,
-          nativePassed,
-          (name) => host.execution(work.slot(name)),
-          steps,
-        )),
+    let base: EffectiveConfig | null = null;
+    if (verifyRequest !== null) {
+      const verified = await verifyChecks(
+        host,
+        verifyRequest,
+        nativePassed,
+        (name) => host.execution(work.slot(name)),
+        steps,
       );
+      checks.push(...verified.checks);
+      base = verified.config;
+    }
 
-    // The repository's GitHub settings, read only, when asked: the queue as the only path into the
-    // target branch and the required workflow bound to its source.
-    if (vcsRequest !== null) checks.push(await vcsSettingsCheck(host, vcsRequest));
+    const configurations = [installed, base].filter((config) => config !== null);
+    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not
@@ -662,11 +664,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // The project's data release, where a configuration is given (`--config-dir`): a provider it
     // does not release for review gets no probe (REQ-SEC-003). Without a configuration there is no
     // project, and a probe carries only its own invented files.
-    const releasing = probeProfiles
-      ? claudeApi === null
-        ? await installationConfig(host, options)
-        : claudeApi.config
-      : null;
+    const releasing = probeProfiles ? installed : null;
     const clients: string[] = [];
     // The probes that ran, for the job record: one entry each, also for a probe that threw.
     const probeEntries: JobProbeEntry[] = [];
@@ -795,14 +793,13 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // The remembered qualifications of the `strict` confinement, as `route` would judge them now:
     // with the maximum age of the configuration in `--config-dir`, else the default.
-    const installed =
-      claudeApi === null ? await installationConfig(host, options) : claudeApi.config;
     const maxAgeDays =
       installed?.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
+    const entries = await listQualifications(places.qualifications, Date.now(), maxAgeDays);
     checks.push(
       check('qualifications.codex', 'passed', null, {
         maxAgeDays,
-        entries: await listQualifications(places.qualifications, Date.now(), maxAgeDays),
+        entries,
       }),
     );
     // The role lists of that configuration whose entries the family policy always skips.
@@ -829,9 +826,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       steps.push(
         `A check ended without a confirmed end; its disposable folder ${work.folder}${linuxWork === null ? '' : ` and ${linuxWork} in the WSL distribution`} are kept. Remove them after confirming through the operating system that none of their processes remains.`,
       );
-    const exit = checks.some((entry) => entry.status === 'blocked')
-      ? EXIT.domainBlocked
-      : EXIT.passed;
+    const { exit, environmentProbes } = await doctorOutcome(
+      checks,
+      configurations,
+      settings,
+      entries,
+    );
     const jobRecordFile =
       probeEntries.length === 0
         ? null
@@ -846,6 +846,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         state: places.state,
       },
       checks,
+      environmentProbes,
       supportMatrix: { launchers, clients },
       operatorSteps: steps,
       jobRecord: jobRecordFile,

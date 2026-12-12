@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-queue",
+  "kind": "SHIP",
+  "reference": "toy-queue-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "The queue must land the kite first, drop the stale boat and publish both toys only after checking the boat again on the new base.",
+    "expected": {
+      "outcome": "merged"
+    }
+  }
+}

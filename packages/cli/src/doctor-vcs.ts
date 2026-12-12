@@ -1,42 +1,64 @@
-// The narrow `doctor` check of a repository's GitHub settings (claim 12; REQ-VCS-005 and REQ-TEAM-003
-// in part). With `--vcs github`, `temrax doctor` reads, read only and through `vcs-github`, whether
-// the merge queue is the only path into the target branch and whether the required workflow is
-// bound to its source, and reports each problem as an error. It changes no setting.
+// Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
+// branch rules. The single-user local bench emulates a team with a specific pull target.
 import { ghCommand } from '@temrax/ci-github-actions';
-import { AdapterRefusal } from '@temrax/core/vcs';
-import { PlatformUnavailable, readQueueSettings } from '@temrax/vcs-github';
+import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
+import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
+import {
+  githubCapabilities,
+  PlatformUnavailable,
+  readQueueSettings,
+  type QueueSettingsFinding,
+  type QueueSettingsReport,
+} from '@temrax/vcs-github';
+import { openLocalVcs } from '@temrax/vcs-local';
+import type { Check } from './doctor.ts';
 import type { Host } from './host.ts';
-import { requiredValue } from './options.ts';
+import { hostPath, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import { vcsChoice } from './pull-vcs.ts';
-import { repositoryName } from './review-input.ts';
+import { pullRequestNumber, repositoryName } from './review-input.ts';
 
-/** The options of the check: `--vcs github` with its `gh` and the repository's name. */
 export const VCS_DOCTOR_OPTIONS = {
   '--vcs': 'value',
   '--gh': 'value',
   '--repository-name': 'value',
+  '--repository': 'value',
+  '--pull-request': 'value',
 } as const;
 
 /** The check's ID in the doctor report. */
 export const VCS_SETTINGS_CHECK = 'vcs.github.settings';
 
-export interface VcsDoctorRequest {
-  readonly gh: string;
-  readonly repository: string;
-}
+export type VcsDoctorRequest =
+  | { readonly gh: string; readonly repository: string }
+  | { readonly localTarget: () => Promise<VcsCapabilities> };
 
-/** The check the command line asks for, or `null` without `--vcs github`. */
+/** The default local adapter alone supplies no platform evidence. */
 export function vcsDoctorRequest(host: Host, options: ParsedOptions): VcsDoctorRequest | null {
   const chosen = vcsChoice(host, options);
+  const localTarget =
+    options.value('--repository') !== undefined || options.value('--pull-request') !== undefined;
+  if (localTarget && options.value('--vcs') !== 'local')
+    throw new CliRefusal(
+      'invalid_option',
+      'options --repository and --pull-request need --vcs local',
+    );
   if (chosen.vcs === 'local') {
     if (options.value('--repository-name') !== undefined)
       throw new CliRefusal(
         'invalid_option',
         'option --repository-name is taken with --vcs github only',
       );
-    return null;
+    if (!localTarget) return null;
+    const directory = hostPath(host, requiredValue(options, '--repository'), '--repository');
+    const id = pullRequestNumber(requiredValue(options, '--pull-request'));
+    return {
+      localTarget: async () => {
+        const vcs = await openLocalVcs(directory);
+        return (await vcs.readTarget(id)).capabilities;
+      },
+    };
   }
   return {
     gh: chosen.gh!,
@@ -44,51 +66,101 @@ export function vcsDoctorRequest(host: Host, options: ParsedOptions): VcsDoctorR
   };
 }
 
-/** The check in the doctor report's form: `blocked` with the first problem's code, all in `detail`. */
-export interface VcsSettingsCheck {
-  readonly id: typeof VCS_SETTINGS_CHECK;
-  readonly status: 'passed' | 'blocked';
-  readonly reason: string | null;
-  readonly detail: Readonly<Record<string, unknown>>;
-}
-
-/**
- * Reads and judges the settings. Every problem blocks the check; the first one is its reason and all
- * are in its detail, with the required workflows, the required status checks and the rulesets read.
- * A platform that gives no answer blocks it as `platform_unavailable`.
- */
-export async function vcsSettingsCheck(
-  host: Host,
-  request: VcsDoctorRequest,
-): Promise<VcsSettingsCheck> {
-  const blocked = (reason: string, detail: Record<string, unknown> = {}): VcsSettingsCheck => ({
-    id: VCS_SETTINGS_CHECK,
-    status: 'blocked',
+function finding(id: string, reason: string | null, detail: Check['detail']): Check {
+  return {
+    id,
+    status: reason === null ? 'passed' : 'blocked',
     reason,
     detail,
+  };
+}
+
+/** The first problem gives the reason. The detail retains all findings in order. */
+function settingsCheck(report: QueueSettingsReport): Check {
+  return finding(VCS_SETTINGS_CHECK, report.problems[0]?.code ?? null, { ...report });
+}
+
+/** The gate's choice of merge path, including the substitute on the local bench. */
+function teamMergeCheck(capabilities: VcsCapabilities): Check {
+  const path = teamMergePath(capabilities);
+  return finding('team.merge-path', path === 'blocked' ? 'queue_missing' : null, {
+    path,
+    queue: capabilities.queue,
+    soleWriter: capabilities.soleWriter,
+    conditionalUpdate: capabilities.conditionalUpdate,
   });
-  let report;
+}
+
+// The local substitutes apply only to the bench. They make no claim about a hosted repository.
+async function localChecks(read: () => Promise<VcsCapabilities>): Promise<Check[]> {
+  let target: VcsCapabilities;
+  try {
+    target = await read();
+  } catch (error) {
+    const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
+    return [finding('vcs.local.target', reason, {})];
+  }
+  const detail = {
+    emulation: 'vcs-local',
+    requiredCheck: target.requiredCheck,
+    soleWriter: target.soleWriter,
+  };
+  return [
+    finding(
+      'team.required-check',
+      target.requiredCheck === 'local-gate' ? null : 'required_check_missing',
+      detail,
+    ),
+    finding(
+      'team.direct-path',
+      target.soleWriter === 'single-user-repository' ? null : 'direct_path',
+      detail,
+    ),
+    teamMergeCheck(target),
+  ];
+}
+
+/** Neither configuration can turn off a team check requested by the other. */
+export async function platformChecks(
+  host: Host,
+  request: VcsDoctorRequest | null,
+  configurations: readonly EffectiveConfig[],
+): Promise<Check[]> {
+  const team = configurations.some((config) => operationSettings(config).mode === 'team');
+  if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
+  if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
+
+  let report: QueueSettingsReport;
   try {
     report = await readQueueSettings({
       repository: request.repository,
       runner: host.github?.(request.gh) ?? ghCommand({ program: request.gh }),
     });
   } catch (error) {
-    if (error instanceof PlatformUnavailable) return blocked('platform_unavailable');
-    if (error instanceof AdapterRefusal) return blocked(error.reason);
-    throw error;
+    if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
+    const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
+    return [finding(VCS_SETTINGS_CHECK, reason, {})];
   }
-  const detail = {
-    repository: report.repository,
-    target: report.target,
-    problems: report.problems,
-    workflows: report.workflows,
-    checks: report.checks,
-    notes: report.notes,
-    rulesets: report.rulesets,
+  // A failed read gives no evidence about the queue or either protection.
+  if (!team || report.problems.some(({ code }) => code === 'settings_unreadable'))
+    return [settingsCheck(report)];
+
+  // In team mode the merge-path check owns queue_missing. Keep every other finding in order.
+  const queue = !report.problems.some(({ code }) => code === 'queue_missing');
+  const problems = report.problems.filter(({ code }) => code !== 'queue_missing');
+  const condition = (id: string, codes: readonly QueueSettingsFinding['code'][]): Check => {
+    const problem = problems.find(({ code }) => codes.includes(code));
+    return finding(id, problem?.code ?? null, { repository: request.repository });
   };
-  const [first] = report.problems;
-  return first === undefined
-    ? { id: VCS_SETTINGS_CHECK, status: 'passed', reason: null, detail }
-    : blocked(first.code, detail);
+  return [
+    settingsCheck({ ...report, problems }),
+    condition('team.required-check', [
+      'required_workflow_missing',
+      'required_workflow_exempt',
+      'required_workflow_unbound',
+      'check_unbound',
+    ]),
+    condition('team.direct-path', ['direct_path', 'bypass', 'bypass_unreadable']),
+    teamMergeCheck(githubCapabilities({ queue })),
+  ];
 }

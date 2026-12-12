@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-queue",
+  "kind": "SHIP",
+  "initialState": "toy-team-shelf",
+  "input": "Submit the kite and boat together to the shelf queue. Update the boat if the shelf changes."
+}
