@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-restock",
+  "kind": "SHIP",
+  "reference": "toy-restock-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "The kite arrives after the boat check. The only evidence for the boat covers the empty shelf, so the retry must leave the kite in place.",
+    "expected": {
+      "outcome": "blocked",
+      "reason": "stale_base"
+    }
+  }
+}

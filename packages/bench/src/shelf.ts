@@ -2,12 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createLocalVcs } from '@temrax/vcs-local';
 
-export async function createShelf(root: string, initialState: string) {
-  if (initialState !== 'toy-still-shelf' && initialState !== 'toy-moving-shelf') {
-    throw new Error('Unknown shelf: ' + initialState);
-  }
-  const directory = join(root, 'shelf.git');
-  const vcs = await createLocalVcs(directory);
+export function shelfGit(root: string, directory: string) {
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
@@ -22,7 +17,7 @@ export async function createShelf(root: string, initialState: string) {
     GIT_AUTHOR_DATE: '2001-02-03T04:05:06Z',
     GIT_COMMITTER_DATE: '2001-02-03T04:05:06Z',
   };
-  function git(args: string[], input?: string) {
+  return function git(args: string[], input?: string) {
     return execFileSync('git', ['--git-dir', directory, ...args], {
       cwd: root,
       env,
@@ -30,7 +25,16 @@ export async function createShelf(root: string, initialState: string) {
       encoding: 'utf8',
       windowsHide: true,
     }).trim();
+  };
+}
+
+export async function createShelf(root: string, initialState: string) {
+  if (initialState !== 'toy-still-shelf' && initialState !== 'toy-moving-shelf') {
+    throw new Error('Unknown shelf: ' + initialState);
   }
+  const directory = join(root, 'shelf.git');
+  const vcs = await createLocalVcs(directory);
+  const git = shelfGit(root, directory);
   const tree = git(['mktree'], '');
   function commit(message: string, parent?: string) {
     return git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message]);
