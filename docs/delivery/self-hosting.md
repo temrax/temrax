@@ -251,6 +251,12 @@ and nothing is written anywhere. The other sources come from the host's variable
 that carries them on: the trigger itself passes only the repository and the root, so an older pin
 collects into the named root with its defaults.
 
+**Claude Code session markers.** The repository registers the [background hooks](../design/client-hooks.md)
+but leaves recording off by default. To enable it, set `TEMRAX_OBS_OBSERVATION_ROOT` in the
+user environment to the absolute path of an existing directory before starting Claude Code.
+Use a path without symbolic links or junctions. To turn recording off, unset the variable
+and restart Claude Code. Without it the hooks write nothing.
+
 **The measurement line of a pull request (REQ-OBS-019).** From configuration version 7 the
 project alone enables the line with `observation.measurementLine: true` (default off). Only
 versions 1 through 6 use `TEMRAX_OBS_<NAMESPACE>_MEASUREMENT_LINE=on`. The
