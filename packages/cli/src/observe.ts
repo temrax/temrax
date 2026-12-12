@@ -20,6 +20,8 @@ import {
   readCommitDeliveries,
   readDecisionCommits,
   readDeliveryMerges,
+  readProcessHistory,
+  reportVersion2,
   readWorktrees,
   type SessionPlace,
   selectStream,
@@ -100,6 +102,7 @@ export const OBSERVE_OPTIONS = {
   '--project-folder': 'list',
   '--codex-home': 'list',
   '--measurement-line': 'value',
+  '--report-version': 'value',
   '--main': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
@@ -126,6 +129,7 @@ const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
+  readonly reportVersion: '2' | '3';
   readonly github: GitHubObservation;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
@@ -291,6 +295,7 @@ function observeRequest(
     root: root.path,
     configDir: base.configDir,
     stream: choice(options, '--stream', STREAMS, 'operational'),
+    reportVersion: choice(options, '--report-version', ['2', '3'] as const, '3'),
     main,
     deliveryPattern,
     claudeProjects: claude.path,
@@ -1037,7 +1042,29 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     delivery,
     merges: merges.merges.filter((merge) => merge.delivery === delivery),
   }));
+  const oldest = merges.merges[0];
+  const newest = merges.merges.at(-1);
+  const history =
+    request.reportVersion === '2' || !oldest || !newest
+      ? []
+      : await readProcessHistory(
+          request.repository,
+          {
+            base: oldest.base ?? oldest.commit,
+            tip: newest.commit,
+          },
+          {
+            rules: ['AGENTS.md', '.githooks'],
+            configuration: ['temrax.config.json'],
+            pin: ['temrax.pin.json'],
+            tooling: ['scripts', '.github/workflows'],
+          },
+        ).catch((error: unknown) => {
+          if (!(error instanceof GitReadFailure)) throw error;
+          return [];
+        });
   const analysis = analyze({
+    history,
     journalLines: selected.lines,
     attribution: attributeUsage(selected.lines),
     deliveries,
@@ -1065,7 +1092,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const report = buildReport({
+  const current = buildReport({
     analysis,
     journalLines: selected.lines,
     stream: request.stream,
@@ -1073,6 +1100,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     observedAt,
     run,
   });
+  const report = request.reportVersion === '2' ? reportVersion2(current) : current;
   const written = writeReport(request.root, settings, report);
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).

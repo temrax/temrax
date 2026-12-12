@@ -73,11 +73,16 @@ export {
 export {
   changedGroups,
   checkProcessGroups,
+  readProcessHistory,
   readProcessState,
+  type ProcessRevision,
+  type ChangeSize,
   type ProcessGroups,
   type ProcessState,
 } from './process-state.ts';
 export { compareGateDecisions, type GateAgreement } from './gate-comparison.ts';
+export type { ProcessView } from './process-view.ts';
+export type { ProcessFacts, RoleRun } from './process-facts.ts';
 export {
   defaultPredicate,
   mergedWithRouterApprovalPredicate,
@@ -107,6 +112,7 @@ export {
   renderReport,
   REPORT_FORMAT,
   reportJson,
+  reportVersion2,
   selectStream,
   writeReport,
   type AmountState,
@@ -118,6 +124,7 @@ export {
   type GapId,
   type GapView,
   type ObservationReport,
+  type ObservationReportV2,
   type ReportInput,
   type RunFacts,
   type UnattributedView,

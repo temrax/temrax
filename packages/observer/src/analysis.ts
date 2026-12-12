@@ -30,6 +30,9 @@ import {
 import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
+import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
+import type { ProcessRevision } from './process-state.ts';
+import { copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { resolvedVersions } from './work-gaps.ts';
 
@@ -47,6 +50,8 @@ export interface UsageAttribution {
 }
 
 export interface AnalysisInput {
+  /** Optional snapshot of the selected main line for size and process fingerprints. */
+  readonly history?: readonly ProcessRevision[];
   /** The journal's lines; each is read with `readJournalEntry`, a refused one is counted. */
   readonly journalLines: readonly string[];
   readonly attribution: UsageAttribution;
@@ -63,6 +68,7 @@ export type SharedPart = 'review' | 'qa' | 'verification' | 'gate';
 
 export interface DeliveryAnalysis {
   readonly delivery: string;
+  readonly processFacts: ProcessFacts;
   readonly judgement: Judgement;
   /** Every valued usage of the delivery, each once: responses and attempts, failed ones too. */
   readonly cost: ValuationTotal;
@@ -263,6 +269,8 @@ function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, Att
 
 interface RouterAttempt {
   readonly usage: Of<'usage'>;
+  /** Only attempts attached to a review outcome have a result digest. */
+  readonly result?: string;
   readonly recordedUsd: number | null;
   readonly operation: 'review' | 'qa' | 'role' | 'work';
 }
@@ -508,6 +516,7 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
         if (usage?.kind !== 'usage') continue;
         attempts.set(usage.eventId, {
           usage,
+          result: digest,
           recordedUsd:
             cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
               ? cost.payload.amountUsd
@@ -558,7 +567,7 @@ function spanKey(event: Of<'time_span'>): string {
   ]);
 }
 
-function closedSpans(events: readonly Of<'time_span'>[]) {
+export function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
   const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
   // A start while its span is open and an end without an open start cannot be paired: counted.
@@ -675,6 +684,10 @@ function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | un
 export function analyze(input: AnalysisInput): Analysis {
   const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
+  const history = observedHistory(
+    copyHistory(input.history === undefined ? [] : input.history),
+    events,
+  );
   const facts = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
@@ -856,6 +869,14 @@ export function analyze(input: AnalysisInput): Analysis {
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
       delivery: id,
+      processFacts: {
+        ...gitFacts(delivery, own, history),
+        roles: roleRuns(
+          held,
+          (event) => units.get(event.eventId)?.role,
+          (event) => attempts.get(event.eventId)?.result,
+        ),
+      },
       judgement: predicate.judge(delivery, events),
       cost,
       costByPart,

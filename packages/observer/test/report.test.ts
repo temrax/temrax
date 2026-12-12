@@ -114,7 +114,7 @@ test('the recorded journal is a valid chain of invented events', () => {
 
 test('a report from the recorded journal: figures with coverage and gaps, deliveries by fixed id', () => {
   const report = reportOf(recorded);
-  assert.equal(report.format, 'temrax-observation-report/2');
+  assert.equal(report.format, 'temrax-observation-report/3');
   assert.deepEqual(report.journal, {
     lines: 24,
     refusedLines: 0,
@@ -733,7 +733,13 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
       'outside the reading 3 of 40 lines (`(other)`, `message.example_part`, `toolLimits`)',
     ),
   );
+  const first = analysis.deliveries[0]!;
+  const processFacts = {
+    ...first.processFacts,
+    roles: [{ role: 'author', client: 'editor', model: 'a/path', effort: null }],
+  };
   const twins: [string, unknown, unknown][] = [
+    ['a path in a role', { ...analysis, deliveries: [{ ...first, processFacts }] }, run],
     ['older readings kept as text', analysis, { ...run, olderReadingKept: '1' }],
     ['no count of older readings', analysis, (({ olderReadingKept, ...rest }) => rest)(run)],
     [
