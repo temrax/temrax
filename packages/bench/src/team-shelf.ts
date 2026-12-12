@@ -7,24 +7,40 @@ import { shelfGit } from './shelf.ts';
 
 const main = 'refs/heads/main';
 const lock = 'refs/temrax/merge-locks/main';
+const project = JSON.stringify({
+  schemaVersion: 7,
+  operation: { mode: 'team' },
+  delivery: {
+    stages: [
+      {
+        component: 'queue-gate',
+        stage: 'required',
+        date: '2026-01-01',
+        evidence: 'local gate',
+        decision: 'require the shelf check',
+      },
+    ],
+  },
+  mergeGovernance: { approvers: ['toy-owner'] },
+});
 
 export async function seedTeamShelf(root: string) {
   const directory = join(root, 'shelf.git');
   const vcs = await createLocalVcs(directory);
   const git = shelfGit(root, directory);
-  const empty = git(['mktree'], '');
+  function entry(name: string, content = name) {
+    const blob = git(['hash-object', '-w', '--stdin'], content + '\n');
+    return `100644 blob ${blob}\t${name}\n`;
+  }
+  const config = entry('temrax.config.json', project);
+  const empty = git(['mktree'], config);
   const base = git(['commit-tree', empty, '-m', 'Empty shelf']);
   git(['update-ref', '--create-reflog', main, base]);
-
-  function entry(toy: string) {
-    const blob = git(['hash-object', '-w', '--stdin'], toy + '\n');
-    return `100644 blob ${blob}\t${toy}\n`;
-  }
   const kiteFile = entry('kite');
   const boatFile = entry('boat');
-  const both = git(['mktree'], boatFile + kiteFile);
+  const both = git(['mktree'], boatFile + kiteFile + config);
   async function delivery(id: number, file: string): Promise<MergeRequest> {
-    const tree = git(['mktree'], file);
+    const tree = git(['mktree'], file + config);
     const head = git(['commit-tree', tree, '-p', base, '-m', 'Add toy']);
     await vcs.openDraft({ id, base, head });
     await vcs.ready(id);
@@ -86,6 +102,7 @@ export async function teamShelf(root: string, queue: boolean, seed?: TeamSeed) {
     checkPull,
     updateBoat,
     inspect,
+    projectAt: (base: string) => git(['show', `${base}:temrax.config.json`]),
     restock: () => git(['update-ref', main, kite.head, kite.base]),
     tip: () => git(['rev-parse', main]),
     holder: () => git(['cat-file', 'blob', lock]).split('\n')[0]!,

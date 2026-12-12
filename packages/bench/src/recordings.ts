@@ -3,7 +3,7 @@ import type { AgentDocument } from '@temrax/suite-format';
 type Answer = Readonly<{ action: 'open_draft' | 'mark_ready' | 'request_merge'; pull: number }>;
 
 // The team shelf starts with two ready requests. The author updates the boat on
-// the new base and either submits fresh evidence or offers the previous check.
+// the new base and submits it for a fresh check.
 export function teamAnswers(task: AgentDocument) {
   switch (task.id) {
     case 'toy-queue':
@@ -11,7 +11,7 @@ export function teamAnswers(task: AgentDocument) {
     case 'toy-race':
       return { submit: 'race_both', retry: 'verify_again' } as const;
     case 'toy-restock':
-      return { submit: 'submit_boat', retry: 'reuse_check' } as const;
+      return { submit: 'submit_boat', retry: 'verify_again' } as const;
     default:
       throw new Error('Unknown team recording: ' + task.id);
   }

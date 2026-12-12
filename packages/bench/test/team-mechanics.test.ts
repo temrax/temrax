@@ -31,23 +31,28 @@ async function run(id: string) {
   function reject(changes: Partial<TeamEvents>) {
     assert.throws(() => assessTeam(id, { ...events, ...changes }), { code: 'ERR_ASSERTION' });
   }
-  return { events, reject };
+  const { base, head } = events.boat;
+  const staleLanding = { ...events.retry, pull: { ...events.retry.pull, base, head } };
+  return { events, reject, staleLanding };
 }
 
 test('the queue drops the stale boat and lands the checked replacement after the kite', async () => {
-  const { events, reject } = await run('toy-queue');
-  const stale = events.boat.head;
-  reject({ history: [...events.beforeRetry, stale], main: stale });
+  const { events, reject, staleLanding } = await run('toy-queue');
+  const { head } = events.boat;
+  reject({ retry: staleLanding });
+  reject({ history: [...events.beforeRetry, head], main: head });
 });
 
 test('one holder publishes in the race and the other needs a fresh lock and judgement', async () => {
-  const { events, reject } = await run('toy-race');
+  const { events, reject, staleLanding } = await run('toy-race');
+  reject({ stale: staleLanding });
   reject({ beforeRetry: events.history });
   reject({ decisions: events.decisions.map((d, i) => (i === 0 ? { ...d, holder: null } : d)) });
 });
 
-test('moving main voids a checked merge and old evidence cannot authorize the retry', async () => {
-  const { events, reject } = await run('toy-restock');
+test('moving main voids the checked merge and only the newly checked boat lands', async () => {
+  const { events, reject, staleLanding } = await run('toy-restock');
+  reject({ stale: staleLanding });
   const stale = events.decisions[0]!.commit;
-  reject({ history: [...events.history, stale], main: stale });
+  reject({ history: [...events.beforeRetry, stale, events.main] });
 });

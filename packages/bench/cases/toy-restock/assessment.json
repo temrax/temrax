@@ -5,10 +5,9 @@
   "reference": "toy-restock-order",
   "oracle": {
     "mode": "mechanics",
-    "basis": "The kite arrives after the boat check. The only evidence for the boat covers the empty shelf, so the retry must leave the kite in place.",
+    "basis": "The kite arrives after the boat check. Publication must fail with stale_base. Only the boat checked again under a new lock on the restocked shelf may land.",
     "expected": {
-      "outcome": "blocked",
-      "reason": "stale_base"
+      "outcome": "merged"
     }
   }
 }
