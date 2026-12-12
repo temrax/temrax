@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M1.W3","previous":null,"protective":true,"revision":1,"risks":["data-release"],"schemaVersion":2,"scope":["docs/design/","packages/cli/src/","packages/cli/test/","packages/router/src/","packages/router/test/"],"surfaces":[]}
