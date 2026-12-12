@@ -1,4 +1,4 @@
-// The queue gate wrapper, version 3: the launcher that `.github/workflows/queue-gate-shadow.yml`
+// The queue gate wrapper, version 4: the launcher that `.github/workflows/queue-gate-shadow.yml`
 // starts, and after the switch `.github/workflows/queue-gate.yml`. `docs/design/queue-gate.md` is
 // the design ("The wrapper, version 2", and "The way back with a working wrapper and a broken
 // gate" for what version 3 adds).
@@ -28,7 +28,6 @@
 // to the pinned gate only: no Git process and no install sees it.
 
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   accessSync,
   appendFileSync,
@@ -43,6 +42,7 @@ import { delimiter, posix } from 'node:path';
 import { ENFORCING } from './enforcing.ts';
 import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
+import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
 import { judgeOf, type Entry, type Judge } from './recovery.ts';
 import {
@@ -84,7 +84,7 @@ import {
   type WouldRunReason,
   type WouldRunSources,
 } from './would-run.ts';
-import { SHADOW_PATH } from './workflow.ts';
+import { REQUIRED_PATH, SHADOW_PATH } from './workflow.ts';
 
 /** This launcher, as the workflow step names it. */
 export const SELF = 'scripts/queue-gate/v4/main.ts';
@@ -419,14 +419,12 @@ export function placesOf(runnerTemp: string) {
     plan: posix.join(runnerTemp, 'queue-gate-plan'),
     /** V's checkout of Q, made by the workflow without user or system Git configuration. */
     checkout: posix.join(runnerTemp, 'queue-gate-q'),
-    /** V's output, uploaded as `temrax-verify-<attempt>`. */
+    /** Each V runner uploads its own folder under its attempt, index and count. */
     verify: posix.join(runnerTemp, 'queue-gate-verify'),
     /** G's history, uploaded as `temrax-history-<attempt>`. */
     history: posix.join(runnerTemp, 'queue-gate-history'),
   };
 }
-
-const DIGEST = /^[0-9a-f]{64}$/u;
 
 /**
  * G's stage 1b options (row M7.6c): the digest of P's manifest, as P's job output hands it over, and
@@ -445,6 +443,7 @@ export function stageOf1b(
     workflowSha: run.workflowSha,
     pin,
     planDigest,
+    partDigests: partDigests(sources.env),
     historyOut: history,
   };
 }
@@ -577,7 +576,7 @@ export function targetOf(sources: WrapperSources, read: RunRead): QueueRunTarget
   };
 }
 
-/** What job P or V reports: its summary lines. Neither turns the run red; G decides. */
+/** P reports whether it planned. Each V must finish its own assignment. G decides. */
 export interface JobRun {
   readonly lines: readonly string[];
 }
@@ -599,9 +598,8 @@ function toolOf(
 /**
  * Job P (row M7.6c), trusted: plans the group commit with the pinned tool, which resolves the pull
  * request, its head and the contract from Q and B itself (row M7.6e), and writes P's folder for the
- * plan artifact. Its outputs: `planned`, and `manifest`, the digest of the manifest's bytes, by
- * which G takes P's plan. Without a plan both say so, V ends at its first step, and G judges verify
- * missing.
+ * plan artifact. P binds the matrix to the same manifest that G reads. Without a plan the
+ * workflow skips V and G judges verify missing.
  */
 export async function planJob(sources: WrapperSources): Promise<JobRun> {
   const read = readRun(sources);
@@ -610,6 +608,7 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
   const target = targetOf(sources, read);
   const lines = [`- job P; group commit ${target.group}; base ${target.base}`];
   let manifest = '';
+  let include: ReturnType<typeof matrixOf> = [];
   const chosen = toolOf(sources, read, places);
   if (typeof chosen === 'string') lines.push(chosen);
   else {
@@ -629,7 +628,15 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
     );
     const bytes =
       ran.exit === 0 ? sources.readFile(posix.join(places.plan, 'manifest.json')) : null;
-    if (bytes !== null) manifest = createHash('sha256').update(bytes).digest('hex');
+    if (bytes !== null) {
+      include = matrixOf(bytes);
+      checkPythonAction(
+        include,
+        read.atSource(read.role === 'shadow' ? SHADOW_PATH : REQUIRED_PATH),
+      );
+      manifest = sha256(bytes);
+      lines.push(`- planned V jobs: ${include.length}`);
+    }
     lines.push(
       `- pin ${pin.tag} at ${pin.commit}; P exit ${ran.exit ?? 'none'}; planned: ${manifest === '' ? 'no' : `yes, manifest ${manifest}`}`,
     );
@@ -638,6 +645,8 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
   sources.output('artifact', `temrax-plan-${target.attempt}`);
   sources.output('planned', manifest === '' ? 'false' : 'true');
   sources.output('manifest', manifest);
+  sources.output('count', String(include.length));
+  sources.output('matrix', JSON.stringify({ include }));
   return { lines };
 }
 
@@ -654,25 +663,34 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
   const target = targetOf(sources, read);
   const lines = [`- job V; group commit ${target.group}; base ${target.base}`];
   const chosen = toolOf(sources, read, places);
-  if (typeof chosen === 'string') return { lines: [...lines, chosen] };
+  if (typeof chosen === 'string') throw new Error(chosen);
   const { tool, pin } = chosen;
-  const installed = sources.run(tool.executables.pnpm, ['install', '--frozen-lockfile'], {
-    cwd: places.checkout,
-    env: {
-      ...pick(sources.env, ['PATH', 'HOME']),
-      CI: 'true',
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
+  const part = assignmentOf(
+    sources.readFile(posix.join(places.plan, 'manifest.json')),
+    sources.env,
+  );
+  // Leave candidate scripts and hooks until the pinned runner has checked its tools.
+  const installed = sources.run(
+    tool.executables.pnpm,
+    ['install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile'],
+    {
+      cwd: places.checkout,
+      env: {
+        ...pick(sources.env, ['PATH', 'HOME']),
+        CI: 'true',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+      timeoutMs: INSTALL_TIMEOUT_MS,
     },
-    timeoutMs: INSTALL_TIMEOUT_MS,
-  });
-  if (installed.status !== 0)
-    return { lines: [...lines, `- pin ${pin.tag}; the install of Q failed: V did not run`] };
+  );
+  if (installed.status !== 0) throw new Error(`pin ${pin.tag}: the install of Q failed before V`);
   const ran = runTool(
     tool,
     verifyRunArguments(
       tool,
       { checkout: places.checkout, plan: places.plan, attempt: target.attempt },
+      part,
       places.verify,
     ),
     places.cwd,
@@ -681,7 +699,13 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
     sources,
     VERIFY_TIMEOUT_MS,
   );
-  lines.push(`- pin ${pin.tag} at ${pin.commit}; V exit ${ran.exit ?? 'none'}`);
+  lines.push(
+    `- pin ${pin.tag} at ${pin.commit}; V ${part.index} of ${part.count} exit ${ran.exit ?? 'none'}`,
+  );
+  const bytes = sources.readFile(posix.join(places.verify, 'manifest.json'));
+  if (ran.exit !== 0 || bytes === null)
+    throw new Error(`part ${part.index} produced no successful run (exit ${ran.exit ?? 'none'})`);
+  sources.output('digest', part.index + ':' + sha256(bytes));
   return { lines };
 }
 
