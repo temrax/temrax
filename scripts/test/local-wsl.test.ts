@@ -3,7 +3,7 @@ import test from 'node:test';
 import { localPlan, planWithTools, runSelection, wslPlan } from '../ci/local-selection.ts';
 import { installedLinks, runWslFiles, wslDistribution, wslTestArguments } from '../ci/local-wsl.ts';
 
-const script = 'scripts/test/pinned-review.test.ts';
+const script = 'scripts/test/pinned-gate.test.ts';
 const guard = 'scripts/test/ci-select.test.ts';
 const scanner = 'scripts/test/checked-gh.test.ts';
 const router = 'packages/router/test/router.test.ts';
@@ -25,7 +25,7 @@ test('only one explicit distribution enables WSL', () => {
 test('the same selection supplies the host, the WSL files and the reported remainder', () => {
   const changes = ['scripts/ci/plan.ts'];
   const plan = localPlan(changes, { files: [script, scanner, guard, router], read: () => '' });
-  const { run, left } = planWithTools(changes, plan.left, () => false);
+  const { run, left } = planWithTools(changes, plan.left, () => ({ gitleaks: false, gh: false }));
   const lines: string[] = [];
   const host: string[] = [];
   runSelection(
@@ -48,8 +48,8 @@ test('the same selection supplies the host, the WSL files and the reported remai
   ]);
 });
 
-test('only selected scanner users under a changed root cause a tool probe', (t) => {
-  const probe = t.mock.fn(() => true);
+test('only selected tool users under a changed root cause a tool probe', (t) => {
+  const probe = t.mock.fn(() => ({ gitleaks: true, gh: false }));
   const left = [scanner, script].map((file) => ({ file, reason: 'host' }));
   const changes = ['scripts/example.ts'];
   assert.deepEqual(planWithTools(changes, left), { run: [], left });
@@ -58,6 +58,11 @@ test('only selected scanner users under a changed root cause a tool probe', (t) 
   assert.equal(probe.mock.callCount(), 0);
   assert.deepEqual(planWithTools(changes, left, probe).run, [scanner, script]);
   assert.equal(probe.mock.callCount(), 1);
+  const review = { file: 'scripts/test/pinned-review.test.ts', reason: 'host' };
+  assert.deepEqual(planWithTools(changes, [review], probe).left, [
+    { ...review, reason: 'needs gh' },
+  ]);
+  assert.equal(probe.mock.callCount(), 2);
 });
 
 test('the workspace links suffice for unit tests beside the dedicated integration jobs', () => {
@@ -70,18 +75,18 @@ test('the workspace links suffice for unit tests beside the dedicated integratio
     'packages/core/test/evidence-seams.test.ts',
   ];
   const deferred = files.map((file) => ({ file, reason: 'host' }));
-  const plan = wslPlan(changes, deferred, { gitleaks: true });
+  const plan = wslPlan(changes, deferred, { gitleaks: true, gh: true });
   assert.deepEqual(plan.run, files.slice(3));
   assert.deepEqual(
     plan.left.map(({ reason }) => reason),
     ['needs Docker', 'needs Linux TypeScript', 'needs pnpm and Linux TypeScript'],
   );
-  assert.deepEqual(wslPlan([], deferred, { gitleaks: true }).left, deferred);
+  assert.deepEqual(wslPlan([], deferred, { gitleaks: true, gh: true }).left, deferred);
 });
 
 test('a single plain test path cannot expand to tests outside the selection', () => {
   const plan = (file: string) =>
-    wslPlan(['scripts/a.ts'], [{ file, reason: 'host' }], { gitleaks: false });
+    wslPlan(['scripts/a.ts'], [{ file, reason: 'host' }], { gitleaks: false, gh: false });
   assert.deepEqual(plan('scripts/test/sub/a.test.ts').run, ['scripts/test/sub/a.test.ts']);
   assert.throws(() => plan('scripts/test/sub/*.test.ts'), /plain test path/);
   assert.throws(() => plan('scripts/test/../other.test.ts'), /plain test path/);

@@ -9,7 +9,7 @@ const other = 'packages/router-extra/test/router.test.ts';
 const script = 'scripts/test/pinned-review.test.ts';
 const hook = '.githooks/test/hooks.test.ts';
 const source = 'packages/router/src/index.ts';
-const tools = { gitleaks: false };
+const tools = { gitleaks: false, gh: true };
 
 function deferred(file: string, reason = 'host exclusion') {
   return { file, reason };
@@ -72,7 +72,18 @@ test('the hook users in scripts need the scanner in the distribution', () => {
     run: [],
     left: files.map((file) => deferred(file, 'needs gitleaks')),
   });
-  assert.deepEqual(wslPlan(changes, left, { gitleaks: true }), { run: files, left: [] });
+  assert.deepEqual(wslPlan(changes, left, { ...tools, gitleaks: true }), { run: files, left: [] });
+});
+
+test('only the review starter test needs the default GitHub CLI location', () => {
+  const changes = ['scripts/pinned-review.ts'];
+  const twin = 'scripts/test/pinned-review-gegenprobe.test.ts';
+  const left = [deferred(script), deferred(twin)];
+  assert.deepEqual(wslPlan(changes, left, tools), { run: [script, twin], left: [] });
+  assert.deepEqual(wslPlan(changes, left, { ...tools, gh: false }), {
+    run: [twin],
+    left: [deferred(script, 'needs gh')],
+  });
 });
 
 test('a WSL failure alone changes a successful command to a failure, as does a host failure', () => {

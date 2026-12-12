@@ -84,14 +84,20 @@ function setup(launch: Launch, args: string[], input?: Buffer): string {
   }).trimEnd();
 }
 
-export function wslHasGitleaks(distribution: string, env: NodeJS.ProcessEnv): boolean {
+export interface WslTools {
+  readonly gitleaks: boolean;
+  readonly gh: boolean;
+}
+
+export function probeWslTools(distribution: string, env: NodeJS.ProcessEnv): WslTools {
   const answer = setup({ distribution, env }, [
     '/bin/sh',
     '-ec',
-    'if command -v gitleaks >/dev/null; then echo present; else echo absent; fi',
+    `if command -v gitleaks >/dev/null; then printf 1; else printf 0; fi
+     if test -x /usr/bin/gh; then printf 1; else printf 0; fi`,
   ]);
-  if (answer !== 'present' && answer !== 'absent') throw new Error('WSL tool probe failed');
-  return answer === 'present';
+  if (!/^[01]{2}$/u.test(answer)) throw new Error('WSL tool probe failed');
+  return { gitleaks: answer[0] === '1', gh: answer[1] === '1' };
 }
 
 // Only the fixed program is shell text. The folder, head and validated links are arguments.

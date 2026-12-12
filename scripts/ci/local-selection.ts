@@ -4,7 +4,13 @@ import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isContractTestPath, needsGitleaks } from './gate.ts';
-import { installedLinks, runWsl, wslDistribution, wslHasGitleaks } from './local-wsl.ts';
+import {
+  installedLinks,
+  probeWslTools,
+  runWsl,
+  wslDistribution,
+  type WslTools,
+} from './local-wsl.ts';
 import { isRunnableTest, select, type RepositoryTree } from './select.ts';
 
 const SELECTOR = 'scripts/test/ci-select.test.ts';
@@ -92,11 +98,18 @@ const CI_TOOLS = new Map([
   ['packages/core/test/packed.test.ts', 'pnpm and Linux TypeScript'],
 ]);
 
+function requiredTool(file: string): keyof WslTools | undefined {
+  if (needsGitleaks(file)) return 'gitleaks';
+  // The starter checks this location even when the pinned command itself is a fixture.
+  if (file === 'scripts/test/pinned-review.test.ts') return 'gh';
+  return undefined;
+}
+
 /** Partition only the selector's remainder. No filesystem discovery can add a test. */
 export function wslPlan(
   changes: readonly string[],
   deferred: LocalPlan['left'],
-  tools: { readonly gitleaks: boolean } | undefined,
+  tools: WslTools | undefined,
 ): LocalPlan {
   if (!tools) return { run: [], left: deferred };
   const roots = new Set(changes.map((path) => /^(scripts|packages\/[^/]+)\//u.exec(path)?.[1]));
@@ -110,7 +123,8 @@ export function wslPlan(
     }
     if (!isContractTestPath(row.file) || !isRunnableTest(row.file))
       throw new Error(`expected a plain test path for WSL: ${row.file}`);
-    const tool = needsGitleaks(row.file) && !tools.gitleaks ? 'gitleaks' : CI_TOOLS.get(row.file);
+    const required = requiredTool(row.file);
+    const tool = required && !tools[required] ? required : CI_TOOLS.get(row.file);
     if (tool) left.push({ file: row.file, reason: `needs ${tool}` });
     else run.push(row.file);
   }
@@ -121,11 +135,10 @@ export function wslPlan(
 export function planWithTools(
   changes: readonly string[],
   left: LocalPlan['left'],
-  hasGitleaks?: () => boolean,
+  probe?: () => WslTools,
 ): LocalPlan {
-  const plan = wslPlan(changes, left, hasGitleaks && { gitleaks: true });
-  if (hasGitleaks && plan.run.some(needsGitleaks) && !hasGitleaks())
-    return wslPlan(changes, left, { gitleaks: false });
+  const plan = wslPlan(changes, left, probe && { gitleaks: true, gh: true });
+  if (probe && plan.run.some(requiredTool)) return wslPlan(changes, left, probe());
   return plan;
 }
 
@@ -367,7 +380,7 @@ async function main(): Promise<void> {
     const { run, left } = planWithTools(
       changes,
       plan.left,
-      distribution ? () => wslHasGitleaks(distribution, env) : undefined,
+      distribution ? () => probeWslTools(distribution, env) : undefined,
     );
     const failed = runSelection(
       { run: plan.run, left },

@@ -14,8 +14,10 @@ committed packages in Linux so no import points back into the Windows worktree. 
 a fresh home, temporary directory and Linux tool path. This runs trusted branch code with
 the distribution user's rights.
 
-The command installs nothing. It leaves the workflow's pytest and Docker integrations,
-the tests requiring the native Linux TypeScript installation and any hook tests missing
-gitleaks to CI, with a reason per file. Run up to three files at once, time the WSL part
-and count a failed or timed-out file against the command even when the host passed.
+The distribution needs Node, Git and standard Linux utilities including GNU `timeout`.
+The command installs nothing. It leaves the workflow's pytest and Docker integrations
+and the tests requiring native Linux TypeScript to CI. The hook tests need `gitleaks`
+on the Linux path and the review starter test needs `/usr/bin/gh`. A missing tool
+keeps its test in CI with the reason shown. Up to three files run at once and share a
+ten-minute limit. The summary gives the WSL duration and either part can fail the command.
 The merge group still runs the complete CI plan.
