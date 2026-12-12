@@ -43,6 +43,9 @@ test("T4: this repository's own configuration is version 5 or later and keeps it
     freeText: false,
     paths: 'shorten',
     predicate: 'merged-router-approval',
+    ...(version >= 7
+      ? { measurementLine: JSON.parse(text).observation.measurementLine ?? false }
+      : {}),
   });
 });
 
@@ -73,10 +76,7 @@ test('T3: a version-1 project resolves exactly as before, without an observation
 test('a version-2 project fills observation defaults below its own values', () => {
   const full = resolveConfig({ project: versionTwo });
   assert.equal(full.schemaVersion, 2);
-  assert.deepEqual(
-    full.schemaVersion === 2 && full.observation,
-    JSON.parse(versionTwo).observation,
-  );
+  assert.deepEqual(observationSettings(full), JSON.parse(versionTwo).observation);
   const partial = resolveConfig({
     project: json({ schemaVersion: 2, observation: { freeText: true } }),
   });
@@ -105,8 +105,8 @@ test("the CLI's version-1 run override keeps working beside a version-2 project"
 
 test('claim 8: layers refuse an unknown version and an invalid observation beside valid twins', () => {
   for (const [layers, code, layer] of [
-    [{ project: '{"schemaVersion":7}' }, 'unsupported_version', 'project'],
-    [{ project: versionOne, override: '{"schemaVersion":7}' }, 'unsupported_version', 'override'],
+    [{ project: '{"schemaVersion":8}' }, 'unsupported_version', 'project'],
+    [{ project: versionOne, override: '{"schemaVersion":8}' }, 'unsupported_version', 'override'],
     [
       { project: '{"schemaVersion":2,"observation":{"destination":"http"}}' },
       'invalid_document',

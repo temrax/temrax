@@ -71,7 +71,7 @@ test('version 5 is version 4 plus operation, review, merge governance and the co
 
 test('claim 8: version 5 reads its example and refuses an unknown version beside it', () => {
   assert.deepEqual(parseConfig(versionFive), JSON.parse(versionFive));
-  refused(versionFive.replace('"schemaVersion": 5', '"schemaVersion": 7'), 'unsupported_version');
+  refused(versionFive.replace('"schemaVersion": 5', '"schemaVersion": 8'), 'unsupported_version');
   refused(versionFive.replace('"schemaVersion": 5', '"schemaVersion": 5.5'), 'invalid_document');
   assert.equal(
     parseConfig(versionFive.replace('"schemaVersion": 5', '"schemaVersion": 50e-1')).schemaVersion,

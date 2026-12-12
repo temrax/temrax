@@ -6,7 +6,7 @@
 // - The review starter (`choosePath`) with the review path in use and a pin after pin-7: a whole
 //   number from 5 takes the review path, with no upper bound; anything else is
 //   `review_unconfigured`.
-// - The contract-head tool against a toy records repository: versions 5 and 6 store the head; an
+// - The contract-head tool against a toy records repository: versions 5 through 7 store the head; an
 //   older version names no contract store (`contract_store_unconfigured`); a version the reader does
 //   not know is unreadable (`config_unreadable`).
 import assert from 'node:assert/strict';
@@ -97,17 +97,27 @@ function recordsAt(
   mkdirSync(records);
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
-  // The data release exists from version 6 on: an older version of this file holds none.
-  const { providerData: _release, ...security } = own.security ?? {};
+  // Keep the fixtures valid when the repository starts granting work in its own file.
+  if (version < 7) {
+    delete own.work;
+    delete own.observation.measurementLine;
+    if (version < 6) delete own.security?.providerData;
+    else if (own.security?.providerData) {
+      for (const entry of own.security.providerData)
+        entry.operations = entry.operations.filter((name: string) => name !== 'work');
+      own.security.providerData = own.security.providerData.filter(
+        (entry: { operations: string[] }) => entry.operations.length > 0,
+      );
+    }
+  }
   const config = {
     ...own,
-    ...(version >= 6 || own.security === undefined ? {} : { security }),
     schemaVersion: version,
     mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] },
   };
   // Version 4 is its own form (no version-5 sections): the schema package's fixture.
   const text =
-    version === 4
+    version < 5
       ? readFileSync(new URL('packages/schema/test/fixtures/config-v4/evidence.json', ROOT), 'utf8')
       : `${JSON.stringify(config, null, 2)}\n`;
   writeFileSync(join(records, 'temrax.config.json'), text);
@@ -141,8 +151,9 @@ const HEAD_ROWS: readonly (readonly [
 ])[] = [
   [5, 'stored'],
   [6, 'stored'],
+  [7, 'stored'],
   [4, 'contract_store_unconfigured'],
-  [7, 'config_unreadable'],
+  [8, 'config_unreadable'],
 ];
 
 for (const [version, expected] of HEAD_ROWS)

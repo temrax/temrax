@@ -1,6 +1,7 @@
-import { fromVersion5 } from '@temrax/schema/config';
 import {
   ConfigRefusal,
+  fromVersion5,
+  fromVersion7,
   parseConfig,
   compileSecretPatterns,
   checkConfiguredSecrets,
@@ -10,30 +11,37 @@ import {
   type MergeGovernanceSettings,
   type OperationSettings,
   type ReviewSettings,
+  type WorkSettings,
   contractRefDefault,
   evidenceDefaults,
   executionDefaults,
   mergeGovernanceDefaults,
   observationDefaults,
+  observationDefaultsV7,
   operationDefaults,
   reviewDefaults,
+  workDefaults,
 } from '@temrax/schema/config';
 import { readConfigSource, validateConfigSource, type ConfigSource } from './config-source.ts';
 
 export {
   ConfigRefusal,
   contractRefDefault,
+  fromVersion2,
   fromVersion3,
   fromVersion4,
   fromVersion5,
   fromVersion6,
+  fromVersion7,
   evidenceDefaults,
   executionDefaults,
   mergeGovernanceDefaults,
   observationDefaults,
+  observationDefaultsV7,
   operationDefaults,
   reviewDefaults,
   routerReadDefaults,
+  workDefaults,
 } from '@temrax/schema/config';
 export type {
   ConfigLayer,
@@ -45,6 +53,7 @@ export type {
   EffectiveConfigV4,
   EffectiveConfigV5,
   EffectiveConfigV6,
+  EffectiveConfigV7,
   EffectiveConfigFromV5,
   EvidenceSettings,
   ExecutionSettings,
@@ -54,10 +63,12 @@ export type {
   FindingLevel,
   MergeGovernanceSettings,
   ObservationSettings,
+  ObservationSettingsV7,
   OperationMode,
   OperationSettings,
   RequiredReview,
   ReviewSettings,
+  WorkSettings,
 } from '@temrax/schema/config';
 export type { ConfigSource } from './config-source.ts';
 
@@ -171,6 +182,11 @@ export function mergeGovernanceSettings(config: EffectiveConfig): MergeGovernanc
   return fromVersion5(config) ? config.mergeGovernance : mergeGovernanceDefaults;
 }
 
+/** Older projects have no eligible worker roles. */
+export function workSettings(config: EffectiveConfig): WorkSettings {
+  return fromVersion7(config) ? config.work : workDefaults;
+}
+
 /** Pure layer seam. Project and override text must be supplied by a trusted launcher. */
 export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
   checkOptions(layers, ['project', 'override']);
@@ -191,13 +207,15 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
   // change only router fields, which mean the same in all of them.
   const version = project?.schemaVersion ?? 1;
   let merged: Record<string, unknown> = { ...defaults };
-  if (version !== 1) merged = mergeObjects(merged, { observation: { ...observationDefaults } });
+  if (version >= 2)
+    merged = mergeObjects(merged, {
+      observation: { ...(version >= 7 ? observationDefaultsV7 : observationDefaults) },
+    });
   if (version >= 3)
     merged = mergeObjects(merged, {
       execution: { slots: { ...executionDefaults.slots }, resources: [] },
     });
   if (version >= 4) merged = mergeObjects(merged, { evidence: structuredClone(evidenceDefaults) });
-  // Version 6 keeps every section of version 5 and adds only the project's data release.
   if (version >= 5) {
     merged = mergeObjects(merged, {
       evidence: { git: { contractRef: contractRefDefault } },
@@ -210,6 +228,7 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
     if (project !== undefined && fromVersion5(project) && project.operation?.mode === 'team')
       merged = mergeObjects(merged, structuredClone(teamPreset));
   }
+  if (version >= 7) merged = mergeObjects(merged, { work: structuredClone(workDefaults) });
   if (project) merged = mergeObjects(merged, { ...project });
   if (override) merged = mergeObjects(merged, { ...override });
   merged.schemaVersion = version;

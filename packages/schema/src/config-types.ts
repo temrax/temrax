@@ -10,7 +10,7 @@ export interface RouterConfig {
   readonly maxBudgetUsd: number;
   readonly timeoutMs: number;
   readonly effectLevel: EffectLevel;
-  // Version 4 only; absent means `strict` and 7 days (`routerReadDefaults`), no default is filled.
+  // From version 4. Absent means `strict` and 7 days (`routerReadDefaults`).
   readonly readConfinement?: ReadConfinement;
   readonly qualificationMaxAgeDays?: number;
 }
@@ -39,8 +39,9 @@ export interface SecurityConfig {
   readonly secretPatterns?: readonly string[];
   readonly readProfile?: ReadProfile;
 }
+type ReleasedOperationV6 = 'review' | 'qa' | 'role';
 /** An operation whose request may go to a provider. */
-export type ReleasedOperation = 'review' | 'qa' | 'role';
+export type ReleasedOperation = ReleasedOperationV6 | 'work';
 /** A commit side whose files may go to a provider. */
 export type ReleasedSide = 'base' | 'candidate';
 /**
@@ -48,17 +49,27 @@ export type ReleasedSide = 'base' | 'candidate';
  * to it, the commit sides and whether attached images may, and file classes withheld from it in
  * addition to the global exclusions. It only narrows; it holds no key, endpoint or credential name.
  */
-export interface ProviderRelease {
+export interface ProviderRelease<Operation extends ReleasedOperation = ReleasedOperation> {
   readonly provider: string;
-  readonly operations: readonly ReleasedOperation[];
+  readonly operations: readonly Operation[];
   readonly sides: readonly ReleasedSide[];
   readonly attachments: boolean;
   readonly exclude?: readonly string[];
 }
 /** Version 6's security section: version 5's, plus the project's data release. */
 export interface SecurityConfigV6 extends SecurityConfig {
+  readonly providerData?: readonly ProviderRelease<ReleasedOperationV6>[];
+}
+export interface SecurityConfigV7 extends SecurityConfig {
   readonly providerData?: readonly ProviderRelease[];
 }
+export interface WorkConfig {
+  /** Assignment keys eligible for worker turns. */
+  readonly roles?: readonly string[];
+  readonly timeoutMs?: number;
+  readonly maxConcurrentTurns?: number;
+}
+export type WorkSettings = Required<WorkConfig>;
 export interface StageRecord {
   readonly component: string;
   readonly stage: 'built' | 'accepted' | 'observing' | 'required' | 'suspended';
@@ -76,6 +87,10 @@ export interface ObservationConfig {
   readonly predicate?: string;
 }
 export type ObservationSettings = Required<ObservationConfig>;
+export interface ObservationConfigV7 extends ObservationConfig {
+  readonly measurementLine?: boolean;
+}
+export type ObservationSettingsV7 = Required<ObservationConfigV7>;
 /** The separate slot parameters of version 3 (REQ-SUP-005); times in milliseconds. */
 export interface SlotsConfig {
   readonly load?: number;
@@ -132,7 +147,7 @@ export interface EvidenceConfig {
   readonly git?: {
     readonly approvalRef?: string;
     readonly markerRef?: string;
-    /** Version 5 only: the ref of the contract store. */
+    /** From version 5, the ref of the contract store. */
     readonly contractRef?: string;
   };
   readonly collection?: { readonly recommendAfter?: number };
@@ -150,7 +165,7 @@ export interface EvidenceSettings {
   readonly git: {
     readonly approvalRef: string;
     readonly markerRef: string;
-    /** Present in version 5 only; without it no contract revision can be authorized. */
+    /** Present from version 5. Without it no contract revision can be authorized. */
     readonly contractRef?: string;
   };
   readonly collection: { readonly recommendAfter: number };
@@ -263,8 +278,23 @@ export interface ConfigLayerV6 extends Omit<ConfigLayerV5, 'schemaVersion' | 'se
   readonly schemaVersion: 6;
   readonly security?: SecurityConfigV6;
 }
+export interface ConfigLayerV7 extends Omit<
+  ConfigLayerV6,
+  'schemaVersion' | 'security' | 'observation'
+> {
+  readonly schemaVersion: 7;
+  readonly security?: SecurityConfigV7;
+  readonly observation?: ObservationConfigV7;
+  readonly work?: WorkConfig;
+}
 export type ConfigLayer =
-  ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4 | ConfigLayerV5 | ConfigLayerV6;
+  | ConfigLayerV1
+  | ConfigLayerV2
+  | ConfigLayerV3
+  | ConfigLayerV4
+  | ConfigLayerV5
+  | ConfigLayerV6
+  | ConfigLayerV7;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -293,23 +323,21 @@ export type EffectiveConfigV4 = ConfigLayerV4 &
     readonly execution: ExecutionSettings;
     readonly evidence: EvidenceSettings;
   };
-export type EffectiveConfigV5 = ConfigLayerV5 &
-  EffectiveSections & {
-    readonly observation: ObservationSettings;
-    readonly execution: ExecutionSettings;
-    readonly evidence: EvidenceSettings;
-    readonly operation: OperationSettings;
-    readonly review: ReviewSettings;
-    readonly mergeGovernance: MergeGovernanceSettings;
-  };
-export type EffectiveConfigV6 = ConfigLayerV6 &
-  EffectiveSections & {
-    readonly observation: ObservationSettings;
-    readonly execution: ExecutionSettings;
-    readonly evidence: EvidenceSettings;
-    readonly operation: OperationSettings;
-    readonly review: ReviewSettings;
-    readonly mergeGovernance: MergeGovernanceSettings;
+interface GovernanceSections {
+  readonly observation: ObservationSettings;
+  readonly execution: ExecutionSettings;
+  readonly evidence: EvidenceSettings;
+  readonly operation: OperationSettings;
+  readonly review: ReviewSettings;
+  readonly mergeGovernance: MergeGovernanceSettings;
+}
+export type EffectiveConfigV5 = ConfigLayerV5 & EffectiveSections & GovernanceSections;
+export type EffectiveConfigV6 = ConfigLayerV6 & EffectiveSections & GovernanceSections;
+export type EffectiveConfigV7 = ConfigLayerV7 &
+  EffectiveSections &
+  GovernanceSections & {
+    readonly observation: ObservationSettingsV7;
+    readonly work: WorkSettings;
   };
 export type EffectiveConfig =
   | EffectiveConfigV1
@@ -317,9 +345,10 @@ export type EffectiveConfig =
   | EffectiveConfigV3
   | EffectiveConfigV4
   | EffectiveConfigV5
-  | EffectiveConfigV6;
+  | EffectiveConfigV6
+  | EffectiveConfigV7;
 /** A configuration of version 5 or later: every section of version 5. */
-export type EffectiveConfigFromV5 = EffectiveConfigV5 | EffectiveConfigV6;
+export type EffectiveConfigFromV5 = Exclude<EffectiveConfig, { schemaVersion: 1 | 2 | 3 | 4 }>;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

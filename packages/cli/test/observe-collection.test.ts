@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { join, parse } from 'node:path';
 import test from 'node:test';
-import { acquireLock, type ObservationReport } from '@temrax/observer';
+import { acquireLock, measurementLine, type ObservationReport } from '@temrax/observer';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -233,6 +233,33 @@ test('the staleness line names the collection before; the measurement line is of
   assert.equal(await run(args(project, ['--measurement-line', 'TOY.9']), world.host), EXIT.passed);
   assert.equal(last(world).measurementLine, null);
 });
+
+for (const [schemaVersion, enabled, hostSwitch, expected] of [
+  [7, true, 'off', true],
+  [7, false, 'on', false],
+  [7, undefined, 'on', false],
+  [6, undefined, 'off', true],
+] as const) {
+  test(`observe v${schemaVersion} with project switch ${enabled} and host switch ${hostSwitch}`, async (t) => {
+    const world = makeWorld(t);
+    const project = observed(world, {
+      schemaVersion,
+      observation: { ...V2.observation, measurementLine: enabled },
+    });
+    const host = {
+      ...world.host,
+      environment: { ...world.host.environment, [`${PREFIX}MEASUREMENT_LINE`]: hostSwitch },
+    };
+    assert.equal(await run(args(project), host), EXIT.passed);
+    assert.ok(!('measurementLine' in last(world)));
+    assert.equal(await run(args(project, ['--measurement-line', 'TOY.1']), host), EXIT.passed);
+    const output = last(world);
+    const line = measurementLine(reportOf(project.repository, output), 'TOY.1');
+    assert.match(line!, /^Observer: TOY\.1 checked /u);
+    assert.equal('measurementLine' in output, expected);
+    if (expected) assert.equal(output.measurementLine, line);
+  });
+}
 
 test('a head the queue landed on a moved base binds its window and review through its decision record', async (t) => {
   // TOY.1 lands on a main line that moved after the line branched: the squash commit's tree holds a
