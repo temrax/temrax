@@ -170,6 +170,43 @@ the journal without the source files. The recorded comparison uses pull request 
 Its local and queue decisions have the same canonical digest. Removing one reason from the
 local block changes agreement to `different`. Losing a reason line leaves it `unknown`.
 
+### Job times available to the observer
+
+Of the three jobs below, only verification records both endpoints (REQ-OBS-003, REQ-OBS-014).
+Measuring review and queue jobs requires changes to the records their producers write.
+
+- **Review.** The [router job record](router-job-record.md) version 2 binds the result
+  digest but carries no timestamps. Neither result version 1 nor the verdict supplies them.
+  A supervisor receipt covers one process launch. It has no end timestamp or binding to
+  the review result, and a review can involve several launches. The [work markers](observing-work.md)
+  belong to author turns. The pinned starter's `runStartedAt` and `endedAt` include planning,
+  reporting and slot release. The command can even return an existing verdict without running
+  a job. Its unversioned `starter.json` carries no result digest.
+  A proposed `router-job-record` version 3 would capture `timing.startedAt` and `timing.endedAt`
+  around `runBoundJob` in both `review run` and `route`. The result digest and reviewed head
+  would identify the same review across sources. Result version 1 could stay unchanged.
+- **Verification.** [Verify result version 1](verify-contracts.md) already validates the
+  UTC pair `timing.startedAt` and `timing.endedAt`. Its run pseudonym identifies one interval
+  for the bound delivery. Adding step durations would count work twice and could include
+  steps reused from earlier runs. The older `recorded-1` duration alone supplies no endpoints.
+- **Queue.** The [queue run](queue-gate.md) and its paired decision establish the group,
+  run and attempt but contain no start or end. A versioned `queue-run.json` could carry
+  the same timing pair around `judgeQueueRun`, preserving the existing landing checks.
+  The [pull timeline](#pull-request-facts-from-github) measures a queue stay, which can
+  include multiple attempts. Workflow times cover CI. Neither proves the gate job's duration.
+  Adding job seconds to an overlapping queue stay would double count that time.
+
+The [version 2 reader](../../packages/schema/src/observer-event-v2.ts) rejects `time_span`
+and `time/missing_time` from `verify-result` and `gate-queue`. The separate `verify-timing`
+adapter reads the same verify result and emits two version 2 edges of phase `verification`
+and activity `work`. The span ID is the outcome's run pseudonym. Each edge ID depends on
+the adapter, run, event kind and edge, so replaying a copy adds no time.
+
+For a bound `recorded-1` input the adapter emits one `time/missing_time` gap. Verification
+seconds stay unknown without a measured interval. The live `--verify-results` option
+still accepts only version 1 and waits for the candidate's delivery before collecting
+the outcome and its timing together.
+
 ## Observer event, version 2
 
 [Version 2](../../packages/schema/observer-event-v2.schema.json) adds measurements while keeping
