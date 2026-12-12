@@ -22,12 +22,12 @@ import {
 import type { Host } from './host.ts';
 import { rootState } from './observe-root.ts';
 import { EXIT, type ExitCode } from './outcome.ts';
-import { hostPath } from './settings.ts';
+import { hostPath } from './options.ts';
 
-const inputDeadlineMs = 1500;
+type HookHost = Pick<Host, 'platform' | 'environment' | 'stdin' | 'now'>;
 
 // EOF completes the object. A stalled pipe must release the process even if a prefix parses.
-function readInput(input: Readable): Promise<Buffer | null> {
+function readInput(input: Readable, timeoutMs: number): Promise<Buffer | null> {
   return new Promise((done) => {
     const chunks: Buffer[] = [];
     let length = 0;
@@ -46,7 +46,7 @@ function readInput(input: Readable): Promise<Buffer | null> {
       if (length > HOOK_INPUT_BYTES) abort();
       else chunks.push(chunk);
     };
-    const timer = setTimeout(abort, inputDeadlineMs);
+    const timer = setTimeout(abort, timeoutMs);
     input.once('error', abort);
     input.once('close', abort);
     input.once('end', complete);
@@ -55,7 +55,11 @@ function readInput(input: Readable): Promise<Buffer | null> {
 }
 
 /** A background hook has no diagnostic or control channel back to the client. */
-export async function observeHook(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function observeHook(
+  argv: readonly string[],
+  host: HookHost,
+  deadline = performance.now() + 1500,
+): Promise<ExitCode> {
   try {
     if (argv.length !== 2 || argv[0] !== '--client' || argv[1] !== 'claude-code')
       return EXIT.passed;
@@ -66,7 +70,9 @@ export async function observeHook(argv: readonly string[], host: Host): Promise<
     if (rootState(host.platform, root) !== 'folder') return EXIT.passed;
     const layout = streamLayout(root, observationDefaults, 'operational');
     const at = (host.now?.() ?? new Date()).toISOString();
-    const bytes = await readInput(host.stdin());
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return EXIT.passed;
+    const bytes = await readInput(host.stdin(), remaining);
     if (bytes === null) return EXIT.passed;
     const marker = projectClaudeHookRecord({ bytes }, at, host.platform);
     if (marker !== null) publishHook(layout, marker);

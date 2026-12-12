@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { join, posix, win32 } from 'node:path';
+import { join, posix } from 'node:path';
 import type { Host } from './host.ts';
-import { choice } from './options.ts';
+import { choice, hostPath } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import { LAUNCHERS } from './providers.ts';
@@ -25,17 +25,7 @@ export const CLIENT_OPTIONS: OptionSpec = {
 const WSL_OPTIONS = ['--wsl-distribution', '--wsl-node', '--wsl-bridge', '--wsl-slot'] as const;
 const DISTRIBUTION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
-// A fully qualified host path: absolute, and on Windows with a drive or share, not a lone root.
-export function hostPath(host: Pick<Host, 'platform'>, value: string, name: string): string {
-  const path = host.platform === 'win32' ? win32 : posix;
-  if (
-    value.includes('\0') ||
-    !path.isAbsolute(value) ||
-    (host.platform === 'win32' && path.parse(value).root.length < 2)
-  )
-    throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
-  return value;
-}
+export { hostPath };
 
 function linuxPath(value: string, name: string): string {
   if (value.includes('\0') || !posix.isAbsolute(value))

@@ -11,7 +11,8 @@ The host must name an existing absolute directory in `TEMRAX_OBS_OBSERVATION_ROO
 rejects links, including linked parents, before opening stdin. It does no project discovery.
 Missing configuration, an unsupported client (including the reserved `codex` and `antigravity`),
 bad input and storage errors all give a silent exit 0. The writer takes one UTF-8 object up to
-1 MiB, stops waiting for input within two seconds and publishes by rename in `hooks/`. It never
+1 MiB. Its input deadline includes loading the hook modules and leaves time for validation
+and publication by rename in `hooks/` within the two-second budget. The command never
 acquires the collection lock. Registration is a separate deployment step.
 
 The projection reads the hook name, session and, when available, turn, child agent, working

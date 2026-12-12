@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { observationDefaults } from '@temrax/core/observation';
 import {
   fileDestination,
@@ -84,6 +87,50 @@ test('the background hook publishes one closed marker, and ignores unrelated eve
     worktree: hash('worktree\n' + input.cwd),
     clientVersion: null,
   });
+  privateValuesAbsent();
+});
+
+test('the CLI writes without a temporary directory and releases a stalled pipe', async (t) => {
+  const { world, root, hooks, privateValuesAbsent } = setup(t);
+  const missing = join(world.root, 'missing');
+  const env = {
+    HOME: world.home,
+    TMPDIR: missing,
+    TEMP: missing,
+    TMP: missing,
+    TEMRAX_OBS_OBSERVATION_ROOT: root,
+  };
+  const command = [
+    fileURLToPath(new URL('../src/main.ts', import.meta.url)),
+    ...args,
+    'claude-code',
+  ];
+  const completed = spawnSync(process.execPath, command, {
+    env,
+    cwd: world.root,
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.deepEqual([completed.status, completed.stdout, completed.stderr], [0, '', '']);
+  const files = readdirSync(hooks);
+  assert.equal(files.length, 1);
+  assert.equal(
+    JSON.parse(readFileSync(join(hooks, files[0]!), 'utf8')).event,
+    input.hook_event_name,
+  );
+  const child = spawn(process.execPath, command, { env, cwd: world.root, timeout: 5000 });
+  let outputBytes = 0;
+  const count = (chunk: Buffer) => {
+    outputBytes += chunk.length;
+  };
+  child.stdout.on('data', count);
+  child.stderr.on('data', count);
+  const closed = once(child, 'close');
+  child.stdin.write(JSON.stringify(input));
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(outputBytes, 0);
+  assert.deepEqual(readdirSync(hooks), files);
   privateValuesAbsent();
 });
 
