@@ -1,0 +1,103 @@
+{
+  "command": "gate",
+  "subcommand": "queue-run",
+  "exit": 1,
+  "outcome": "blocked",
+  "repository": "temrax/temrax",
+  "run": { "id": 48809174327, "attempt": 1 },
+  "base": "c1ebe7427dd0836567231a9e6f07c52325f669b5",
+  "group": "57694a4ddf4a25e38b37631beac717c6dd1b14e7",
+  "pullRequest": 212,
+  "head": "22802db007df68fa719f847ce458a1b5e132fb90",
+  "tree": {
+    "group": "fa96facf1ed067f5a66776f86756a5654ea672b7",
+    "merge": "fa96facf1ed067f5a66776f86756a5654ea672b7"
+  },
+  "entry": {
+    "first": {
+      "outcome": "current",
+      "entry": {
+        "entry": "MQE_lQDOWBOUbc8AAAABWDc-gc4ABgdrzgTPLWI",
+        "pull": 212,
+        "head": "22802db007df68fa719f847ce458a1b5e132fb90"
+      }
+    },
+    "last": {
+      "outcome": "current",
+      "entry": {
+        "entry": "MQE_lQDOWBOUbc8AAAABWDc-gc4ABgdrzgTPLWI",
+        "pull": 212,
+        "head": "22802db007df68fa719f847ce458a1b5e132fb90"
+      }
+    }
+  },
+  "content": {
+    "kind": "rule",
+    "rule": [
+      ".github/workflows/queue-gate-shadow.yml",
+      "scripts/queue-gate/v4/enforcing.ts",
+      "scripts/queue-gate/v4/imports.ts",
+      "scripts/queue-gate/v4/json.ts",
+      "scripts/queue-gate/v4/main.ts",
+      "scripts/queue-gate/v4/module.ts",
+      "scripts/queue-gate/v4/recovery.ts",
+      "scripts/queue-gate/v4/subject.ts",
+      "scripts/queue-gate/v4/tool.ts",
+      "scripts/queue-gate/v4/tree.ts",
+      "scripts/queue-gate/v4/workflow.ts",
+      "scripts/queue-gate/v4/would-run.ts"
+    ],
+    "product": []
+  },
+  "records": {
+    "tips": [
+      { "ref": "refs/temrax/approvals", "commit": "1ced5f88d3fb7054854a18994dba251db859060e" },
+      { "ref": "refs/temrax/choices", "commit": "336197ea7f888a9025e12927c070f29468a130ef" },
+      { "ref": "refs/temrax/contracts", "commit": "688784a273614acd66d19328d061f69fc9971391" },
+      { "ref": "refs/temrax/results", "commit": null },
+      { "ref": "refs/temrax/verdicts", "commit": "95c261b17ba660614dff207c40d4f8495c502c35" }
+    ],
+    "counts": {
+      "refs/temrax/approvals": 7,
+      "refs/temrax/choices": 64,
+      "refs/temrax/contracts": 80,
+      "refs/temrax/results": 0,
+      "refs/temrax/verdicts": 86
+    },
+    "recorded": {
+      "schemaVersion": 1,
+      "kind": "record-tips",
+      "repository": "temrax/temrax",
+      "tips": [
+        { "ref": "refs/temrax/approvals", "commit": "1ced5f88d3fb7054854a18994dba251db859060e" },
+        { "ref": "refs/temrax/choices", "commit": "336197ea7f888a9025e12927c070f29468a130ef" },
+        { "ref": "refs/temrax/contracts", "commit": "688784a273614acd66d19328d061f69fc9971391" },
+        { "ref": "refs/temrax/verdicts", "commit": "95c261b17ba660614dff207c40d4f8495c502c35" }
+      ]
+    }
+  },
+  "contract": "ed8a90b7ab20e913a0d902a23031fe693fd8a5b994fe9d9dabedd813e90447fa",
+  "decision": {
+    "decision": "would-block",
+    "effectLevel": "observing",
+    "digest": "55e5590daa2fdbf0fec67d3440b13c5575d11815a2b024bd41bc1cd755f81572",
+    "reasons": [
+      {
+        "code": "record_stale",
+        "record": "46bba427b1271802fc7dfff6cdb17ada2c8118eca4421afe9a07f712dbafe86d",
+        "role": "review",
+        "surface": null
+      },
+      { "code": "verify_missing", "record": null, "role": null, "surface": null }
+    ],
+    "disclosures": ["observing-no-merge-guarantee"],
+    "required": {
+      "acceptances": [],
+      "assignments": [{ "paths": true, "role": "review", "tags": [] }]
+    }
+  },
+  "verify": null,
+  "reasons": [],
+  "views": [],
+  "judgements": 1
+}

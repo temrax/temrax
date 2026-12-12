@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  readJournalEntry,
+  readObserverEvent,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
 import {
   defaultPredicate,
   mergedWithRouterApprovalPredicate,
   predicateById,
   type DeliveryFacts,
 } from '../src/index.ts';
-import { event, sha256 } from './support/events.ts';
+import { event, journal, sha256 } from './support/events.ts';
 
 // Hand-classified examples (REQ-OBS-004). Delivery TOY.1 merged at 10:00; every time is invented.
 const facts: DeliveryFacts = {
@@ -212,6 +216,72 @@ test('default: request for changes, then approval; outcomes without time that al
     judge([green, review('approve', null), review('approve', null, { role: '' })]).checked,
     true,
   );
+});
+
+function stored(
+  original: ReturnType<typeof review>,
+  round: number,
+  role = 'code',
+  pullRequest = 11,
+) {
+  return readObserverEvent(
+    JSON.stringify({
+      ...original,
+      schemaVersion: 2,
+      occurredAt: null,
+      eventId: sha256(original.eventId + '-store'),
+      source: { ...original.source, adapter: 'review-verdict', clientVersion: null },
+      context: { ...own, role },
+      payload: {
+        ...original.payload,
+        record: sha256(original.eventId),
+        round,
+        binding: {
+          repository: sha256('toy'),
+          pullRequest,
+          base: '1'.repeat(40),
+          head: '2'.repeat(40),
+        },
+        profile: { id: 'toy', family: 'toy', provider: 'toy', model: 'example-1', effort: 'high' },
+        roleState: null,
+      },
+    }),
+  );
+}
+
+test('a version 1 journal keeps its answer when the same reviews reach the store later', () => {
+  const changes = review('request_changes', '2026-01-02T09:15:00Z');
+  const original = journal([green, changes, approved]).map((line) => readJournalEntry(line).event);
+  assert.ok(original.every((item) => item.schemaVersion === 1));
+  assert.deepEqual(judge(original), { checked: true, reasons: [] });
+  assert.deepEqual(judge([...original, stored(approved, 2)]), judge(original));
+  // A recorded role can be more specific than the old router context. Match by result.
+  assert.deepEqual(judge([stored(changes, 1, 'review'), ...original]), judge(original));
+  const untimed = journal([green, review('request_changes', null), review('approve', null)]).map(
+    (line) => readJournalEntry(line).event,
+  );
+  assert.deepEqual(judge(untimed), { checked: false, reasons: ['review_order_unknown'] });
+});
+
+test('only rounds of the same assignment on the same pull are comparable', () => {
+  const changes = review('request_changes', null);
+  const approval = stored(approved, 2);
+  const first = stored(changes, 1);
+  for (const order of [
+    [first, approval],
+    [approval, first],
+  ])
+    assert.equal(judge([green, ...order]).checked, true);
+  for (const other of [
+    stored(changes, 1, 'image'),
+    stored(changes, 1, 'code', 12),
+    stored(changes, 3),
+  ]) {
+    assert.deepEqual(judge([green, approval, other]), {
+      checked: false,
+      reasons: ['review_not_approved'],
+    });
+  }
 });
 
 test('interim: merged and one valid approval of the router bound to the delivery', () => {

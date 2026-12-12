@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "kind": "role-result",
+  "binding": {
+    "repository": "toy-org/toy-repo",
+    "pullRequest": 7,
+    "base": "1111111111111111111111111111111111111111",
+    "head": "2222222222222222222222222222222222222222",
+    "view": {
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "paths": [
+        "packages/toy/src/alpha.ts",
+        "packages/toy/src/beta.ts",
+        "packages/toy/test/alpha.test.ts"
+      ]
+    },
+    "diff": "4444444444444444444444444444444444444444444444444444444444444444",
+    "request": "5555555555555555555555555555555555555555555555555555555555555555",
+    "attachments": [
+      "6666666666666666666666666666666666666666666666666666666666666666",
+      "6666666666666666666666666666666666666666666666666666666666666666"
+    ],
+    "omissions": [],
+    "authors": [
+      {
+        "kind": "author",
+        "family": "toy",
+        "model": "toy-example"
+      }
+    ],
+    "assignment": {
+      "role": "qa-look",
+      "round": 1
+    }
+  },
+  "profile": {
+    "requested": "toy",
+    "used": {
+      "id": "toy",
+      "provider": "example",
+      "family": "example",
+      "model": "example-1",
+      "effort": "high"
+    },
+    "switches": []
+  },
+  "job": {
+    "id": "job-42",
+    "result": "8888888888888888888888888888888888888888888888888888888888888888"
+  },
+  "readProfile": "non-strict",
+  "team": null,
+  "operation": "qa",
+  "state": "owner_needed"
+}
