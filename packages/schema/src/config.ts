@@ -261,8 +261,8 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   checkUnique(review?.second?.tags ?? []);
   // Accounts of the usual platforms compare without case; one account is named once.
   checkUnique((layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()));
-  // Team mode never runs below its guarantee (REQ-TEAM-006): checked where a layer states the mode
-  // and an effect level; the effective result states all of them.
+  // Check stated values on each layer. The effective team configuration supplies all three
+  // levels and both lists, including empty lists for missing project decisions.
   if (layer.operation?.mode !== 'team') return;
   const levels = [
     layer.mergeGovernance?.gate?.effectLevel,
@@ -270,6 +270,15 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
     layer.evidence?.verify?.effectLevel,
   ];
   if (levels.includes('observing')) throw new ConfigRefusal('invalid_document');
+  // Match the gate and the CI wrapper: only the last queue-gate record in list order counts.
+  const stages = layer.delivery?.stages;
+  if (
+    stages !== undefined &&
+    stages.findLast((record) => record.component === 'queue-gate')?.stage !== 'required'
+  )
+    throw new ConfigRefusal('team_queue_gate_required');
+  if (layer.mergeGovernance?.approvers?.length === 0)
+    throw new ConfigRefusal('team_approvers_required');
 }
 
 export function parseConfig(text: string): ConfigLayer {

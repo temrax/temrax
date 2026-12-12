@@ -11,6 +11,7 @@ import {
   resolveConfig,
   reviewSettings,
 } from '@temrax/core/config';
+import teamProject from './fixtures/team-project.json' with { type: 'json' };
 
 const json = JSON.stringify;
 const layer = (sections: Record<string, unknown>, version = 5): string =>
@@ -432,11 +433,11 @@ test('resolveConfig: project values of version 5 merge over the defaults and the
 });
 
 test('resolveConfig: the team preset makes the gate, the verdict and the plan required', () => {
-  const effective = resolveConfig({ project: layer({ operation: { mode: 'team' } }) });
+  const effective = resolveConfig({ project: layer(teamProject) });
   const view = viewOf(effective);
   assert.deepEqual(view.operation, { mode: 'team' });
   assert.deepEqual(view.mergeGovernance, {
-    approvers: [],
+    approvers: ['toy-owner'],
     gate: { effectLevel: 'required' },
     verdict: { effectLevel: 'required' },
   });
@@ -449,7 +450,7 @@ test('resolveConfig: the team preset makes the gate, the verdict and the plan re
 test('resolveConfig: the team preset holds beside other stated plan fields', () => {
   const view = viewOf(
     resolveConfig({
-      project: layer({ operation: { mode: 'team' }, evidence: { verify: { unknown: 'block' } } }),
+      project: layer({ ...teamProject, evidence: { verify: { unknown: 'block' } } }),
     }),
   );
   assert.equal(view.evidence?.verify?.effectLevel, 'required');
@@ -459,8 +460,9 @@ test('resolveConfig: team with all three stated required equals the preset', () 
   const view = viewOf(
     resolveConfig({
       project: layer({
-        operation: { mode: 'team' },
+        ...teamProject,
         mergeGovernance: {
+          ...teamProject.mergeGovernance,
           gate: { effectLevel: 'required' },
           verdict: { effectLevel: 'required' },
         },
@@ -535,7 +537,7 @@ for (const [name, sections] of [
 
 test('resolveConfig: an override of router fields keeps the version-5 sections of the project', () => {
   const effective = resolveConfig({
-    project: layer({ operation: { mode: 'team' }, review: { rounds: 4 } }),
+    project: layer({ ...teamProject, review: { rounds: 4 } }),
     override: layer({ router: { readConfinement: 'non-strict', timeoutMs: 500 } }),
   });
   const view = viewOf(effective);
@@ -552,7 +554,7 @@ test('resolveConfig: a team project cannot be turned single-user by an override'
   assert.throws(
     () =>
       resolveConfig({
-        project: layer({ operation: { mode: 'team' } }),
+        project: layer(teamProject),
         override: layer({ operation: { mode: 'single-user' } }),
       }),
     refusedIn('protected_override', ['override']),
