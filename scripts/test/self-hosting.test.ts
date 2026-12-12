@@ -62,10 +62,6 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
 const PENDING_PATHS: readonly string[] = [
   'packages/schema/ci-verify-plan-v2.schema.json',
   'packages/schema/ci-verify-run-v2.schema.json',
-  'packages/schema/gate-acceptance-v2.schema.json',
-  'packages/schema/review-role-result-v2.schema.json',
-  'packages/schema/review-verdict-v2.schema.json',
-  'packages/schema/verify-plan-approval-v3.schema.json',
 ];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {

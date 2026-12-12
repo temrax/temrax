@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
 import verdictV1 from '../review-verdict-v1.schema.json' with { type: 'json' };
+import roleResultV2 from '../review-role-result-v2.schema.json' with { type: 'json' };
 import roleResultV1 from '../review-role-result-v1.schema.json' with { type: 'json' };
+import acceptanceV2 from '../gate-acceptance-v2.schema.json' with { type: 'json' };
 import acceptanceV1 from '../gate-acceptance-v1.schema.json' with { type: 'json' };
 import gateDecisionV1 from '../gate-decision-v1.schema.json' with { type: 'json' };
 import { refsCollide } from './config.ts';
@@ -27,9 +30,27 @@ export * from './governance-types.ts';
 type Check = (value: unknown) => boolean;
 // Each kind has its own schemas by exact version; every kind reads version 1.
 const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
-  ['verdict', new Map([[1, compileResultSchema(verdictV1)]])],
-  ['role-result', new Map([[1, compileResultSchema(roleResultV1)]])],
-  ['acceptance', new Map([[1, compileResultSchema(acceptanceV1)]])],
+  [
+    'verdict',
+    new Map([
+      [1, compileResultSchema(verdictV1)],
+      [2, compileResultSchema(verdictV2)],
+    ]),
+  ],
+  [
+    'role-result',
+    new Map([
+      [1, compileResultSchema(roleResultV1)],
+      [2, compileResultSchema(roleResultV2)],
+    ]),
+  ],
+  [
+    'acceptance',
+    new Map([
+      [1, compileResultSchema(acceptanceV1)],
+      [2, compileResultSchema(acceptanceV2)],
+    ]),
+  ],
   ['gate-decision', new Map([[1, compileResultSchema(gateDecisionV1)]])],
   ['contract-choice', new Map([[1, compileResultSchema(contractChoiceV1)]])],
 ]);

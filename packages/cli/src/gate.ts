@@ -1,13 +1,12 @@
 // `temrax gate`: the merge path (REQ-GATE-001, -009, -017, REQ-CORE-005), and
 // `temrax gate accept`, the only way an acceptance is made (REQ-GATE-004, -005): interactive, at a
-// terminal, by an approver who types the account. The pull request comes from the VCS adapter (the
+// terminal, by an approver. The pull request comes from the VCS adapter (the
 // local one, or GitHub's with records and reports kept locally), every rule from the base
 // configuration in Git, every record from its store's reader. Merging happens only in
 // the merge step; no option of either command skips a check (REQ-GATE-007).
 // `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { operationSettings } from '@temrax/core/config';
 import {
   AdapterRefusal,
   teamMergePath,
@@ -32,7 +31,7 @@ import type {
   PreliminaryJudged,
   PreliminaryRefusal,
 } from '@temrax/gate';
-import type { EffectiveConfig } from '@temrax/core/config';
+import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
 import {
@@ -103,7 +102,7 @@ export const GATE_ACCEPT_OPTIONS = { ...PULL_OPTIONS, '--surface': 'list' } as c
 const DIGEST = /^[0-9a-f]{64}$/u;
 const SURFACE = /^[a-z][a-z0-9_-]{0,63}$/u;
 
-/** The question `gate accept` asks; the typed account is the acceptance. */
+/** In single-user mode the typed account is the acceptance. */
 export const ACCEPT_QUESTION =
   'Type your approver account to accept these surfaces at this head, or press Enter to cancel: ';
 
@@ -688,6 +687,7 @@ function namedSurfaces(options: ParsedOptions, contract: ContractHead) {
 /** What the approver accepts, shown before the question. */
 function acceptanceText(
   delivery: Delivery,
+  team: boolean,
   head: string,
   tree: string,
   surfaces: readonly { readonly id: string; readonly mode: string; readonly image: string }[],
@@ -700,22 +700,24 @@ function acceptanceText(
     ...surfaces.map(
       (surface) => `  surface   ${surface.id} (${surface.mode}) image ${surface.image}`,
     ),
-    'The account you type accepts exactly these surfaces at this head, as that approver.',
+    team
+      ? 'Your current VCS account will be recorded for this acceptance.'
+      : 'The account you type accepts exactly these surfaces at this head, as that approver.',
   ].join('\n');
 }
 
-/** `temrax gate accept`: shows what is accepted, takes the typed account, writes the record. */
+/** `temrax gate accept`: shows the revision and records explicit consent. */
 async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
   const terminal: Terminal | null = host.terminal?.() ?? null;
   if (terminal === null)
     throw new CliRefusal(
       'terminal_required',
-      'gate accept runs only at a terminal, where the approver types the account',
+      'gate accept runs only at a terminal, where the approver confirms the surfaces',
     );
   const options = parseOptions(argv, GATE_ACCEPT_OPTIONS);
   const delivery = deliveryOf(host, options);
   const surfaces = namedSurfaces(options, delivery.contract);
-  const { pull } = await readPull(host, delivery);
+  const { vcs, pull } = await readPull(host, delivery);
   let configuration: BaseConfiguration;
   let tree: string;
   let images: Awaited<ReturnType<typeof surfaceImages>>;
@@ -739,22 +741,28 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
     return exit;
   };
+  const team = operationSettings(configuration.config).mode === 'team';
   terminal.show(
     acceptanceText(
       delivery,
+      team,
       pull.head,
       tree,
       surfaces.map((surface, index) => ({ ...surface, image: images[index]!.image })),
     ),
   );
-  const account = ((await terminal.ask(ACCEPT_QUESTION)) ?? '').trim();
-  if (account === '') return out(EXIT.domainBlocked, { outcome: 'not_accepted' });
+  const question = team
+    ? 'Type yes to accept these surfaces at this head, or press Enter to cancel: '
+    : ACCEPT_QUESTION;
+  const answer = ((await terminal.ask(question)) ?? '').trim();
+  if (team ? answer !== 'yes' : answer === '')
+    return out(EXIT.domainBlocked, { outcome: 'not_accepted' });
   const written = await writeAcceptance(
     gitGovernanceStore(delivery.repository, 'acceptance'),
     {
       git: delivery.repository,
       repository: delivery.name,
-      account,
+      ...(team ? { vcs } : { account: answer }),
       head: pull.head,
       contract: delivery.digest,
       surfaces: surfaces.map((surface) => surface.id),

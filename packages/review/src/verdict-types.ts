@@ -1,3 +1,4 @@
+import type { AccountReader } from '@temrax/core/vcs';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
 import type { JobResult, ViewBinding } from '@temrax/router';
 import type { ReadProfile, RoleResult, Verdict } from '@temrax/schema/governance';
@@ -5,6 +6,8 @@ import type { Assigned, SwitchChain } from './types.ts';
 
 /** What a finished review job is bound to; values between Temrax modules. */
 export interface VerdictInput {
+  /** Required to attest a team result. */
+  readonly vcs?: AccountReader;
   /** The answer of `assignReview` the job was assigned by. */
   readonly assigned: Assigned;
   /** The router's request binding the job was sent with. */
@@ -22,6 +25,7 @@ export interface VerdictInput {
 }
 
 export type VerdictRefusalCode =
+  | 'account_unavailable'
   | 'review_unconfigured'
   | 'ref_collision'
   | 'job_not_finished'

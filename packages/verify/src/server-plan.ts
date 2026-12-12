@@ -2,13 +2,7 @@
 // confirmation P uses for a pull request head, and the server's own approval for the group commit
 // that V runs under. Both are pure: P reads the published approvals and asks Git for ancestry, and
 // G derives the same approval from P's plan and V's case inventory to compare it with V's.
-import type {
-  BasePlan,
-  CaseGrowth,
-  PlanApprovalV2,
-  PlanBinding,
-  PlanScaffold,
-} from '@temrax/schema/verify';
+import type { BasePlan, Confirmation, PlanBinding, PlanScaffold } from '@temrax/schema/verify';
 import { recordDigest } from './canonical.ts';
 import { planScaffold } from './plan.ts';
 import type { ServerBasis } from './history.ts';
@@ -32,7 +26,7 @@ function instantKey(at: string): string {
 /** A stored confirmation with its digest. */
 export interface StoredConfirmation {
   readonly digest: string;
-  readonly approval: PlanApprovalV2;
+  readonly approval: Confirmation;
 }
 
 /**
@@ -71,7 +65,7 @@ export function chooseConfirmation(
 
 /**
  * The server's own approval of `scaffold` (its plan for the group commit, with V's case inventory)
- * under the confirmation `confirmed`: a version-2 plan approval in the confirmation's mode (the
+ * under the confirmation `confirmed`: a plan approval in the confirmation's mode (the
  * base's own operation mode) by its approver, with its decisions and growth decision, its subject
  * the server's base and tree with the pull request head, and `approvedAt` the time P planned. Its
  * growth basis is the server's (`chooseBasis`, row M7.6b): the package's oldest and newest kept
@@ -80,34 +74,31 @@ export function chooseConfirmation(
  * scaffolds and are not used. It is an artifact record, never stored (decision 4); the same inputs
  * give the same record, so G can derive it and compare its digest with V's.
  */
-export function serverApproval(
-  confirmed: PlanApprovalV2,
+export function serverApproval<T extends Confirmation>(
+  confirmed: T,
   scaffold: PlanScaffold,
   run: { readonly head: string; readonly plannedAt: string; readonly basis: ServerBasis },
-): PlanApprovalV2 {
+): Confirmation {
   const groups = scaffold.groups.map((group) => group.group).sort();
   const decided = confirmed.decisions.map((decision) => decision.group).sort();
   if (JSON.stringify(groups) !== JSON.stringify(decided)) throw new VerifyRefusal('invalid_plan');
   const own = recordDigest(scaffold);
   const { basis } = run;
   const chosen = basis.case === 'found' || basis.case === 'foreign';
-  const growth: CaseGrowth = {
-    ...confirmed.growth,
+  const growthBasis = {
     initial: chosen ? basis.initial! : own,
     previous: chosen ? basis.previous : null,
   };
-  return {
-    schemaVersion: 2,
-    kind: 'plan-approval',
+  // Preserve the confirmation's version and both actor bindings on transfer.
+  const derived = {
+    ...confirmed,
+    growth: { ...confirmed.growth, ...growthBasis },
     binding: scaffold.binding,
     scaffold: own,
-    mode: confirmed.mode,
-    approver: confirmed.approver,
-    decisions: confirmed.decisions,
-    growth,
     approvedAt: run.plannedAt,
     subject: { base: scaffold.binding.base, head: run.head, tree: scaffold.binding.tree },
   };
+  return derived;
 }
 
 /** What P decides for the run before V starts. */

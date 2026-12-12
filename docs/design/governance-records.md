@@ -7,8 +7,9 @@ here: the commands and stores that write the records (review and gate packages),
 themselves. A server will recompute the same bindings later (REQ-GATE-010), so a record carries
 everything its decision rests on.
 
-**Versions.** Each kind is version 1. Its schema and meaning are frozen when the pull request that
-adds them merges; a change is a new version beside it.
+**Versions.** This note describes the frozen version 1 of each kind.
+[Team accounts](team-accounts.md) describes version 2 of the verdict, role result and
+acceptance. The gate decision stays at version 1.
 
 ## Reader
 
@@ -97,9 +98,9 @@ and goes from `api` to `subscription`; a `model` switch goes to another profile.
 `used.id` (with no switch, `requested` equals `used.id`).
 
 `job` is `{ id, result }`: the router job (job form) and the digest of its `result.json` bytes.
-`readProfile` is `strict` or `non-strict`, the read confinement the job ran under. `team` is `null`:
-the place where a later version records a team attestation and the person's VCS account
-(REQ-GATE-013, REQ-TEAM-004); version 1 accepts nothing else there.
+`readProfile` is `strict` or `non-strict`, the read confinement the job ran under. `team` is `null`
+in version 1. Version 2 requires `{ account }` for the person attesting to the result
+(REQ-GATE-013, REQ-TEAM-004).
 
 Rule: `binding.base` and `binding.head` have one length.
 
