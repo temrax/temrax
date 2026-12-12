@@ -1,8 +1,18 @@
 # Recorded examples
 
-One recorded example per telemetry source. Each is built by hand, and every value in it is
-invented: commits, digests and pseudonyms repeat one digit or letter, names start with `example`, and
-paths name an invented `/work/example-project`. None is derived from a recorded session.
+The examples use invented data except for the three public records of pull request 212.
+None is derived from a recorded client session.
+
+The `-212.json` examples cover the public [queue run](https://github.com/temrax/temrax/actions/runs/48809174327)
+and the first-parent landing of [pull request 212](https://github.com/temrax/temrax/pull/212).
+`queue-run-212.json` is the unnumbered `queue-run-1` wrapper. `decision-212.json` is the
+decision v1 from that artifact. Its canonical bytes match the local decision at digest
+`55e5590daa2fdbf0fec67d3440b13c5575d11815a2b024bd41bc1cd755f81572`, so the same fixture
+serves both adapters. `merge-212.json` holds the `git-1` landing facts.
+
+`verdict-v1.json` and `role-result-v1.json` use toy assignments and profiles.
+`green-record-v1.json` names the SHA-256 digest of the compact JSON of
+`step-record-v1.json`. The tests supply matching run and plan bindings on a verify result.
 
 | File                               | Source adapter      | Format version       | Origin                                                                                                                                                                                                                                                    |
 | ---------------------------------- | ------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

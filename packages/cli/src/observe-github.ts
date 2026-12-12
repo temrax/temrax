@@ -45,6 +45,7 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
 }
 
 export type GitHubObservation = ReturnType<typeof githubObservation>;
+export type LandedPull = PullTarget & { readonly head: string };
 const callTimeoutMs = 10_000;
 
 const invalidAnswer = (error: unknown) =>
@@ -55,7 +56,7 @@ const invalidAnswer = (error: unknown) =>
 // pull request listing is malformed the group listing can still stand on its own.
 async function* readFacts(target: PullTarget, runner: GhRunner) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
-  yield { kind: 'timeline', ...timeline };
+  yield { kind: 'timeline' as const, head, ...timeline };
   const subjects = [
     { kind: 'ci', event: 'pull_request', head },
     { kind: 'group', event: 'merge_group' },
@@ -66,7 +67,7 @@ async function* readFacts(target: PullTarget, runner: GhRunner) {
       yield { kind: subject.kind, runs: await readPullRunTimes(target, runner, subject) };
     } catch (error) {
       if (!invalidAnswer(error)) throw error;
-      yield { kind: 'gap', part: subject.kind, reason: 'invalid_record' };
+      yield { kind: 'gap' as const, part: subject.kind, reason: 'invalid_record' };
     }
   }
 }
@@ -83,19 +84,26 @@ export async function collectGitHub(
       ? merges.at(-1)
       : merges.find((entry) => entry.pullRequest === source.pullRequest);
   const adapter = githubPullSource.adapter;
-  if (!merge) return { adapter, lines: [], read: 0, refused: 1 };
+  if (!merge) return { adapter, lines: [], read: 0, refused: 1, pull: null };
   const { pullRequest, commit, delivery } = merge;
   const target = { repository: source.repository, pullRequest, commit };
   const lines: string[] = [];
   let read = 0;
   let refused = 0;
+  let pull: LandedPull | null = null;
   const records: object[] = [];
   try {
     const runner =
       host.github?.(source.program) ??
       ghCommand({ program: source.program, timeout: callTimeoutMs });
     for await (const facts of readFacts(target, runner)) {
-      records.push(facts);
+      if (facts.kind === 'timeline') {
+        // The timeline reader checked repository, pull number and merge commit. Keep H
+        // for the store join only. The original platform record and its ID stay identical.
+        const { head, ...timeline } = facts;
+        pull = { ...target, head };
+        records.push(timeline);
+      } else records.push(facts);
       if (facts.kind !== 'gap') read++;
     }
   } catch (error) {
@@ -120,8 +128,8 @@ export async function collectGitHub(
     } catch (error) {
       // Even a delivery word that cannot form a safe event context is only a source refusal.
       if (!(error instanceof TypeError)) throw error;
-      return { adapter, lines, read, refused: 1 };
+      return { adapter, lines, read, refused: 1, pull };
     }
   }
-  return { adapter, lines, read, refused };
+  return { adapter, lines, read, refused, pull };
 }

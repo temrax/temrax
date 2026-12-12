@@ -5,6 +5,7 @@ import type {
   GateReasonPayload,
   MergePayloadV2,
   ObservationStream,
+  ObserverEvent,
   ObserverEventV2,
 } from '@temrax/schema/observer-event';
 import { readEvents } from './event-content.ts';
@@ -109,31 +110,47 @@ export function compareGateDecisions(
   stream: ObservationStream,
   delivery: string,
 ): GateAgreement {
+  return gateComparisons(readEvents(journalLines, stream).events, stream)(delivery);
+}
+
+/** The same comparison over the report's single reading of the journal. */
+export function gateComparisons(events: readonly ObserverEvent[], stream: ObservationStream) {
   const children = new Map<string, Reason[]>();
-  const decisions: Decision[] = [];
-  const landings: MergePayloadV2[] = [];
-  const commits = new Set<string>();
-  for (const event of readEvents(journalLines, stream).events) {
+  const decisions = new Map<string, Decision[]>();
+  const merges = new Map<string, Extract<ObserverEvent, { kind: 'merge' }>[]>();
+  for (const event of events) {
+    if (event.stream !== stream) continue;
     if (event.kind === 'gate_reason') {
       const id = event.payload.decisionId;
       const rows = children.get(id) ?? [];
       rows.push(event);
       children.set(id, rows);
-    } else if (event.kind === 'gate_decision' && event.context.delivery === delivery) {
-      decisions.push(event);
-    } else if (event.kind === 'merge' && event.payload.delivery === delivery) {
-      commits.add(event.payload.commit);
-      if (event.schemaVersion === 2) landings.push(event.payload);
+    } else if (event.kind === 'gate_decision') {
+      const id = event.context.delivery!;
+      const rows = decisions.get(id) ?? [];
+      rows.push(event);
+      decisions.set(id, rows);
+    } else if (event.kind === 'merge') {
+      const id = event.payload.delivery;
+      const rows = merges.get(id) ?? [];
+      rows.push(event);
+      merges.set(id, rows);
     }
   }
-  if (!landings.length) return 'unknown';
-  let agreement: GateAgreement = 'equal';
-  for (const merge of landings) {
-    commits.delete(merge.commit);
-    const result = compareLanding(merge, decisions, children);
-    if (result === 'unknown') return 'unknown';
-    if (result === 'different') agreement = 'different';
-  }
-  // A version 1 landing only has a commit and delivery. It needs a matching Git binding.
-  return commits.size === 0 ? agreement : 'unknown';
+  return (delivery: string): GateAgreement => {
+    const landings = merges.get(delivery) ?? [];
+    if (!landings.length) return 'unknown';
+    const commits = new Set(landings.map((landing) => landing.payload.commit));
+    let agreement: GateAgreement = 'equal';
+    for (const event of landings) {
+      if (event.schemaVersion !== 2) continue;
+      const merge = event.payload;
+      commits.delete(merge.commit);
+      const result = compareLanding(merge, decisions.get(delivery) ?? [], children);
+      if (result === 'unknown') return 'unknown';
+      if (result === 'different') agreement = 'different';
+    }
+    // A version 1 landing only has a commit and delivery. It needs a matching Git binding.
+    return commits.size === 0 ? agreement : 'unknown';
+  };
 }

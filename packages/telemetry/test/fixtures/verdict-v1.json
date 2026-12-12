@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "kind": "verdict",
+  "binding": {
+    "repository": "toy-org/toy-repo",
+    "pullRequest": 7,
+    "base": "1111111111111111111111111111111111111111",
+    "head": "2222222222222222222222222222222222222222",
+    "view": {
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "paths": [
+        "packages/toy/src/alpha.ts",
+        "packages/toy/src/beta.ts",
+        "packages/toy/test/alpha.test.ts"
+      ]
+    },
+    "diff": "4444444444444444444444444444444444444444444444444444444444444444",
+    "request": "5555555555555555555555555555555555555555555555555555555555555555",
+    "attachments": [
+      "6666666666666666666666666666666666666666666666666666666666666666",
+      "6666666666666666666666666666666666666666666666666666666666666666"
+    ],
+    "omissions": [],
+    "authors": [
+      {
+        "kind": "author",
+        "family": "toy",
+        "model": "toy-example"
+      }
+    ],
+    "assignment": {
+      "role": "review",
+      "round": 2
+    }
+  },
+  "profile": {
+    "requested": "toy",
+    "used": {
+      "id": "toy",
+      "provider": "example",
+      "family": "example",
+      "model": "example-1",
+      "effort": "high"
+    },
+    "switches": []
+  },
+  "job": {
+    "id": "toy-job.7",
+    "result": "7777777777777777777777777777777777777777777777777777777777777777"
+  },
+  "readProfile": "strict",
+  "team": null,
+  "familyMode": "cross-family",
+  "verdictLine": "VERDICT: APPROVE",
+  "findings": {
+    "blocker": 0,
+    "major": 0,
+    "minor": 2
+  }
+}

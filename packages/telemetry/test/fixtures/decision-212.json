@@ -1,0 +1,36 @@
+{
+  "decision": "would-block",
+  "disclosures": ["observing-no-merge-guarantee"],
+  "effectLevel": "observing",
+  "inputs": {
+    "acceptances": [],
+    "configuration": "ecc2a21ac55a642f43d9a2642093fa5a1a02e8cb22de58a014af01656c37b297",
+    "contract": "ed8a90b7ab20e913a0d902a23031fe693fd8a5b994fe9d9dabedd813e90447fa",
+    "diff": "c9bcef10e89109e7dfbe2ad6187b7ff7a655810e1f7aeff6ed8834abdf1f0a37",
+    "results": [],
+    "verdicts": [],
+    "verify": null
+  },
+  "kind": "gate-decision",
+  "reasons": [
+    {
+      "code": "record_stale",
+      "record": "46bba427b1271802fc7dfff6cdb17ada2c8118eca4421afe9a07f712dbafe86d",
+      "role": "review",
+      "surface": null
+    },
+    { "code": "verify_missing", "record": null, "role": null, "surface": null }
+  ],
+  "required": {
+    "acceptances": [],
+    "assignments": [{ "paths": true, "role": "review", "tags": [] }]
+  },
+  "schemaVersion": 1,
+  "subject": {
+    "base": "c1ebe7427dd0836567231a9e6f07c52325f669b5",
+    "head": "22802db007df68fa719f847ce458a1b5e132fb90",
+    "pullRequest": 212,
+    "repository": "temrax/temrax",
+    "tree": "fa96facf1ed067f5a66776f86756a5654ea672b7"
+  }
+}
