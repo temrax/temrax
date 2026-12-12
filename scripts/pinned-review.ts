@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -10,12 +10,14 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
-import type { loadConfig } from '../packages/core/src/config.ts';
+import type { loadConfig, resolveConfig } from '../packages/core/src/config.ts';
 import type { executionSettings } from '../packages/core/src/execution.ts';
+import type { measurementLineEnabled } from '../packages/core/src/observation.ts';
 import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 
 // The pinned review starter: runs one cross-family review of Temrax's own pull requests through
@@ -1089,11 +1091,11 @@ export interface ObservationHost {
   readonly prefix: string;
   /** The observation root the host names, or `null`: then nothing starts. */
   readonly root: string | null;
-  /** `<prefix>MEASUREMENT_LINE` is exactly `on` (a stop-gap for the project switch of REQ-OBS-019). */
-  readonly lineSwitch: boolean;
 }
 
 const NAMESPACE = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+const observationPrefix = (namespace: string) =>
+  `TEMRAX_OBS_${namespace.toUpperCase().replaceAll('-', '_')}_`;
 
 /**
  * The observation namespace of the repository's own configuration (`observation.namespace`, default
@@ -1115,14 +1117,45 @@ export function observationHost(
   } catch {
     readable = false;
   }
-  const prefix = `TEMRAX_OBS_${namespace.toUpperCase().replaceAll('-', '_')}_`;
+  const prefix = observationPrefix(namespace);
   const root = environment[`${prefix}ROOT`];
   return {
     namespace,
     prefix,
     root: readable && typeof root === 'string' && isAbsolute(root) ? root : null,
-    lineSwitch: environment[`${prefix}MEASUREMENT_LINE`] === 'on',
   };
+}
+
+// The launcher returns its exit synchronously. Use the same project resolver as loadConfig,
+// from the tool checkout, before writing the submission mark or posting for a prior submission.
+function lineEnabled(
+  tool: string,
+  repository: string,
+  environment: TriggerSeams['environment'],
+): boolean {
+  try {
+    const load = createRequire(import.meta.url);
+    const core = resolve(tool, 'packages', 'core', 'src');
+    const configCode = load(join(core, 'config.ts')) as { resolveConfig: typeof resolveConfig };
+    const project = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      readFileSync(join(repository, CONFIG_PATH)),
+    );
+    const config = configCode.resolveConfig({ project });
+    const observation = load(join(core, 'observation.ts')) as {
+      measurementLineEnabled?: typeof measurementLineEnabled;
+    };
+    if (observation.measurementLineEnabled !== undefined)
+      return observation.measurementLineEnabled(config, { environment }) === true;
+
+    // Only projects that predate the project switch can opt in through the host on an older pin.
+    const version = config.schemaVersion;
+    if (!Number.isInteger(version) || version < 1 || version >= 7) return false;
+    const namespace = 'observation' in config ? config.observation.namespace : 'observation';
+    return environment[`${observationPrefix(namespace)}MEASUREMENT_LINE`] === 'on';
+  } catch {
+    // A failed read or decision withholds permission without stopping collection.
+    return false;
+  }
 }
 
 // The names of the regular files of a folder below the root, never through a link; `null` when the
@@ -1226,8 +1259,8 @@ export function afterResult<T>(
 }
 
 /**
- * After the launcher's result: a pull request it enqueued (exit 0) while the host switches the line
- * on is recorded as submitted from this host, so this host alone posts its line later; then the
+ * After the launcher's result: a pull request it enqueued (exit 0) while the line is enabled
+ * is recorded as submitted from this host, so this host alone posts its line later; then the
  * trigger. Nothing here changes the result.
  */
 export function afterSubmit(
@@ -1246,7 +1279,12 @@ export function afterSubmit(
 ): number {
   try {
     const host = observationHost(input.repository, seams.environment);
-    if (result === 0 && input.enqueued && host.root !== null && host.lineSwitch) {
+    if (
+      result === 0 &&
+      input.enqueued &&
+      host.root !== null &&
+      lineEnabled(input.tool, input.repository, seams.environment)
+    ) {
       const marks = marksFolder(input.repository, host.root, seams.environment);
       if (marks !== null) recordSubmitted(marks, input.pullRequest);
     }
@@ -1473,12 +1511,24 @@ export function reportFile(root: string, namespace: string, named: unknown): str
 
 const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][0-9]{0,8})\)$/u;
 
+interface CollectionSeams {
+  readonly environment: TriggerSeams['environment'];
+  run(
+    command: string,
+    args: readonly string[],
+    options: SpawnSyncOptionsWithStringEncoding,
+  ): { readonly status: number | null; readonly stdout: string };
+}
+
 /**
  * The detached collection: runs the pinned tool's `observe` for the repository into the root the
  * host names, then, with the switch on, posts the landed deliveries' lines. Its outcome goes into
  * the marks folder only; nothing here reaches the tool that started it.
  */
-export async function collect(args: readonly string[]): Promise<number> {
+export async function collect(
+  args: readonly string[],
+  { environment, run }: CollectionSeams = { environment: process.env, run: spawnSync },
+): Promise<number> {
   const value = (name: string) => {
     const at = args.indexOf(name);
     return at < 0 ? undefined : args[at + 1];
@@ -1486,9 +1536,9 @@ export async function collect(args: readonly string[]): Promise<number> {
   const repository = value('--repository');
   const tool = value('--tool');
   if (repository === undefined || tool === undefined) return 3;
-  const host = observationHost(repository, process.env);
+  const host = observationHost(repository, environment);
   if (host.root === null) return 0;
-  const observed = spawnSync(
+  const observed = run(
     process.execPath,
     [
       join(tool, 'packages', 'cli', 'src', 'main.ts'),
@@ -1500,7 +1550,7 @@ export async function collect(args: readonly string[]): Promise<number> {
     ],
     { cwd: repository, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
   );
-  if (!host.lineSwitch) return 0;
+  if (!lineEnabled(tool, repository, environment)) return 0;
   const output = (observed.stdout ?? '').trim().split('\n').at(-1) ?? '';
   let named: unknown;
   try {
@@ -1515,9 +1565,9 @@ export async function collect(args: readonly string[]): Promise<number> {
   );
   if (typeof observer.measurementLine !== 'function') return 0;
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
-  const marks = marksFolder(repository, host.root);
+  const marks = marksFolder(repository, host.root, environment);
   if (marks === null) return 0;
-  const git = spawnSync(
+  const git = run(
     'git',
     [
       '-C',
@@ -1548,7 +1598,7 @@ export async function collect(args: readonly string[]): Promise<number> {
       }),
     lineOf: (delivery) => observer.measurementLine(report, delivery),
     comments(pullRequest) {
-      const read = spawnSync('gh', ['pr', 'view', String(pullRequest), '--json', 'comments'], {
+      const read = run('gh', ['pr', 'view', String(pullRequest), '--json', 'comments'], {
         cwd: repository,
         encoding: 'utf8',
         windowsHide: true,
@@ -1563,7 +1613,7 @@ export async function collect(args: readonly string[]): Promise<number> {
       const file = join(marks, `${pullRequest}.body`);
       writeFileSync(file, `${body}\n`);
       return (
-        spawnSync(
+        run(
           process.execPath,
           [
             join(repository, 'scripts', 'checked-gh.ts'),
@@ -1573,7 +1623,7 @@ export async function collect(args: readonly string[]): Promise<number> {
             '--body-file',
             file,
           ],
-          { cwd: repository, stdio: 'ignore', windowsHide: true },
+          { cwd: repository, encoding: 'utf8', stdio: 'ignore', windowsHide: true },
         ).status === 0
       );
     },
