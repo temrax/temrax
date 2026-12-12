@@ -91,7 +91,7 @@ test('claim 8: an invalid folder or an override refuses; the valid twin resolves
   assert.throws(
     () =>
       resolveConfig({
-        project: json({ schemaVersion: 7, evidence: { verify: { stateDir: 'toy' } } }),
+        project: json({ schemaVersion: 8, evidence: { verify: { stateDir: 'toy' } } }),
       }),
     refusedAs('unsupported_version', 'project'),
   );

@@ -23,6 +23,7 @@
     "./config-v4.schema.json": "./config-v4.schema.json",
     "./config-v5.schema.json": "./config-v5.schema.json",
     "./config-v6.schema.json": "./config-v6.schema.json",
+    "./config-v7.schema.json": "./config-v7.schema.json",
     "./observer-event": "./src/observer-event.ts",
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
     "./observer-event-v2.schema.json": "./observer-event-v2.schema.json",
@@ -91,6 +92,7 @@
       "./config-v4.schema.json": "./dist/config-v4.schema.json",
       "./config-v5.schema.json": "./dist/config-v5.schema.json",
       "./config-v6.schema.json": "./dist/config-v6.schema.json",
+      "./config-v7.schema.json": "./dist/config-v7.schema.json",
       "./observer-event": {
         "types": "./dist/src/observer-event.d.ts",
         "default": "./dist/src/observer-event.js"

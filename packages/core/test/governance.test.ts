@@ -47,26 +47,27 @@ test('a bare version-5 project gets every section complete, single-user and obse
   });
 });
 
-test('load cases: versions 1 to 5 read, and only version 5 holds the new sections', () => {
+test('load cases: versions 1 to 7 read, with governance from version 5', () => {
   for (const [project, version] of [
     [versionOne, 1],
     [versionTwo, 2],
     [versionThree, 3],
     [versionFour, 4],
     [versionFive, 5],
+    ['{"schemaVersion":6}', 6],
+    ['{"schemaVersion":7}', 7],
   ] as const) {
     const effective = resolveConfig({ project });
     assert.equal(effective.schemaVersion, version);
     for (const section of ['operation', 'review', 'mergeGovernance'])
-      assert.equal(Object.hasOwn(effective, section), version === 5, `${version} ${section}`);
-    if (version !== 5) {
+      assert.equal(Object.hasOwn(effective, section), version >= 5, `${version} ${section}`);
+    if (version < 5) {
       // The accessors give the defaults: single-user, no family policy, observing levels.
       assert.equal(operationSettings(effective), operationDefaults);
       assert.equal(reviewSettings(effective), reviewDefaults);
       assert.equal(mergeGovernanceSettings(effective), mergeGovernanceDefaults);
     }
-    if (version === 4)
-      assert.equal(Object.hasOwn(evidenceSettings(effective).git, 'contractRef'), false);
+    assert.equal(Object.hasOwn(evidenceSettings(effective).git, 'contractRef'), version >= 5);
   }
   // The project's own fields win over every default; arrays are replaced.
   const effective = resolveConfig({ project: versionFive });
