@@ -36,7 +36,7 @@ test('a version-6 layer with a release reads; the same layer as version 5 is ref
   assert.equal(parseConfig(JSON.stringify({ schemaVersion: 6 })).schemaVersion, 6);
   const empty = parseConfig(JSON.stringify({ schemaVersion: 6, security: { providerData: [] } }));
   assert.deepEqual(fromVersion6(empty) ? empty.security?.providerData : null, []);
-  refused(JSON.stringify({ schemaVersion: 7 }), 'unsupported_version');
+  refused(JSON.stringify({ schemaVersion: 8 }), 'unsupported_version');
 });
 
 test('every malformed release entry refuses the layer; the well-formed entry is its twin', () => {

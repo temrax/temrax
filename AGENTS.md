@@ -62,9 +62,10 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
    - Product code: one review and one round. Blockers and majors are fixed, then the pull request
      merges on green CI. A second review only when the maintainer asks for it.
    - Protective functions (supervision end and abort, slots, router confinement and data release,
-     schema readers) and the tooling that enforces these rules (the review starter, the GitHub
-     guard, the hooks and the required checks of CI): one review, at most one narrow round over the
-     fixes, and a counter-test with an independently written oracle. A second review only when the maintainer asks for it.
+     schema readers) and the tooling that enforces these rules (the review starter, the hooks and
+     the required CI checks) need one review, at most one narrow round over the fixes, and a
+     counter-test with an independently written oracle. A second review only when the maintainer
+     asks for it.
 4. **Submit to the merge queue** only when all conditions hold.
    - The PR is ready and has no conflict with `main`.
    - `node scripts/ci/local-selection.ts` passed on its head in a clean worktree.
@@ -89,8 +90,9 @@ Every pull request carries the measurement line of the template.
 
 ## Texts outside Git
 
-Pull request, issue, comment and review texts are public and no Git hook sees them. Check each one
-with the project's text check before sending it, and send bodies from a file.
+Agents must use `scripts/checked-gh.ts` for all GitHub writes. It checks public pull request,
+issue, comment and review texts before posting them. Git hooks never see these texts.
+Supply bodies from files.
 
 - No model name and no co-author line in commits or platform texts.
 - No host path, private name or secret in any file, message or text.

@@ -1,5 +1,4 @@
-import type { ProviderRelease } from '@temrax/schema/config';
-import type { Operation } from './types.ts';
+import type { ProviderRelease, ReleasedOperation } from '@temrax/schema/config';
 import type { SecurityRules } from './view/release-rules.ts';
 
 /** Why the project's data release allows no send. */
@@ -31,7 +30,7 @@ export function providerDataOf(security: SecuritySection): readonly ProviderRele
 export function releaseFor(
   providerData: readonly ProviderRelease[] | null,
   provider: string,
-  operation: Operation,
+  operation: ReleasedOperation,
 ): ReleaseAnswer {
   if (providerData === null) return { released: false, refusal: 'provider_data_missing' };
   const release = providerData.find((entry) => entry.provider === provider);
