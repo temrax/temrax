@@ -7,7 +7,7 @@ import {
   observationSettings,
   observationVariablePrefix,
 } from '@temrax/core/observation';
-import type { ObservationSettings, TelemetrySource } from '@temrax/core/observation';
+import type { ObservationSettings, OutsideReading } from '@temrax/core/observation';
 import {
   analyze,
   buildReport,
@@ -460,12 +460,11 @@ function readSource(collected: Collected, adapter: string, root: string, file: s
 // a project folder that is no current worktree is stored without a place, so no window binds it yet.
 function readClientRecord(
   collected: Collected,
-  source: TelemetrySource,
-  record: { readonly bytes: Uint8Array },
+  adapter: string,
   worktree: string | null,
-  telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
+  read: (outside: OutsideReading) => readonly string[],
 ): void {
-  const counts = tally(collected, source.adapter);
+  const counts = tally(collected, adapter);
   counts.read += 1;
   // A line outside a structure reading is a gap in the journal; here only its count and the names
   // of the members that put it there are kept, never a value.
@@ -475,7 +474,7 @@ function readClientRecord(
     counts.outside += 1;
     for (const name of members) counts.outsideMembers.add(name);
   };
-  for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside)) {
+  for (const line of read(outside)) {
     collected.lines.push(line);
     const event = readObserverEvent(line);
     const session = event.context.session;
@@ -578,6 +577,7 @@ function readClients(
         folded === prefix || folded.startsWith(prefix.endsWith('-') ? prefix : `${prefix}-`),
     );
   };
+  const context = { ...telemetry, context: {} };
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.
   const claudeRoot = rootState(host.platform, request.claudeProjects);
@@ -606,12 +606,14 @@ function readClients(
         if (record === null) continue;
         const worktree = place(transcriptFolder(record.bytes));
         if (worktree !== undefined)
-          readClientRecord(collected, claudeTranscriptSource, record, worktree, telemetry);
+          readClientRecord(collected, claude, worktree, (outside) =>
+            readTelemetryRecord(claudeTranscriptSource, record, context, outside),
+          );
       }
     }
   }
-  const rollouts = createCodexRolloutReading();
-  const codex = rollouts.source.adapter;
+  const rollouts = createCodexRolloutReading(context);
+  const codex = codexRolloutSource.adapter;
   for (const folder of request.codexFolders) {
     // A home without archived sessions holds nothing there; a folder that is a link is refused.
     const codexRoot = rootState(host.platform, folder);
@@ -627,7 +629,7 @@ function readClients(
       // A rollout of another folder belongs to another project and is not read.
       const worktree = place(rolloutFolder(record.bytes));
       if (worktree !== undefined)
-        readClientRecord(collected, rollouts.source, record, worktree, telemetry);
+        readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
   }
   // These events describe work inside a parent turn. Keep the existing session placements.

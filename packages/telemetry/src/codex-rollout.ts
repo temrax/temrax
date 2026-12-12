@@ -5,13 +5,15 @@ import type {
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
-import { CodexSubagents } from './codex-subagents.ts';
+import { CodexSubagents, RolloutActivity } from './codex-subagents.ts';
 import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
+import { readStructureEvents } from './read.ts';
 import {
   isCountToken,
   isPlainObject,
   isUtcTimestamp,
   readJsonLines,
+  sha256,
   textOf,
   type JsonLine,
   type JsonRecord,
@@ -145,6 +147,7 @@ const activityKeys = keys(
 );
 const sourceKeys = keys('subagent');
 const subagentKeys = keys('thread_spawn');
+const otherSourceKeys = keys('other');
 const spawnKeys = keys(
   'parent_thread_id',
   'depth',
@@ -410,7 +413,11 @@ function outsideLink(meta: Record<string, unknown>): string[] {
   const prefix = 'session_meta.source.';
   const names = outsideMembers(source, sourceKeys, prefix);
   if (isPlainObject(subagent)) {
-    names.push(...outsideMembers(subagent, subagentKeys, `${prefix}subagent.`));
+    const allowed =
+      Object.hasOwn(subagent, 'other') && !Object.hasOwn(subagent, 'thread_spawn')
+        ? otherSourceKeys
+        : subagentKeys;
+    names.push(...outsideMembers(subagent, allowed, `${prefix}subagent.`));
     if (isPlainObject(subagent.thread_spawn))
       names.push(
         ...outsideMembers(subagent.thread_spawn, spawnKeys, `${prefix}subagent.thread_spawn.`),
@@ -432,6 +439,7 @@ function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | nul
   // Other client tasks, such as compaction, use a string instead of a spawn record.
   if (typeof subagent === 'string' && direct == null) return undefined;
   if (!isPlainObject(subagent)) return null;
+  if (typeof subagent.other === 'string' && direct == null) return undefined;
   const spawn = subagent.thread_spawn;
   if (
     !isPlainObject(spawn) ||
@@ -457,7 +465,7 @@ function invalidActivity(reading: Reading, place: string) {
 }
 
 interface ActivityReading {
-  readonly subagents: CodexSubagents;
+  readonly subagents: RolloutActivity;
   readonly outside: OutsideReading;
   readonly fork: boolean;
   /** No boundary, a proven boundary, or a malformed boundary. */
@@ -520,8 +528,9 @@ function readActivity(
     ![item.agent_path, item.model, item.reasoning_effort].every(optionalText) ||
     (kind !== 'started' && kind !== 'completed' && kind !== 'interacted' && kind !== 'interrupted')
   ) {
-    if (history !== 'inherited' && identifier(child)) subagents.refuse(threadId(child));
-    return invalidActivity(reading, identifier(id) ? `item\n${id}` : `line\n${line.index}`);
+    if (history !== 'inherited' && identifier(child)) subagents.invalid.add(threadId(child));
+    else invalidActivity(reading, identifier(id) ? `item\n${id}` : sha256(json.text));
+    return;
   }
   subagents.add({
     frame: reading.frame,
@@ -610,11 +619,20 @@ function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): str
   return [gapLine(frame, 'record', { dimension: 'source', reason: 'invalid_record', records: 1 })];
 }
 
+const rolloutFrame = (telemetry: TelemetryContext) => ({
+  schemaVersion: 2 as const,
+  adapter,
+  adapterVersion,
+  formatVersion: 'structure-1',
+  telemetry,
+  client: 'codex',
+});
+
 function decodeRollout(
   record: TelemetryRecord,
   telemetry: TelemetryContext,
   outside: OutsideReading,
-  subagents: CodexSubagents,
+  subagents: RolloutActivity,
 ): string[] {
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   for (const line of lines) {
@@ -634,14 +652,9 @@ function decodeRollout(
     return recordGap(lines, telemetry);
   const identity = threadId(thread);
   const frame: RecordFrame = {
-    schemaVersion: 2,
-    adapter,
-    adapterVersion,
-    formatVersion: 'structure-1',
+    ...rolloutFrame(telemetry),
     clientVersion: clientVersionOf(meta, 'cli_version'),
     recordDigest: identity,
-    telemetry,
-    client: 'codex',
     session: identity,
   };
   // A gap that stands for several lines names no client version.
@@ -658,10 +671,9 @@ function decodeRollout(
   const first = lines[0]!.json!;
   const parent = parentOf(meta, first);
   if (parent !== undefined) {
-    if (parent === null || parent === thread || !identifier(thread)) {
-      subagents.refuse(identity);
-      invalidActivity(reading, 'link');
-    } else subagents.link(frame, threadId(parent));
+    if (parent === null || parent === thread || !identifier(thread))
+      subagents.invalid.add(identity);
+    else subagents.link = { child: identity, parent: threadId(parent) };
   }
   const activity: ActivityReading = {
     subagents,
@@ -724,21 +736,44 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
   adapterVersion,
   reading: 'structure',
   decode(record: TelemetryRecord, telemetry: TelemetryContext, outside: OutsideReading) {
+    const activity = new RolloutActivity();
+    const lines = decodeRollout(record, telemetry, outside, activity);
     const subagents = new CodexSubagents();
-    return decodeRollout(record, telemetry, outside, subagents).concat(subagents.lines());
+    subagents.include(activity);
+    return lines.concat(subagents.lines(rolloutFrame(telemetry)));
   },
 });
 
 /**
- * One collection, with one shared telemetry context. Pass each selected file through
- * readTelemetryRecord with this source, then take the subagent lines once after the last file.
+ * One collection with a shared telemetry context. Read each selected file, then take
+ * the subagent lines once after the last file. Both readings use the reader's guard.
  * File-local usage and turn events keep their original order and line numbers.
  */
-export function createCodexRolloutReading() {
-  const subagents = new CodexSubagents();
-  const source: StructureTelemetrySource = {
-    ...codexRolloutSource,
-    decode: (record, telemetry, outside) => decodeRollout(record, telemetry, outside, subagents),
-  };
-  return { source, subagentLines: () => subagents.lines() };
+export function createCodexRolloutReading(telemetry: TelemetryContext) {
+  const records: RolloutActivity[] = [];
+  function read(record: TelemetryRecord, outside?: OutsideReading) {
+    const activity = new RolloutActivity();
+    const result = readStructureEvents(
+      codexRolloutSource,
+      sha256(record.bytes),
+      telemetry,
+      (context, report) => decodeRollout(record, context, report, activity),
+      outside,
+    );
+    if (result.accepted) records.push(activity);
+    return result.lines;
+  }
+  function subagentLines() {
+    return readStructureEvents(
+      codexRolloutSource,
+      pseudonym('codex-subagents'),
+      telemetry,
+      (context) => {
+        const subagents = new CodexSubagents();
+        for (const record of records) subagents.include(record);
+        return subagents.lines(rolloutFrame(context));
+      },
+    ).lines;
+  }
+  return { read, subagentLines };
 }

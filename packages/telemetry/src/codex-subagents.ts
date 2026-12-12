@@ -1,7 +1,6 @@
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 
-// Only pseudonyms and marker facts survive the reading of one rollout. A collection may
-// encounter the child first, or read copies of a thread in several folders.
+// Only pseudonyms and marker facts survive the reading of one rollout.
 export interface Activity {
   readonly frame: RecordFrame;
   readonly turn: string;
@@ -11,44 +10,49 @@ export interface Activity {
   readonly at: string;
 }
 
-interface Link {
-  readonly frame: RecordFrame;
-  readonly parent: string;
-}
+type GapFrame = Omit<RecordFrame, 'recordDigest'>;
 
 const instant = (at: string) =>
   at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
 
-const sameMarker = (a: Activity, b: Activity) =>
-  a.turn === b.turn && a.child === b.child && a.kind === b.kind && a.at === b.at;
+const rank = { started: 0, interacted: 1, interrupted: 2, completed: 3 };
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// A simultaneous start cannot prove that another child has already ended. Judge ties
-// the same way regardless of the order in which the folders were read.
 function markerOrder(a: Activity, b: Activity) {
-  const byTime = instant(a.at).localeCompare(instant(b.at));
-  return byTime || Number(b.kind === 'started') - Number(a.kind === 'started');
+  return (
+    compare(instant(a.at), instant(b.at)) ||
+    rank[a.kind] - rank[b.kind] ||
+    compare(a.child, b.child) ||
+    compare(a.turn, b.turn) ||
+    compare(a.item, b.item) ||
+    compare(a.at, b.at)
+  );
 }
 
-// A second child inside an open interval puts both starts in doubt, including a nested
-// pair. When several are already open they have all been marked.
+// All markers at an instant see the intervals ending there. An arbitrary order of two
+// simultaneous completions cannot prove that one sibling was already gone.
 function interleaved(markers: readonly Activity[]): Set<Activity> {
   const affected = new Set<Activity>();
   for (const turn of Map.groupBy(markers, (marker) => marker.turn).values()) {
     const open = new Map<string, Activity>();
-    for (const marker of turn.sort(markerOrder)) {
-      const { kind, child } = marker;
-      if (open.size > 0 && !open.has(child)) {
-        affected.add(marker);
-        if (open.size === 1) affected.add(open.values().next().value!);
+    for (const simultaneous of Map.groupBy(turn, (marker) => instant(marker.at)).values()) {
+      for (const marker of simultaneous) {
+        const { child } = marker;
+        if (open.size > 0 && !open.has(child)) {
+          affected.add(marker);
+          // When several are already open, all have been marked.
+          if (open.size === 1) affected.add(open.values().next().value!);
+        }
+        if (marker.kind === 'started') open.set(child, marker);
       }
-      if (kind === 'started') open.set(child, marker);
-      if (kind === 'completed' || kind === 'interrupted') open.delete(child);
+      for (const { child, kind } of simultaneous)
+        if (kind === 'completed' || kind === 'interrupted') open.delete(child);
     }
   }
   return affected;
 }
 
-function pairOf(markers: readonly Activity[], parent: string | undefined) {
+function pairOf(markers: readonly Activity[], parent: string | null | undefined) {
   const starts = markers.filter((marker) => marker.kind === 'started');
   const start = starts[0];
   if (!start || starts.length !== 1 || start.frame.recordDigest !== parent) return null;
@@ -59,7 +63,9 @@ function pairOf(markers: readonly Activity[], parent: string | undefined) {
     !end ||
     ends.length !== 1 ||
     instant(start.at) >= instant(end.at) ||
-    turn.some((marker) => marker.kind === 'interrupted') ||
+    turn.some(
+      (marker) => marker.kind === 'interrupted' || instant(marker.at) < instant(start.at),
+    ) ||
     markers.some((marker) => marker.turn !== start.turn && instant(marker.at) <= instant(end.at))
   )
     return null;
@@ -78,68 +84,84 @@ function edgeLine(marker: Activity, edge: 'start' | 'end') {
   );
 }
 
-function missingTime(frame: RecordFrame, child: string) {
-  return gapLine({ ...frame, clientVersion: null }, `subagent\n${child}`, {
-    dimension: 'time',
-    reason: 'missing_time',
-    records: 1,
-  });
+function childGap(frame: GapFrame, child: string, reason: 'missing_time' | 'invalid_record') {
+  return gapLine(
+    { ...frame, recordDigest: child, session: child, clientVersion: null },
+    `subagent\n${reason}`,
+    { dimension: 'time', reason, records: 1 },
+  );
+}
+
+// Stage each file separately until the reader has admitted it.
+export class RolloutActivity {
+  link?: { child: string; parent: string };
+  readonly markers: Activity[] = [];
+  readonly invalid = new Set<string>();
+
+  add(marker: Activity) {
+    this.markers.push(marker);
+  }
 }
 
 export class CodexSubagents {
-  private readonly links = new Map<string, Link>();
-  private readonly items = new Map<string, Activity>();
-  private readonly markers: Activity[] = [];
-  private readonly completed = new WeakMap<RecordFrame, Set<string>>();
-  private readonly ambiguous = new Set<string>();
+  // A null parent records conflicting claims, even if a later copy repeats one of them.
+  private readonly links = new Map<string, string | null>();
   private readonly invalid = new Set<string>();
+  private readonly markers: Activity[] = [];
 
-  link(frame: RecordFrame, parent: string) {
-    const child = frame.recordDigest;
-    const existing = this.links.get(child);
-    if (existing && existing.parent !== parent) this.ambiguous.add(child);
-    else this.links.set(child, { frame, parent });
+  include(record: RolloutActivity) {
+    if (record.link) {
+      const { child, parent } = record.link;
+      const existing = this.links.get(child);
+      this.links.set(child, existing === undefined || existing === parent ? parent : null);
+    }
+    for (const child of record.invalid) this.invalid.add(child);
+    for (const marker of record.markers) this.markers.push(marker);
   }
 
-  // The individual refused line already accounts for this gap. Do not accept a different
-  // copy of the same child's evidence in its place.
-  refuse(child: string) {
-    this.invalid.add(child);
+  private distinctMarkers() {
+    const distinct: Activity[] = [];
+    const ambiguous = new Set<string>();
+    for (const copies of Map.groupBy(this.markers, (marker) => marker.item).values()) {
+      const first = copies[0]!;
+      if (copies.some((marker) => markerOrder(first, marker) !== 0)) {
+        for (const marker of copies) {
+          ambiguous.add(marker.child);
+          distinct.push(marker);
+        }
+      } else {
+        // Copies establish one fact. Only a shared attribute can be displayed on it.
+        const clientVersion = copies.every(
+          (copy) => copy.frame.clientVersion === first.frame.clientVersion,
+        )
+          ? first.frame.clientVersion
+          : null;
+        distinct.push({ ...first, frame: { ...first.frame, clientVersion } });
+      }
+    }
+    return { markers: distinct.sort(markerOrder), ambiguous };
   }
 
-  add(marker: Activity) {
-    // A single file has a physical order. Check every copy before folding duplicates.
-    // Across files there is no such order, so only the timestamps can order the pair.
-    const completed = this.completed.get(marker.frame);
-    if (marker.kind === 'completed')
-      this.completed.set(marker.frame, (completed ?? new Set()).add(marker.child));
-    if (marker.kind === 'started' && completed?.has(marker.child)) this.ambiguous.add(marker.child);
-    const other = this.items.get(marker.item);
-    if (other) {
-      if (sameMarker(other, marker)) return;
-      this.ambiguous.add(other.child);
-      this.ambiguous.add(marker.child);
-    } else this.items.set(marker.item, marker);
-    this.markers.push(marker);
-  }
-
-  lines(): string[] {
-    const mixed = interleaved(this.markers);
-    const children = Map.groupBy(this.markers, (marker) => marker.child);
+  lines(frame: GapFrame): string[] {
+    const { markers, ambiguous } = this.distinctMarkers();
+    const mixed = interleaved(markers);
+    const children = Map.groupBy(markers, (marker) => marker.child);
     const lines: string[] = [];
+    const missing = new Set(this.links.keys());
     for (const [child, activity] of children) {
-      if (this.invalid.has(child)) continue;
-      const link = this.links.get(child);
-      const pair = pairOf(activity, link?.parent);
-      if (!pair || this.ambiguous.has(child) || mixed.has(pair.start)) {
-        lines.push(missingTime(activity[0]!.frame, child));
+      const pair = pairOf(activity, this.links.get(child));
+      if (!pair || ambiguous.has(child) || mixed.has(pair.start)) {
+        missing.add(child);
         continue;
       }
-      lines.push(edgeLine(pair.start, 'start'), edgeLine(pair.end, 'end'));
+      missing.delete(child);
+      if (!this.invalid.has(child))
+        lines.push(edgeLine(pair.start, 'start'), edgeLine(pair.end, 'end'));
     }
-    for (const [child, link] of this.links)
-      if (!children.has(child) && !this.invalid.has(child))
-        lines.push(missingTime(link.frame, child));
+    for (const child of [...missing].sort())
+      if (!this.invalid.has(child)) lines.push(childGap(frame, child, 'missing_time'));
+    for (const child of [...this.invalid].sort())
+      lines.push(childGap(frame, child, 'invalid_record'));
     return lines;
   }
 }

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { CodexSubagents, RolloutActivity, type Activity } from '../src/codex-subagents.ts';
 import {
   codexRolloutSource,
   createCodexRolloutReading,
@@ -56,17 +57,16 @@ const end = marker('completed', 5);
 const file = (rows: object[]) => recordOf(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 
 function read(...files: object[][]) {
-  const batch = createCodexRolloutReading();
+  const batch = createCodexRolloutReading(context);
   const outside: (readonly string[])[] = [];
-  const local = files.flatMap((rows) =>
-    readTelemetryRecord(batch.source, file(rows), context, (names) => outside.push(names)),
-  );
-  const events = eventsOf([...local, ...batch.subagentLines()]);
+  const local = files.flatMap((rows) => batch.read(file(rows), (names) => outside.push(names)));
+  const lines = batch.subagentLines();
+  const events = eventsOf([...local, ...lines]);
   const edges = events.filter(
     (event) => event.kind === 'time_span' && event.payload.phase === 'subagent',
   );
   const gaps = events.filter((event) => event.kind === 'gap').map((event) => event.payload);
-  return { events, edges, gaps, local, outside };
+  return { events, edges, gaps, local, lines, outside };
 }
 
 const missing = { dimension: 'time', reason: 'missing_time', records: 1 };
@@ -108,6 +108,7 @@ test('a linked child has exactly two version 2 edges at the marker line times', 
 test('one file, split markers in reverse folder order and replayed files prove the same pair', () => {
   const expected = read([root, start, end], [link()]).events;
   assert.deepEqual(read([root, end], [link()], [root, start]).events, expected);
+  assert.deepEqual(read([root, end, start], [link()]).events, expected);
   assert.deepEqual(
     read([root, start, end], [root, start, end], [link()], [link()]).events,
     expected,
@@ -125,6 +126,18 @@ test('one file, split markers in reverse folder order and replayed files prove t
   }
 });
 
+test('copies with different client versions retain the pair and only shared attributes', () => {
+  const first = meta(parent, { cli_version: '7.6.5' });
+  const other = meta(parent, { cli_version: '8.9.0' });
+  const expected = read([root, start], [first, end], [link()]).lines;
+  for (const order of permutations([
+    [first, start, end],
+    [other, start],
+    [first, end],
+  ]))
+    assert.deepEqual(read(...order, [link()]).lines, expected);
+});
+
 test('missing, conflicting, interrupted or ambiguous evidence leaves a gap and no edge', () => {
   const reused = marker('completed', 6);
   reused.payload.item.id = start.payload.item.id;
@@ -137,8 +150,6 @@ test('missing, conflicting, interrupted or ambiguous evidence leaves a gap and n
     [[root, start, end], [link()], [link(child, sibling)]],
     [[root, start, marker('completed', 5, child, 'other-turn')], [link()]],
     [[root, start, marker('completed', 1)], [link()]],
-    [[root, end, start], [link()]],
-    [[root, start, end], [link()], [root, end, start]],
     [[root, start, { ...end, timestamp: start.timestamp }], [link()]],
     [[root, start, marker('completed', 3, child, 'other-turn'), end], [link()]],
     [[root, start, marker('interrupted', 3), end], [link()]],
@@ -312,4 +323,150 @@ test('activity and its refused twin keep turn and usage lines byte identical, in
     refused.local.filter((line) => JSON.parse(line).kind !== 'gap'),
     baseline.local,
   );
+});
+
+function permutations<T>(items: T[]): T[][] {
+  if (!items.length) return [[]];
+  return items.flatMap((item, index) =>
+    permutations(items.filter((_, position) => position !== index)).map((rest) => [item, ...rest]),
+  );
+}
+
+test('a sibling at the completion instant conflicts in every file order and grouping', () => {
+  const later = 'canary-later';
+  const separate = [marker('started', 7, later), marker('completed', 8, later)];
+  for (const kind of ['interacted', 'interrupted', 'completed']) {
+    const tied = { ...marker(kind, 6, sibling), timestamp: at(5).replace('Z', '000Z') };
+    const grouped = read([root, start, end, tied, ...separate], [link()], [link(later)]);
+    assert.deepEqual(grouped.gaps, [missing, missing]);
+    assert.equal(grouped.edges.length, 2);
+    for (const files of permutations([
+      [root, start],
+      [root, end],
+      [root, tied, ...separate],
+      [link()],
+    ]))
+      assert.deepEqual(read(...files, [link(later)]).lines, grouped.lines);
+    const after = read([root, start, end, marker(kind, 6, sibling)], [link()]);
+    assert.deepEqual(after.gaps, [missing]);
+    assert.equal(after.edges.length, 2);
+  }
+});
+
+test('gap identity and session follow the child across collections and conflicting parents', () => {
+  const other = marker('completed', 5);
+  other.payload.thread_id = sibling;
+  const files = [[root, start], [meta(sibling), other], [link()]];
+  const orphan = read([link()]);
+  assert.deepEqual(orphan.gaps, [missing]);
+  const event = orphan.events[0]!;
+  assert.deepEqual(event.context, { client: 'codex', session: agent });
+  assert.equal(event.eventId, hash('codex-rollout', agent, 'gap', 'subagent', 'missing_time'));
+  assert.deepEqual(read([root, start]).lines, orphan.lines);
+  for (const order of permutations(files)) assert.deepEqual(read(...order).lines, orphan.lines);
+
+  const badLink = meta(child, { source: { subagent: { thread_spawn: {} } } });
+  const badActivity = { ...start, extra: 'canary' };
+  const refused = read([badLink]);
+  assert.deepEqual(refused.gaps, [invalid]);
+  assert.equal(
+    refused.events[0]!.eventId,
+    hash('codex-rollout', agent, 'gap', 'subagent', 'invalid_record'),
+  );
+  assert.deepEqual(read([root, badActivity]).lines, refused.lines);
+  assert.deepEqual(read([badLink], [root, badActivity]).lines, refused.lines);
+});
+
+test('a marker before the spawn contradicts the pair even in a separate file', () => {
+  const before = marker('interacted', 1);
+  const after = marker('interacted', 3);
+  for (const files of [
+    [[root, before, start, end]],
+    [
+      [root, end, start],
+      [root, before],
+    ],
+  ]) {
+    const result = read(...files, [link()]);
+    assert.deepEqual(result.gaps, [missing]);
+    assert.deepEqual(result.edges, []);
+  }
+  assert.deepEqual(
+    read([root, end, after, start], [link()]).events,
+    read([root, start, end], [link()]).events,
+  );
+});
+
+test('a closed other source makes no parent claim and does not disclose its value', () => {
+  const header = (subagent: object) => meta(child, { source: { subagent } });
+  const other = { other: 'canary-task' };
+  const result = read([header(other)]);
+  assert.deepEqual(result.events, []);
+  assert.deepEqual(result.outside, [[]]);
+  assert.deepEqual(read([root, start, end], [header(other)]).gaps, [missing]);
+  assert.doesNotMatch(JSON.stringify(result), /canary/u);
+  for (const extra of [{ extra: true }, { thread_spawn: { parent_thread_id: parent } }]) {
+    const rejected = read([header({ ...other, ...extra })]);
+    assert.deepEqual(rejected.gaps, [invalid]);
+    assert.equal(rejected.outside[0]!.length, 1);
+  }
+  assert.deepEqual(read([header({ other: {} })]).gaps, [invalid]);
+});
+
+const sourceGap = { dimension: 'source', reason: 'invalid_record', records: 1 };
+
+test('a decoder failure after staging a marker cannot supply a missing completion', (t) => {
+  const batch = createCodexRolloutReading(context);
+  batch.read(file([link()]));
+  batch.read(file([root, start]));
+  const add = RolloutActivity.prototype.add;
+  const failure = t.mock.method(
+    RolloutActivity.prototype,
+    'add',
+    function (this: RolloutActivity, marker: Activity) {
+      add.call(this, marker);
+      throw new Error('canary-failure');
+    },
+  );
+  const failed = batch.read(file([root, end]));
+  failure.mock.restore();
+  assert.deepEqual(
+    eventsOf(failed).map((event) => event.payload),
+    [sourceGap],
+  );
+  assert.deepEqual(
+    eventsOf(batch.subagentLines()).map((event) => event.payload),
+    [missing],
+  );
+  batch.read(file([root, end]));
+  assert.deepEqual(batch.subagentLines(), read([root, start, end], [link()]).lines);
+});
+
+test('a throwing or misattributing finalizer yields a reader gap and preserves local events', (t) => {
+  const rows = [
+    root,
+    start,
+    end,
+    {
+      type: 'event_msg',
+      timestamp: at(6),
+      payload: { type: 'task_complete', turn_id: 'canary-turn' },
+    },
+  ];
+  const clean = read(rows, [link()]);
+  assert.equal(clean.local.length, 1);
+  const redirected = { ...clean.edges[0], context: { delivery: 'other' } };
+  for (const fail of [
+    () => {
+      throw new Error('canary-failure');
+    },
+    () => [JSON.stringify(redirected)],
+  ]) {
+    const injected = t.mock.method(CodexSubagents.prototype, 'lines', fail);
+    const result = read(rows, [link()]);
+    injected.mock.restore();
+    assert.deepEqual(result.local, clean.local);
+    assert.deepEqual(result.gaps, [sourceGap]);
+    assert.deepEqual(result.edges, []);
+  }
 });

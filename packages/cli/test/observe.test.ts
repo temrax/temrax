@@ -718,3 +718,95 @@ test('observe joins selected Codex activity across folders and replays it once',
     assert.ok(!text.includes(PROMPT_CANARY));
   }
 });
+
+test('tied Codex markers leave the journal byte identical under both folder and file orders', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const home = join(world.root, 'activity');
+  const folders = ['sessions', 'archived_sessions'].map((name) => join(home, name));
+  for (const folder of folders) mkdirSync(folder, { recursive: true });
+  const parent = 'example-owner';
+  const header = (id: string, fields: object = {}) => ({
+    type: 'session_meta',
+    payload: { id, cwd: project.worktree, ...fields },
+  });
+  const write = (folder: string, name: string, rows: object[]) =>
+    writeFileSync(
+      join(folder, `rollout-${name}.jsonl`),
+      rows.map((row) => JSON.stringify(row)).join('\n') + '\n',
+    );
+  const marker = (kind: string, child: string, second: number) => ({
+    type: 'event_msg',
+    timestamp: `2030-01-02T01:00:0${second}Z`,
+    payload: {
+      type: 'item_completed',
+      thread_id: parent,
+      turn_id: 'example-turn',
+      item: { type: 'SubAgentActivity', kind, id: `${kind}-${child}`, agent_thread_id: child },
+    },
+  });
+  const first = [marker('started', 'first', 1), marker('completed', 'first', 3)];
+  const sibling = [marker('interacted', 'second', 3)];
+  const later = [marker('started', 'later', 4)];
+  const finish = [marker('completed', 'later', 6)];
+  for (const child of ['first', 'later'])
+    write(folders[0]!, child, [header(child, { parent_thread_id: parent })]);
+  // A local child still needs the parent's own record in this project.
+  write(folders[0]!, 'alone', [header('alone', { parent_thread_id: 'elsewhere' })]);
+  write(folders[0]!, 'elsewhere', [
+    header('elsewhere', { cwd: world.temporary }),
+    ...['started', 'completed'].map((kind, index) => {
+      const row = marker(kind, 'alone', index + 1);
+      row.payload.thread_id = 'elsewhere';
+      return row;
+    }),
+  ]);
+  const destination = fileDestination(
+    streamLayout(project.repository, observationDefaults, 'operational'),
+  );
+  const argv = args(project, ['--codex-home', home]);
+  let baseline: string[] | undefined;
+  const orders = <T>(a: T, b: T) =>
+    [
+      [a, b],
+      [b, a],
+    ] as const;
+  for (const [one, two] of orders(folders[0]!, folders[1]!)) {
+    for (const [a, b] of orders(first, later)) {
+      for (const [c, d] of orders(sibling, finish)) {
+        for (const [folder, name, rows] of [
+          [one, 'a', a],
+          [one, 'b', b],
+          [two, 'a', c],
+          [two, 'b', d],
+        ] as const)
+          write(folder, name, [header(parent), ...rows]);
+        assert.equal(await run(argv, world.host), EXIT.passed);
+        const lines = await Array.fromAsync(destination.lines());
+        if (baseline === undefined) {
+          baseline = lines;
+          const journal = await readJournal(destination);
+          const events = journal.entries
+            .map((entry) => entry.event)
+            .filter((event) => event.source.adapter === 'codex-rollout');
+          assert.deepEqual(
+            events
+              .filter((event) => event.kind === 'time_span')
+              .map((event) => event.occurredAt)
+              .sort(),
+            ['2030-01-02T01:00:04Z', '2030-01-02T01:00:06Z'],
+          );
+          assert.equal(
+            events.filter(
+              (event) => event.kind === 'gap' && event.payload.reason === 'missing_time',
+            ).length,
+            3,
+          );
+        } else {
+          assert.equal(last(world).appended, 0);
+          assert.deepEqual(lines, baseline);
+        }
+      }
+    }
+  }
+});
