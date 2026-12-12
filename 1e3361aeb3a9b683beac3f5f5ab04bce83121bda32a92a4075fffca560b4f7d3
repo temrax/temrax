@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"CI-12","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["packages/cli/test/","packages/gate/test/"],"surfaces":[]}
