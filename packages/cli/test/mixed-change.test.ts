@@ -1,0 +1,86 @@
+// REQ-VERIFY-017 and claim 11. The expected sides come from the rule for a delivery,
+// independently of the adapter's classes and of either implementation.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { classifyChange } from '@temrax/gate';
+import { classifyPath } from '@temrax/stack-node';
+import { mixedChangeGuard } from '@temrax/verify';
+import { ENFORCING } from '../../../scripts/queue-gate/v4/enforcing.ts';
+import { run } from '../src/cli.ts';
+import { verifyEnforcing } from '../src/enforcing.ts';
+import { parseOptions } from '../src/options.ts';
+import { EXIT } from '../src/outcome.ts';
+import { queueWorld } from './support/queue-world.ts';
+import { APPROVE, PROJECT } from './support/verify.ts';
+
+const pin = 'temrax.pin.json';
+const config = 'temrax.config.json';
+const doc = 'docs/delivery/self-hosting.md';
+const evidence = 'scripts/test/self-hosting.test.ts';
+const settings = '.claude/settings.json';
+const source = 'packages/cli/src/example.ts';
+const workflow = '.github/workflows/ci.yml';
+const script = 'scripts/queue-gate/v4/enforcing.ts';
+const base = {
+  schemaVersion: 5,
+  review: { required: [{ role: 'review', paths: ['packages/cli/src/', 'scripts/queue-gate/'] }] },
+};
+const effective = resolveConfig({ project: JSON.stringify(base) });
+const candidate = {
+  ...PROJECT,
+  [config]: JSON.stringify({ schemaVersion: 5, review: { required: [] } }),
+  [script]: 'export const ENFORCING = [];\n',
+  [source]: 'export const example = true;\n',
+};
+const selfQualification = {
+  changed: ['example.ts', ...Object.keys(candidate)].sort(),
+  kind: 'mixed',
+  rule: [script, config],
+  product: [source],
+} as const;
+
+const cases = [
+  { changed: [pin, doc, evidence], kind: 'rule', rule: [pin], product: [] },
+  { changed: [config, source], kind: 'mixed', rule: [config], product: [source] },
+  { changed: [settings, evidence], kind: 'rule', rule: [settings], product: [] },
+  { changed: [source], kind: 'product', rule: [], product: [source] },
+  { changed: [doc], kind: 'none', rule: [], product: [] },
+  { changed: [workflow, source], kind: 'mixed', rule: [workflow], product: [source] },
+  { changed: [script, doc], kind: 'rule', rule: [script], product: [] },
+  { changed: [script, source], kind: 'mixed', rule: [script], product: [source] },
+  { changed: [config, doc, evidence], kind: 'rule', rule: [config], product: [] },
+  selfQualification,
+] as const;
+
+test('the guard and queue gate agree with the expected kind and sides of each change', async () => {
+  const tests = new Set([evidence, 'test/a.test.mjs']);
+  const enforcing = await verifyEnforcing(parseOptions([], {}));
+  assert.deepEqual(enforcing, ENFORCING);
+  for (const { changed, kind, rule, product } of cases) {
+    const layout = changed.map((path) => ({ path, class: classifyPath(path, tests) }));
+    const label = changed.join(', ');
+    assert.deepEqual(classifyChange(changed, effective, ENFORCING), { kind, rule, product }, label);
+    assert.deepEqual(
+      mixedChangeGuard(changed, layout, effective, enforcing),
+      kind === 'mixed'
+        ? { outcome: 'refused', reason: 'mixed_change', rules: rule, product }
+        : { outcome: 'passed', kind },
+      label,
+    );
+  }
+});
+
+test('confirmation and run admission reject the last row even when the head drops both lists', async (t) => {
+  const world = queueWorld(t, base, candidate);
+  const { rule: rules, product } = selfQualification;
+  const refusal = { outcome: 'refused', reason: 'mixed_change', rules, product };
+  const confirm = ['verify', 'confirm', ...world.shared(), '--head', world.candidate, ...APPROVE];
+  assert.equal(await run(confirm, world.host), EXIT.domainBlocked);
+  assert.deepEqual(world.line().admission, refusal);
+  // Admission checks the paths before it looks up the approval. Job V takes this same run path.
+  const verify = ['verify', 'run', ...world.shared(), '--approval', 'e'.repeat(64)];
+  await run(verify, world.host);
+  assert.equal(world.line().stopped, 'admission');
+  assert.deepEqual(world.line().admission, refusal);
+});

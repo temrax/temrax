@@ -74,6 +74,12 @@ export function toyRepository(
   return { repository, git: gitExecutable, run, feed, write, commit };
 }
 
+/** A base that requires review of the toy product sources. */
+export const toyReview = {
+  schemaVersion: 5,
+  review: { required: [{ role: 'review', paths: ['toy/src/'] }] },
+};
+
 /**
  * The toy files. `configuration` adds top-level sections to the toy configuration, its
  * `schemaVersion` included (a version-5 configuration for the gate's tests).

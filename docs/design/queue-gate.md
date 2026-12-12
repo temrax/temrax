@@ -1100,10 +1100,10 @@ rule pull request of their own, once the replacement is evidenced.
 
 ## The enforcing paths behind `ci-gate`
 
-`ci-gate` stays required and defined by the candidate, before and after the raise. The mixed-change
-guard (REQ-VERIFY-017) knows `.github`, the hooks, the pin record, the configuration and the rule
-texts, but not the scripts that enforce ([guard](../../packages/verify/src/guard.ts)). The
-**enforcing paths** of this repository are:
+`ci-gate` stays required and defined by the candidate, before and after the raise. The
+[guard](../../packages/verify/src/guard.ts) recognises `.github`, the hooks, the pin record, the
+configuration and the rule texts. The caller supplies the scripts that enforce its own rules.
+This repository's **enforcing paths** include
 
 - `.github/workflows/**` and `.githooks/**`, which the guard knows;
 - `scripts/ci/**`, which plans, selects and holds `ci-gate` to its plan, and proves the queue rules;
@@ -1112,11 +1112,22 @@ texts, but not the scripts that enforce ([guard](../../packages/verify/src/guard
 - the wrapper `scripts/queue-gate/**`, and the other scripts a required review covers,
   `scripts/contract-head.ts` and `scripts/gh-guard.ts` (row M7.3b, for the wrapper's version 2).
 
-The list lives with the wrapper at the workflow's commit, so a candidate cannot shorten it. The
-product's guard list stays as it is, since it serves every user. G's rule pull request recognition
-and its mixed-change check use the base's guard list plus this list: a pull request that mixes an
-enforcing path with product code is refused by G, reported in stage 1a and blocking after the
-raise. **The mixed-change test (row M7.3b):** a group commit changing `scripts/ci/gate.ts` and a
+For stage 1b the single source is [the wrapper's `ENFORCING` list](../../scripts/queue-gate/v4/enforcing.ts).
+G receives it from the workflow's commit through `--enforcing`. The pinned source CLI takes the
+same module from its own installation for confirmation and V, before running any candidate code.
+The candidate's copy is never loaded. An explicit `--enforcing` list lets the caller supply the
+workflow's prefixes directly when the tool and wrapper revisions differ.
+
+**One classification for verification and G (REQ-VERIFY-017).** `classifyChange` in
+`@temrax/verify` gives rule and enforcing paths precedence. Of the remaining paths only those
+covered by `review.required` at the base count as product code. A stack may classify a test or a
+document for planning even when it needs no review. Such evidence can travel with a pin change.
+The guard still checks the layout's form and exact path set (`invalid_layout`, `layout_incomplete`).
+`verify confirm` checks the predicted merge before counting cases. `admitPlan` checks the Git diff
+again at run admission, including V. Both name the two sides on `mixed_change`. G reports them on
+`mixed_rule_change` and continues its judgement.
+
+**The mixed-change test (row M7.3b):** a group commit changing `scripts/ci/gate.ts` and a
 package file is refused, naming both paths. Its twins pass: the same change of `scripts/ci/gate.ts`
 alone, as a tool change, and the package change alone. Widening mandatory review to more paths is
 the owner's decision and is not proposed here. The required check protects the merge path.
