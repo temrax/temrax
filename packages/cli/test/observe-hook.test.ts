@@ -173,6 +173,17 @@ function projectWithHooks(t: TestContext) {
     schemaVersion: 2,
     observation: { predicate: 'merged-router-approval' },
   });
+  // The recorded responses occur during the synthetic session, after both Git worktrees exist.
+  const projects = join(world.home, '.claude', 'projects');
+  const transcript = join(
+    projects,
+    worktree.replace(/[^A-Za-z0-9]/gu, '-'),
+    SESSION_CANARY + '.jsonl',
+  );
+  writeFileSync(
+    transcript,
+    readFileSync(transcript, 'utf8').replaceAll('2030-01-02T03:', '2030-01-04T00:'),
+  );
   const second = join(world.root, 'wt-toy-two');
   const layout = streamLayout(root, observationDefaults, 'operational');
   const collect = async () => {
@@ -191,13 +202,14 @@ function projectWithHooks(t: TestContext) {
     const destination = fileDestination(layout);
     const { entries, invalid, outOfChain } = await readJournal(destination);
     assert.deepEqual([invalid, outOfChain], [0, 0]);
+    const marker = entries.find(({ event }) => event.schemaVersion === 3);
     const windows = entries
       .map(({ event }) => event)
       .filter(
         (event) =>
           event.kind === 'time_span' &&
           event.source.adapter === 'git-work-window' &&
-          event.context.client === 'claude-code',
+          event.context.session === marker?.event.context.session,
       );
     const lines = await Array.fromAsync(destination.lines());
     return { windows, lines, entries, report, appended: result.appended };
@@ -270,6 +282,17 @@ test('two worktrees bind to separate deliveries, including a late merge and a re
   await mark(31, worktree, 'SessionEnd');
   const three = await collect();
   assert.equal(three.windows.length, 6);
+  const usage = new Set(
+    three.entries
+      .filter(({ event }) => event.kind === 'usage' && event.source.adapter === 'claude-transcript')
+      .map(({ event }) => event.eventId),
+  );
+  assert.deepEqual(
+    attributeUsage(three.lines)
+      .attributed.filter((item) => usage.has(item.eventId))
+      .map((item) => item.unit.delivery),
+    ['TOY.1', 'TOY.1'],
+  );
   const starts = three.windows.filter(
     (event) => event.kind === 'time_span' && event.payload.edge === 'start',
   );

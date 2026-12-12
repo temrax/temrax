@@ -5038,14 +5038,14 @@
       }
     },
     {
-      "id": "c8-version-3",
-      "about": "An unknown schemaVersion 3 is refused as unsupported_version (twin: c8-valid-intervention).",
+      "id": "c8-version-4",
+      "about": "An unknown schemaVersion 4 is refused as unsupported_version (twin: c8-valid-intervention).",
       "settings": {
         "freeText": false,
         "paths": "pseudonymize"
       },
       "candidate": {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "kind": "intervention",
         "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
         "occurredAt": "2026-01-02T03:04:05.123Z",
@@ -5076,14 +5076,14 @@
       }
     },
     {
-      "id": "c8-version-3-raw",
-      "about": "Version 3 stays unsupported_version even after the filter pseudonymized the session and rewrote the note.",
+      "id": "c8-version-4-raw",
+      "about": "Version 4 stays unsupported_version even after the filter pseudonymized the session and rewrote the note.",
       "settings": {
         "freeText": true,
         "paths": "shorten"
       },
       "candidate": {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "kind": "intervention",
         "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
         "occurredAt": "2026-01-02T03:04:05.123Z",
@@ -5379,7 +5379,7 @@
     "probe-arrow-rooted goes beyond the README: a rooted path after '>' (also '|', ')', ']', '}', '!') is not a listed start, so a README-exact filter keeps it verbatim. The probe expects absence per claim 20.",
     "absent checks: the written line is JSON, so backslashes in Windows paths appear doubled; a raw backslash placeholder in 'absent' passes vacuously against the line. The harness should also check the decoded event, and each case lists backslash-free fragments.",
     "freeText null stands for 'not given'; JSON cannot express undefined. Values JSON cannot represent (invalid_document at the copy step) cannot be expressed in this JSON oracle.",
-    "schemaVersion given as the string \"1\", as 1.0 (equal to 1 after the JSON copy) or as a fraction has no case; only 0, 3 and missing are used."
+    "schemaVersion given as the string \"1\", as 1.0 (equal to 1 after the JSON copy) or as a fraction has no case; only 0, 4 and missing are used."
   ],
   "adjustments": [
     {

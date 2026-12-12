@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream';
 import { observationDefaults, observationNamespace } from '@temrax/core/observation';
 import {
   hookFolder,
+  inboxFilePattern,
   publishHook,
   streamLayout,
   type Inbox,
@@ -85,7 +86,7 @@ export function readHooks(layout: StreamLayout, inbox: Inbox, observedAt: string
     const folder = hookFolder(layout);
     if (folder === null) return null;
     for (const name of readdirSync(folder).sort()) {
-      if (!name.endsWith('.json')) continue;
+      if (!inboxFilePattern.test(name)) continue;
       const file = join(folder, name);
       try {
         const record = readRecordFile(folder, file, HOOK_RECORD_BYTES);

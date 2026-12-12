@@ -66,6 +66,6 @@ export function readCollectionState(
       inbox === null || hooks === null
         ? null
         : inbox.filter((name) => inboxFilePattern.test(name)).length +
-          hooks.filter((name) => name.endsWith('.json')).length,
+          hooks.filter((name) => inboxFilePattern.test(name)).length,
   };
 }
