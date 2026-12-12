@@ -20,6 +20,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import type { JobProbeEntry } from './qualification.ts';
 import { routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
+import { workControl } from './work-control.ts';
 
 // The job helpers moved to the shared job runner; their names stay importable from here.
 export {
@@ -290,6 +291,7 @@ export function writeJobRecordOf(
 
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv[0] === 'status' || argv[0] === 'reap') return workControl(argv[0], argv.slice(1), host);
   const options = parseOptions(argv, ROUTE_OPTIONS);
   const request = routeRequest(host, options);
   const settings = clientSettings(host, options);

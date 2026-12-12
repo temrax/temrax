@@ -1,5 +1,10 @@
 export type RouterRefusalCode =
   | 'invalid_request'
+  | 'worktree_invalid'
+  | 'worktree_busy'
+  | 'branch_invalid'
+  | 'base_unrelated'
+  | 'hooks_invalid'
   // The project's data release (REQ-SEC-003) allows no send.
   | 'provider_data_missing'
   | 'provider_data_unreleased'

@@ -1,0 +1,113 @@
+# One worker turn
+
+M1.W3 adds a writing path beside `dispatch`. A caller supplies a repository, full base
+commit, linked worktree, delivery, role and private brief. Each invocation owns one job,
+one profile and at most one subscription attempt. Continuing means starting a fresh job
+with the previous conversation and a new brief. There is no live message channel. The
+caller can stop a job, inspect its files and continue later.
+
+## Admission
+
+The CLI reads the project from the named base in the named repository. Configuration
+version 7 selects an eligible assignment from `work.roles`, its first profile, the turn
+deadline and the project concurrency bound. No installation override, review qualification,
+fallback, API key or billing switch can grant work. The router checks the provider's
+release for `work` before starting even a login check. The release must cover the candidate.
+The worker sees a live tree. This first writer refuses project or provider exclusions,
+custom secret patterns and partial tool lists that it cannot enforce in that tree.
+The prompt check covers secret patterns and raw diffs. Only the brief's UTF-8
+text goes to standard input. The private input and output locations stay outside both
+writable roots.
+
+Each row below changes one fact of an admitted turn. Every row must produce zero client
+starts. Restoring that fact must admit one turn.
+
+| Changed fact                                                        | Decision                    |
+| ------------------------------------------------------------------- | --------------------------- |
+| Project release absent                                              | `provider_data_missing`     |
+| Provider absent or released only for review                         | `provider_data_unreleased`  |
+| Personal allowance absent, for another provider or on CI            | `subscription_not_personal` |
+| Adapter lacks write, a native location or confirmed end             | `route_unsupported`         |
+| Main checkout, unregistered tree or foreign repository              | `worktree_invalid`          |
+| Detached head or branch outside `refs/heads/codex/` for this client | `branch_invalid`            |
+| Base is missing or outside the history of the current head          | `base_unrelated`            |
+| Git selects another hooks folder, or a hook cannot run              | `hooks_invalid`             |
+| Same physical worktree already held, including through an alias     | `worktree_busy`             |
+
+The repository's first worktree identifies the main checkout. Match Git's NUL-delimited
+registration against the worktree root, common Git directory, symbolic branch and actual
+head. Ask Git for ancestry with replacement objects disabled. The expected hooks live in
+the main checkout's `.githooks`. Compare directories by filesystem identity, check all
+configured values and the effective path, and require executable entries as in
+`bootstrap-hooks.ts --check`. The tool never repairs a checkout. Before granting project
+trust, compare the root instruction files, `.codex` and `.agents` with the base. A change
+there or an untracked addition refuses the tree. This comparison cannot establish the
+behaviour of a hook or of programs it invokes.
+
+## Execution and recovery
+
+Use the CLI's private state directory. Exclusive directory creation keyed by the tree's
+device and file number serializes starts across processes, independently of the selected
+job ID, output location and spelling of the tree. Hold it through the final Git inspection.
+A job has a fresh UUID, its own supervisor records, an empty scratch directory and private
+outputs. Git's starting head is the checkpoint. A continuation can repair a partial turn
+in that same package tree, including staged changes left by a hook refusal. The caller
+must dedicate the tree to the package. All pending changes there belong to the turn.
+
+The native supervisor runs Git and the client. Pass the deadline to the keeper and cancel
+the tree on interruption. A signal, CLI exit or closed output alone cannot authorize a
+commit. Wait for the supervisor's end proof. An uncertain end produces `end_unconfirmed`
+and hands the lock to recovery. Only `reap` for that job's native directory can release
+it after terminal proof. Run `temrax route reap --job <uuid> --worktree <path>` for that
+handoff. A missing record, another job ID and a still-running tree cannot
+release it. An interrupted coordinator that left no handoff needs operator inspection.
+Never reclaim by age.
+
+`temrax route status --job <uuid>` reads only private progress markers. It reports state,
+elapsed milliseconds, the number of completed items, tokens reported so far (unknown
+until supplied), and the last event kind from a fixed list. An unknown kind becomes
+`other`. No event payload, paths, conversation, answer, command, error or brief appear
+here. The markers are empty filesystem entries in a versioned layout. No client event
+log or new interchange document is needed. Observation of progress has no authority to
+prove an end or change a result.
+
+## Native writing profile
+
+Use the dedicated subscription home and check login before inference. Run `codex exec`
+in the tree. Give the exact worktree command-line trust, enable project hooks and allow
+normal project instructions including `AGENTS.md`. Keep approvals at `never`, web search
+off, and network disabled in the permission profile. Grant writes only in this tree and
+the job's scratch directory, minimal runtime reads and the configured denials including
+Git metadata and credentials. Keep the review builder read-only and untrusted. Project
+instructions and hooks are executable configuration. A live rollout must verify their
+provenance and confinement before relying on this profile.
+
+Read the JSON event stream by structure. The first `thread.started` supplies a UUID.
+Use that exact ID for `exec resume` and require it back. Check the session evidence for
+model and effort. Take the last completed agent message for the private answer file and
+the turn summary for usage. A missing completion, malformed stream or mismatched evidence
+blocks technical success. A stub demonstrates arguments, resumption, event handling and
+the supervision boundary. Only a live qualification can demonstrate what the installed
+client loads and which operations the platform sandbox enforces.
+
+## Saving and reporting
+
+On a completed, confirmed attempt, check the same tree, branch, head and hooks again.
+Stage additions, edits and deletions. Commit once with the main checkout's hooks, skipping
+an empty diff. A failed commit gives `commit_refused`. Keep the index and files and write
+the hook's finding lines to a separate private file. A stopped attempt leaves its changes
+in place. No worker turn pushes, manages a pull request, starts a review or submits a merge.
+
+The result writer uses version 2 only for `work`. Record the delivery, base, observed final
+head and cleanliness, conversation, one attempt, usage, catalog and API equivalent. The
+subscription charge stays unknown. Reject an unrepresentable model or effort before
+launch. Never substitute unchecked client text for those fields. An invalid conversation
+becomes null with a blocked result. Preserve measured usage even on that path. Validate
+the serialized result and keep the existing digest-bound job record beside it. A refusal
+before an attempt has no invented attempt. Read the report state from the answer's first
+line as for `role`. A technical failure forces both states to `blocked`. A finished turn
+can itself report `owner_needed` or `blocked`.
+
+The first implementation keeps the writer internal and tests it with a stub. Public
+`route --operation work`, base configuration, project limits, release integration and
+the version 2 writer follow together once their contracts are available.
