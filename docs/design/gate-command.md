@@ -93,7 +93,7 @@ and the number of judgements. A second run is safe: the same inputs give the sam
 (`repeated`) and the same report. The single-user adapter answers `merged` again for a merged
 binding. The serialized path requires a ready request on every acquisition.
 
-**Under a required queue gate** (row M7.7a) the command reads the queue gate's stage at the base
+**With a queue or in single-user mode** (row M7.7a) the command reads the queue gate's stage at the base
 before it judges ([the gate note](gate.md), "The preliminary judgement"). Under `required` it exits 3
 with `queue_gate_selected`, which names `temrax gate --preliminary`: it judges nothing, publishes no
 report and merges or enqueues nothing, since only the queue run's decision lets a delivery land. A

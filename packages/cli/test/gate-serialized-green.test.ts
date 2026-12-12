@@ -14,15 +14,11 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { journalFolder } from '../src/verify-marker.ts';
 import { verifyPlaces } from '../src/verify-plan.ts';
-import { git, NAME, plantRecords, PULL } from './support/gate-world.ts';
+import { git, NAME, plantRecords, PULL, teamGateConfig } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 test('a team gate without a queue publishes the merge commit of the verified tree', async (t) => {
-  const configuration = projectText({
-    required: [],
-    gateEffect: 'required',
-    extra: { operation: { mode: 'team' } },
-  });
+  const configuration = projectText(teamGateConfig);
   const contract = { ...contractHead({ risks: [], surfaces: [] }), criteria: [] };
   const fixture = await executionWorld(t, {
     configuration: JSON.parse(configuration),
@@ -100,6 +96,7 @@ test('a team gate without a queue publishes the merge commit of the verified tre
   assert.equal(exit, EXIT.passed, lines.at(-1));
   const line = JSON.parse(lines.at(-1)!);
   assert.equal(line.outcome, 'merged');
+  assert.equal(line.decision.effectLevel, 'required');
   assert.equal(line.decision.decision, 'merge');
   const tree = git(bare, ['rev-parse', head + '^{tree}']);
   assert.equal(line.tree, tree);

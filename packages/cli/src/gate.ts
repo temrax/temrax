@@ -415,7 +415,6 @@ async function decideSerialized(
       let configuration = initial;
       if (candidate.base !== run.pull.base) {
         configuration = await baseForGate(delivery.repository, candidate.base);
-        refuseUnderRequiredQueueGate(configuration.config);
         if (operationSettings(configuration.config).mode !== 'team')
           throw new AdapterRefusal('wrong_state');
       }
@@ -630,7 +629,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
     checkout === null
       ? await baseForGate(delivery.repository, pull.base)
       : await recheckBase(checkout, delivery, pull.base);
-  refuseUnderRequiredQueueGate(configuration.config);
+  // A valid team base requires the server gate. Without a queue the locked job runs it.
   if (operationSettings(configuration.config).mode === 'team') {
     const path = teamMergePath(capabilities);
     if (path === 'serialized' && vcs.withMergeLock)
@@ -650,6 +649,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
         judgements: 0,
       });
   }
+  refuseUnderRequiredQueueGate(configuration.config);
   if (delivery.adapter.vcs === 'github')
     return decideOnPlatform(host, delivery, { vcs, pull, green }, configuration, out);
   if (checkout === null) throw new CliRefusal('missing_option', 'option --checkout is required');

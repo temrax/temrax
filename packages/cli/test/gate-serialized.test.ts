@@ -8,7 +8,7 @@ import { openLocalVcs } from '@temrax/vcs-local';
 import { contractHead } from '../../gate/test/support/world.ts';
 import { adapter, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
 import { EXIT } from '../src/outcome.ts';
-import { gateWorld, git, PULL, type GateWorld } from './support/gate-world.ts';
+import { gateWorld, git, PULL, teamGateConfig, type GateWorld } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 const lock = 'refs/temrax/merge-locks/main';
@@ -16,7 +16,7 @@ let world: GateWorld;
 before(async (t) => {
   assert.ok('after' in t);
   world = await gateWorld(t, {
-    config: { required: [], extra: { operation: { mode: 'team' } } },
+    config: teamGateConfig,
     contract: { ...contractHead({ risks: [], surfaces: [] }), criteria: [] },
   });
 });
@@ -47,6 +47,8 @@ test('the matrix names local substitutes and requires both publication guarantee
     const target = await queued.readTarget(PULL);
     assert.equal(target.capabilities.queue, 'local-queue');
     assert.equal(teamMergePath(target.capabilities), 'queue');
+    assert.equal(await world.run(world.gateArgs()), EXIT.refused, JSON.stringify(world.last()));
+    assert.equal(world.last().refusal, 'queue_gate_selected');
   } finally {
     git(world.bare, ['config', '--unset', 'temrax.mergeQueue']);
   }
@@ -92,6 +94,7 @@ test('a held target stops before judgement and a free one still requires green e
   const line = world.last();
   assert.equal(line.outcome, 'blocked');
   assert.equal(line.judgements, 1);
+  assert.equal(line.decision.effectLevel, 'required');
   assert.deepEqual(
     line.decision.reasons.map(({ code }: { code: string }) => code),
     ['verify_missing'],

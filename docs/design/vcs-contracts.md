@@ -102,6 +102,7 @@ operation and a conditional update. Without these guarantees the team path is `b
 ## Serialized merge without a queue
 
 For REQ-GATE-017 and REQ-VCS-004, the gate needs the target lock **before** it judges.
+Without a queue, the serialized merge job is the server gate whose stage the `queue-gate` record sets.
 `Vcs.withMergeLock(request, strategy, run)` scopes one judgement and its publication to one
 acquisition. A platform queue takes precedence. A platform without either a queue or protected
 write access for the gate alone and a conditional update cannot support team merges.
