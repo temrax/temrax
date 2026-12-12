@@ -17,8 +17,8 @@ on `@temrax/core` only. It is not part of the CLI, because other users compose t
 part of `@temrax/ci-github-actions`, which implements the CI contract. It joins the release set at
 the workspace version and is first published with the new-names path.
 
-The adapter reaches GitHub through a runner port of the shape of `ci-github-actions`' `GhRunner`
-(`run(args, input, limit)` → exit code and standard output). The CLI passes that package's
+The VCS and Actions adapters share the `GhRunner` port in `@temrax/core`
+(`run(args, input, limit)` → exit code and standard output). The CLI passes the core's
 `ghCommand` with the `gh` executable it was given: `gh` authenticates itself, Temrax never reads or
 holds a token, `GH_REPO` and `GH_HOST` are dropped and prompts are off. Every call targets the
 configured host and repository by name. The package sends three fixed GraphQL texts, built from
@@ -109,7 +109,8 @@ ready through the repository's own write path. The core gains the refusal reason
 
 ## `report(id, report)`
 
-In single-user mode records stay local, and so do reports. The adapter checks the report's form
+Reports stay local in both modes. Team reviews first pass the
+[account check](vcs-contracts.md#choosing-ci-on-the-host). The adapter checks the report's form
 (`invalid_input`), reads the pull request (`missing_pr`) and compares the report's head with the head
 now (`head_mismatch`). It then stores the report through a report store port. The CLI fills the port
 with `vcs-local`'s store in the local records repository: one blob `<record digest>.md` per record in

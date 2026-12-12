@@ -1,6 +1,8 @@
 // The VCS and CI contracts of the shared kernel (record 0012 decisions 2 and 7, record 0002
 // decision 14): domain packages take these as parameters and never import an adapter; the entry
 // layer builds the adapter and passes it in. `docs/design/vcs-contracts.md` describes the binding.
+import type { ReviewAttestation } from '@temrax/schema/governance';
+import type { OperationMode } from './config.ts';
 
 export type RevisionPair = Readonly<{ id: number; base: string; head: string }>;
 /** `queued`: the request waits in a merge queue; `main` has not moved yet. */
@@ -163,7 +165,26 @@ export async function actingAccount(vcs: AccountReader | undefined): Promise<str
   }
 }
 
+export async function matchesReviewAccount(vcs: AccountReader, record: ReviewAttestation) {
+  const account = await actingAccount(vcs);
+  return account !== null && record.team?.account.toLowerCase() === account.toLowerCase();
+}
+
+/** Re-read the acting account at publication, even after a successful write or reuse check. */
+export async function reportReview(
+  vcs: Pick<Vcs, 'currentAccount' | 'report'>,
+  mode: OperationMode,
+  pull: Pick<PullRequest, 'id' | 'head'>,
+  stored: { readonly digest: string; readonly record: ReviewAttestation },
+  body: string,
+): Promise<ReportReceipt> {
+  if (mode === 'team' && !(await matchesReviewAccount(vcs, stored.record)))
+    throw new AdapterRefusal('account_mismatch');
+  return vcs.report(pull.id, { head: pull.head, record: stored.digest, body });
+}
+
 export type RefusalReason =
+  | 'account_mismatch'
   | 'invalid_input'
   | 'invalid_repository'
   | 'invalid_record'

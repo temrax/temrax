@@ -12,8 +12,8 @@ import {
   actionsApi,
   collectPlanArtifacts,
   collectVerifyArtifacts,
-  ghCommand,
 } from '@temrax/ci-github-actions';
+import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import {

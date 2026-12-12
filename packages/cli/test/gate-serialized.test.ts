@@ -27,6 +27,55 @@ function args() {
   return line;
 }
 
+test('the team base refuses none before a lock, confirmation or doctor probe', async () => {
+  const ci = ['--ci', 'none'];
+  const host = { ...world.host, execution: () => assert.fail('no launch') };
+  assert.equal(await world.run([...args(), ...ci], host), EXIT.refused);
+  assert.equal(world.last().refusal, 'team_ci_required');
+  assert.equal(world.tip(lock), null);
+  assert.equal(world.tip('refs/temrax/decisions'), null);
+  const confirm = [
+    'verify',
+    'confirm',
+    '--repository',
+    world.bare,
+    '--git',
+    gitPath(),
+    '--base',
+    world.base,
+    '--head',
+    world.head,
+    '--contract',
+    world.contractFile,
+    '--approver-profile',
+    'architect',
+    '--evidence',
+    'plan.md:1',
+    ...ci,
+  ];
+  assert.equal(await world.run(confirm, host), EXIT.refused);
+  assert.equal(world.last().refusal, 'team_ci_required');
+  const doctor = [
+    'doctor',
+    '--verify-repository',
+    world.bare,
+    '--verify-base',
+    world.base,
+    '--git',
+    gitPath(),
+    ...ci,
+  ];
+  assert.equal(await world.run(doctor, host), EXIT.domainBlocked);
+  assert.deepEqual(world.last().checks, [
+    {
+      id: 'ci.adapter',
+      status: 'blocked',
+      reason: 'team_ci_required',
+      detail: { provider: 'none' },
+    },
+  ]);
+});
+
 test('the matrix names local substitutes and requires both publication guarantees', async () => {
   const { capabilities } = await world.vcs.readTarget(PULL);
   assert.deepEqual(capabilities, {
@@ -90,7 +139,11 @@ test('a held target stops before judgement and a free one still requires green e
     assert.equal(world.last().judgements, 0);
     assert.equal(world.tip(lock), token);
   });
-  assert.equal(await world.run(args()), EXIT.domainBlocked, JSON.stringify(world.last()));
+  assert.equal(
+    await world.run([...args(), '--ci', 'github-actions']),
+    EXIT.domainBlocked,
+    JSON.stringify(world.last()),
+  );
   const line = world.last();
   assert.equal(line.outcome, 'blocked');
   assert.equal(line.judgements, 1);

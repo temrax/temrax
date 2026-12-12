@@ -418,9 +418,20 @@ shows the refusal and its twin, the rule change itself is the repository's ordin
 
 M5 is accepted with these parts of requirement rows not shown:
 
-- REQ-REVIEW-007: the team-mode report under the developer's account.
+- REQ-REVIEW-007: the team-mode report under the developer's account, shown in
+  [M7.19](#m719-adapter-and-report-evidence).
 - REQ-REVIEW-008: configurable finding and verdict patterns and the owner-language setting.
 - REQ-REVIEW-009: the rendered review brief test and the round-count text-rule assessment (M6).
 - REQ-GATE-019: the guarantee table published with a release.
 - REQ-VCS-002 and REQ-GATE-012 as the register names them (`vcs-github` in part): the GitHub adapter
   serves the single-user path; team mode is later.
+
+## M7.19 adapter and report evidence
+
+These results extend the M5 run above. The GitHub tests use recorded platform answers.
+
+<!-- prettier-ignore -->
+| Row | Status | Evidence |
+| --- | --- | --- |
+| REQ-VCS-001 | `passed` | `cli/test/review-github.test.ts` and `cli/test/gate-github.test.ts` run against GitHub with CI set to `none`. `core/test/ci-none.test.ts` checks all refusals. `cli/test/observe-github.test.ts` requires Actions for workflow times. `cli/test/doctor-vcs.test.ts` and `cli/test/gate-serialized.test.ts` check the team restriction. |
+| REQ-REVIEW-007 | `passed` | Claim 12 in `bench/test/team-mechanics.test.ts` rejects a different developer, checks the empty local reports ref and reads back the attesting developer's report. `cli/test/review-github.test.ts` changes the login after attestation, checks that nothing was reported and retries with the original account. |

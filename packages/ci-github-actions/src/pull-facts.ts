@@ -1,7 +1,7 @@
 // Read-only projection for observation. The only arguments from the caller are the repository,
 // pull request number and expected landing. Neither a journal nor a delivery name enters this port.
 import { CiRefusal } from '@temrax/core/ci';
-import type { GhRunner } from './gh.ts';
+import type { GhRunner } from '@temrax/core';
 import {
   answerLimit,
   count,

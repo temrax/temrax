@@ -102,6 +102,11 @@ export async function teamShelf(root: string, queue: boolean, seed?: TeamSeed) {
     checkPull,
     updateBoat,
     inspect,
+    actAs: (account: string) => git(['config', '--local', 'temrax.account', account]),
+    reports: (id: number) =>
+      git(['for-each-ref', '--format=%(objectname)', `refs/temrax/reports/${id}`]),
+    reportText: (id: number, digest: string) =>
+      git(['show', `refs/temrax/reports/${id}:${digest}.md`]),
     projectAt: (base: string) => git(['show', `${base}:temrax.config.json`]),
     restock: () => git(['update-ref', main, kite.head, kite.base]),
     tip: () => git(['rev-parse', main]),

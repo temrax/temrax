@@ -60,6 +60,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { commonFolder, readPull as readAdapterPull, VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
 import type { VcsChoice } from './pull-vcs.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
@@ -121,6 +122,7 @@ interface Delivery {
   readonly digest: string;
   /** The adapter and, with GitHub's, its `gh` executable. */
   readonly adapter: VcsChoice;
+  readonly ci: CiChoice;
 }
 
 function deliveryOf(host: Host, options: ParsedOptions): Delivery {
@@ -128,6 +130,7 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const name = repositoryName(requiredValue(options, '--repository-name'));
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
   const adapter = vcsChoice(host, options);
+  const ci = ciChoice(options);
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     repository: { repository, git: gitExecutable(host, options) },
@@ -136,6 +139,7 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
     contract,
     digest: recordDigest(contract),
     adapter,
+    ci,
   };
 }
 
@@ -484,6 +488,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
   } catch (error) {
     return stopped(error);
   }
+  checkCi(delivery.ci, configuration.config);
   const queueGate = stageAtBase(configuration.config);
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
@@ -628,6 +633,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
     checkout === null
       ? await baseForGate(delivery.repository, pull.base)
       : await recheckBase(checkout, delivery, pull.base);
+  checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
   if (operationSettings(configuration.config).mode === 'team') {
     const path = teamMergePath(capabilities);
@@ -723,6 +729,7 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
   let images: Awaited<ReturnType<typeof surfaceImages>>;
   try {
     configuration = await readBase(delivery.repository, pull.base);
+    checkCi(delivery.ci, configuration.config);
     tree = await treeOf(delivery.repository, pull.head);
     images = await surfaceImages(delivery.repository, pull.head, surfaces);
   } catch (error) {
