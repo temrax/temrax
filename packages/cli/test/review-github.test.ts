@@ -264,7 +264,7 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
   };
 }
 
-test('team review requires the acting login on reuse and an attested first review for a second role', async (t) => {
+test('team review requires CI, the attesting login at report and reuse, and an attested first role', async (t) => {
   const config = {
     ...CONFIG,
     ...teamProject,
@@ -291,6 +291,7 @@ test('team review requires the acting login on reuse and an attested first revie
       ),
   });
   let login = 'Example-Developer';
+  let accountReads = 0;
   const host: Host = {
     ...p.host,
     github: (gh) => ({
@@ -304,22 +305,34 @@ test('team review requires the acting login on reuse and an attested first revie
             '-f',
             'query=query { viewer { login } }',
           ]);
-          return { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) };
+          // The credential changes between attesting and reporting the new verdict.
+          const acting = ++accountReads === 2 ? 'Someone-Else' : login;
+          return {
+            exit: 0,
+            stdout: Buffer.from(JSON.stringify({ data: { viewer: { login: acting } } })),
+          };
         }
         const runner = args.includes(`number=${legacy}`) ? other.runner : p.host.github!(gh);
         return runner.run(args, input, limit);
       },
     }),
   };
-  assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(await run(p.args('run', ['--ci', 'none']), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'team_ci_required');
+  assert.equal(p.api.requests, 0);
+  assert.equal(accountReads, 0);
+  assert.equal(await run(p.args('run', ['--ci', 'github-actions']), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'account_mismatch');
+  assert.equal(git(p.world.repository, ['for-each-ref', 'refs/temrax/reports']), '');
   const first = p.verdicts()[0]!;
   assert.deepEqual(first.team, { account: login });
   login = 'Someone-Else';
   assert.equal(await run(p.args('run'), host), EXIT.refused);
   assert.equal(p.last().refusal, 'account_mismatch');
   login = 'example-developer';
-  assert.equal(await run(p.args('run'), host), EXIT.passed);
+  assert.equal(await run(p.args('run', ['--ci', 'github-actions']), host), EXIT.passed);
   assert.equal(p.last().status, 'current');
+  assert.deepEqual(p.last().report, { status: 'reported' });
   assert.equal(p.api.requests, 1);
 
   // The same effective first review on a second pull request predates team attestation.
@@ -356,7 +369,7 @@ test('review on GitHub: the record binds the merge base and the head; main movin
   assert.equal(status.head, p.world.candidate);
   assert.equal(status.reviewBase, p.world.base);
 
-  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(await run(p.args('run', ['--ci', 'none']), p.host), EXIT.passed);
   const line = p.last();
   assert.equal(line.status, 'written', JSON.stringify(line));
   assert.equal(line.outcome, 'approve');

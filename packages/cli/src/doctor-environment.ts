@@ -61,6 +61,7 @@ function contextProbe(check: Check): EnvironmentProbe {
   const context = id.split('.')[0]!;
   switch (context) {
     case 'team':
+    case 'ci':
     case 'vcs':
       return { id, context: 'mergeGovernance', run };
     case 'verify':

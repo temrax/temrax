@@ -11,11 +11,11 @@ import { join } from 'node:path';
 import {
   actionsApi,
   chooseDonor,
-  ghCommand,
   ownWorkflowUrl,
   type ActionsApi,
   type DonorChoice,
 } from '@temrax/ci-github-actions';
+import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
