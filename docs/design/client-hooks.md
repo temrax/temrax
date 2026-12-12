@@ -13,7 +13,13 @@ Missing configuration, an unsupported client (including the reserved `codex` and
 bad input and storage errors all give a silent exit 0. The writer takes one UTF-8 object up to
 1 MiB. Its input deadline includes loading the hook modules and leaves time for validation
 and publication by rename in `hooks/` within the two-second budget. The command never
-acquires the collection lock. Registration is a separate deployment step.
+acquires the collection lock.
+
+The repository's [Claude Code settings](../../.claude/settings.json) register the writer for
+the six events below so the observer can time sessions, turns and subagents. All six hooks
+run in the background to keep the client responsive. The bootstrap hook remains first on
+`SessionStart`. The writer has a one-second timeout on `SessionEnd` because all hooks for
+that event share about 1.5 seconds.
 
 The projection reads the hook name, session and, when available, turn, child agent, working
 folder and client version. The rest of the input is discarded in memory. Only SessionStart,

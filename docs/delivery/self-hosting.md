@@ -251,6 +251,12 @@ and nothing is written anywhere. The other sources come from the host's variable
 that carries them on: the trigger itself passes only the repository and the root, so an older pin
 collects into the named root with its defaults.
 
+**Claude Code session markers.** The repository registers the [background hooks](../design/client-hooks.md)
+but leaves recording off by default. To enable it, set `TEMRAX_OBS_OBSERVATION_ROOT` in the
+user environment to the absolute path of an existing directory before starting Claude Code.
+Use a path without symbolic links or junctions. To turn recording off, unset the variable
+and restart Claude Code. Without it the hooks write nothing.
+
 **The measurement line of a pull request (REQ-OBS-019).** From configuration version 7 the
 project alone enables the line with `observation.measurementLine: true` (default off). Only
 versions 1 through 6 use `TEMRAX_OBS_<NAMESPACE>_MEASUREMENT_LINE=on`. The
@@ -1806,6 +1812,51 @@ option the launcher refuses with `preceding_tool_missing`. A return whose config
 that state, because a later pull request changed it, is not of the recovery class: `pin-14` judges
 it, and the launcher's gate only observes. When the launcher refuses either form, the owner adds it
 to the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
+
+## Raising the pin to `pin-15` and the configuration to version 7
+
+`pin-15` names `3e0845c`, the merge of the [worker path](../design/work-path.md)
+([pull request 245](https://github.com/temrax/temrax/pull/245)). The pin and
+[configuration version 7](../design/config-v7-work.md) move together. The base still selects
+the tool, so `pin-14` reviews this change. All stages, review assignments and family policies
+stay in place. The personal host mark carries over. The probe criteria and script audit stay
+at versions 4 and 3 respectively.
+
+The project adds `work` only to the `openai` release (REQ-SEC-003). It keeps `review` and
+`role` for `openai` and only `review` for `anthropic`. Both entries cover base and candidate
+with no attachments or extra exclusions. The router reads the release from the base of the
+project whose code it sends.
+
+The architect selects `work-codex-xhigh` (`openai-work-xhigh`, effort `xhigh`) for protective
+packages and packages that require substantial design work. For all other packages the architect
+uses the default `work-codex` (`openai-work`, effort `high`). Both roles share four turn slots
+across the project. Each turn has a three-hour limit.
+
+The worker path uses the native `codex-cli` subscription with no API fallback.
+The observer can read work results in version 2.
+The project leaves `observation.measurementLine` absent, so automatic posting stays off.
+
+On a scratch base both authors passed the starter check and a full review of an example
+change recorded an approval. With a stub client the worker started once. Removing `work`
+from the release stopped it before login with `provider_data_unreleased`. The same release
+check rejects `anthropic` for work. The CLI rejects an Anthropic profile even earlier with
+`route_unsupported` because it has no writer for that provider. Neither refusal starts a client.
+
+At this pin `doctor --config-dir` reports `role_entries_skipped` for both worker roles. It checks
+every router assignment for a review policy. Neither worker role has one or can take reviews.
+
+### The way back to `pin-14`
+
+Restore **both files in one rule pull request** from the parent of the raise on `main`.
+Restore `temrax.pin.json` pointing to `pin-14` (`cb0c7b4`) and the complete version 6
+`temrax.config.json`, including its original provider release. This removes the worker
+assignments, profiles, turn limits and permission to send work. In a scratch copy,
+`pin-14`'s `temrax slot status --config-dir` refused version 7 with `unsupported_version`
+and succeeded after both files were restored.
+
+Keep the `pin-14` clone. For an exact restoration with unchanged launcher and queue wrapper,
+pass that clone as `--preceding-tool` so the preceding pin judges the recovery. The base pin
+still handles the review.
 
 ## The launcher's confirmation check (stage 1b)
 
