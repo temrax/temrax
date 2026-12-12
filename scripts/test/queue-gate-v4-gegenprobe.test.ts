@@ -12,7 +12,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { execute, type Job, type WrapperSources } from '../queue-gate/v4/main.ts';
-import { readModule } from '../queue-gate/v4/module.ts';
+import { readOnce as readModule } from './support/queue-gate-modules.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v4/tool.ts';
 import { REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v4/would-run.ts';
@@ -459,11 +459,14 @@ function trustViolations(workflow: unknown): string[] {
   )
     violate('digest-from-plan-output', 'jobs.plan.outputs.manifest');
   const gateLauncher = stepsOf(job('gate'))[launcherAt.gate!];
-  const handed = Object.values(stringEntriesOf(gateLauncher?.env)).some(
-    (value) => squeeze(value) === PLAN_MANIFEST_OUTPUT,
-  );
-  if (!handed || mentions(job('gate'), VERIFY_OUTPUTS))
-    violate('digest-from-plan-output', 'jobs.gate');
+  const gateInputs = stringEntriesOf(gateLauncher?.env);
+  const handed = gateInputs.QUEUE_GATE_PLAN_DIGEST === PLAN_MANIFEST_OUTPUT;
+  // Only the slots of the V matrix can come from V. They are distinct from P's digest.
+  const rest = structuredClone(job('gate'));
+  const inputs = objectOf(stepsOf(rest)[launcherAt.gate!]?.env);
+  if (inputs.QUEUE_GATE_PARTS === '${{ toJSON(needs.verify.outputs) }}')
+    delete inputs.QUEUE_GATE_PARTS;
+  if (!handed || mentions(rest, VERIFY_OUTPUTS)) violate('digest-from-plan-output', 'jobs.gate');
   const planArtifact = objectOf(job('plan').outputs).artifact;
   if (
     typeof planId !== 'string' ||
@@ -1126,6 +1129,8 @@ function runWorld(options: WorldOptions = {}) {
           files.set(`${out}/manifest.json`, options.manifest);
         return answer('', options.planExit === undefined ? 0 : options.planExit);
       }
+      if (commandIs(args, 'verify', 'queue-run') && out !== undefined)
+        files.set(out + '/manifest.json', Buffer.from('run'));
       if (commandIs(args, 'gate', 'queue-run') && out !== undefined) {
         files.set(`${out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
         files.set(`${out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
@@ -1159,8 +1164,13 @@ async function runJob(world: World, job: Job) {
   return { run, trace };
 }
 
+const FILES = 'e'.repeat(64);
 const MANIFEST = Buffer.concat([
-  Buffer.from('{"schemaVersion":1,"kind":"ci-verify-plan","note":"'),
+  Buffer.from(
+    '{"schemaVersion":2,"kind":"ci-verify-plan","parts":[{"index":1,"files":"' +
+      FILES +
+      '","tools":[]}],"note":"',
+  ),
   Buffer.from([0xc3, 0xbc]),
   Buffer.from('"}\r\n'),
 ]);
@@ -1173,7 +1183,16 @@ const TOOL_ENVIRONMENT = { PATH: '/usr/bin', HOME: '/home/runner', GH_TOKEN: JOB
 
 /** V's world: P's plan downloaded where the workflow puts it. */
 function verifyWorld(options: WorldOptions = {}) {
-  const world = runWorld(options);
+  const world = runWorld({
+    ...options,
+    environment: {
+      QUEUE_GATE_PLAN_DIGEST: sha256(MANIFEST),
+      QUEUE_GATE_INDEX: '1',
+      QUEUE_GATE_FILES: FILES,
+      QUEUE_GATE_COUNT: '1',
+      ...options.environment,
+    },
+  });
   world.files.set(`${PLAN_DOWNLOAD}/manifest.json`, MANIFEST);
   return world;
 }
@@ -1245,8 +1264,10 @@ const STAGE_ONE_B_OPTIONS = [
 ];
 
 /** The pinned gate's command line in G, given the digest in the variable the workflow sets. */
-async function gateArguments(digest: string | undefined) {
-  const world = runWorld({ environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest } });
+async function gateArguments(digest: string | undefined, inputs: Record<string, string> = {}) {
+  const world = runWorld({
+    environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest, ...inputs },
+  });
   const { trace } = await runJob(world, 'gate');
   const gate = world.started.filter((started) => commandIs(started.args, 'gate', 'queue-run'));
   assert.equal(gate.length, 1, trace);
@@ -1305,6 +1326,8 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
       ['artifact', planArtifactAt('1')],
       ['planned', 'true'],
       ['manifest', sha256(MANIFEST)],
+      ['count', '1'],
+      ['matrix', JSON.stringify({ include: [{ index: 1, files: FILES, tools: {} }] })],
     ],
     planned.trace,
   );
@@ -1334,6 +1357,8 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
         ['artifact', planArtifactAt('1')],
         ['planned', 'false'],
         ['manifest', ''],
+        ['count', '0'],
+        ['matrix', '{"include":[]}'],
       ],
       `${name}\n${twin.trace}`,
     );
@@ -1350,5 +1375,88 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
   assert.equal(
     failed.started.filter((started) => commandIs(started.args, 'gate', 'queue-plan')).length,
     0,
+  );
+});
+
+// Hand-written from the three CLI contracts. Inspect what would actually start,
+// independently of the argument builders and the order in which V jobs finished.
+function checkCommand(args: readonly string[], allowed: string[], expected: string[]) {
+  const pairs: string[] = [];
+  for (let i = 3; i < args.length; i++) {
+    const flag = args[i]!;
+    assert.ok(allowed.includes(flag), 'unexpected option ' + flag);
+    if (flag === '--parts' && args[2] === 'queue-plan') continue;
+    const value = args[++i];
+    assert.ok(value && !value.startsWith('--'), flag);
+    if (flag === '--part-digest') pairs.push(value);
+  }
+  assert.deepEqual(pairs, expected);
+}
+
+test('counter-test: the launchers pass only their own options and G receives every digest in index order', async () => {
+  const common = ['--out', '--git', '--attempt'];
+  const trusted = [
+    ...common,
+    '--gh',
+    '--remote',
+    '--repository-name',
+    '--base',
+    '--group',
+    '--workflow-ref',
+    '--workflow-sha',
+    '--pin-tag',
+    '--pin-commit',
+  ];
+  const p = await planOutputs({ manifest: MANIFEST });
+  const plan = p.started.find((step) => commandIs(step.args, 'gate', 'queue-plan'))!.args;
+  checkCommand(plan, [...trusted, '--run-id', '--parts'], []);
+  assert.ok(plan.includes('--parts'));
+
+  const v = verifyWorld();
+  await runJob(v, 'verify');
+  const verify = v.started.find((step) => commandIs(step.args, 'verify', 'queue-run'))!.args;
+  checkCommand(
+    verify,
+    [...common, '--repository', '--plan', '--part', '--parts', '--plan-digest', '--part-tool'],
+    [],
+  );
+  assert.equal(argumentAfter(verify, '--part'), '1');
+  assert.equal(argumentAfter(verify, '--parts'), '1');
+  assert.equal(argumentAfter(verify, '--plan-digest'), sha256(MANIFEST));
+
+  const first = '1:' + 'a'.repeat(64);
+  const second = '2:' + 'b'.repeat(64);
+  const slots = { part2: second, part1: first };
+  const run = async (outputs: object, count = '2', result = 'success') =>
+    gateArguments(DIGEST, {
+      QUEUE_GATE_PARTS: JSON.stringify(outputs),
+      QUEUE_GATE_COUNT: count,
+      QUEUE_GATE_RESULT: result,
+    });
+  const allowed = [
+    ...trusted,
+    '--run',
+    '--enforcing',
+    '--plan-digest',
+    '--history-out',
+    '--part-digest',
+  ];
+  const actual = await run(slots);
+  checkCommand(actual, allowed, [first, second]);
+  checkCommand(await run({ part1: first }, '1'), allowed, [first]);
+  for (const refused of [
+    await run({ part1: first }),
+    await run({ part1: second, part2: first }),
+    await run({ ...slots, part3: '3:' + DIGEST }),
+    await run({ ...slots, part1: first + ' --other' }),
+    await run(slots, '2', 'failure'),
+  ])
+    checkCommand(refused, allowed, []);
+
+  const reversed = actual.map((arg) => (arg === first ? second : arg === second ? first : arg));
+  assert.throws(() => checkCommand(reversed, allowed, [first, second]), assert.AssertionError);
+  assert.throws(
+    () => checkCommand([...actual, '--other', 'x'], allowed, [first, second]),
+    /unexpected option/u,
   );
 });

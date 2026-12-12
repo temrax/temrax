@@ -16,7 +16,9 @@
       "outputs": {
         "artifact": "${{ steps.plan.outputs.artifact }}",
         "manifest": "${{ steps.plan.outputs.manifest }}",
-        "planned": "${{ steps.plan.outputs.planned }}"
+        "planned": "${{ steps.plan.outputs.planned }}",
+        "count": "${{ steps.plan.outputs.count }}",
+        "matrix": "${{ steps.plan.outputs.matrix }}"
       },
       "steps": [
         {
@@ -60,9 +62,23 @@
       ]
     },
     "verify": {
-      "name": "queue-gate-shadow V",
+      "name": "queue-gate-shadow V ${{ matrix.index }} of ${{ needs.plan.outputs.count }}",
       "needs": ["plan"],
-      "if": "${{ github.event_name == 'merge_group' }}",
+      "if": "${{ github.event_name == 'merge_group' && needs.plan.outputs.planned == 'true' }}",
+      "strategy": {
+        "fail-fast": false,
+        "matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}"
+      },
+      "outputs": {
+        "part1": "${{ matrix.index == 1 && steps.verify.outputs.digest || '' }}",
+        "part2": "${{ matrix.index == 2 && steps.verify.outputs.digest || '' }}",
+        "part3": "${{ matrix.index == 3 && steps.verify.outputs.digest || '' }}",
+        "part4": "${{ matrix.index == 4 && steps.verify.outputs.digest || '' }}",
+        "part5": "${{ matrix.index == 5 && steps.verify.outputs.digest || '' }}",
+        "part6": "${{ matrix.index == 6 && steps.verify.outputs.digest || '' }}",
+        "part7": "${{ matrix.index == 7 && steps.verify.outputs.digest || '' }}",
+        "part8": "${{ matrix.index == 8 && steps.verify.outputs.digest || '' }}"
+      },
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 30,
       "permissions": {},
@@ -102,6 +118,52 @@
           "with": { "node-version": "26.13.1" }
         },
         {
+          "id": "gitleaks",
+          "name": "Verify and install the planned gitleaks archive",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.gitleaks.version != '' }}",
+          "shell": "bash",
+          "env": {
+            "VERSION": "${{ matrix.tools.gitleaks.version }}",
+            "DIGEST": "${{ matrix.tools.gitleaks.digest }}"
+          },
+          "run": "archive=\"gitleaks_${VERSION}_linux_x64.tar.gz\"\ncurl --fail --silent --show-error --location --output \"$RUNNER_TEMP/$archive\" \"https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${archive}\"\necho \"$DIGEST  $RUNNER_TEMP/$archive\" | sha256sum --check --strict\nmkdir -p \"$HOME/.temrax/suite/bin\"\ntar --extract --gzip --file \"$RUNNER_TEMP/$archive\" --directory \"$HOME/.temrax/suite/bin\" gitleaks\necho \"tool=gitleaks@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
+          "id": "postgres",
+          "name": "Pull the planned postgres image by digest",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.postgres.version != '' }}",
+          "shell": "bash",
+          "env": {
+            "VERSION": "${{ matrix.tools.postgres.version }}",
+            "DIGEST": "${{ matrix.tools.postgres.digest }}"
+          },
+          "run": "docker pull \"postgres:$VERSION@sha256:$DIGEST\"\necho \"tool=postgres@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
+          "id": "python",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.python.version != '' }}",
+          "uses": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "with": {
+            "python-version": "${{ matrix.tools.python.version }}",
+            "update-environment": false,
+            "token": ""
+          }
+        },
+        {
+          "id": "pytest",
+          "name": "Check the requirements and install only the pinned wheels",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.pytest.version != '' }}",
+          "shell": "bash",
+          "env": {
+            "VERSION": "${{ matrix.tools.pytest.version }}",
+            "DIGEST": "${{ matrix.tools.pytest.digest }}",
+            "PYTHON": "${{ steps.python.outputs.python-path }}",
+            "PYTHON_VERSION": "${{ steps.python.outputs.python-version }}",
+            "PYTHON_ACTION": "${{ matrix.tools.python.digest }}"
+          },
+          "run": "lock=.github/python/requirements.txt\necho \"$DIGEST  $lock\" | sha256sum --check --strict\nvenv=\"$HOME/.temrax/suite/venv\"\n\"$PYTHON\" -m venv \"$venv\"\n\"$venv/bin/python\" -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r \"$lock\"\ntest \"$(\"$venv/bin/pytest\" --version)\" = \"pytest $VERSION\"\necho \"tool=pytest@$VERSION:$DIGEST python@$PYTHON_VERSION:$PYTHON_ACTION\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
           "name": "Take P's plan",
           "if": "${{ steps.planned.outputs.run == 'true' }}",
           "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
@@ -121,6 +183,14 @@
           "name": "Run P's obligations with the pinned tool",
           "if": "${{ steps.planned.outputs.run == 'true' }}",
           "shell": "bash",
+          "id": "verify",
+          "env": {
+            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
+            "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
+            "QUEUE_GATE_INDEX": "${{ matrix.index }}",
+            "QUEUE_GATE_FILES": "${{ matrix.files }}",
+            "QUEUE_GATE_TOOLS": "${{ steps.gitleaks.outputs.tool }} ${{ steps.postgres.outputs.tool }} ${{ steps.pytest.outputs.tool }}"
+          },
           "run": "node scripts/queue-gate/v4/main.ts verify"
         },
         {
@@ -128,7 +198,7 @@
           "if": "${{ !cancelled() && steps.planned.outputs.run == 'true' }}",
           "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
           "with": {
-            "name": "temrax-verify-${{ github.run_attempt }}",
+            "name": "temrax-verify-${{ github.run_attempt }}-${{ matrix.index }}-of-${{ needs.plan.outputs.count }}",
             "path": "${{ runner.temp }}/queue-gate-verify",
             "if-no-files-found": "ignore"
           }
@@ -169,7 +239,10 @@
           "shell": "bash",
           "env": {
             "GITHUB_TOKEN": "${{ github.token }}",
-            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}"
+            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
+            "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
+            "QUEUE_GATE_RESULT": "${{ needs.verify.result }}",
+            "QUEUE_GATE_PARTS": "${{ toJSON(needs.verify.outputs) }}"
           },
           "run": "node scripts/queue-gate/v4/main.ts"
         },

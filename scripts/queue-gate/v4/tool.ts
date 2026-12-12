@@ -12,6 +12,7 @@
 
 import { posix } from 'node:path';
 
+import type { Assignment } from './parts.ts';
 import { regularFileOf } from './tree.ts';
 
 /** The file of the pinned tool that holds `temrax gate queue-run`; a pin without it starts no gate. */
@@ -163,6 +164,7 @@ export interface StageOneB {
 /** G's stage 1b options: the digest of P's manifest (P's job output) and the history folder. */
 export interface GateStageOneB extends StageOneB {
   readonly planDigest: string;
+  readonly partDigests: readonly string[];
   readonly historyOut: string;
 }
 
@@ -192,6 +194,7 @@ export function queuePlanArguments(
     posix.join(tool.folder, 'packages/cli/src/main.ts'),
     'gate',
     'queue-plan',
+    '--parts',
     '--remote',
     target.remote,
     '--repository-name',
@@ -218,6 +221,7 @@ export function queuePlanArguments(
 export function verifyRunArguments(
   tool: Extract<Tool, { kind: 'ready' }>,
   run: { readonly checkout: string; readonly plan: string; readonly attempt: string },
+  part: Assignment,
   out: string,
 ): string[] {
   return [
@@ -232,6 +236,13 @@ export function verifyRunArguments(
     out,
     '--attempt',
     run.attempt,
+    '--plan-digest',
+    part.digest,
+    '--part',
+    String(part.index),
+    '--parts',
+    String(part.count),
+    ...part.tools.flatMap((identity) => ['--part-tool', identity]),
     '--git',
     tool.executables.git,
   ];
@@ -268,6 +279,7 @@ export function queueRunArguments(
           ...stageOneBArguments(stage),
           '--plan-digest',
           stage.planDigest,
+          ...stage.partDigests.flatMap((pair) => ['--part-digest', pair]),
           '--history-out',
           stage.historyOut,
         ]),

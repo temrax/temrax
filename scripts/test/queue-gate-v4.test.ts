@@ -19,7 +19,9 @@ import {
   type Job,
   type WrapperSources,
 } from '../queue-gate/v4/main.ts';
-import { readModule } from '../queue-gate/v4/module.ts';
+import { partRules } from '../../packages/cli/src/queue-parts.ts';
+import { matrixOf, checkPythonAction } from '../queue-gate/v4/parts.ts';
+import { readOnce as readModule } from './support/queue-gate-modules.ts';
 import {
   PIN_REF,
   QUEUE_COMMAND_PATH,
@@ -70,7 +72,23 @@ test('shadow: three jobs, each only in a merge group run; G after P and V, alway
   assert.deepEqual(Object.keys(jobs), ['plan', 'verify', 'gate']);
   assert.equal(jobs.plan!.if, ON_QUEUE);
   assert.equal(jobs.plan!.needs, undefined);
-  assert.equal(jobs.verify!.if, ON_QUEUE);
+  assert.equal(
+    jobs.verify!.if,
+    "${{ github.event_name == 'merge_group' && needs.plan.outputs.planned == 'true' }}",
+  );
+  assert.deepEqual(jobs.verify!.strategy, {
+    'fail-fast': false,
+    matrix: '${{ fromJSON(needs.plan.outputs.matrix) }}',
+  });
+  assert.deepEqual(
+    jobs.verify!.outputs,
+    Object.fromEntries(
+      Array.from({ length: 8 }, (_, at) => [
+        'part' + (at + 1),
+        '${{ matrix.index == ' + (at + 1) + " && steps.verify.outputs.digest || '' }}",
+      ]),
+    ),
+  );
   assert.deepEqual(jobs.verify!.needs, ['plan']);
   assert.equal(jobs.gate!.if, ALWAYS_QUEUE);
   assert.deepEqual(jobs.gate!.needs, ['plan', 'verify']);
@@ -81,6 +99,8 @@ test('shadow: three jobs, each only in a merge group run; G after P and V, alway
     artifact: '${{ steps.plan.outputs.artifact }}',
     manifest: '${{ steps.plan.outputs.manifest }}',
     planned: '${{ steps.plan.outputs.planned }}',
+    count: '${{ steps.plan.outputs.count }}',
+    matrix: '${{ steps.plan.outputs.matrix }}',
   });
 });
 
@@ -104,10 +124,21 @@ test('shadow: the trust split: P and G read with the token; V gets no token, sec
   assert.equal(launch('plan').run, 'node scripts/queue-gate/v4/main.ts plan');
   assert.deepEqual(launch('plan').env, { GITHUB_TOKEN: '${{ github.token }}' });
   assert.equal(launch('verify').run, 'node scripts/queue-gate/v4/main.ts verify');
-  assert.equal(launch('verify').env, undefined);
+  assert.equal(launch('verify').id, 'verify');
+  assert.deepEqual(launch('verify').env, {
+    QUEUE_GATE_PLAN_DIGEST: '${{ needs.plan.outputs.manifest }}',
+    QUEUE_GATE_COUNT: '${{ needs.plan.outputs.count }}',
+    QUEUE_GATE_INDEX: '${{ matrix.index }}',
+    QUEUE_GATE_FILES: '${{ matrix.files }}',
+    QUEUE_GATE_TOOLS:
+      '${{ steps.gitleaks.outputs.tool }} ${{ steps.postgres.outputs.tool }} ${{ steps.pytest.outputs.tool }}',
+  });
   assert.equal(launch('gate').run, 'node scripts/queue-gate/v4/main.ts');
   assert.deepEqual(launch('gate').env, {
     GITHUB_TOKEN: '${{ github.token }}',
+    QUEUE_GATE_COUNT: '${{ needs.plan.outputs.count }}',
+    QUEUE_GATE_RESULT: '${{ needs.verify.result }}',
+    QUEUE_GATE_PARTS: '${{ toJSON(needs.verify.outputs) }}',
     QUEUE_GATE_PLAN_DIGEST: '${{ needs.plan.outputs.manifest }}',
   });
   // No step of V names the token, and every checkout keeps no credential.
@@ -168,7 +199,10 @@ test('shadow: the artifacts carry the names G collects, under the places the wra
     ['temrax-plan-${{ github.run_attempt }}', '${{ runner.temp }}/queue-gate-plan'],
   ]);
   assert.deepEqual(uploads('verify'), [
-    ['temrax-verify-${{ github.run_attempt }}', '${{ runner.temp }}/queue-gate-verify'],
+    [
+      'temrax-verify-${{ github.run_attempt }}-${{ matrix.index }}-of-${{ needs.plan.outputs.count }}',
+      '${{ runner.temp }}/queue-gate-verify',
+    ],
   ]);
   assert.deepEqual(uploads('gate'), [
     ['queue-gate-attempt-${{ github.run_attempt }}', '${{ runner.temp }}/queue-gate'],
@@ -212,6 +246,7 @@ test('command lines: P resolves its subject from Q and B; V runs in its checkout
     '/t/tool/packages/cli/src/main.ts',
     'gate',
     'queue-plan',
+    '--parts',
     '--remote',
     'https://github.com/o/r',
     '--repository-name',
@@ -240,7 +275,12 @@ test('command lines: P resolves its subject from Q and B; V runs in its checkout
     '/g',
   ]);
   assert.deepEqual(
-    verifyRunArguments(TOOL, { checkout: '/q', plan: '/o/plan', attempt: '2' }, '/o/verify'),
+    verifyRunArguments(
+      TOOL,
+      { checkout: '/q', plan: '/o/plan', attempt: '2' },
+      { digest: DIGEST, index: 1, count: 1, tools: [] },
+      '/o/verify',
+    ),
     [
       '/t/tool/packages/cli/src/main.ts',
       'verify',
@@ -253,6 +293,12 @@ test('command lines: P resolves its subject from Q and B; V runs in its checkout
       '/o/verify',
       '--attempt',
       '2',
+      '--plan-digest',
+      DIGEST,
+      '--part',
+      '1',
+      '--parts',
+      '1',
       '--git',
       '/g',
     ],
@@ -264,6 +310,7 @@ test('command lines: P resolves its subject from Q and B; V runs in its checkout
   const withStage = queueRunArguments(TOOL, TARGET, ['scripts/ci/'], '/o/run', {
     ...STAGE,
     planDigest: digest,
+    partDigests: ['1:' + DIGEST],
     historyOut: '/o/history',
   });
   const after = (name: string) => withStage[withStage.indexOf(name) + 1];
@@ -293,7 +340,13 @@ const answer = (stdout: Buffer | string = '', status: number | null = 0): Proces
 const COMMITS = { B: '3'.repeat(40), Q: '4'.repeat(40) };
 const PIN = 'a'.repeat(40);
 const V4_FILES = launcherGraph(SELF, own, readModule, true).files;
-const MANIFEST = Buffer.from('{"kind":"ci-verify-plan"}\n');
+const FILES = 'b'.repeat(64);
+const PART = { index: 1, files: FILES, tools: [] };
+const MANIFEST = Buffer.from(
+  JSON.stringify({ schemaVersion: 2, kind: 'ci-verify-plan', parts: [PART] }),
+);
+const DIGEST = createHash('sha256').update(MANIFEST).digest('hex');
+const RUN = Buffer.from('a successful run');
 
 interface Options {
   /** The exit of the pinned tool's P, V or G. */
@@ -302,6 +355,7 @@ interface Options {
   readonly tag?: boolean;
   /** QUEUE_GATE_PLAN_DIGEST of G's step. */
   readonly digest?: string;
+  readonly plan?: Buffer;
   /** The exit of V's install of Q. */
   readonly install?: number;
 }
@@ -337,6 +391,7 @@ function runWorld(options: Options = {}) {
   const files = new Map<string, Buffer>();
   const outputs: [string, string][] = [];
   const places = placesOf('/runner/temp');
+  files.set(places.plan + '/manifest.json', options.plan ?? MANIFEST);
   const token = ['job', 'token', 'value'].join('-');
   const environment: Record<string, string> = {
     GITHUB_EVENT_NAME: 'merge_group',
@@ -351,7 +406,10 @@ function runWorld(options: Options = {}) {
     RUNNER_TEMP: '/runner/temp',
     PATH: '/usr/bin',
     HOME: '/home/runner',
-    ...(options.digest === undefined ? {} : { QUEUE_GATE_PLAN_DIGEST: options.digest }),
+    QUEUE_GATE_INDEX: '1',
+    QUEUE_GATE_COUNT: '1',
+    QUEUE_GATE_FILES: FILES,
+    QUEUE_GATE_PLAN_DIGEST: options.digest ?? DIGEST,
   };
   const sources: WrapperSources = {
     env: (name) => environment[name],
@@ -392,7 +450,8 @@ function runWorld(options: Options = {}) {
         return answer('', runOptions.cwd === places.checkout ? (options.install ?? 0) : 0);
       const exit = options.exit ?? 0;
       if (args[1] === 'gate' && args[2] === 'queue-plan' && exit === 0)
-        files.set(`${places.plan}/manifest.json`, MANIFEST);
+        files.set(`${places.plan}/manifest.json`, options.plan ?? MANIFEST);
+      if (args[1] === 'verify' && exit === 0) files.set(places.verify + '/manifest.json', RUN);
       if (args[1] === 'gate' && args[2] === 'queue-run') {
         files.set(`${places.out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
         files.set(`${places.out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
@@ -419,7 +478,7 @@ function runWorld(options: Options = {}) {
     runs.filter(
       (entry) => entry.args[1] === verb.split(' ')[0] && entry.args[2] === verb.split(' ')[1],
     );
-  return { sources, runs, outputs, places, token, toolRuns };
+  return { sources, runs, outputs, places, token, toolRuns, files, environment };
 }
 
 const run = (world: ReturnType<typeof runWorld>, job: Job) => execute(world.sources, job);
@@ -430,7 +489,8 @@ test('P: the pinned tool plans Q from Q and B with the token; the outputs name t
   assert.equal(ran.exitCode, 0, ran.lines.join('\n'));
   const [plan] = world.toolRuns('gate queue-plan');
   assert.ok(plan);
-  assert.deepEqual(plan.args.slice(3, 9), [
+  assert.deepEqual(plan.args.slice(3, 10), [
+    '--parts',
     '--remote',
     'https://github.com/o/r',
     '--repository-name',
@@ -445,7 +505,9 @@ test('P: the pinned tool plans Q from Q and B with the token; the outputs name t
   assert.deepEqual(world.outputs, [
     ['artifact', 'temrax-plan-1'],
     ['planned', 'true'],
-    ['manifest', createHash('sha256').update(MANIFEST).digest('hex')],
+    ['manifest', DIGEST],
+    ['count', '1'],
+    ['matrix', JSON.stringify({ include: [{ ...PART, tools: {} }] })],
   ]);
 });
 
@@ -458,6 +520,8 @@ test('P: a tool that plans nothing, or no pin, outputs no plan; P itself stays g
       ['artifact', 'temrax-plan-1'],
       ['planned', 'false'],
       ['manifest', ''],
+      ['count', '0'],
+      ['matrix', '{"include":[]}'],
     ]);
   }
 });
@@ -472,6 +536,12 @@ test('V: Q is installed and run in its checkout with no token, after the tool is
     ['/runner/temp/queue-gate-tool', world.places.checkout],
   );
   const qInstall = installs[1]!;
+  assert.deepEqual(qInstall.args, [
+    'install',
+    '--frozen-lockfile',
+    '--ignore-scripts',
+    '--ignore-pnpmfile',
+  ]);
   assert.deepEqual(qInstall.env, {
     PATH: '/usr/bin',
     HOME: '/home/runner',
@@ -479,6 +549,9 @@ test('V: Q is installed and run in its checkout with no token, after the tool is
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
   });
+  assert.deepEqual(world.outputs, [
+    ['digest', '1:' + createHash('sha256').update(RUN).digest('hex')],
+  ]);
   const [verify] = world.toolRuns('verify queue-run');
   assert.ok(verify);
   assert.equal(verify.args[verify.args.indexOf('--repository') + 1], world.places.checkout);
@@ -502,11 +575,133 @@ test('G: with P digest the stage 1b options and the history folder; without it n
   assert.equal(gate.args[gate.args.indexOf('--pin-tag') + 1], 'pin-13');
   assert.equal(gate.args[gate.args.indexOf('--workflow-sha') + 1], COMMITS.B);
   for (const missing of [undefined, '', 'not-a-digest', '9'.repeat(63)]) {
-    const twin = runWorld(missing === undefined ? {} : { digest: missing });
+    const twin = runWorld({ digest: missing ?? '' });
     await run(twin, 'gate');
     const [plain] = twin.toolRuns('gate queue-run');
     assert.ok(plain);
     assert.ok(!plain.args.includes('--plan-digest'), String(missing));
     assert.ok(!plain.args.includes('--history-out'), String(missing));
   }
+});
+
+const suite = partRules.tools([
+  'scripts/test/checked-gh.test.ts',
+  'packages/bench/test/resources-docker.test.ts',
+  'packages/cli/test/stack-adapter.test.ts',
+]);
+const second = { index: 2, files: 'c'.repeat(64), tools: suite.tools };
+const planBytes = (parts: unknown[]) =>
+  Buffer.from(JSON.stringify({ kind: 'ci-verify-plan', schemaVersion: 2, parts }));
+const plan = planBytes([PART, second]);
+
+test('P hands out the ordered parts, with pinned tools only where they are needed', async () => {
+  const world = runWorld({ plan });
+  assert.equal((await run(world, 'plan')).exitCode, 0);
+  const outputs = Object.fromEntries(world.outputs);
+  assert.equal(outputs.count, '2');
+  const matrix = JSON.parse(outputs.matrix!);
+  assert.deepEqual(matrix, {
+    include: [
+      { ...PART, tools: {} },
+      {
+        ...second,
+        tools: Object.fromEntries(suite.tools.map(({ name, ...identity }) => [name, identity])),
+      },
+    ],
+  });
+  for (const parts of [
+    [],
+    [second, PART],
+    Array.from({ length: 9 }, (_, at) => ({ ...PART, index: at + 1 })),
+    [{ ...PART, tools: [{ ...suite.tools[0], digest: '' }] }],
+    [{ ...PART, tools: [{ ...suite.tools[0], name: 'other' }] }],
+  ])
+    assert.throws(() => matrixOf(planBytes(parts)));
+  const changed = shadow();
+  changed.jobs.verify.steps.find((step: Workflow) => step.id === 'python').uses =
+    'actions/setup-python@' + 'f'.repeat(40);
+  assert.throws(
+    () =>
+      checkPythonAction(
+        matrix.include,
+        Buffer.from('# prettier-ignore\n' + JSON.stringify(changed)),
+      ),
+    /Python setup/u,
+  );
+});
+
+test('V installs by the CI identities and leaves the original search path intact', () => {
+  const steps = shadow().jobs.verify.steps as Workflow[];
+  const setup = (name: string) => steps.find((step) => step.id === name)!;
+  for (const { name, digest } of suite.tools) {
+    const step = setup(name);
+    assert.equal(
+      step.if,
+      "${{ steps.planned.outputs.run == 'true' && matrix.tools." + name + ".version != '' }}",
+    );
+    if (name === 'python') {
+      assert.equal(step.uses, 'actions/setup-python@' + digest);
+      assert.equal(step.with['update-environment'], false);
+      assert.equal(step.with['python-version'], '${{ matrix.tools.python.version }}');
+      continue;
+    }
+    assert.equal(step.env.DIGEST, '${{ matrix.tools.' + name + '.digest }}');
+    assert.equal(step.env.VERSION, '${{ matrix.tools.' + name + '.version }}');
+    assert.ok(!step.run.includes('GITHUB_PATH'));
+    if (name === 'postgres')
+      assert.ok(step.run.includes('docker pull "postgres:$VERSION@sha256:$DIGEST"'));
+    else {
+      const check = step.run.indexOf('sha256sum --check --strict');
+      assert.ok(
+        check >= 0 && check < step.run.indexOf(name === 'pytest' ? 'pip install' : 'tar --extract'),
+      );
+    }
+  }
+  assert.ok(setup('pytest').run.includes('--no-deps --only-binary=:all: --require-hashes'));
+});
+
+test('V passes the verified assignment, refusing any different input before installing Q', async () => {
+  const digest = createHash('sha256').update(plan).digest('hex');
+  const tools = suite.tools.map(({ name, version, digest }) => name + '@' + version + ':' + digest);
+  const input = {
+    QUEUE_GATE_COUNT: '2',
+    QUEUE_GATE_INDEX: '2',
+    QUEUE_GATE_FILES: second.files,
+    QUEUE_GATE_TOOLS: tools.join(' '),
+  };
+  const assigned = async (change: Readonly<Record<string, string | undefined>>) => {
+    const world = runWorld({ plan, digest });
+    Object.assign(world.environment, input, change);
+    const result = await run(world, 'verify');
+    return { world, result };
+  };
+  const { world, result } = await assigned({});
+  assert.equal(result.exitCode, 0, result.lines.join('\n'));
+  const args = world.toolRuns('verify queue-run')[0]!.args;
+  assert.deepEqual(args.slice(args.indexOf('--plan-digest'), -2), [
+    '--plan-digest',
+    digest,
+    '--part',
+    '2',
+    '--parts',
+    '2',
+    ...tools.flatMap((tool) => ['--part-tool', tool]),
+  ]);
+  for (const change of [
+    { QUEUE_GATE_PLAN_DIGEST: DIGEST },
+    { QUEUE_GATE_COUNT: '3' },
+    { QUEUE_GATE_INDEX: '3' },
+    { QUEUE_GATE_INDEX: '0' },
+    { QUEUE_GATE_FILES: FILES },
+    { QUEUE_GATE_TOOLS: tools.slice(1).join(' ') },
+    { QUEUE_GATE_TOOLS: tools.join(' ') + ' --other' },
+  ]) {
+    const refused = await assigned(change);
+    assert.equal(refused.result.exitCode, 1);
+    assert.ok(!refused.world.runs.some((entry) => entry.cwd === world.places.checkout));
+    assert.deepEqual(refused.world.toolRuns('verify queue-run'), []);
+  }
+  const failed = runWorld({ exit: 1 });
+  assert.equal((await run(failed, 'verify')).exitCode, 1);
+  assert.deepEqual(failed.outputs, []);
 });

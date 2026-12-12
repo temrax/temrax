@@ -559,24 +559,24 @@ place while the switch was judged. M7.W removed them after the switch.
 
 ## The wrapper, version 4 (row M7.6c)
 
-Version 4 runs the merge queue run of stage 1b as three jobs of one workflow, so that verify can be
-judged on the server: P plans, V runs, G judges. It runs first as the shadow
+Version 4 runs stage 1b in one workflow. P plans, V runs the [planned parts](verify-parts.md)
+in separate jobs and G judges the whole plan. It runs first as the shadow
 (`.github/workflows/queue-gate-shadow.yml`) beside the required version 3, records only, and changes
-no rule; the switch is a later row. All three jobs start the one launcher
+no rule. All jobs start the same launcher
 `scripts/queue-gate/v4/main.ts`: without an argument it is G, with `plan` P, with `verify` V. Each
 takes the pin the way G takes it, the pin at S or the preceding pin of the recovery class, so the
 plan, the run and the judgement name one pin, and each prepares that pin's tool before anything
 else.
 
 - **P**, trusted, `contents: read` and `actions: read`: the wrapper's checkout of S, Q and `main`
-  as Git objects only, the pinned `temrax gate queue-plan --remote`, which reads Q's queue entry and
+  as Git objects only, the pinned `temrax gate queue-plan --remote --parts`, which reads Q's queue entry and
   the published records with G's readers and resolves the pull request, its head and the contract
   itself (row M7.6e), with the workflow ref and commit and the pin. P's folder becomes the artifact
   `temrax-plan-<attempt>`. P's job outputs are `planned` and `manifest`, the digest of the
   manifest's bytes, which the wrapper computes from the file itself, and `artifact`, the name its
   attempt uploaded the plan under, so a rerun of the failed jobs, which keeps P's run, downloads
-  P's plan by the name P used. A pin without `--remote` or any refusal of the tool leaves
-  `planned: false`; P stays green either way, G decides.
+  P's plan by the name P used. P also emits `count` and `matrix` from the manifest. Each entry
+  names the index, file digest and pinned tools. With no plan V is skipped and G still judges.
 - **V**, untrusted from its first candidate step on: no permission at all (`permissions: {}`), no
   token in any step's environment, no secret, no cache, no environment, and no checkout action: its
   first step ends the job unless P planned (every later step names that step's answer). The
@@ -587,9 +587,11 @@ else.
   `ident` for every path before the checkout; those attributes take precedence over Q's own
   `.gitattributes`, so no line-end conversion, re-encoding or filter changes the bytes V runs from
   the bytes P planned. V downloads P's artifact by the name P's output gives. The wrapper prepares
-  the pinned tool, then installs Q's dependencies in that checkout and runs
-  `temrax verify queue-run` there with only `PATH` and `HOME`; its folder becomes
-  `temrax-verify-<attempt>`. V runs on the same runner image as P. **The residual:** candidate code
+  the pinned CLI and checks the plan digest, assignment and installed tool identities before
+  installing Q's dependencies with lifecycle scripts and package manager hooks disabled.
+  Each `temrax verify queue-run` starts with only `PATH` and `HOME` on the same runner image
+  as P. Its artifact is `temrax-verify-<attempt>-<index>-of-<count>`. A successful run supplies
+  the digest of its manifest in the output slot for its index. **The residual:** candidate code
   shares the runner with the steps that follow it in V (the upload of V's artifact and the post
   steps of the setup actions), and can change their files or read what they receive: the job
   token, which has no permission, and the run's artifact runtime token, with which it can upload
@@ -597,7 +599,9 @@ else.
   P's job output, and admits V's artifact only bound to run, attempt, Q and that plan.
 - **G**, trusted, needs P and V and runs always in a merge group run: version 3's judgement, now
   with the stage 1b options when P's output names a digest (`--plan-digest`, `--history-out`, the
-  workflow ref and commit, the pin), and without them otherwise, so verify stays missing. G uploads
+  workflow ref and commit, the pin). G passes `--part-digest` for each index in order only
+  when every V job succeeded and the slots match P's count. Missing evidence cannot verify
+  a version 2 plan. G uploads
   `queue-gate-attempt-<n>` and `temrax-history-<attempt>`.
 
 **The required version 3 checks the shadow.** At every commit under test version 3's would-run
@@ -851,14 +855,15 @@ their test steps; the `node` runner needs none.
 
 **V** (stage 1b) runs the confirmed obligations, that is candidate code, on T in the same workflow
 run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trust-boundaries.md),
-decision 6). V has no secret, no environment, a read token and no cache that G loads. Its green
-record and receipts go into its artifact. G admits them only through the CI adapter's collection
+decision 6). V has no secret, environment, token permissions or shared cache. Each part sends
+its receipts in its own artifact. For multiple parts only G can issue the green record.
+G admits receipts only through the CI adapter's collection
 bound to run, attempt and Q, against the full expected set of obligations; an artifact of another
 run or attempt, a receipt without its dispatch, a step record or dispatch of another verify run
 than the green record, a step record of another class than P planned for the step, and a green
 record whose binding names another package, are refused.
 
-**The three commands** (row M7.6a). P is `temrax gate queue-plan`: it chooses the confirmation for
+**The original single-run commands** (row M7.6a). P is `temrax gate queue-plan`: it chooses the confirmation for
 H from the base's approval store, writes the read-only work tree of Q, plans the server's base plan
 there with the configuration at B, decides the path and the obligations, and writes its artifact
 folder: the `ci-verify-plan` manifest and the records it carries as `evidence/<sha256>` (the base
