@@ -156,6 +156,20 @@ route path no exit is such a failure. `starter.json` records `path`, the
 deciding inputs (`decision`), the pull request, the author model, the authors file, both argument
 lists, the exit and `failure`.
 
+## Observation trigger
+
+After the review or submission returns, the host's namespace root still determines whether
+collection starts. The [measurement line](config-v7-work.md#measurement-line) requires permission
+twice. The launcher records an enqueue on this host only when the line is enabled. After a landing,
+the detached collector checks again before posting for a recorded submission.
+
+Both checks use the pinned tool's core to resolve the main checkout's configuration and call
+`measurementLineEnabled(config, { environment })`. In versions 1 through 6 only the namespace's
+`MEASUREMENT_LINE` variable set to exactly `on` enables posting. From version 7 only
+`observation.measurementLine: true` enables it. A pin without the decision function may use the
+host variable only for a validated version 1 through 6. A failed read or decision leaves the
+line off. Neither check changes the tool's result or waits for collection.
+
 ## Trust boundaries
 
 External, read exactly: the starter's and the CLI's arguments; the pin record and the base
