@@ -16,7 +16,7 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { ConfigRefusal } from '@temrax/core/config';
+import { ConfigRefusal, type EffectiveConfig } from '@temrax/core/config';
 import type { Check, CheckStatus } from './doctor.ts';
 import { roleListCheck } from './doctor-review.ts';
 import type { Host } from './host.ts';
@@ -149,7 +149,7 @@ export async function verifyChecks(
   launcherPassed: boolean,
   slot: (name: string) => Execution,
   steps: string[],
-): Promise<Check[]> {
+): Promise<{ checks: Check[]; config: EffectiveConfig | null }> {
   const { check: configured, configuration, read, commit } = await configurationCheck(request);
   const checks: Check[] = [
     configured,
@@ -157,6 +157,7 @@ export async function verifyChecks(
       ? check('review.roles.base', 'not_run', configured.reason)
       : roleListCheck('review.roles.base', read.config, steps),
   ];
+  const result = () => ({ checks: [...checks, reuseCheck()], config: read?.config ?? null });
   const notRun = (reason: string) => [
     check('verify.adapter', 'not_run', reason),
     check('verify.runners', 'not_run', reason),
@@ -176,7 +177,7 @@ export async function verifyChecks(
     } catch (error) {
       if (refusalCode(error) === null) throw error;
       checks.push(...notRun('git_failed'));
-      return [...checks, reuseCheck()];
+      return result();
     }
     let lane = 0;
     const adapter: StackAdapter = stackAdapter(
@@ -215,7 +216,7 @@ export async function verifyChecks(
       checks.push(await runnersCheck(adapter, paths));
     }
   }
-  return [...checks, reuseCheck()];
+  return result();
 }
 
 // A failed transport is an answer the supervisor did not confirm; anything else the adapter refused.

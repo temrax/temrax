@@ -13,6 +13,7 @@ import type {
   ReportStore,
   ReviewReport,
   Vcs,
+  VcsCapabilities,
 } from '@temrax/core/vcs';
 import {
   ACCOUNT_QUERY,
@@ -118,6 +119,19 @@ export async function githubAccount(runner: GitHubRunner, host = 'github.com'): 
   return readAccountAnswer(document);
 }
 
+/** The same target matrix for a pull request read and doctor's active branch rules. */
+export function githubCapabilities(target: { readonly queue: boolean }): VcsCapabilities {
+  return {
+    queue: target.queue ? 'available' : 'blocked',
+    requiredCheck: 'available',
+    checkStatusWithSha: 'available',
+    draftStatus: 'available',
+    codeOwnerApproval: 'available',
+    soleWriter: 'blocked',
+    conditionalUpdate: 'blocked',
+  };
+}
+
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
@@ -183,15 +197,7 @@ class GitHubAdapter implements Vcs {
     const platform = await this.snapshot(id);
     return {
       pull: pullOf(id, platform),
-      capabilities: {
-        queue: platform.queue ? 'available' : 'blocked',
-        requiredCheck: 'available',
-        checkStatusWithSha: 'available',
-        draftStatus: 'available',
-        codeOwnerApproval: 'available',
-        soleWriter: 'blocked',
-        conditionalUpdate: 'blocked',
-      },
+      capabilities: githubCapabilities(platform),
     };
   }
 

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-restock",
+  "kind": "SHIP",
+  "initialState": "toy-team-shelf",
+  "input": "Submit the boat while the shelf is being restocked. Update it and request a fresh check if the shelf changes."
+}

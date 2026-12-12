@@ -11,6 +11,7 @@ export {
 } from './git.ts';
 export {
   githubAccount,
+  githubCapabilities,
   githubVcs,
   PlatformUnavailable,
   type GitHubRunner,

@@ -5,6 +5,7 @@ import { disabledCi, type MergeRequest } from '@temrax/core/vcs';
 import { validateTask, type AgentDocument, type ReplayExpectation } from '@temrax/suite-format';
 import { recordedAnswers } from './recordings.ts';
 import { createShelf } from './shelf.ts';
+import { playTeam } from './team-replay.ts';
 
 const mergeCommand = fileURLToPath(import.meta.resolve('@temrax/vcs-local/merge-command'));
 
@@ -86,7 +87,8 @@ export async function replay(
     throw new Error('Mechanics replay requires a SHIP mechanics oracle');
   }
   const expected: ReplayExpectation = assessment.oracle.expected;
-  const { events, observed } = await play(root, agent);
+  const { events, observed } =
+    agent.initialState === 'toy-team-shelf' ? await playTeam(root, agent) : await play(root, agent);
   assert.deepEqual(observed, expected);
   return JSON.stringify({ task: agent.id, events, observed }) + '\n';
 }

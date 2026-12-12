@@ -6,7 +6,7 @@ import type { EnvironmentProbe } from '../src/index.ts';
 async function replay() {
   const trace: string[] = [];
   let time = 100;
-  const probe = (id: string, version: string, result: boolean): EnvironmentProbe => ({
+  const probe = (id: string, version: string, result: boolean) => ({
     id,
     context: 'routing',
     client: 'toy-client',
@@ -14,15 +14,15 @@ async function replay() {
       trace.push('observe:' + id);
       return version;
     },
-    run: async (observed) => {
-      trace.push('run:' + id + ':' + observed);
+    run: async () => {
+      trace.push('run:' + id);
       return result;
     },
   });
   const probes: EnvironmentProbe[] = [
     probe('valid', '1.0', true),
     probe('unqualified', '2.0', true),
-    probe('failed', '1.0', false),
+    probe('failed', '2.0', false),
     {
       ...probe('exception', '1.0', true),
       run: async () => {
@@ -48,38 +48,38 @@ async function replay() {
   return { trace, reports };
 }
 
-test('all configured probes report in order and only observed qualified versions run', async () => {
+test('every observed client runs in order regardless of matrix membership', async () => {
   const { trace, reports } = await replay();
   assert.deepEqual(
-    reports.map(({ id, status, reason, version, startedAt, endedAt }) => [
+    reports.map(({ id, status, reason, version, qualified, startedAt, endedAt }) => [
       id,
       status,
       reason,
       version,
+      qualified,
       startedAt,
       endedAt,
     ]),
     [
-      ['valid', 'passed', null, '1.0', 100, 101],
-      ['unqualified', 'blocked', 'unqualified_client', '2.0', 102, 103],
-      ['failed', 'blocked', 'probe_failed', '1.0', 104, 105],
-      ['exception', 'blocked', 'probe_exception', '1.0', 106, 107],
-      ['unobserved', 'blocked', 'version_observation_failed', null, 108, 109],
-      ['later-valid', 'passed', null, '1.0', 110, 111],
+      ['valid', 'passed', null, '1.0', true, 100, 101],
+      ['unqualified', 'passed', null, '2.0', false, 102, 103],
+      ['failed', 'blocked', 'probe_failed', '2.0', false, 104, 105],
+      ['exception', 'blocked', 'probe_exception', '1.0', true, 106, 107],
+      ['unobserved', 'blocked', 'version_observation_failed', null, null, 108, 109],
+      ['later-valid', 'passed', null, '1.0', true, 110, 111],
     ],
   );
-  assert.deepEqual(trace.slice(0, 7), [
+  assert.deepEqual(trace.slice(0, 8), [
     'clock:100',
     'observe:valid',
-    'run:valid:1.0',
+    'run:valid',
     'clock:101',
     'clock:102',
     'observe:unqualified',
+    'run:unqualified',
     'clock:103',
   ]);
-  assert.ok(
-    !trace.some((step) => step.startsWith('run:unqualified') || step.startsWith('run:unobserved')),
-  );
+  assert.ok(!trace.includes('run:unobserved'));
   assert.ok(!JSON.stringify(reports).includes('machine-specific'));
 });
 
@@ -103,10 +103,7 @@ test('capability qualification compares both client and version without normaliz
     { client: 'different', version: '1.0' },
     { client: 'toy-client', version: '1.0.0' },
   ]) {
-    assert.equal(
-      (await runEnvironmentProbes([probe], [capability], () => 0))[0]?.reason,
-      'unqualified_client',
-    );
+    assert.equal((await runEnvironmentProbes([probe], [capability], () => 0))[0]?.qualified, false);
   }
-  assert.equal(calls, 0);
+  assert.equal(calls, 2);
 });
