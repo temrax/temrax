@@ -1,6 +1,9 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { personalHost } from './support/personal-host.ts';
 import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+import { removeWorkFixtures } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 const refusals: readonly Refusal[] = [
   [
@@ -34,4 +37,4 @@ const refusals: readonly Refusal[] = [
 ];
 
 for (const row of refusals)
-  test('work refuses before any start and admits the twin: ' + row[0], (t) => checkRefusal(t, row));
+  test('work refuses before any start and admits the twin: ' + row[0], () => checkRefusal(row));

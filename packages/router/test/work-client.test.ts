@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
@@ -12,7 +12,9 @@ import { codexWorker } from '../src/work/codex.ts';
 import { readWorkStatus } from '../src/work/files.ts';
 import { workStream } from '../src/work/stream.ts';
 import { runWorkTurn } from '../src/work/turn.ts';
-import { workFixture, type WorkFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture, type WorkFixture } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 function nativeWriter(f: WorkFixture) {
   const { executable, home, calls } = writer(f);
@@ -29,8 +31,8 @@ function nativeWriter(f: WorkFixture) {
 test(
   'native writer receives only stdin, resumes its thread and commits after end proof',
   compiledToyOptions(),
-  async (t) => {
-    const f = workFixture(t);
+  async () => {
+    const f = workFixture();
     const { request, calls } = nativeWriter(f);
     const result = await runWorkTurn(request);
     assert.equal(result.cause, null);
@@ -102,8 +104,8 @@ test(
 test(
   'status is live and content-free, stop confirms the tree before another start',
   compiledToyOptions(),
-  async (t) => {
-    const f = workFixture(t);
+  async () => {
+    const f = workFixture();
     const { request } = nativeWriter(f);
     const stop = new AbortController();
     const running = runWorkTurn({ ...request, brief: 'stop', signal: stop.signal });
@@ -162,8 +164,8 @@ test('unusable thread and unknown event keep usage without carrying client conte
   assert.doesNotMatch(JSON.stringify(observations), /private|finished/u);
 });
 
-test('a malformed profile or continuation starts nothing', async (t) => {
-  const f = workFixture(t);
+test('a malformed profile or continuation starts nothing', async () => {
+  const f = workFixture();
   for (const invalid of [{ model: '/x' }, { effort: '\n' }, { conversation: '--last' }])
     await assert.rejects(runWorkTurn({ ...f.request(), ...invalid }), { code: 'invalid_request' });
   assert.equal(f.starts, 0);

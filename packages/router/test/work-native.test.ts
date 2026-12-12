@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { nativeExecution } from '@temrax/supervisor/execution';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { readWorkStatus, reapWork } from '../src/work/files.ts';
 import { runNativeWork } from '../src/work/native.ts';
 import { runWorkTurn, type WorkerInput } from '../src/work/turn.ts';
-import { workFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 // Supply the terminal proof independently of the stream. A crash cleanup proves
 // the process ran even if no output was captured. A launch failure proves it did not.
@@ -55,8 +57,8 @@ for (const measured of [true, false]) {
     measured
       ? 'crash after usage keeps the counts and continuation'
       : 'crash before output records a started attempt with no invented measures',
-    async (t) => {
-      const f = workFixture(t);
+    async () => {
+      const f = workFixture();
       const request = f.request();
       const id = randomUUID();
       const worker = terminal(
@@ -106,8 +108,8 @@ for (const measured of [true, false]) {
   );
 }
 
-test('a proven launch failure records no attempt or recovery hold', async (t) => {
-  const f = workFixture(t);
+test('a proven launch failure records no attempt or recovery hold', async () => {
+  const f = workFixture();
   const request = f.request();
   const client = terminal('launch-failed', []);
   await assert.rejects(
@@ -121,8 +123,8 @@ test('a proven launch failure records no attempt or recovery hold', async (t) =>
 for (const code of ['aborted', 'deadline'] as const) {
   test(
     code + ' has the same refusal at Git, before the adapter and before client launch',
-    async (t) => {
-      const f = workFixture(t);
+    async () => {
+      const f = workFixture();
       const stop = code === 'aborted' ? { signal: AbortSignal.abort() } : { deadline: 0 };
       await assert.rejects(runWorkTurn({ ...f.request(), ...stop }), { code });
 
@@ -154,8 +156,8 @@ for (const code of ['aborted', 'deadline'] as const) {
 }
 
 for (const reserved of [false, true]) {
-  test('start throws ' + (reserved ? 'after' : 'before') + ' reservation', async (t) => {
-    const f = workFixture(t);
+  test('start throws ' + (reserved ? 'after' : 'before') + ' reservation', async () => {
+    const f = workFixture();
     const request = f.request();
     const supervisor = process.platform === 'win32' ? windows : posix;
     let cancellations = 0;

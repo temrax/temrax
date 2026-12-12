@@ -1,7 +1,10 @@
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+import { removeWorkFixtures } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 const refused: readonly Refusal[] = [
   [

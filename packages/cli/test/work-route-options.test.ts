@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { project } from './support/work.ts';
+import { project, removeWorkFixtures } from './support/work.ts';
 import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+
+after(removeWorkFixtures);
 
 const base = project();
 const refused: readonly Refusal[] = [

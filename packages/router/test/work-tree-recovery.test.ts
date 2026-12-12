@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { readWorkStatus, reapWork } from '../src/work/files.ts';
 import { runWorkTurn } from '../src/work/turn.ts';
-import { workFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture } from './support/work.ts';
 
-test('a preflight exception releases both reservations without a receipt', async (t) => {
-  const f = workFixture(t);
+after(removeWorkFixtures);
+
+test('a preflight exception releases both reservations without a receipt', async () => {
+  const f = workFixture();
   const request = f.request();
   await assert.rejects(
     runWorkTurn({
@@ -28,9 +30,9 @@ test('a preflight exception releases both reservations without a receipt', async
   assert.equal((await runWorkTurn(f.request())).cause, null);
 });
 
-test('an alias has the same lock and a foreign worktree never qualifies', async (t) => {
-  const f = workFixture(t);
-  const other = workFixture(t);
+test('an alias has the same lock and a foreign worktree never qualifies', async () => {
+  const f = workFixture();
+  const other = workFixture();
   await assert.rejects(runWorkTurn({ ...f.request(), worktree: other.tree }), {
     code: 'worktree_invalid',
   });
@@ -45,8 +47,8 @@ test('an alias has the same lock and a foreign worktree never qualifies', async 
   assert.equal(f.starts, 1);
 });
 
-test('unconfirmed end retains changes and lock until reap proves this job ended', async (t) => {
-  const f = workFixture(t);
+test('unconfirmed end retains changes and lock until reap proves this job ended', async () => {
+  const f = workFixture();
   const request = f.request();
   f.onStart = async (input) => {
     writeFileSync(join(f.tree, 'original'), 'halted');
@@ -94,8 +96,8 @@ test('unconfirmed end retains changes and lock until reap proves this job ended'
   assert.equal(reapWork(f.state, f.tree, request.job, request.common), false);
 });
 
-test('no receipt is no release and a new job cannot borrow Git’s receipt', async (t) => {
-  const f = workFixture(t);
+test('no receipt is no release and a new job cannot borrow Git’s receipt', async () => {
+  const f = workFixture();
   f.onStart = () => {
     throw new UnconfirmedEnd();
   };

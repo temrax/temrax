@@ -38,7 +38,7 @@ if (input === 'stop') {
 }
 `;
 
-export function writer(f: WorkFixture, name = 'worker-home') {
+export function writer(f: Pick<WorkFixture, 'root'>, name = 'worker-home') {
   const home = join(f.root, name);
   const script = join(home, 'stub.cjs');
   // The CLI template already contains a pristine starter. It looks up the

@@ -34,16 +34,16 @@ export function project() {
 }
 
 const defaultConfig = JSON.stringify(project());
-const workFixture = workFixtures((f) => {
-  writer(f);
-  writeFileSync(join(f.tree, 'temrax.config.json'), defaultConfig);
+const { workFixture, removeWorkFixtures } = workFixtures((f) => {
+  writeFileSync(join(f.main, 'temrax.config.json'), defaultConfig);
   f.git('add', 'temrax.config.json');
   f.git('commit', '-m', 'Configure the project');
-  f.base = f.git('rev-parse', 'HEAD');
+  return writer(f).home;
 });
+export { removeWorkFixtures };
 
 export function workCommand(t: TestContext, config: unknown = project(), marked = true) {
-  const f = workFixture(t);
+  const f = workFixture();
   const { host } = makeHost(t, marked ? ['openai'] : null);
   const client = writer(f);
   const configured = JSON.stringify(config);

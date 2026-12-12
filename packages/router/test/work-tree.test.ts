@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { runWorkTurn } from '../src/work/turn.ts';
-import { workFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture } from './support/work.ts';
 
-test('one tool commit includes new and deleted files through both hooks', async (t) => {
-  const f = workFixture(t);
+after(removeWorkFixtures);
+
+test('one tool commit includes new and deleted files through both hooks', async () => {
+  const f = workFixture();
   f.onStart = () => {
     rmSync(join(f.tree, 'original'));
     writeFileSync(join(f.tree, 'new file'), 'after');
@@ -38,8 +40,8 @@ test('one tool commit includes new and deleted files through both hooks', async 
   assert.equal(empty.reportState, 'owner_needed');
 });
 
-test('hook refusal preserves the changed index, the answer and only hook diagnostics', async (t) => {
-  const f = workFixture(t);
+test('hook refusal preserves the changed index, the answer and only hook diagnostics', async () => {
+  const f = workFixture();
   const hook = join(f.main, '.githooks', 'pre-commit');
   const original = readFileSync(hook);
   writeFileSync(
@@ -66,9 +68,9 @@ test('hook refusal preserves the changed index, the answer and only hook diagnos
   assert.equal(f.git('show', 'HEAD:original'), 'repaired');
 });
 
-test('a different branch or disabled hooks at the end prevent staging', async (t) => {
+test('a different branch or disabled hooks at the end prevent staging', async () => {
   for (const change of ['branch', 'hooks']) {
-    const f = workFixture(t);
+    const f = workFixture();
     f.onStart = () => {
       if (change === 'branch') f.git('switch', '-c', 'codex/other');
       else renameSync(join(f.main, '.githooks', 'commit-msg'), join(f.main, 'removed'));
@@ -81,8 +83,8 @@ test('a different branch or disabled hooks at the end prevent staging', async (t
   }
 });
 
-test('a throwing commit inspection still observes the advanced head and clean tree', async (t) => {
-  const f = workFixture(t);
+test('a throwing commit inspection still observes the advanced head and clean tree', async () => {
+  const f = workFixture();
   f.onStart = () => {
     f.git('commit', '--allow-empty', '-m', 'Concurrent advance');
     renameSync(join(f.main, '.githooks', 'commit-msg'), join(f.main, 'removed'));
@@ -94,8 +96,8 @@ test('a throwing commit inspection still observes the advanced head and clean tr
   assert.equal(turn.clean, true);
 });
 
-test('a shadowed wrong hooks path and a missing executable each refuse admission', async (t) => {
-  const f = workFixture(t);
+test('a shadowed wrong hooks path and a missing executable each refuse admission', async () => {
+  const f = workFixture();
   f.git('config', '--add', 'core.hooksPath', f.main);
   f.git('config', '--add', 'core.hooksPath', join(f.main, '.githooks'));
   await assert.rejects(runWorkTurn(f.request()), { code: 'hooks_invalid' });

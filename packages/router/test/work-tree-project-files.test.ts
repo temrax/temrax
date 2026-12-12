@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { runWorkTurn } from '../src/work/turn.ts';
-import { workFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture } from './support/work.ts';
 
-test('untracked project hooks and a committed change to project trust both refuse before launch', async (t) => {
-  const f = workFixture(t);
+after(removeWorkFixtures);
+
+test('untracked project hooks and a committed change to project trust both refuse before launch', async () => {
+  const f = workFixture();
   mkdirSync(join(f.tree, '.codex'));
   writeFileSync(join(f.tree, '.codex', 'hooks.json'), '{}');
   await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
@@ -25,8 +27,8 @@ test('untracked project hooks and a committed change to project trust both refus
 for (const change of ['edit', 'delete', 'index only']) {
   test(
     'a tracked mixed-case instruction blocks staging and admission after ' + change,
-    async (t) => {
-      const f = workFixture(t);
+    async () => {
+      const f = workFixture();
       const name = 'AgEnTs.MD';
       const file = join(f.tree, name);
       writeFileSync(file, 'base');
@@ -57,8 +59,8 @@ for (const change of ['edit', 'delete', 'index only']) {
   );
 }
 
-test('ignored project files count, while similar names outside the root layer can commit', async (t) => {
-  const f = workFixture(t);
+test('ignored project files count, while similar names outside the root layer can commit', async () => {
+  const f = workFixture();
   f.git('config', 'core.ignoreCase', 'true');
   writeFileSync(join(f.tree, '.gitignore'), '.AGENTS/\n');
   mkdirSync(join(f.tree, '.AGENTS'));

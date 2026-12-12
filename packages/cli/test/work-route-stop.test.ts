@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { run } from '../src/cli.ts';
-import { project, workCommand } from './support/work.ts';
+import { project, removeWorkFixtures, workCommand } from './support/work.ts';
 import { makeHost } from './support/world.ts';
+
+after(removeWorkFixtures);
 
 type Command = ReturnType<typeof workCommand>;
 

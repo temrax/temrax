@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { runWorkTurn } from '../src/work/turn.ts';
-import { workFixture } from './support/work.ts';
+import { removeWorkFixtures, workFixture } from './support/work.ts';
 
-test('a second job cannot enter the same worktree while the first is live', async (t) => {
-  const f = workFixture(t);
+after(removeWorkFixtures);
+
+test('a second job cannot enter the same worktree while the first is live', async () => {
+  const f = workFixture();
   const entered = Promise.withResolvers<void>();
   const leave = Promise.withResolvers<void>();
   f.onStart = async () => {
@@ -26,9 +28,9 @@ test('a second job cannot enter the same worktree while the first is live', asyn
   assert.equal(f.starts, 2);
 });
 
-test('two project slots admit two trees, another project is independent, and one freed slot admits the third', async (t) => {
-  const f = workFixture(t);
-  const other = workFixture(t);
+test('two project slots admit two trees, another project is independent, and one freed slot admits the third', async () => {
+  const f = workFixture();
+  const other = workFixture();
   const trees = ['one', 'two'].map((name) => {
     const path = join(f.root, name);
     f.git('worktree', 'add', '-b', 'codex/' + name, path);

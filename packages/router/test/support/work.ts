@@ -2,17 +2,8 @@ import { privateTestFolder } from '../../../supervisor/test/support/helper-store
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { after, type TestContext } from 'node:test';
 import type { ReleasedOperation } from '@temrax/schema/config';
 import type { PersonalHostAllowance } from '../../src/host.ts';
 import type { WorkerInput, WorkRequest } from '../../src/work/turn.ts';
@@ -59,10 +50,11 @@ function checkout(root: string) {
   return { main, tree, state, environment, git };
 }
 
-function initialize(root: string): WorkFixture {
-  const { main, tree, state, git } = checkout(root);
+type PrepareClient = (template: Pick<WorkFixture, 'root' | 'main' | 'git'>) => string;
+
+function initialize(root: string, prepare?: PrepareClient) {
+  const { main, git } = checkout(root);
   mkdirSync(main);
-  mkdirSync(state);
   git(main, 'init', '-b', 'codex/main');
   git(main, 'config', 'user.name', 'Example');
   git(main, 'config', 'user.email', 'worker@example.invalid');
@@ -76,54 +68,41 @@ function initialize(root: string): WorkFixture {
   git(main, 'add', 'original');
   git(main, 'commit', '-m', 'Initial');
   git(main, 'config', 'core.hooksPath', hooks);
-  git(main, 'worktree', 'add', '-b', 'codex/package', tree);
-  return fixture(root, git(main, 'rev-parse', 'HEAD'));
+  const clientHome = prepare?.({ root, main, git: (...args) => git(main, ...args) });
+  return { main, clientHome, base: git(main, 'rev-parse', 'HEAD') };
 }
 
-// Git stores both directions of the worktree link and the hooks path as absolute
-// paths. Only the unique folder name changes between these sibling copies, even
-// when Git quotes Windows separators in the configuration.
-function copyCheckout(template: WorkFixture, root: string) {
-  cpSync(template.root, root, { recursive: true });
-  const { main, tree } = checkout(root);
-  const common = join(main, '.git');
-  const registrations = join(common, 'worktrees');
-  const [name, extra] = readdirSync(registrations);
-  if (!name || extra) throw new Error('expected one linked worktree in the template');
-  const source = basename(template.root);
-  for (const path of [
-    join(tree, '.git'),
-    join(registrations, name, 'gitdir'),
-    join(common, 'config'),
-  ]) {
-    const text = readFileSync(path, 'utf8');
-    if (!text.includes(source)) throw new Error('missing template path in ' + path);
-    writeFileSync(path, text.replaceAll(source, basename(root)));
-  }
+// Only the main repository is a template. Git creates both ends of the link
+// in the case directory and owns all writes to Git metadata.
+function copyCheckout(template: ReturnType<typeof initialize>, root: string) {
+  const { main, tree, state, git } = checkout(root);
+  cpSync(template.main, main, { recursive: true });
+  git(main, 'config', 'core.hooksPath', join(main, '.githooks'));
+  git(main, 'worktree', 'add', '-b', 'codex/package', tree);
+  mkdirSync(state);
+  if (template.clientHome)
+    cpSync(template.clientHome, join(root, basename(template.clientHome)), { recursive: true });
   return fixture(root, template.base);
 }
 
 // Build lazily so that a skipped client test never prepares an executable.
-export function workFixtures(prepare?: (template: WorkFixture) => void) {
+export function workFixtures(prepare?: PrepareClient) {
   let parent: string | undefined;
-  let template: WorkFixture | undefined;
-  after(() => {
-    if (parent) rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
-  });
-  return (t: TestContext) => {
+  let template: ReturnType<typeof initialize> | undefined;
+  function workFixture() {
     parent ??= privateTestFolder('temrax-work-');
-    if (!template) {
-      const initial = initialize(mkdtempSync(join(parent, 'base-')));
-      prepare?.(initial);
-      template = initial;
-    }
-    const root = mkdtempSync(join(parent, 'case-'));
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-    return copyCheckout(template, root);
-  };
+    template ??= initialize(mkdtempSync(join(parent, 'base-')), prepare);
+    return copyCheckout(template, mkdtempSync(join(parent, 'case-')));
+  }
+  function removeWorkFixtures() {
+    if (parent) rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
+    parent = undefined;
+    template = undefined;
+  }
+  return { workFixture, removeWorkFixtures };
 }
 
-export const workFixture = workFixtures();
+export const { workFixture, removeWorkFixtures } = workFixtures();
 
 function fixture(root: string, base: string): WorkFixture {
   const { main, tree, state, environment, git } = checkout(root);

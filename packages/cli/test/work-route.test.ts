@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { writer } from '../../router/test/support/work-client.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { workCommand } from './support/work.ts';
+import { removeWorkFixtures, workCommand } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 test(
   'one commit through both hooks binds a result and the last private answer',

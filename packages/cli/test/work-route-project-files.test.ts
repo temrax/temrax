@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { workCommand } from './support/work.ts';
+import { removeWorkFixtures, workCommand } from './support/work.ts';
+
+after(removeWorkFixtures);
 
 for (const path of ['AGENTS.override.md', 'agents.override.md', '.Codex/hooks.json', '.agents/x']) {
   test(

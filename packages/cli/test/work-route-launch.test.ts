@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { runWorkTurn } from '../../router/src/work/turn.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { run } from '../src/cli.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
-import { workCommand } from './support/work.ts';
+import { removeWorkFixtures, workCommand } from './support/work.ts';
 import { makeHost } from './support/world.ts';
+
+after(removeWorkFixtures);
 
 test(
   'a failed login produces no subscription attempt and releases both reservations',
