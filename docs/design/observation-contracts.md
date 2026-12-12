@@ -170,6 +170,43 @@ the journal without the source files. The recorded comparison uses pull request 
 Its local and queue decisions have the same canonical digest. Removing one reason from the
 local block changes agreement to `different`. Losing a reason line leaves it `unknown`.
 
+### Job times available to the observer
+
+Of the three jobs below, only verification records both endpoints (REQ-OBS-003, REQ-OBS-014).
+Measuring review and queue jobs requires changes to the records their producers write.
+
+- **Review.** The [router job record](router-job-record.md) version 2 binds the result
+  digest but carries no timestamps. Neither result version 1 nor the verdict supplies them.
+  A supervisor receipt covers one process launch. It has no end timestamp or binding to
+  the review result, and a review can involve several launches. The [work markers](observing-work.md)
+  belong to author turns. The pinned starter's `runStartedAt` and `endedAt` include planning,
+  reporting and slot release. The command can even return an existing verdict without running
+  a job. Its unversioned `starter.json` carries no result digest.
+  A proposed `router-job-record` version 3 would capture `timing.startedAt` and `timing.endedAt`
+  around `runBoundJob` in both `review run` and `route`. The result digest and reviewed head
+  would identify the same review across sources. Result version 1 could stay unchanged.
+- **Verification.** [Verify result version 1](verify-contracts.md) already validates the
+  UTC pair `timing.startedAt` and `timing.endedAt`. Its run pseudonym identifies one interval
+  for the bound delivery. Adding step durations would count work twice and could include
+  steps reused from earlier runs. The older `recorded-1` duration alone supplies no endpoints.
+- **Queue.** The [queue run](queue-gate.md) and its paired decision establish the group,
+  run and attempt but contain no start or end. A versioned `queue-run.json` could carry
+  the same timing pair around `judgeQueueRun`, preserving the existing landing checks.
+  The [pull timeline](#pull-request-facts-from-github) measures a queue stay, which can
+  include multiple attempts. Workflow times cover CI. Neither proves the gate job's duration.
+  Adding job seconds to an overlapping queue stay would double count that time.
+
+The [version 2 reader](../../packages/schema/src/observer-event-v2.ts) rejects `time_span`
+and `time/missing_time` from `verify-result` and `gate-queue`. The separate `verify-timing`
+adapter reads the same verify result and emits two version 2 edges of phase `verification`
+and activity `work`. The span ID is the outcome's run pseudonym. Each edge ID depends on
+the adapter, run, event kind and edge, so replaying a copy adds no time.
+
+For a bound `recorded-1` input the adapter emits one `time/missing_time` gap. Verification
+seconds stay unknown without a measured interval. The live `--verify-results` option
+still accepts only version 1 and waits for the candidate's delivery before collecting
+the outcome and its timing together.
+
 ## Observer event, version 2
 
 [Version 2](../../packages/schema/observer-event-v2.schema.json) adds measurements while keeping
@@ -204,7 +241,7 @@ rejects malformed event lines. The original checks on the source and its counter
 The envelope below applies to all kinds. For client lines `source.clientVersion` is the version
 string of the line or `null` when absent, unrepresentable or shared by several lines of unknown
 versions. Neither selection nor grouping depends on it. `source.formatVersion` names Temrax's
-own reading, `"structure-1"` for the two structural projections. On all other sources the
+own reading, `"structure-1"` for the structural projections. On all other sources the
 client version is `null`. The general context keeps the six optional fields of version 1.
 Transcripts and rollouts supply the client and a session pseudonym. Router sources set
 `client` to `router` and retain known attribution.
@@ -259,6 +296,28 @@ marker file's client version when available, phase `subagent`, activity `work` a
 wait reason. Repeated copies count once and carry a null client version if the copies disagree
 on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
 two event IDs. These observations create no delivery window and imply no session shutdown.
+
+### Antigravity input observations
+
+Use `temrax observe --antigravity-conversation <folder>` once per conversation belonging to
+this project. Give the absolute conversation folder ending in `brain/<conversation-id>`.
+Without the option, the host can supply the same folders as a path list in the observation
+namespace's `ANTIGRAVITY_CONVERSATIONS` variable. With neither, the source is off. The collector
+opens only `.system_generated/logs/transcript.jsonl` in each selected folder. It installs no hook
+and never searches for conversations or follows references to children.
+
+The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
+with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
+content and attachment metadata. A malformed input or an unexpected member gives a gap.
+The report masks unknown names. Model responses and tool calls supply no input or end.
+
+Each distinct input gives one version 2 `time_span` start in phase `input` at the recorded
+instant. The client is `antigravity` and `clientVersion` is `null`. The conversation ID yields
+the session pseudonym. Session and step determine the span and event identity, even for
+simultaneous inputs. Disagreeing times for one step in a transcript give a gap. The schema
+requires an activity (`work`, with no wait reason). The start has no matching end, work unit
+or Git window, so it contributes no elapsed time, waiting time or author cost. Session and
+turn durations remain unknown.
 
 ### What M2.O5 needs from event schema version 2
 
