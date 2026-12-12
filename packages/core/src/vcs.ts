@@ -116,10 +116,7 @@ export function isVcsAccount(value: unknown): value is string {
   return vcsAccountKind(value) === 'person';
 }
 
-export function sameVcsAccount(
-  left: string | null | undefined,
-  right: string | null | undefined,
-): boolean {
+export function sameVcsAccount(left: string | null, right: string | null): boolean {
   if (!left || !right) return false;
   const kind = vcsAccountKind(left);
   return (
@@ -165,9 +162,17 @@ export async function actingAccount(vcs: AccountReader | undefined): Promise<str
   }
 }
 
+/** A personal attestation from v2 still counts. Only v3 can name an app. */
+export function reviewAccount(record: ReviewAttestation): string | null {
+  const account = record.team?.account;
+  if (!account) return null;
+  const kind = vcsAccountKind(account);
+  if (record.schemaVersion === 2 && kind === 'person') return account;
+  return record.schemaVersion === 3 && kind !== null ? account : null;
+}
+
 export async function matchesReviewAccount(vcs: AccountReader, record: ReviewAttestation) {
-  const account = await actingAccount(vcs);
-  return account !== null && record.team?.account.toLowerCase() === account.toLowerCase();
+  return sameVcsAccount(reviewAccount(record), await actingAccount(vcs));
 }
 
 /** Re-read the acting account at publication, even after a successful write or reuse check. */

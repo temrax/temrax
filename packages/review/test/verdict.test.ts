@@ -45,6 +45,11 @@ test('team verdicts retain the whole acting login and refuse a malformed suffix'
   assert.equal(record.schemaVersion, 3);
   assert.deepEqual(record.team, { account: 'builder[bot]' });
   assert.deepEqual(await store.list(), [{ record, digest }]);
+  const vcs = { currentAccount: async () => 'builder[bot]' };
+  assert.deepEqual(
+    await writeVerdict(memoryStore(), { ...input, vcs }, config),
+    written(await writeVerdict(memoryStore(), input, config)),
+  );
 });
 
 test('a finished review is written bound to everything the review saw', async () => {

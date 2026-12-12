@@ -114,11 +114,10 @@ test('a role attestation needs the acting account only in team mode', async () =
     assert.deepEqual(record.team, { account });
     assert.deepEqual(await results.list(), [{ record, digest }]);
   }
-  const single = written(
-    await writeRoleResult(resultStore(), acting('builder[bot]'), config),
-  ).record;
-  assert.equal(single.schemaVersion, 1);
-  assert.equal(single.team, null);
+  const single = written(await writeRoleResult(resultStore(), input, config));
+  assert.equal(single.record.schemaVersion, 1);
+  assert.equal(single.record.team, null);
+  assert.deepEqual(await writeRoleResult(resultStore(), acting('builder[bot]'), config), single);
 });
 
 test('a finished role job is written as a bound role result that its version-1 reader reads', async () => {

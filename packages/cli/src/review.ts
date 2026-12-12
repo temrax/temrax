@@ -14,7 +14,12 @@ import {
 } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
-import { AdapterRefusal, matchesReviewAccount, reportReview } from '@temrax/core/vcs';
+import {
+  AdapterRefusal,
+  matchesReviewAccount,
+  reportReview,
+  reviewAccount,
+} from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
 import { rulesDigest } from '@temrax/router';
@@ -567,7 +572,7 @@ async function firstReview(
   const newest = read.verdicts
     .filter((stored) => stored.record.binding.assignment.role === role)
     .at(-1);
-  if (newest && operationSettings(config).mode === 'team' && newest.record.team === null)
+  if (newest && operationSettings(config).mode === 'team' && reviewAccount(newest.record) === null)
     throw new CliRefusal('account_missing', 'the first review has no team attestation');
   return newest === undefined
     ? null

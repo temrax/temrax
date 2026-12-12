@@ -6,6 +6,8 @@ import {
   actingAccount,
   isListedPerson,
   isVcsAccount,
+  matchesReviewAccount,
+  reportReview,
   sameVcsAccount,
   vcsAccountKind,
 } from '@temrax/core/vcs';
@@ -70,4 +72,36 @@ test('the identity and authority oracles detect suffix removal and membership al
     approvals((login, names) => names.some((name) => name.toLowerCase() === login.toLowerCase())),
     expectedApprovals,
   );
+});
+
+test('reuse and publication require the exact developer identity allowed by the record version', async () => {
+  let login = 'builder[bot]';
+  let reports = 0;
+  const vcs = {
+    currentAccount: async () => login,
+    async report() {
+      reports++;
+      return { repeated: false };
+    },
+  };
+  const record = { schemaVersion: 3, team: { account: login } } as const;
+  const publish = () =>
+    reportReview(
+      vcs,
+      'team',
+      { id: 1, head: 'a'.repeat(40) },
+      { record, digest: 'b'.repeat(64) },
+      'review',
+    );
+  assert.equal(await matchesReviewAccount(vcs, { ...record, schemaVersion: 2 }), false);
+  assert.equal(await matchesReviewAccount(vcs, record), true);
+  await publish();
+  login = 'Builder';
+  assert.equal(await matchesReviewAccount(vcs, record), false);
+  assert.equal(
+    await matchesReviewAccount(vcs, { schemaVersion: 2, team: { account: 'builder' } }),
+    true,
+  );
+  await assert.rejects(publish(), { reason: 'account_mismatch' });
+  assert.equal(reports, 1);
 });
