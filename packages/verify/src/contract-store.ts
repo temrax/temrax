@@ -4,6 +4,7 @@
 // authorizer; the package's contract is the last revision of a whole chain. A revision that narrows
 // its predecessor counts only with a listed approver, so a candidate cannot silently drop a risk tag
 // or a surface, and verify and the gate share one digest for the bound head.
+import { isListedPerson } from '@temrax/core/vcs';
 import type { ContractHead, ContractHeadV2 } from '@temrax/schema/verify';
 import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
@@ -87,12 +88,6 @@ export function isAddendum(previous: ContractHeadV2, next: ContractHeadV2): bool
   return true;
 }
 
-/** Approver accounts compare without case, as the configuration names each one once. */
-function isListed(account: string, approvers: readonly string[]): boolean {
-  const name = account.toLowerCase();
-  return approvers.some((approver) => approver.toLowerCase() === name);
-}
-
 /**
  * The package's chain among `revisions`: one head per revision 1..N, each naming the digest of the
  * one before; an approver authorizer is always listed, and a revision that is no pure addendum of
@@ -117,7 +112,7 @@ export function resolveChain(
         revision: Math.min(head.revision, index + 1),
         reason: 'chain_broken',
       };
-    if (head.authorizer.role === 'approver' && !isListed(head.authorizer.account, approvers))
+    if (head.authorizer.role === 'approver' && !isListedPerson(head.authorizer.account, approvers))
       return { outcome: 'unauthorized', revision: head.revision, reason: 'approver_unlisted' };
     if (
       previous !== null &&

@@ -3,7 +3,7 @@
 // only, and every required surface against the acceptances. Closed by default: the gate is open
 // only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
 // is the note.
-import { isVcsAccount } from '@temrax/core/vcs';
+import { vcsAccountKind } from '@temrax/core/vcs';
 import { operationSettings, fromVersion5 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
@@ -121,6 +121,14 @@ function decidingRecord<R extends ReviewRecord>(
   return rounds.get(highest)![0]!;
 }
 
+function hasTeamAccount(record: ReviewRecord): boolean {
+  const kind = vcsAccountKind(record.team?.account);
+  return (
+    (record.schemaVersion === 2 && kind === 'person') ||
+    (record.schemaVersion === 3 && kind !== null)
+  );
+}
+
 function judgeRole(
   assignment: RequiredAssignment,
   input: JudgementInput,
@@ -149,7 +157,7 @@ function judgeRole(
   if (
     binding.repository !== input.subject.repository ||
     binding.pullRequest !== input.subject.pullRequest ||
-    (operationSettings(config).mode === 'team' && !isVcsAccount(record.team?.account))
+    (operationSettings(config).mode === 'team' && !hasTeamAccount(record))
   )
     reasons.push(reason('binding_mismatch', at));
   if (validity.status === 'unknown') reasons.push(reason('validity_unknown', at));

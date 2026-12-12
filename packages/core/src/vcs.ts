@@ -102,9 +102,31 @@ export function isReviewReport(value: unknown): value is ReviewReport {
   );
 }
 
-/** The account form shared with mergeGovernance.approvers. */
+/** Validate the exact login before comparing it or writing it into a record. */
+export function vcsAccountKind(value: unknown): 'person' | 'bot' | null {
+  if (typeof value !== 'string') return null;
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value)) return 'person';
+  return /^[a-z0-9][a-z0-9-]{0,94}\[bot\]$/u.test(value) ? 'bot' : null;
+}
+
+/** The personal account form shared with mergeGovernance.approvers. */
 export function isVcsAccount(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value);
+  return vcsAccountKind(value) === 'person';
+}
+
+export function sameVcsAccount(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  if (!left || !right) return false;
+  const kind = vcsAccountKind(left);
+  return (
+    kind !== null && kind === vcsAccountKind(right) && left.toLowerCase() === right.toLowerCase()
+  );
+}
+
+export function isListedPerson(account: string, approvers: readonly string[]): boolean {
+  return isVcsAccount(account) && approvers.some((name) => sameVcsAccount(name, account));
 }
 
 export interface Vcs {
@@ -135,7 +157,7 @@ export type AccountReader = Pick<Vcs, 'currentAccount'>;
 export async function actingAccount(vcs: AccountReader | undefined): Promise<string | null> {
   try {
     const account = await vcs?.currentAccount();
-    return isVcsAccount(account) ? account : null;
+    return account !== undefined && vcsAccountKind(account) !== null ? account : null;
   } catch {
     return null;
   }

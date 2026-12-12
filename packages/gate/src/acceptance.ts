@@ -3,7 +3,7 @@
 // calls. Only a listed approver counts, and only for the accepted state: the head, its tree, the
 // contract and the image that lands. `docs/design/gate.md` is the note.
 import { fromVersion5, operationSettings } from '@temrax/core/config';
-import { actingAccount, type AccountReader } from '@temrax/core/vcs';
+import { actingAccount, isListedPerson, type AccountReader } from '@temrax/core/vcs';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type GovernanceStore } from '@temrax/core/governance-store';
@@ -29,10 +29,7 @@ const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Approver accounts compare without case, as the configuration names each one once. */
 export function isListedApprover(account: string, config: EffectiveConfig): boolean {
-  const name = account.toLowerCase();
-  return mergeGovernanceSettings(config).approvers.some(
-    (approver) => approver.toLowerCase() === name,
-  );
+  return isListedPerson(account, mergeGovernanceSettings(config).approvers);
 }
 
 export interface AcceptanceOutcome {

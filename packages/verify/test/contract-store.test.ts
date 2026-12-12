@@ -11,6 +11,7 @@ import {
   checkContract,
   planBinding,
   recordDigest,
+  resolveChain,
   sha256,
   storeContract,
   VerifyRefusal,
@@ -403,4 +404,18 @@ test('a repeated write is judged like a first one: only the current contract sto
   await assert.rejects(storeContract(store, one, approvers), refusedWith('invalid_contract'));
   await assert.rejects(storeContract(store, two, ['toy-other']), refusedWith('invalid_contract'));
   assert.equal(toy.run('rev-parse', store.ref), tip);
+});
+
+test('only a listed person can authorize a contract revision', () => {
+  const listed = ['Toy-Owner', 'toy-owner[bot]'];
+  const authorize = (login: string) => {
+    const head = first({ authorizer: approver(login) });
+    return resolveChain([{ head, digest: recordDigest(head) }], head.package, listed);
+  };
+  assert.equal(authorize('toy-owner').outcome, 'authorized');
+  assert.deepEqual(authorize('toy-owner[bot]'), {
+    outcome: 'unauthorized',
+    revision: 1,
+    reason: 'approver_unlisted',
+  });
 });

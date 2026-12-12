@@ -307,6 +307,7 @@ const versionTokens: readonly (readonly [string, Outcome])[] = [
   ['1', ok],
   ['2', 'unsupported_version'],
   ['3', 'unsupported_version'],
+  ['4', 'unsupported_version'],
   ['10', 'unsupported_version'],
   ['9007199254740993', 'unsupported_version'],
   ['123456789012345678901234567890', 'unsupported_version'],
@@ -368,6 +369,33 @@ const textField: Readonly<Record<Kind, string>> = {
 
 for (const kind of kinds) {
   const doc = examples[kind];
+  const review = kind === 'verdict' || kind === 'role-result';
+  if (review) {
+    for (const [account, expected] of [
+      ['Builder', ok],
+      ['builder[bot]', ok],
+      ['a'.repeat(95) + '[bot]', ok],
+      ['a'.repeat(96) + '[bot]', bad],
+      ['[bot]', bad],
+      ['Builder[bot]', bad],
+      ['builder[Bot]', bad],
+      ['builder[bot][bot]', bad],
+      ['a.b[bot]', bad],
+    ] as const) {
+      add(
+        `${kind}: v3 ${account}`,
+        kind,
+        variant(doc, { schemaVersion: 3, team: { account } }),
+        expected,
+      );
+    }
+    add(
+      `${kind}: bot in v2`,
+      kind,
+      variant(doc, { schemaVersion: 2, team: { account: 'builder[bot]' } }),
+      bad,
+    );
+  }
   const v2OldShape: Outcome = kind === 'gate-decision' ? 'unsupported_version' : bad;
   if (kind !== 'gate-decision') {
     const field = kind === 'acceptance' ? 'approver' : 'team';
@@ -403,7 +431,11 @@ for (const kind of kinds) {
       `${kind}: schemaVersion ${token}`,
       kind,
       variant(doc, { schemaVersion: new RawToken(token) }),
-      Number(token) === 2 && expect === 'unsupported_version' ? v2OldShape : expect,
+      Number(token) === 2 && expect === 'unsupported_version'
+        ? v2OldShape
+        : token === '3' && review
+          ? bad
+          : expect,
     );
   add(`${kind}: schemaVersion missing`, kind, variant(doc, { schemaVersion: absent }), bad);
   add(`${kind}: only schemaVersion 1`, kind, '{"schemaVersion":1}', bad);

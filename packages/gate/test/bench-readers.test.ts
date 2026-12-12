@@ -127,7 +127,16 @@ for (const kind of kinds) {
     ['byte-order-mark', String.fromCharCode(0xfeff) + textOf(kind), kind, 'invalid_json'],
     [
       'unsupported-version',
-      damaged(kind, (record) => (record.schemaVersion = kind === 'gate-decision' ? 2 : 3)),
+      damaged(
+        kind,
+        (record) =>
+          (record.schemaVersion = {
+            verdict: 4,
+            'role-result': 4,
+            acceptance: 3,
+            'gate-decision': 2,
+          }[kind]),
+      ),
       kind,
       'unsupported_version',
     ],

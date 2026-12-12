@@ -1,0 +1,73 @@
+// Expected outcomes from the account table in docs/design/bot-accounts.md.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import {
+  actingAccount,
+  isListedPerson,
+  isVcsAccount,
+  sameVcsAccount,
+  vcsAccountKind,
+} from '@temrax/core/vcs';
+
+test('acting logins keep their spelling and only people can appear in configuration', async () => {
+  for (const [login, kind] of [
+    ['Builder._-1', 'person'],
+    ['1'.repeat(100), 'person'],
+    ['1'.repeat(101), null],
+    ['0[bot]', 'bot'],
+    ['a'.repeat(95) + '[bot]', 'bot'],
+    ['a'.repeat(96) + '[bot]', null],
+    ['[bot]', null],
+    ['-a[bot]', null],
+    ['Builder[bot]', null],
+    ['a_b[bot]', null],
+    ['a[Bot]', null],
+    ['a[bot][bot]', null],
+    ['a[bot]\n', null],
+    [' a', null],
+  ] as const) {
+    assert.equal(vcsAccountKind(login), kind, login);
+    assert.equal(isVcsAccount(login), kind === 'person', login);
+    assert.equal(
+      await actingAccount({ currentAccount: async () => login }),
+      kind ? login : null,
+      login,
+    );
+  }
+  const project = (login: string) =>
+    JSON.stringify({ schemaVersion: 7, mergeGovernance: { approvers: [login] } });
+  assert.doesNotThrow(() => resolveConfig({ project: project('Builder') }));
+  assert.throws(() => resolveConfig({ project: project('builder[bot]') }), {
+    code: 'invalid_document',
+  });
+});
+
+test('the identity and authority oracles detect suffix removal and membership alone', () => {
+  const bot = 'builder[bot]';
+  const listed = ['Builder', bot];
+  const identities = (same: (a: string, b: string) => boolean) => [
+    same('Builder', 'builder'),
+    same(bot, bot),
+    same(bot, 'builder'),
+    same('builder', bot),
+    same('Builder[bot]', bot),
+  ];
+  const approvals = (allowed: (account: string, names: readonly string[]) => boolean) =>
+    ['builder', bot, 'other'].map((login) => allowed(login, listed));
+
+  const expectedIdentities = [true, true, false, false, false];
+  const expectedApprovals = [true, false, false];
+  assert.deepEqual(identities(sameVcsAccount), expectedIdentities);
+  assert.deepEqual(approvals(isListedPerson), expectedApprovals);
+
+  const strip = (login: string) => login.replace(/\[bot\]$/u, '');
+  assert.notDeepEqual(
+    identities((a, b) => sameVcsAccount(strip(a), strip(b))),
+    expectedIdentities,
+  );
+  assert.notDeepEqual(
+    approvals((login, names) => names.some((name) => name.toLowerCase() === login.toLowerCase())),
+    expectedApprovals,
+  );
+});

@@ -313,6 +313,7 @@ test('team review requires the acting login on reuse and an attested first revie
   };
   assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
   const first = p.verdicts()[0]!;
+  assert.equal(first.schemaVersion, 3);
   assert.deepEqual(first.team, { account: login });
   login = 'Someone-Else';
   assert.equal(await run(p.args('run'), host), EXIT.refused);

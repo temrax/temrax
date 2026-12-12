@@ -3,6 +3,7 @@
 // with its digest and never skipped (claim 8).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
@@ -13,7 +14,13 @@ import {
   governanceRefs,
   type Verdict,
 } from '@temrax/schema/governance';
-import { gitGovernanceStore, sha256 } from '../src/index.ts';
+import {
+  gitGovernanceStore,
+  readPublishedGovernanceStore,
+  sha256,
+  storeMessage,
+} from '../src/index.ts';
+import { addToStore } from '../src/digest-store.ts';
 import { toyRepository, type ToyRepository } from './support/world.ts';
 
 const verdict: Verdict = JSON.parse(
@@ -106,6 +113,54 @@ test('a record is added at the kind ref, read back exactly, and added again chan
   assert.deepEqual(await acceptances.list(), []);
 });
 
+// Sort the fixture's object keys independently of the store's canonical writer.
+function expectedEntry(record: Verdict) {
+  const text = JSON.stringify(record, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        )
+      : value,
+  );
+  return { record, digest: createHash('sha256').update(text).digest('hex') };
+}
+
+test('mixed review history preserves every digest and one damaged login blocks the store', async (t) => {
+  const { toy, store } = world(t);
+  const published = () => readPublishedGovernanceStore(toy, 'verdict');
+  const bot = { ...inRound(3), schemaVersion: 3, team: { account: 'builder[bot]' } } as const;
+  const versions: Verdict[] = [
+    inRound(1),
+    { ...inRound(2), schemaVersion: 2, team: { account: 'Builder' } },
+    bot,
+  ];
+  const expected = versions.map(expectedEntry).sort((a, b) => a.digest.localeCompare(b.digest));
+  for (const record of versions) await store.add(record);
+  const entries = await store.list();
+  assert.deepEqual(entries, expected);
+  assert.deepEqual((await published()).records, expected);
+
+  // Mutate the reader in memory, retaining only versions known to a v2 consumer.
+  const oldReader = () => entries.filter(({ record }) => record.schemaVersion !== 3);
+  assert.notDeepEqual(oldReader(), expected);
+
+  const damaged = { ...inRound(4), schemaVersion: 3, team: { account: 'builder[Bot]' } } as const;
+  const text = canonicalGovernanceText(damaged);
+  const digest = sha256(text);
+  await addToStore(
+    { ...toy, ref },
+    { texts: [text], message: storeMessage('verdict'), broken: 'governance_store_broken' },
+  );
+  await assert.rejects(store.list(), refusedWith('record_unreadable', digest, 'invalid_document'));
+  await assert.rejects(published(), {
+    reason: 'record_unreadable',
+    digest,
+    refusal: 'invalid_document',
+  });
+});
+
 test('admit sees the stored records before each attempt; its throw ends the write unchanged', async (t) => {
   const { toy, store } = world(t);
   const seen: string[][] = [];
@@ -193,7 +248,7 @@ test('a record the store did not write refuses the list and every add, naming it
     [
       'a canonical text the reader refuses',
       (toy) => {
-        const text = canonicalGovernanceText({ ...inRound(4), schemaVersion: 3 } as never);
+        const text = canonicalGovernanceText({ ...inRound(4), schemaVersion: 4 } as never);
         plantText(toy, Buffer.from(text, 'utf8'));
         return sha256(text);
       },
