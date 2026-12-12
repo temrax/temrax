@@ -56,7 +56,6 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  */
 const PENDING_PATHS: readonly string[] = [
   'packages/schema/config-v7.schema.json',
-  'packages/schema/observer-event-v2.schema.json',
 ];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {

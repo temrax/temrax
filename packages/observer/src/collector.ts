@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { ObservationDestinationKind } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
-  parseObserverEvent,
+  readObserverEvent,
   type GapReason,
   type ObservationStream,
   type ObserverEvent,
@@ -21,7 +21,7 @@ import {
   type JournalDestination,
 } from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { comparableContent } from './event-content.ts';
+import { comparableContent, sameContent } from './event-content.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
 import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
@@ -114,6 +114,19 @@ const fileGap = (name: string, bytes: Uint8Array) =>
 const conflictGap = (event: ObserverEvent) =>
   pseudonym('inbox-conflict', `${event.eventId}\n${sha256(comparableContent(event))}`);
 
+/** The format gap is retryable, a malformed line of a supported version is final. */
+export function readInboxEvent(
+  text: string,
+  reader: typeof readObserverEvent = readObserverEvent,
+): ObserverEvent | 'unknown_format_version' | 'invalid_record' {
+  try {
+    return reader(text, { freeText: true });
+  } catch (error) {
+    if (!(error instanceof ObserverEventRefusal)) throw error;
+    return error.code === 'unsupported_version' ? 'unknown_format_version' : 'invalid_record';
+  }
+}
+
 function readInbox(
   folder: string,
   options: CollectOptions,
@@ -125,14 +138,16 @@ function readInbox(
   // as it writes every inbox record once; or in the form the current settings keep of it, so that
   // free text switched off since it was written does not make the same reading differ. The filter
   // is not applied twice to the stored form alone: a second pass may rewrite an identifier again.
-  const forms = (event: ObserverEvent): readonly string[] => {
-    const stored = comparableContent(event);
+  const forms = (event: ObserverEvent): readonly ObserverEvent[] => {
     const kept = filterStored(event, settings);
-    return kept.status === 'kept' ? [stored, comparableContent(kept.event)] : [stored];
+    return kept.status === 'kept' ? [event, kept.event] : [event];
   };
-  const known = new Map<string, readonly string[]>(
-    journal.entries.map((entry) => [entry.event.eventId, forms(entry.event)]),
-  );
+  const known = new Map<string, (readonly ObserverEvent[])[]>();
+  for (const { event } of journal.entries) {
+    const prior = known.get(event.eventId);
+    if (prior) prior.push(forms(event));
+    else known.set(event.eventId, [forms(event)]);
+  }
   const read: InboxRead = {
     events: [],
     consumed: [],
@@ -144,12 +159,17 @@ function readInbox(
   // False when the journal or this batch holds the same event identity with other content.
   const add = (event: ObserverEvent): boolean => {
     const prior = known.get(event.eventId);
-    const content = comparableContent(event);
     if (prior === undefined) {
       read.events.push(event);
-      known.set(event.eventId, [content]);
-    } else if (prior.includes(content)) read.duplicates++;
-    else return false;
+      known.set(event.eventId, [[event]]);
+    } else {
+      if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
+        return false;
+      // Remember the first matching v2 duplicate for this batch without backfilling the journal.
+      if (event.schemaVersion === 2 && !prior.some((reading) => reading[0]!.schemaVersion === 2))
+        prior.push([event]);
+      read.duplicates++;
+    }
     return true;
   };
   // Each refused record is disclosed once as a gap. A record refused by the reader or the filter
@@ -159,13 +179,18 @@ function readInbox(
     read.refused++;
     const gap = filterEvent(
       {
-        schemaVersion: 1,
+        schemaVersion: 2,
         kind: 'gap',
         eventId: identity,
         occurredAt: null,
         observedAt,
         stream,
-        source: { adapter: 'observer-inbox', adapterVersion: 1, formatVersion: null },
+        source: {
+          adapter: 'observer-inbox',
+          adapterVersion: 2,
+          formatVersion: null,
+          clientVersion: null,
+        },
         context: {},
         payload: { dimension: 'source', reason, records: 1 },
       },
@@ -188,19 +213,11 @@ function readInbox(
       read.consumed.push(path);
       continue;
     }
-    let event: ObserverEvent;
-    try {
-      event = parseObserverEvent(text, { freeText: true });
-    } catch (error) {
-      if (!(error instanceof ObserverEventRefusal)) throw error;
-      if (error.code === 'unsupported_version') {
-        // A newer emitter's record stays for a collector that knows its version.
-        disclose(fileGap(name, bytes), 'unknown_format_version');
-        read.pending++;
-      } else {
-        disclose(fileGap(name, bytes), 'invalid_record');
-        read.consumed.push(path);
-      }
+    const event = readInboxEvent(text);
+    if (typeof event === 'string') {
+      disclose(fileGap(name, bytes), event);
+      if (event === 'unknown_format_version') read.pending++;
+      else read.consumed.push(path);
       continue;
     }
     const filtered = filterStored(event, settings);

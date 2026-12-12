@@ -24,11 +24,31 @@ const name = 'router-result-v1.json';
 const read = (value: string | object) =>
   readTelemetryRecord(routerResultSource, recordOf(value), telemetry);
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const unassigned = { record: null, binding: null, round: null, profile: null, roleState: null };
 const gap = (dimension: string, reason: string, formatVersion: string | null = '1') => ({
   dimension,
   reason,
   records: 1,
   formatVersion,
+});
+
+test('an attempt keeps its version 1 usage and ID even when its effort is not a key', () => {
+  for (const effort of ['high', 'High', 'x.high']) {
+    const record = fixtureObject(name);
+    record.attempts[1].effort = effort;
+    const text = JSON.stringify(record);
+    const event = eventsOf(read(text))[3];
+    assert.ok(event?.kind === 'usage' && event.schemaVersion === 2, effort);
+    assert.equal(event.eventId, sha256(`router-result\n${sha256(text)}\nusage\nattempt-1`));
+    assert.equal(event.payload.effort, effort === 'high' ? 'high' : null);
+    assert.deepEqual(event.payload.tokens, {
+      input: 4000,
+      cachedInput: null,
+      cacheWrite: null,
+      output: 300,
+      reasoning: null,
+    });
+  }
 });
 
 test('the recorded example gives its outcome, a usage gap for the attempt without usage, and the usage, API equivalent and amount-paid gap of the completed attempt', () => {
@@ -41,7 +61,8 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'router-result',
-      adapterVersion: 2,
+      adapterVersion: 3,
+      clientVersion: null,
       formatVersion: '1',
     });
     assert.deepEqual(event.context, { ...telemetry.context, client: 'router' });
@@ -55,6 +76,7 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
     verdict: 'request_changes',
     findings: { blocker: 0, major: 2, minor: 1 },
     result: sha256(text),
+    ...unassigned,
   });
   assert.deepEqual(usageGap, { dimension: 'usage', reason: 'missing_usage', records: 1 });
   assert.deepEqual(costGap, { dimension: 'cost', reason: 'missing_cost', records: 1 });
@@ -62,6 +84,10 @@ test('the recorded example gives its outcome, a usage gap for the attempt withou
     provider: 'openai',
     model: 'example-model-a',
     billing: 'subscription',
+    effort: 'high',
+    contextTokens: null,
+    contextWindow: null,
+    cacheWriteTiers: null,
     tokens: { input: 4000, cachedInput: null, cacheWrite: null, output: 300, reasoning: null },
   });
   assert.deepEqual(cost, {
@@ -195,6 +221,7 @@ test('blocked, qa and role results give an outcome without verdict or findings',
         verdict: null,
         findings: null,
         result: sha256(JSON.stringify(refused)),
+        ...unassigned,
       },
     ],
   );
@@ -206,7 +233,14 @@ test('blocked, qa and role results give an outcome without verdict or findings',
   const [outcome] = eventsOf(read(qa));
   assert.deepEqual(
     { ...outcome!.payload, result: undefined },
-    { operation: 'qa', status: 'finished', verdict: null, findings: null, result: undefined },
+    {
+      operation: 'qa',
+      status: 'finished',
+      verdict: null,
+      findings: null,
+      result: undefined,
+      ...unassigned,
+    },
   );
   const approve = { ...fixtureObject(name), verdictLine: 'VERDICT: APPROVE' };
   assert.equal((eventsOf(read(approve))[0]!.payload as { verdict: string }).verdict, 'approve');
