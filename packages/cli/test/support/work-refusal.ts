@@ -12,17 +12,25 @@ export type Refusal = readonly [
   setup?: (c: Command) => void,
 ];
 
-export async function checkRefusal(t: TestContext, [fact, code, change, setup]: Refusal) {
-  const c = workCommand(t, { ...project(), ...change }, fact !== 'unmarked');
-  setup?.(c);
-  const denied = await c.invoke();
-  assert.equal(c.client.calls().length, 0);
-  assert.equal(denied.refusal, code, JSON.stringify(denied));
+async function runTwin(t: TestContext) {
   const twin = workCommand(t);
   const accepted = await twin.invoke();
-  assert.equal(accepted.exit, 0, JSON.stringify(accepted));
-  assert.deepEqual(
-    twin.client.calls().map((call) => call.args[0]),
-    ['login', 'exec'],
-  );
+  return { accepted, calls: twin.client.calls().map((call) => call.args[0]) };
+}
+
+// Every row has the same unmodified command as its positive control. Share
+// only its observations, never a tree or a client with a refusal.
+export function refusalOracle() {
+  let control: ReturnType<typeof runTwin> | undefined;
+  return async (t: TestContext, [fact, code, change, setup]: Refusal) => {
+    const c = workCommand(t, { ...project(), ...change }, fact !== 'unmarked');
+    setup?.(c);
+    const denied = await c.invoke();
+    assert.equal(c.client.calls().length, 0);
+    assert.equal(denied.refusal, code, JSON.stringify(denied));
+    control ??= runTwin(t);
+    const { accepted, calls } = await control;
+    assert.equal(accepted.exit, 0, JSON.stringify(accepted));
+    assert.deepEqual(calls, ['login', 'exec']);
+  };
 }
