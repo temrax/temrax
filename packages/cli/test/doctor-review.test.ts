@@ -153,7 +153,7 @@ async function baseChecks(t: TestContext, configuration: unknown) {
   const steps: string[] = [];
   // Without a qualified launcher the verify checks read only the platform and the environment.
   const host = { platform: process.platform, environment: { PATH: process.env.PATH } };
-  const checks = await verifyChecks(
+  const { checks } = await verifyChecks(
     host as unknown as Host,
     { candidate: { repository: repositoryWith(t, configuration), git: gitExecutable }, base: null },
     false,

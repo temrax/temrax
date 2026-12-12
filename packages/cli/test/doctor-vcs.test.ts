@@ -2,11 +2,19 @@
 // from recorded API answers through the host's `gh` seam. No live call, no process.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
-import { VCS_SETTINGS_CHECK, vcsDoctorRequest, vcsSettingsCheck } from '../src/doctor-vcs.ts';
+import { doctorOutcome } from '../src/doctor-environment.ts';
+import {
+  VCS_SETTINGS_CHECK,
+  platformChecks,
+  vcsDoctorRequest,
+  vcsSettingsCheck,
+} from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { parseOptions } from '../src/options.ts';
-import { CliRefusal } from '../src/outcome.ts';
+import { CliRefusal, EXIT } from '../src/outcome.ts';
 import {
   configured,
   fakeGh,
@@ -16,6 +24,7 @@ import {
   REPO_RULESET,
   repositoryRules,
   rulesAnswer,
+  workflowsRule,
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 
@@ -54,6 +63,50 @@ test('the check is asked for with --vcs github, its gh and the repository name o
     ['--vcs', 'other'],
   ])
     assert.throws(() => request(argv), CliRefusal, argv.join(' '));
+});
+
+const single = resolveConfig({ project: '{"schemaVersion":7}' });
+const team = resolveConfig({ project: JSON.stringify({ schemaVersion: 7, ...teamProject }) });
+
+test('a team needs platform evidence even when the other configuration is single-user', async () => {
+  const { host, calls } = hostWith(new Map());
+  assert.deepEqual(await platformChecks(host, null, [single]), []);
+  const configs = [single, team];
+  const checks = await platformChecks(host, null, configs);
+  assert.equal(checks[0]?.reason, 'settings_required');
+  assert.equal(
+    (await doctorOutcome(checks, configs, { launcher: 'native' }, [])).exit,
+    EXIT.domainBlocked,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('team guarantees use the same settings reads and each fails independently', async () => {
+  const unbound = workflowsRule();
+  unbound.parameters.workflows[0]!.ref = 'refs/heads/topic';
+  const direct = repositoryRules().filter((rule) => rule.type !== 'pull_request');
+  for (const [rules, required, path] of [
+    [rulesAnswer(), null, null],
+    [rulesAnswer([unbound]), 'required_workflow_unbound', null],
+    [rulesAnswer(undefined, direct), null, 'direct_path'],
+  ] as const) {
+    const answers = configured();
+    answers.set(PATHS.rules, ok(rules));
+    const { host, calls } = hostWith(answers);
+    const checks = await platformChecks(host, { gh: GH, repository: 'temrax/temrax' }, [team]);
+    assert.equal(calls.length, 4);
+    const result = await doctorOutcome(checks, [team], { launcher: 'native' }, []);
+    assert.equal(result.exit, required || path ? EXIT.domainBlocked : EXIT.passed);
+    assert.deepEqual(
+      result.environmentProbes
+        .filter(({ id }) => id.startsWith('team.'))
+        .map(({ id, status, reason }) => [id, status, reason]),
+      [
+        ['team.required-check', required ? 'failed' : 'passed', required],
+        ['team.direct-path', path ? 'failed' : 'passed', path],
+      ],
+    );
+  }
 });
 
 test('the configured settings pass the check, read with GETs through the given gh', async () => {

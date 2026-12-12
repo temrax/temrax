@@ -16,7 +16,17 @@ Return `{allowed:true}` or `{allowed:false, reason:AccessReason}`; reasons are `
 
 `decodeExternalFormat(observation, text, formats)` compares version strings exactly, with no ranges or normalization. Observation is a trusted adapter's version from the artifact or same client session, never a configured guess. Each decoder must validate its schema and any embedded version marker; core tests this with the existing result schema. Unknown versions throw `CoreRefusal('unsupported_external_version')` before any decoder runs. Provider-specific formats/examples belong with their adapters.
 
-`runEnvironmentProbes(probes, capabilities, clock)` runs sequentially in configured order. Each probe has id, context, client, injected `observeVersion()` and `run(observedVersion)`. Observe the installed version first, compare the exact client/version pair with the trusted matrix, then run only if qualified. Read the clock once before observation and once after completion for every probe. Reports contain id, context, client, observed version (or null), start/end readings, status (`passed` or `blocked`) and reason (null or `version_observation_failed`, `unqualified_client`, `probe_failed`, `probe_exception`). Exceptions expose no messages/stacks. Each completed probe yields one report; later probes continue after failures.
+`runEnvironmentProbes(probes, capabilities, clock)` runs each context's `run()` in order and reads the clock before and after each probe. Client probes also supply a client name and `observeVersion()`. The report records exact client/version membership in `qualified`, or null without a version. Failures carry `version_observation_failed`, `probe_failed` or `probe_exception`, without exception text. Later probes still run.
+
+The owner's decision of 2026-12-11 narrows the version check in REQ-CORE-010 to information. A new client version can still pass the same functional probe. The version is never passed to `run()` and a matrix miss changes neither status nor exit. Failure to obtain a usable answer from the client remains an environment error.
+
+## Doctor contexts
+
+`doctor` adds `environmentProbes` to its JSON report. Each row names the context and probe, reports `passed` or `failed` and carries the failure reason or null. It uses the execution, routing, verification, review and platform observations already made in this run, including a launcher refusal for a requested client. Optional checks that were never requested stay in `checks`. Doctor also resolves the configured observation namespace and checks availability of the configured stack adapter.
+
+The local client matrix takes profile passes from this run and valid saved qualifications for the selected launcher and distribution. A match says only that the client/version pair occurs there. The router still checks the full qualification for a job. Looking up the version starts no profile probe.
+
+If either the installation or the verification base selects team mode, doctor needs platform evidence (REQ-TEAM-003). Without `--vcs github --gh <file> --repository-name <owner/name>` it reports `settings_required`. One [settings read](vcs-github.md) supplies both the required workflow binding and the rules against direct publication. An unreadable answer blocks the check. In single-user mode the same settings check remains optional.
 
 Filesystem calls, clock and adapter callbacks are the replay seams. Process/network/model effects belong exclusively to injected adapters; core starts none and generates no random value or identifier. Fixed observations replay across hosts without processes, network or models.
 

@@ -3,8 +3,14 @@
 // the merge queue is the only path into the target branch and whether the required workflow is
 // bound to its source, and reports each problem as an error. It changes no setting.
 import { ghCommand } from '@temrax/ci-github-actions';
+import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal } from '@temrax/core/vcs';
-import { PlatformUnavailable, readQueueSettings } from '@temrax/vcs-github';
+import {
+  PlatformUnavailable,
+  readQueueSettings,
+  type QueueSettingsFinding,
+} from '@temrax/vcs-github';
+import type { Check } from './doctor.ts';
 import type { Host } from './host.ts';
 import { requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -49,7 +55,9 @@ export interface VcsSettingsCheck {
   readonly id: typeof VCS_SETTINGS_CHECK;
   readonly status: 'passed' | 'blocked';
   readonly reason: string | null;
-  readonly detail: Readonly<Record<string, unknown>>;
+  readonly detail: Readonly<Record<string, unknown>> & {
+    readonly problems?: readonly QueueSettingsFinding[];
+  };
 }
 
 /**
@@ -61,7 +69,7 @@ export async function vcsSettingsCheck(
   host: Host,
   request: VcsDoctorRequest,
 ): Promise<VcsSettingsCheck> {
-  const blocked = (reason: string, detail: Record<string, unknown> = {}): VcsSettingsCheck => ({
+  const blocked = (reason: string, detail: VcsSettingsCheck['detail'] = {}): VcsSettingsCheck => ({
     id: VCS_SETTINGS_CHECK,
     status: 'blocked',
     reason,
@@ -91,4 +99,43 @@ export async function vcsSettingsCheck(
   return first === undefined
     ? { id: VCS_SETTINGS_CHECK, status: 'passed', reason: null, detail }
     : blocked(first.code, detail);
+}
+
+/** Neither configuration can turn off a team check requested by the other. */
+export async function platformChecks(
+  host: Host,
+  request: VcsDoctorRequest | null,
+  configurations: readonly EffectiveConfig[],
+): Promise<Check[]> {
+  const team = configurations.some((config) => operationSettings(config).mode === 'team');
+  if (request === null)
+    return team
+      ? [{ id: 'team.settings', status: 'blocked', reason: 'settings_required', detail: {} }]
+      : [];
+
+  const settings = await vcsSettingsCheck(host, request);
+  const problems = settings.detail.problems;
+  // A failed read already blocks doctor. It provides no evidence for either guarantee.
+  if (!team || !problems || problems.some(({ code }) => code === 'settings_unreadable'))
+    return [settings];
+
+  const condition = (id: string, codes: readonly QueueSettingsFinding['code'][]): Check => {
+    const problem = problems.find(({ code }) => codes.includes(code));
+    return {
+      id,
+      status: problem ? 'blocked' : 'passed',
+      reason: problem?.code ?? null,
+      detail: { repository: request.repository },
+    };
+  };
+  return [
+    settings,
+    condition('team.required-check', [
+      'required_workflow_missing',
+      'required_workflow_exempt',
+      'required_workflow_unbound',
+      'check_unbound',
+    ]),
+    condition('team.direct-path', ['direct_path', 'bypass', 'bypass_unreadable']),
+  ];
 }
