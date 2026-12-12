@@ -75,6 +75,7 @@ export {
   changedGroups,
   checkProcessGroups,
   readProcessHistory,
+  readReportHistory,
   readProcessState,
   type ProcessRevision,
   type ChangeSize,

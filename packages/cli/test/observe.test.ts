@@ -151,6 +151,91 @@ test('collection records all changed groups once per landing, including an unreg
   assert.doesNotMatch(JSON.stringify(changes), /AGENTS|temrax\.pin|Example/u);
 });
 
+test('a long unregistered history cannot consume the budget for the reported deliveries', async (t) => {
+  const world = makeWorld(t, { config: V2 });
+  const root = world.repository;
+  const target = ['--repository', root];
+  const observe = async () => {
+    const args = ['observe', ...target, '--main', MAIN, '--delivery-pattern', PATTERN];
+    assert.equal(await run(args, world.host), EXIT.passed);
+    return reportOf(root, last(world));
+  };
+
+  // Build a real first-parent line in one Git call per batch. Each unregistered pull
+  // changes rules, so even reading just the last one before adoption would be visible.
+  let number = 0;
+  const start = Date.parse('2030-01-01T00:00:00Z') / 1000;
+  function land(names: string[]) {
+    const parent = git(root, null, 'rev-parse', MAIN);
+    const input = names.map((name, index) => {
+      const id = ++number;
+      const subject = `${name} Example (#${id})`;
+      const path = name === 'other' ? 'AGENTS.md' : 'work.txt';
+      return [
+        `commit ${MAIN}`,
+        `committer Toy <toy@example.invalid> ${start + id} +0000`,
+        `data ${subject.length}`,
+        subject,
+        ...(index === 0 ? [`from ${parent}`] : []),
+        `M 100644 inline ${path}`,
+        `data ${String(id).length}`,
+        String(id),
+        '',
+      ].join('\n');
+    });
+    execFileSync(testGit, ['fast-import', '--quiet'], {
+      cwd: root,
+      input: input.join('\n'),
+      env: {
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+      windowsHide: true,
+    });
+  }
+  const older = Array<string>(1000).fill('other');
+  const before = ['TOY.1', 'TOY.2', 'TOY.3', 'TOY.4', 'TOY.5'];
+  const after = ['TOY.6', 'TOY.7', 'TOY.8', 'TOY.9', 'TOY.10'];
+  land([...older, ...before, 'other', ...after]);
+  const change = git(root, null, 'rev-parse', `${MAIN}~5`);
+  const at = new Date((start + older.length + before.length + 1) * 1000).toISOString();
+  async function emit(...args: string[]) {
+    assert.equal(await run(['observe', 'emit', ...target, ...args], world.host), EXIT.passed);
+  }
+  await emit('--kind', 'mark', '--name', 'trial', '--at', at);
+  for (const delivery of [...before, ...after])
+    await emit('--kind', 'size', '--size', 'M', '--delivery', delivery);
+
+  // Each revision costs at least one clock check. A thousand would exceed five seconds.
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => (elapsed += 10));
+  const report = await observe();
+  assert.ok(elapsed < 5000);
+  assert.equal(report.run!.merges.unregistered, older.length + 1);
+  const { windows } = report.processComparisons;
+  assert.deepEqual(
+    windows.map((window) => window.boundary),
+    [
+      { kind: 'change', commit: change, groups: ['rules'], at },
+      { kind: 'mark', name: 'trial', at },
+    ],
+  );
+  for (const window of windows) {
+    assert.deepEqual(window.before.deliveries, before);
+    assert.deepEqual(window.after.deliveries, after);
+  }
+  assert.deepEqual(report.deliveries[0]!.process.size, { files: 1, additions: 1, deletions: 0 });
+  assert.ok(report.deliveries.every((item) => item.process.atMerge !== null));
+
+  // The same cost after the last delivery can exhaust the remaining time, without
+  // discarding any of the delivery facts or the comparison already established.
+  land(older);
+  const slow = await observe();
+  assert.equal(slow.run!.sources.find((source) => source.adapter === 'process-change')!.refused, 1);
+  assert.deepEqual(slow.deliveries, report.deliveries);
+  assert.deepEqual(slow.processComparisons, report.processComparisons);
+});
+
 test('observe journals the project and writes its report below the namespace only', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

@@ -6,8 +6,12 @@ caused a difference or decide whether a control should run.
 
 ## Where the boundaries come from
 
-Use the same first-parent history and path groups as the delivery process view. Include
-native merges and the squash landings identified by a pull request suffix, even when
+Use the same first-parent history and path groups as the delivery process view. Start
+at the first registered delivery. The report includes all registered deliveries, so this
+covers even the five comparable predecessors of the earliest change or mark. Use the
+parent tree as the baseline without computing diffs for earlier landings. Check landings
+after the last delivery separately within the remaining time. Include native merges
+and the squash landings identified by a pull request suffix, even when
 the delivery pattern does not match. Ordinary commits can change the baseline. Compare
 each landing with its **immediate first parent**, including when the preceding commit
 did not name a delivery. Use the fingerprints from `readProcessState` and its batched

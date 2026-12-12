@@ -712,12 +712,14 @@ time and run facts. Rendering consults neither the working tree nor the original
   a hint only above 1,800 seconds from ready to merge. Use the adjusted interval when
   available and label an elapsed-only comparison explicitly. Git counts cannot establish
   a planning size class. The hint has no effect on a gate or predicate.
-- **Git.** The CLI reads the tree of the first landing's parent and applies first-parent
-  changes through the latest landing, including native merges and unregistered pull requests
-  for [process comparisons](process-comparisons.md). A missing parent
-  makes the oldest available landing the baseline. Both reads share five seconds.
-  On timeout or read failure the report continues with gaps for size and process state.
-  Version 2 and runs without landings skip these reads. Size counts changed files
+- **Git.** The CLI reads the parent tree of the first registered delivery and applies
+  first-parent changes through the last registered delivery. A missing parent makes the
+  first delivery the baseline. This range includes every candidate for the five places
+  before a change or mark. For [process comparisons](process-comparisons.md) the CLI
+  also checks native merges and unregistered pull requests in that range and afterwards.
+  All reads share five seconds. A timeout or read failure leaves gaps for unavailable
+  sizes and process states. Failure after the last delivery preserves the delivery range.
+  Version 2 and runs without registered deliveries skip these reads. Size counts changed files
   and added and deleted lines against the first parent, with renames counted as deletion
   and addition. Binary changes leave line totals unknown. A single Git landing identifies
   the merge endpoint. With multiple landing commits the endpoint and size stay unknown.

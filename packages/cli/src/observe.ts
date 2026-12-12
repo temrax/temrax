@@ -21,7 +21,7 @@ import {
   readDecisionCommits,
   processChanges,
   readMainLine,
-  readProcessHistory,
+  readReportHistory,
   reportVersion2,
   readWorktrees,
   readWorkWindows,
@@ -1074,25 +1074,16 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     collected.lines.push(...github.lines);
   }
 
-  const oldest = merges.landings[0];
-  const newest = merges.landings.at(-1);
-  const history =
-    request.reportVersion === '2' || !oldest || !newest
-      ? []
-      : await readProcessHistory(
-          request.repository,
-          { base: oldest.base ?? oldest.commit, tip: newest.commit },
-          {
-            rules: ['AGENTS.md', '.githooks'],
-            configuration: ['temrax.config.json'],
-            pin: ['temrax.pin.json'],
-            tooling: ['scripts', '.github/workflows'],
-          },
-        ).catch((error: unknown) => {
-          if (!(error instanceof GitReadFailure)) throw error;
-          tally(collected, 'process-change').refused++;
-          return [];
+  const { history, incomplete } =
+    request.reportVersion === '2'
+      ? { history: [], incomplete: false }
+      : await readReportHistory(request.repository, merges, {
+          rules: ['AGENTS.md', '.githooks'],
+          configuration: ['temrax.config.json'],
+          pin: ['temrax.pin.json'],
+          tooling: ['scripts', '.github/workflows'],
         });
+  if (incomplete) tally(collected, 'process-change').refused++;
   for (const change of processChanges(history, merges.landings, telemetry)) {
     tally(collected, change.source.adapter).read++;
     collected.lines.push(JSON.stringify(change));
