@@ -12,11 +12,20 @@ import {
   type ReviewReport,
   type RevisionPair,
   type Vcs,
+  type WithMergeLock,
 } from '@temrax/core/vcs';
 import { checked, git, refValue } from './git.ts';
-import { isObjectId, pullRef, readRecord, readReports, reportRef, writeTree } from './record.ts';
+import {
+  boundSnapshot,
+  isObjectId,
+  pullRef,
+  readReports,
+  reportRef,
+  snapshot,
+  writeTree,
+} from './record.ts';
+import { headTree, main, mergeLock, requireTarget, serializeMerges } from './target.ts';
 
-const main = 'refs/heads/main';
 const queueKey = 'temrax.mergeQueue';
 export { REPORT_BYTES };
 // How often a report is added again after another writer moved the reports ref first.
@@ -99,6 +108,7 @@ export type LocalOptions = Readonly<{ queue?: boolean }>;
 
 /** The local adapter. `land` is the platform's side of the queue, not part of the core contract. */
 export interface LocalVcs extends Vcs {
+  readonly withMergeLock: WithMergeLock;
   land(id: number): Promise<MergeResult>;
 }
 
@@ -113,10 +123,16 @@ async function requireCommit(directory: string, oid: string): Promise<void> {
 class LocalAdapter implements LocalVcs {
   private readonly directory: string;
   private readonly queue: boolean;
+  readonly withMergeLock: WithMergeLock;
 
   constructor(directory: string, queue: boolean) {
     this.directory = directory;
     this.queue = queue;
+    this.withMergeLock = queue
+      ? async () => {
+          throw new AdapterRefusal('queue_required');
+        }
+      : serializeMerges(directory);
   }
 
   async openDraft({ id, base, head }: RevisionPair): Promise<PullRequest> {
@@ -138,19 +154,12 @@ class LocalAdapter implements LocalVcs {
     return record;
   }
 
-  private async snapshot(id: number) {
-    const ref = pullRef(id);
-    const stored = await refValue(this.directory, ref);
-    if (!stored) throw new AdapterRefusal('missing_pr');
-    return { ref, stored, record: await readRecord(this.directory, stored, id) };
-  }
-
   async read(id: number): Promise<PullRequest> {
-    return (await this.snapshot(id)).record;
+    return (await snapshot(this.directory, id)).record;
   }
 
   async ready(id: number): Promise<PullRequest> {
-    const { ref, stored, record } = await this.snapshot(id);
+    const { ref, stored, record } = await snapshot(this.directory, id);
     if (record.state === 'ready') return record;
     if (record.state !== 'draft') throw new AdapterRefusal('wrong_state');
     return this.transition(ref, stored, { ...record, state: 'ready' });
@@ -159,28 +168,23 @@ class LocalAdapter implements LocalVcs {
   async merge({ id, base, head, tree }: MergeRequest): Promise<MergeResult> {
     if (!isObjectId(base) || !isObjectId(head) || !isObjectId(tree))
       throw new AdapterRefusal('invalid_input');
-    const { ref, stored, record } = await this.snapshot(id);
-    if (record.base !== base) throw new AdapterRefusal('base_mismatch');
-    if (record.head !== head) throw new AdapterRefusal('head_mismatch');
+    const { ref, stored, record } = await boundSnapshot(this.directory, { id, base, head });
     // The merge is a fast-forward, so it publishes the head's own tree.
-    const published = checked(
-      await git(this.directory, ['rev-parse', '--verify', head + '^{tree}']),
-    ).trim();
-    if (published !== tree) throw new AdapterRefusal('tree_mismatch');
+    if ((await headTree(this.directory, head)) !== tree) throw new AdapterRefusal('tree_mismatch');
     if (record.state === 'merged') return { outcome: 'merged', pull: record };
     if (record.state === 'queued') return { outcome: 'enqueued', pull: record };
     if (record.state !== 'ready') throw new AdapterRefusal('wrong_state');
-    await this.requireTarget(record);
+    await requireTarget(this.directory, record);
     const state = this.queue ? 'queued' : 'merged';
     const pull = await this.transition(ref, stored, { ...record, state });
     return { outcome: this.queue ? 'enqueued' : 'merged', pull };
   }
 
   async land(id: number): Promise<MergeResult> {
-    const { ref, stored, record } = await this.snapshot(id);
+    const { ref, stored, record } = await snapshot(this.directory, id);
     if (record.state !== 'queued') throw new AdapterRefusal('wrong_state');
     try {
-      await this.requireTarget(record);
+      await requireTarget(this.directory, record);
       return {
         outcome: 'merged',
         pull: await this.transition(ref, stored, { ...record, state: 'merged' }),
@@ -200,17 +204,10 @@ class LocalAdapter implements LocalVcs {
   // The report is bound to the request's head now, in the transaction that publishes it.
   async report(id: number, report: ReviewReport): Promise<ReportReceipt> {
     return publishReport(this.directory, id, report, async () => {
-      const pull = await this.snapshot(id);
+      const pull = await snapshot(this.directory, id);
       if (pull.record.head !== report.head) throw new AdapterRefusal('head_mismatch');
       return { ref: pull.ref, stored: pull.stored };
     });
-  }
-
-  private async requireTarget({ base, head }: PullRequest): Promise<void> {
-    if ((await refValue(this.directory, main)) !== base) throw new AdapterRefusal('stale_base');
-    const ancestry = await git(this.directory, ['merge-base', '--is-ancestor', base, head]);
-    if (ancestry.code === 1) throw new AdapterRefusal('non_fast_forward');
-    checked(ancestry);
   }
 
   private async transition(
@@ -220,13 +217,19 @@ class LocalAdapter implements LocalVcs {
   ): Promise<PullRequest> {
     const newStored = await writeTree(this.directory, next);
     const changes = [`update ${ref} ${newStored} ${oldStored}`];
-    if (next.state === 'merged') changes.push(`update ${main} ${next.head} ${next.base}`);
+    if (next.state === 'merged') {
+      // A single-user merge cannot move the target out from under a serialized judgement.
+      if (!this.queue) changes.push(`verify ${mergeLock}`);
+      changes.push(`update ${main} ${next.head} ${next.base}`);
+    }
     if (next.state === 'queued') changes.push(`verify ${main} ${next.base}`);
     const result = await git(this.directory, ['update-ref', '--stdin'], changes.join('\n') + '\n');
     if (result.code !== 0) {
       const current = await refValue(this.directory, ref);
       if (current === newStored) return next;
       if (current !== oldStored) throw new AdapterRefusal('concurrent_edit');
+      if (next.state === 'merged' && !this.queue && (await refValue(this.directory, mergeLock)))
+        throw new AdapterRefusal('lock_held');
       if (
         (next.state === 'merged' || next.state === 'queued') &&
         (await refValue(this.directory, main)) !== next.base

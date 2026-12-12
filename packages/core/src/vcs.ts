@@ -16,6 +16,26 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
 
+/** The branch must contain the target in either case (REQ-GATE-017). */
+export type MergeStrategy = 'fast-forward' | 'merge-commit';
+export type MergeCandidate = MergeRequest & Readonly<{ commit: string }>;
+
+/**
+ * The gate judges this commit under the target lock. Only a decision made in this call may
+ * publish, once, and only for the same request, base, head and tree. Leaving the call without
+ * publishing releases the lock. A lost lock or changed binding needs a new call and judgement.
+ */
+export interface LockedMerge {
+  readonly candidate: MergeCandidate;
+  publish(decision: MergeRequest): Promise<MergeResult>;
+}
+
+export type WithMergeLock = <T>(
+  request: RevisionPair,
+  strategy: MergeStrategy,
+  run: (locked: LockedMerge) => Promise<T>,
+) => Promise<T>;
+
 /**
  * A review report for a request (REQ-REVIEW-007): the head it was written for, the digest of the
  * record it reports, and its text. A reader sees the text; records alone decide, never a report.
@@ -65,6 +85,8 @@ export interface Vcs {
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
+  /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
+  readonly withMergeLock?: WithMergeLock;
   /**
    * Publishes a review report on the request. Refuses an unknown request, a report for another head
    * than the request's head now and a malformed report; a record reported before changes nothing.
@@ -86,6 +108,8 @@ export type RefusalReason =
   | 'stale_base'
   | 'non_fast_forward'
   | 'concurrent_edit'
+  | 'lock_held'
+  | 'lock_lost'
   /** The request targets another branch than the adapter's target branch. */
   | 'wrong_target'
   /** The target has no merge queue, and the adapter never merges directly. */
