@@ -16,6 +16,11 @@ const send = (event) => console.log(JSON.stringify(event));
 const id = input === 'bad thread' ? 'invalid/thread' : args.includes('resume') ? args.at(-2) : require('node:crypto').randomUUID();
 send({ type: 'thread.started', thread_id: id });
 send({ type: 'turn.started' });
+if (input === 'client failure') {
+  send({ type: 'turn.failed', error: { message: 'private login refresh failure' } });
+  process.exitCode = 1;
+  return;
+}
 fs.writeFileSync('original', input === 'stop' ? 'partial' : 'changed');
 if (['AGENTS.override.md', 'agents.override.md', '.Codex/hooks.json', '.agents/x'].includes(input)) {
   fs.mkdirSync(require('node:path').dirname(input), { recursive: true });

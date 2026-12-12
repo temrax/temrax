@@ -16,7 +16,7 @@ import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { routeJobConfig } from './route-release.ts';
+import { requireReadRole, routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
 import { workRoute } from './work-route.ts';
@@ -142,8 +142,8 @@ function overrideText(request: RouteRequest): string | undefined {
   });
 }
 
-// With installation settings the base supplies only the release. A rejected document cannot
-// authorize a send, even if it contains what looks like a release.
+// With installation settings the base still restricts roles and supplies the release.
+// A rejected document cannot authorize a send.
 async function releaseSource(source: Extract<ConfigSource, { kind: 'base' }>) {
   try {
     return await loadConfig({ source });
@@ -162,12 +162,19 @@ async function routeConfig(request: RouteRequest): Promise<JobConfig> {
   } as const;
   const override = overrideText(request);
   try {
-    if (request.configDir === null) return await loadConfig({ source: base, override });
+    if (request.configDir === null) {
+      const project = await loadConfig({ source: base, override });
+      requireReadRole(project, request.role);
+      return project;
+    }
     const installation = await loadConfig({
       source: { kind: 'installation', directory: request.configDir },
       override,
     });
-    return routeJobConfig(installation, await releaseSource(base));
+    requireReadRole(installation, request.role);
+    const project = await releaseSource(base);
+    if (project) requireReadRole(project, request.role);
+    return routeJobConfig(installation, project);
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     if (request.configDir === null && error.code === 'source_unavailable')
