@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M2.O17b","previous":null,"protective":true,"revision":1,"risks":["observer"],"schemaVersion":2,"scope":["docs/delivery/","docs/design/","scripts/pinned-review.ts","scripts/test/"],"surfaces":[]}
