@@ -67,7 +67,11 @@ records repository:
   file outside the two commits, and a records repository with merge settings of its own
   (`merge.*`) or an `info/attributes` file that is not empty is refused.
 
-`vcs-local` stays fast-forward only: its merge commit is the head.
+The local single-user path and emulated queue use the head. The
+[serialized path](vcs-contracts.md#serialized-merge-without-a-queue) can publish a two-parent
+commit. On GitHub the adapter cannot reserve target writes for the gate alone or update the
+target and lock together. Without a queue the team command therefore blocks before judgement
+(exit 1). The adapter still refuses a direct merge with `queue_required`.
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
 them after the enqueue. The queue's own required check verifies that commit. Binding the decision to

@@ -1,0 +1,103 @@
+// REQ-GATE-017. The command must choose the path from the trusted base and the
+// target's own queue status. No platform call leaves the recorded runner.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { before, test } from 'node:test';
+import { teamMergePath } from '@temrax/core/vcs';
+import { openLocalVcs } from '@temrax/vcs-local';
+import { contractHead } from '../../gate/test/support/world.ts';
+import { adapter, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { EXIT } from '../src/outcome.ts';
+import { gateWorld, git, PULL, type GateWorld } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+
+const lock = 'refs/temrax/merge-locks/main';
+let world: GateWorld;
+before(async (t) => {
+  assert.ok('after' in t);
+  world = await gateWorld(t, {
+    config: { required: [], extra: { operation: { mode: 'team' } } },
+    contract: { ...contractHead({ risks: [], surfaces: [] }), criteria: [] },
+  });
+});
+
+function args() {
+  const line = world.gateArgs();
+  line.splice(line.indexOf('--checkout'), 2);
+  return line;
+}
+
+test('the matrix names local substitutes and requires both publication guarantees', async () => {
+  const { capabilities } = await world.vcs.readTarget(PULL);
+  assert.deepEqual(capabilities, {
+    queue: 'serialized-merge',
+    requiredCheck: 'local-gate',
+    checkStatusWithSha: 'local-ci',
+    draftStatus: 'available',
+    codeOwnerApproval: 'blocked',
+    soleWriter: 'single-user-repository',
+    conditionalUpdate: 'available',
+  });
+  assert.equal(teamMergePath(capabilities), 'serialized');
+  assert.equal(teamMergePath({ ...capabilities, soleWriter: 'blocked' }), 'blocked');
+  assert.equal(teamMergePath({ ...capabilities, conditionalUpdate: 'blocked' }), 'blocked');
+  git(world.bare, ['config', 'temrax.mergeQueue', 'true']);
+  try {
+    const queued = await openLocalVcs(world.bare);
+    const target = await queued.readTarget(PULL);
+    assert.equal(target.capabilities.queue, 'local-queue');
+    assert.equal(teamMergePath(target.capabilities), 'queue');
+  } finally {
+    git(world.bare, ['config', '--unset', 'temrax.mergeQueue']);
+  }
+});
+
+test('GitHub uses a queue if present and blocks a team delivery without one', async () => {
+  const pull = { headRefOid: world.head, baseRef: { target: { oid: world.base } } };
+  const github = platform({
+    read: (n) => ok(pullAnswer(pull, n === 1 ? {} : { mergeQueue: null })),
+  });
+  const vcs = adapter(github.runner, { repository: world.bare, git: gitPath() });
+  const { capabilities } = await vcs.readTarget(PULL);
+  assert.deepEqual(capabilities, {
+    queue: 'available',
+    requiredCheck: 'available',
+    checkStatusWithSha: 'available',
+    draftStatus: 'available',
+    codeOwnerApproval: 'available',
+    soleWriter: 'blocked',
+    conditionalUpdate: 'blocked',
+  });
+  assert.equal(teamMergePath(capabilities), 'queue');
+  assert.equal(teamMergePath((await vcs.readTarget(PULL)).capabilities), 'blocked');
+  const host = { ...world.host, github: () => github.runner };
+  const line = [...args(), '--vcs', 'github', '--gh', join(world.world.root, 'gh-stand-in')];
+  assert.equal(await world.run(line, host), EXIT.domainBlocked, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'blocked');
+  assert.equal(world.last().merge.refused, 'queue_required');
+  assert.equal(world.last().judgements, 0);
+  assert.equal(github.enqueues().length, 0);
+});
+
+test('a held target stops before judgement and a free one still requires green evidence', async () => {
+  const pull = await world.vcs.read(PULL);
+  await world.vcs.withMergeLock(pull, 'fast-forward', async () => {
+    const token = world.tip(lock);
+    assert.equal(await world.run(world.gateArgs()), EXIT.jobBlocked, JSON.stringify(world.last()));
+    assert.equal(world.last().merge.refused, 'lock_held');
+    assert.equal(world.last().judgements, 0);
+    assert.equal(world.tip(lock), token);
+  });
+  assert.equal(await world.run(args()), EXIT.domainBlocked, JSON.stringify(world.last()));
+  const line = world.last();
+  assert.equal(line.outcome, 'blocked');
+  assert.equal(line.judgements, 1);
+  assert.deepEqual(
+    line.decision.reasons.map(({ code }: { code: string }) => code),
+    ['verify_missing'],
+  );
+  assert.equal(line.tree, git(world.bare, ['rev-parse', world.head + '^{tree}']));
+  assert.equal(world.main(), world.base);
+  assert.equal(world.tip(lock), null);
+  assert.equal(git(world.bare, ['worktree', 'list', '--porcelain']).split('\n\n').length, 2);
+});

@@ -7,6 +7,7 @@ import {
   type MergeRequest,
   type MergeResult,
   type PullRequest,
+  type PullTarget,
   type ReportReceipt,
   type ReportStore,
   type ReviewReport,
@@ -156,6 +157,21 @@ class LocalAdapter implements LocalVcs {
 
   async read(id: number): Promise<PullRequest> {
     return (await snapshot(this.directory, id)).record;
+  }
+
+  async readTarget(id: number): Promise<PullTarget> {
+    return {
+      pull: await this.read(id),
+      capabilities: {
+        queue: this.queue ? 'local-queue' : 'serialized-merge',
+        requiredCheck: 'local-gate',
+        checkStatusWithSha: 'local-ci',
+        draftStatus: 'available',
+        codeOwnerApproval: 'blocked',
+        soleWriter: 'single-user-repository',
+        conditionalUpdate: 'available',
+      },
+    };
   }
 
   async ready(id: number): Promise<PullRequest> {

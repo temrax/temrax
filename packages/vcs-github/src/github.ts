@@ -8,6 +8,7 @@ import type {
   MergeRequest,
   MergeResult,
   PullRequest,
+  PullTarget,
   ReportReceipt,
   ReportStore,
   ReviewReport,
@@ -160,8 +161,24 @@ class GitHubAdapter implements Vcs {
   }
 
   async read(id: number): Promise<PullRequest> {
+    return (await this.readTarget(id)).pull;
+  }
+
+  async readTarget(id: number): Promise<PullTarget> {
     if (!isNumber(id)) throw new AdapterRefusal('invalid_input');
-    return pullOf(id, await this.snapshot(id));
+    const platform = await this.snapshot(id);
+    return {
+      pull: pullOf(id, platform),
+      capabilities: {
+        queue: platform.queue ? 'available' : 'blocked',
+        requiredCheck: 'available',
+        checkStatusWithSha: 'available',
+        draftStatus: 'available',
+        codeOwnerApproval: 'available',
+        soleWriter: 'blocked',
+        conditionalUpdate: 'blocked',
+      },
+    };
   }
 
   async merge({ id, base, head, tree }: MergeRequest): Promise<MergeResult> {

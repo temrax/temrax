@@ -80,6 +80,25 @@ in the bare repository (`temrax.mergeQueue`), so `openLocalVcs` and the merge co
 - Without a queue, the single-user `merge` publishes at once and answers `merged`. The transaction
   also verifies that no [serialized merge](#serialized-merge-without-a-queue) holds the target.
 
+## Target capabilities
+
+`Vcs.readTarget(id)` returns the request and its `VcsCapabilities` together. The GitHub adapter
+reads queue availability from the same platform response as the request. These entries describe
+support. The repository's actual protection settings need their own check.
+
+| Capability                            | Local bare repository                                    | GitHub                                  |
+| ------------------------------------- | -------------------------------------------------------- | --------------------------------------- |
+| Queue                                 | `local-queue` when enabled, otherwise `serialized-merge` | `available` or `blocked` on this target |
+| Required check                        | `local-gate`                                             | `available`                             |
+| Check status with SHA                 | `local-ci`                                               | `available`                             |
+| Draft status                          | `available`                                              | `available`                             |
+| Code-owner approval                   | `blocked`                                                | `available`                             |
+| Sole writer                           | `single-user-repository`                                 | `blocked`                               |
+| Conditional update of target and lock | `available`                                              | `blocked`                               |
+
+In team mode `teamMergePath` prefers the queue. Its substitute requires both sole-writer
+operation and a conditional update. Without these guarantees the team path is `blocked`.
+
 ## Serialized merge without a queue
 
 For REQ-GATE-017 and REQ-VCS-004, the gate needs the target lock **before** it judges.

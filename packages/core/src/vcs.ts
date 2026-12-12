@@ -16,6 +16,32 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
 
+// Platform support at the target (record 0012, decisions 4–7). A named substitute
+// describes the local bench. Actual protection settings are a separate check.
+type Capability = 'available' | 'blocked';
+export interface VcsCapabilities {
+  readonly queue: Capability | 'local-queue' | 'serialized-merge';
+  readonly requiredCheck: Capability | 'local-gate';
+  readonly checkStatusWithSha: Capability | 'local-ci';
+  readonly draftStatus: Capability;
+  readonly codeOwnerApproval: Capability;
+  readonly soleWriter: Capability | 'single-user-repository';
+  readonly conditionalUpdate: Capability;
+}
+
+export type PullTarget = Readonly<{ pull: PullRequest; capabilities: VcsCapabilities }>;
+
+export function teamMergePath(target: VcsCapabilities): 'queue' | 'serialized' | 'blocked' {
+  if (target.queue === 'available' || target.queue === 'local-queue') return 'queue';
+  if (
+    target.queue === 'serialized-merge' &&
+    (target.soleWriter === 'available' || target.soleWriter === 'single-user-repository') &&
+    target.conditionalUpdate === 'available'
+  )
+    return 'serialized';
+  return 'blocked';
+}
+
 /** The branch must contain the target in either case (REQ-GATE-017). */
 export type MergeStrategy = 'fast-forward' | 'merge-commit';
 export type MergeCandidate = MergeRequest & Readonly<{ commit: string }>;
@@ -79,6 +105,8 @@ export function isReviewReport(value: unknown): value is ReviewReport {
 export interface Vcs {
   openDraft(pair: RevisionPair): Promise<PullRequest>;
   read(id: number): Promise<PullRequest>;
+  /** Read the request and its target's capabilities together. */
+  readTarget(id: number): Promise<PullTarget>;
   ready(id: number): Promise<PullRequest>;
   /**
    * Merges or enqueues exactly the bound states. Checks the binding first, then the state, then

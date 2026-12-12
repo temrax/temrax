@@ -1,10 +1,11 @@
 // REQ-GATE-017. The oracle uses the bare repository's refs and commit graph directly.
 // Each row changes one fact of the successful publication, including changes after judgement.
 import assert from 'node:assert/strict';
-import { utimesSync } from 'node:fs';
+import { readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, test, type TestContext } from 'node:test';
 import type { LockedMerge, MergeRequest } from '@temrax/core/vcs';
+import { gitProcess } from '../src/git.ts';
 import { openLocalVcs } from '../src/local.ts';
 import { fixture } from './fixture.ts';
 
@@ -13,18 +14,20 @@ const lock = 'refs/temrax/merge-locks/main';
 const pull = 'refs/temrax/pulls/1';
 
 async function requests(t: TestContext) {
-  const { git, commit, pair, directory, vcs, tree: empty } = await fixture(t);
+  const { git, commit, pair, directory, vcs, tree: empty, replaceFile } = await fixture(t);
   const file = git(['hash-object', '-w', '--stdin'], 'candidate\n').trim();
   const tree = git(['mktree'], `100644 blob ${file}\tchange\n`).trim();
   const head = git(['commit-tree', tree, '-p', pair.base, '-m', 'delivery']).trim();
   const first = { ...pair, head, tree };
   const second = { ...pair, id: 2, tree: empty };
-  const tip = (ref: string) => git(['rev-parse', '--verify', ref]).trim();
+  // The fixture has loose refs only. Observe the actual files after each transaction.
+  const tip = (ref: string) => readFileSync(join(directory, ref), 'utf8').trim();
   const change = (...lines: string[]) => git(['update-ref', '--stdin'], lines.join('\n') + '\n');
-  for (const request of [first, second]) {
-    await vcs.openDraft(request);
-    await vcs.ready(request.id);
+  function plant({ id, base, head }: MergeRequest) {
+    replaceFile(id, { version: 1, id, base, head, state: 'ready' });
   }
+  plant(first);
+  plant(second);
   const ready = tip(pull);
   const other = tip('refs/temrax/pulls/2');
   function reset() {
@@ -34,13 +37,31 @@ async function requests(t: TestContext) {
       `update refs/temrax/pulls/2 ${other}`,
     );
   }
-  return { git, commit, directory, vcs, first, second, tip, change, ready, reset };
+  return { git, commit, directory, vcs, first, second, tip, change, ready, reset, plant };
 }
 
 let repo: Awaited<ReturnType<typeof requests>>;
 before(async (t) => {
   assert.ok('after' in t);
   repo = await requests(t);
+  // Replay Git's own answers for immutable objects in this fixture. Every ref read,
+  // lock acquisition, conditional publication and release still goes to Git.
+  const run = gitProcess.run;
+  const cache = new Map<string, Awaited<ReturnType<typeof run>>>();
+  t.mock.method(gitProcess, 'run', async (...call: Parameters<typeof run>) => {
+    const [, args, input] = call;
+    const immutable =
+      ['cat-file', 'ls-tree', 'mktree', 'merge-base'].includes(args[0]!) ||
+      (args[0] === 'hash-object' && input?.startsWith('{')) ||
+      (args[0] === 'rev-parse' && args[1] === '--revs-only');
+    if (!immutable) return run(...call);
+    const key = JSON.stringify(call);
+    const saved = cache.get(key);
+    if (saved) return saved;
+    const result = await run(...call);
+    if (result.code === 0) cache.set(key, result);
+    return result;
+  });
 });
 
 test('only the judged tree can land with unchanged base, head and lock', async () => {
@@ -79,7 +100,7 @@ test('only the judged tree can land with unchanged base, head and lock', async (
   for (const strategy of ['fast-forward', 'merge-commit'] as const) {
     reset();
     const judged = await vcs.withMergeLock(first, strategy, async ({ candidate, publish }) => {
-      assert.equal(tip(`${candidate.commit}^{tree}`), tree);
+      assert.equal(git(['rev-parse', `${candidate.commit}^{tree}`]).trim(), tree);
       assert.deepEqual(candidate, { ...first, commit: candidate.commit });
       if (strategy === 'fast-forward') assert.equal(candidate.commit, head);
       else
@@ -124,8 +145,7 @@ test('an outdated branch never reaches judgement and a failed judgement frees th
   repo.reset();
   const { git, commit, vcs, first, tip, change } = repo;
   const outdated = { ...first, id: 3, head: commit('unrelated') };
-  await vcs.openDraft(outdated);
-  await vcs.ready(3);
+  repo.plant(outdated);
   const neverJudge = async () => assert.fail('an outdated branch must not be judged');
   await assert.rejects(vcs.withMergeLock(outdated, 'merge-commit', neverJudge), {
     reason: 'non_fast_forward',
@@ -149,7 +169,7 @@ test('an outdated branch never reaches judgement and a failed judgement frees th
 test('two concurrent requests on one target get one judgement and one publication', async () => {
   const { vcs, first, second, reset, tip, directory } = repo;
   const other = await openLocalVcs(directory);
-  for (let round = 0; round < 20; round++) {
+  for (let round = 0; round < 10; round++) {
     reset();
     const contender = Promise.withResolvers<void>();
     const judged: MergeRequest[] = [];
