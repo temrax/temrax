@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Router result, version 2 (work)",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "job": { "$ref": "#/$defs/identifier" },
+    "operation": { "const": "work" },
+    "route": { "const": "subscription-only" },
+    "status": { "enum": ["finished", "blocked"] },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "delivery": { "$ref": "#/$defs/identifier" },
+        "base": { "$ref": "#/$defs/commit" },
+        "head": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["delivery", "base", "head"],
+      "additionalProperties": false
+    },
+    "worktreeClean": { "type": "boolean" },
+    "conversation": {
+      "anyOf": [
+        { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+        { "type": "null" }
+      ]
+    },
+    "attempts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/attempt" },
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "reportState": { "enum": ["finished", "owner_needed", "blocked"] },
+    "cause": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+  },
+  "required": [
+    "schemaVersion",
+    "job",
+    "operation",
+    "route",
+    "status",
+    "binding",
+    "worktreeClean",
+    "conversation",
+    "attempts",
+    "reportState"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "status": { "const": "finished" },
+        "worktreeClean": { "const": true },
+        "conversation": { "type": "string" },
+        "attempts": { "items": { "properties": { "outcome": { "const": "completed" } } } },
+        "cause": false
+      }
+    },
+    {
+      "properties": {
+        "status": { "const": "blocked" },
+        "reportState": { "const": "blocked" }
+      },
+      "required": ["cause"]
+    }
+  ],
+  "$defs": {
+    "identifier": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "commit": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": { "$ref": "#/$defs/count" },
+        "outputTokens": { "$ref": "#/$defs/count" }
+      },
+      "required": ["inputTokens", "outputTokens"],
+      "additionalProperties": false
+    },
+    "attempt": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,127}$" },
+        "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+        "channel": { "enum": ["codex-cli", "agy-cli"] },
+        "outcome": {
+          "enum": [
+            "completed",
+            "unavailable",
+            "credit_exhausted",
+            "spending_limit",
+            "model_refused",
+            "limit_exceeded",
+            "interrupted",
+            "invalid_response"
+          ]
+        },
+        "usage": { "anyOf": [{ "$ref": "#/$defs/usage" }, { "type": "null" }] },
+        "priceCatalog": { "anyOf": [{ "$ref": "#/$defs/identifier" }, { "type": "null" }] },
+        "apiEquivalentCostUsd": {
+          "anyOf": [
+            { "type": "number", "minimum": 0, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ]
+        },
+        "amountPaidUsd": { "type": "null" }
+      },
+      "required": [
+        "model",
+        "effort",
+        "channel",
+        "outcome",
+        "usage",
+        "priceCatalog",
+        "apiEquivalentCostUsd",
+        "amountPaidUsd"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        { "properties": { "apiEquivalentCostUsd": { "type": "null" } } },
+        { "properties": { "usage": { "type": "object" }, "priceCatalog": { "type": "string" } } }
+      ]
+    }
+  }
+}

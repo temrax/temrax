@@ -38,17 +38,19 @@ gate (7). The supervisor is no step of its own; it runs under
 the router.
 
 **The router is required where a review is required.** Since `pin-3` the pinned router is the
-required review route of Temrax's own pull requests that need a review. Which ones do follows their
-risk (start text, section "Delivery"): tests, docs, other scripts and CI changes outside the shipped
-packages merge on green CI without a review; product code, protective functions and the tooling
-that enforces these rules (the review starter, the GitHub guard, the hooks and the required checks
-of CI) need one. Such a pull
-request merges only when a pinned review covers its expected base and its current head with no open
+required review route for Temrax's own pull requests. The [delivery rules](../../AGENTS.md#delivery)
+base review requirements on risk. Tests, docs, other scripts and CI changes outside the shipped
+packages merge on green CI without a review. Product code, protective functions and the tooling
+that enforces these rules (the review starter, the hooks and the required CI checks) need one.
+A pinned review must cover the expected base and current head before merge, with no open
 blocker or major finding. A second review runs only when the maintainer asks for it. Before that the router was `observing`
 for three trial pull requests in a row (#39, #40 and #41), and each `result.json` was read for its
 view, omissions and cost: every verdict was usable, with no refusal of the starter, no router defect
 and no fallback. The evidence of the raise is
 [below](#raising-the-pin-to-pin-3-and-the-router-to-required).
+
+M0.G1 removed the shell guard. The [delivery rules](../../AGENTS.md#texts-outside-git) still
+require agents to send public GitHub texts through [`scripts/checked-gh.ts`](../../scripts/checked-gh.ts).
 
 When a pinned review does not reach a verdict, nothing falls back to the external review tool. A
 refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect found
@@ -1109,9 +1111,11 @@ one.
 follows. Product code is, for every package that is not private, its `src/` folder, its
 `package.json` and the files it ships beside them (the schemas of `schema`, the catalog of
 `pricing`, `keeper.py`, `check-storage.js`). The tooling that enforces the rules is the review
-starter, the gate launcher, the checked command, the command guard and the contract head writer in
+starter, the gate launcher, the checked command and the contract head writer in
 `scripts/`, the hooks without their tests, the CI workflow with `scripts/ci/` and the repository
-settings record, and the client settings that start the guard. Since row M7.4d it also holds the
+settings record, and the client settings. M0.G1 removed the shell guard from both clients.
+`review.required` still covers both settings files and `scripts/checked-gh.ts`, which checks
+public texts before posting them to GitHub. Since M7.4d the list also includes the
 queue gate's wrapper (`scripts/queue-gate/`) with its required workflow and its shadow, the
 enforcing paths of [the queue gate](../design/queue-gate.md#the-enforcing-paths-behind-ci-gate);
 the shadow's path is listed whether or not a shadow exists. Tests, docs, other scripts and the
