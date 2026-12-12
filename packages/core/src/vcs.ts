@@ -107,6 +107,11 @@ export function isVcsAccount(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value);
 }
 
+/** Keep an app distinct from a person with the same name, including in approver checks. */
+export function isBotAccount(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,94}\[bot\]$/u.test(value);
+}
+
 export interface Vcs {
   /** The credential in use now. This cannot identify a previous writer. */
   currentAccount(): Promise<string>;
@@ -135,7 +140,7 @@ export type AccountReader = Pick<Vcs, 'currentAccount'>;
 export async function actingAccount(vcs: AccountReader | undefined): Promise<string | null> {
   try {
     const account = await vcs?.currentAccount();
-    return isVcsAccount(account) ? account : null;
+    return isVcsAccount(account) || isBotAccount(account) ? account : null;
   } catch {
     return null;
   }

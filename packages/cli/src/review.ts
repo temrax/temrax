@@ -67,8 +67,13 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
-import { readPull as readAdapterPull, VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
-import type { VcsChoice } from './pull-vcs.ts';
+import {
+  APP_OPTIONS,
+  readPull as readAdapterPull,
+  VCS_OPTIONS,
+  pullVcsChoice,
+} from './pull-vcs.ts';
+import type { PullVcsChoice } from './pull-vcs.ts';
 import {
   identifier,
   parseAuthors,
@@ -89,7 +94,7 @@ const PULL_OPTIONS = {
   ...VCS_OPTIONS,
 } as const;
 
-export const REVIEW_STATUS_OPTIONS = PULL_OPTIONS;
+export const REVIEW_STATUS_OPTIONS = { ...PULL_OPTIONS, ...APP_OPTIONS } as const;
 
 export const REVIEW_RUN_OPTIONS = {
   ...CLIENT_OPTIONS,
@@ -125,7 +130,7 @@ interface PullTarget {
   readonly number: number;
   readonly role: string;
   readonly operation: 'review' | 'role';
-  readonly adapter: VcsChoice;
+  readonly adapter: PullVcsChoice;
 }
 
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
@@ -142,7 +147,7 @@ function pullTarget(host: Host, options: ParsedOptions): PullTarget {
     number: pullRequestNumber(requiredValue(options, '--pull-request')),
     role: identifier(requiredValue(options, '--role'), '--role'),
     operation,
-    adapter: vcsChoice(host, options),
+    adapter: pullVcsChoice(host, options),
   };
 }
 

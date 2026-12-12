@@ -1,0 +1,68 @@
+# Two developers in the GitHub merge queue
+
+This is the live procedure for [claim 12](../requirements/claims.md). Use a disposable
+organization repository with its own protected `main`. The test deliberately changes
+a head while checks are running. A project in single-user mode with an observing gate
+cannot demonstrate enforcement.
+
+## Before opening the pull requests
+
+- Check the protected base for `operation.mode: "team"` and a required queue gate.
+  Use a squash queue with build concurrency one, one pull request per group, no bypass
+  and the [required workflow](../design/queue-gate.md) from the protected base. Check
+  the active rules with `temrax doctor --config-dir <protected-base> --vcs github --gh <program> --repository-name <owner/repo>`.
+- Use one personal account and a [GitHub App installation](../design/vcs-github.md#github-app-as-a-developer)
+  on the test repository. Give the app repository access to contents, pull requests and
+  merge queues. Keep the app off the approver list. Keep signing material outside all
+  checkouts and runners. Use separate developer sessions and one shared records repository.
+- Check that the trusted PR client can open a draft as each actor and that both the writer
+  and the server pin can round-trip the full bot login in a [team attestation](../design/team-accounts.md).
+  Stop if either precondition fails. A personal PR carrying an app name in its text
+  cannot establish a second developer.
+
+## Run two deliveries
+
+1. Start both branches at the same base. On `codex/team-person` and `codex/team-app`,
+   make small changes in disjoint paths under separate authorized contracts. Choose
+   changes that leave the other delivery's review view and verification selection intact.
+   Each developer opens their own draft through the checked PR client. Save the PR
+   numbers and GitHub author logins. Check that the second author is the installation's
+   bot and the two logins differ.
+2. For each final head H, collect the required review and read back the stored verdict
+   by digest. Compare its repository, pull request, head and `team.account` with GitHub.
+   The architect confirms each predicted merge in a separate session. Use a listed
+   approver for any required acceptance. An interactive app attempt must return
+   `approver_unlisted` without moving the acceptance ref.
+3. Once both ready heads pass admission, submit each through the test project's protected
+   gate with its expected head. Submit the second while the first is still in the queue.
+   Capture both entry IDs in one queue read, including the waiting second entry. If the
+   first has already landed, repeat with fresh deliveries to show actual overlap.
+4. Exercise stale publication on the leading entry. After planning and before final
+   judgement, push a small follow-up commit on its branch through the normal hooks.
+   Capture the displaced group and the new head. A completed stale judgement must show
+   `void`, a null decision and no `decision.json`. If GitHub cancels the run, verify
+   that the old group did not land and no passing decision was published for it.
+   A cancellation alone does not demonstrate the gate's final read.
+5. Repeat review, confirmation, admission and submission for the changed head. Track
+   any reformed group by its new ID. If transfer fails, obtain fresh evidence against
+   the new base before resubmitting. Use the observed queue order for the two landings.
+
+## Reconcile the evidence
+
+For each successful `merge_group` run, save the run ID and attempt, PR, entry, base B,
+head H, group Q, tree T, record digests and the final decision from the required job.
+Fetch the objects and check these equalities independently.
+
+| Evidence                                       | Expected value                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| Group parent, from `git show -s --format=%P Q` | B alone                                                              |
+| Group tree, from `git rev-parse Q^{tree}`      | T, also the output of `git merge-tree --write-tree B H`              |
+| Server verification                            | Passed on Q with base B and tree T                                   |
+| Final queue read and decision                  | Same entry and H, current on B, passing decision bound to B, H and T |
+| GitHub PR merge commit                         | Q, with the second landing based on the first landed Q               |
+| Developer records                              | Both distinct platform logins, each on its own final H               |
+
+Check the target history and post-merge audit. Reject a run with a missing binding, a stale
+publication or only preliminary green results. Keep credentials, key paths and raw HTTP
+traffic out of the evidence. The recorded responses in `github-team.test.ts` exercise
+the adapter and queue reads offline. Live platform observation supplies the landing proof.

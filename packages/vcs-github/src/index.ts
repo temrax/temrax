@@ -11,10 +11,12 @@ export {
 } from './git.ts';
 export {
   githubAccount,
+  githubAppVcs,
   githubCapabilities,
   githubVcs,
   PlatformUnavailable,
   type GitHubRunner,
+  type GitHubAppVcsOptions,
   type GitHubVcsOptions,
 } from './github.ts';
 export {

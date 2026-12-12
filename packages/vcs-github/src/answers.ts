@@ -5,6 +5,11 @@
 import { AdapterRefusal, isVcsAccount } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
+/** A platform call that did not complete or failed in a way no answer names. */
+export class PlatformUnavailable extends Error {
+  override readonly name = 'PlatformUnavailable';
+}
+
 export const ACCOUNT_QUERY = 'query { viewer { login } }';
 
 export function readAccountAnswer(document: Json): string {

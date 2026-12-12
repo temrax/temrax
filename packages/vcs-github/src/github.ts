@@ -1,4 +1,4 @@
-// The GitHub adapter of the core `Vcs` contract for single-user mode (REQ-VCS-002 in part,
+// The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. It never merges directly: a
 // platform cannot be held to the bound tree before a direct merge, so a target without a merge
@@ -24,11 +24,13 @@ import {
   ENQUEUE_MUTATION,
   enqueuedEntry,
   isMissingPull,
+  PlatformUnavailable,
   READ_QUERY,
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
 import { mergeTree, type LocalRepository } from './git.ts';
+import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
 /**
  * Runs `gh` once with an argument vector the adapter built and returns its exit code (`null` when
@@ -56,10 +58,17 @@ export interface GitHubVcsOptions {
   readonly reports: ReportStore;
 }
 
-/** A platform call that did not complete or failed in a way no answer names. */
-export class PlatformUnavailable extends Error {
-  override readonly name = 'PlatformUnavailable';
+export type GitHubAppVcsOptions = Omit<GitHubVcsOptions, 'runner' | 'host'> & GitHubAppOptions;
+
+interface Connection {
+  currentAccount(): Promise<string>;
+  graphql(
+    query: string,
+    variables: Readonly<Record<string, string | number>>,
+  ): ReturnType<typeof graphqlCall>;
 }
+
+export { PlatformUnavailable };
 
 const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u;
 const hostName =
@@ -135,45 +144,36 @@ export function githubCapabilities(target: { readonly queue: boolean }): VcsCapa
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
-  private readonly host: string;
   private readonly target: string;
-  private readonly runner: GitHubRunner;
+  readonly #connection: Connection;
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
 
-  constructor(options: GitHubVcsOptions) {
-    const { owner, name, host, target } = platformTarget(options);
-    this.owner = owner;
-    this.name = name;
-    this.host = host;
-    this.target = target;
-    this.runner = options.runner;
+  constructor(
+    platform: PlatformTarget,
+    options: Pick<GitHubVcsOptions, 'local' | 'reports'>,
+    connection: Connection,
+  ) {
+    this.owner = platform.owner;
+    this.name = platform.name;
+    this.target = platform.target;
+    this.#connection = connection;
     this.local = options.local;
     this.reports = options.reports;
   }
 
   currentAccount(): Promise<string> {
-    return githubAccount(this.runner, this.host);
-  }
-
-  private graphql(fields: readonly string[]) {
-    return graphqlCall(this.runner, this.host, fields);
+    return this.#connection.currentAccount();
   }
 
   /** The pull request as the platform holds it now. */
   private async snapshot(id: number): Promise<PlatformPull> {
-    const { exit, document } = await this.graphql([
-      '-f',
-      `query=${READ_QUERY}`,
-      '-f',
-      `owner=${this.owner}`,
-      '-f',
-      `name=${this.name}`,
-      '-F',
-      `number=${id}`,
-      '-f',
-      `target=${this.target}`,
-    ]);
+    const { exit, document } = await this.#connection.graphql(READ_QUERY, {
+      owner: this.owner,
+      name: this.name,
+      number: id,
+      target: this.target,
+    });
     if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
     if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
@@ -220,14 +220,10 @@ class GitHubAdapter implements Vcs {
     if (platform.branch !== this.target) throw new AdapterRefusal('wrong_target');
     if (base !== pull.base) throw new AdapterRefusal('stale_base');
     if (!platform.queue) throw new AdapterRefusal('queue_required');
-    const { document } = await this.graphql([
-      '-f',
-      `query=${ENQUEUE_MUTATION}`,
-      '-f',
-      `id=${platform.node}`,
-      '-f',
-      `head=${head}`,
-    ]);
+    const { document } = await this.#connection.graphql(ENQUEUE_MUTATION, {
+      id: platform.node,
+      head,
+    });
     // `expectedHeadOid` binds the enqueue to the head: an entry in the answer is its entry.
     if (enqueuedEntry(document)) return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
     return this.afterRefusedEnqueue(id, base, head);
@@ -273,5 +269,28 @@ function pullOf(id: number, platform: PlatformPull): PullRequest {
 
 /** The GitHub adapter on `options.repository`. */
 export function githubVcs(options: GitHubVcsOptions): Vcs {
-  return new GitHubAdapter(options);
+  const platform = platformTarget(options);
+  const { runner } = options;
+  return new GitHubAdapter(platform, options, {
+    currentAccount: () => githubAccount(runner, platform.host),
+    graphql(query, variables) {
+      const fields = Object.entries(variables).flatMap(([name, value]) => [
+        typeof value === 'number' ? '-F' : '-f',
+        `${name}=${value}`,
+      ]);
+      return graphqlCall(runner, platform.host, ['-f', `query=${query}`, ...fields]);
+    },
+  });
+}
+
+/** Bind the account and every pull request operation to one installation on GitHub.com. */
+export async function githubAppVcs(options: GitHubAppVcsOptions): Promise<Vcs> {
+  const platform = platformTarget(options);
+  if (
+    platform.host !== 'github.com' ||
+    [platform.owner, platform.name].some((part) => part === '.' || part === '..')
+  )
+    throw new AdapterRefusal('invalid_repository');
+  const installation = await openInstallation(platform, options);
+  return new GitHubAdapter(platform, options, installation);
 }
