@@ -321,6 +321,53 @@ test('select: one row per rule', () => {
   }
 });
 
+test('Windows matrix oracle: follow the installer inputs, independent of its callers', () => {
+  const keeper = 'scripts/keeper-runtime.ts';
+  const caller = 'scripts/release.ts';
+  const checker = 'scripts/release-workflows.ts';
+  const comment = '// Called by scripts/release.ts\n';
+  const dependency = "import './release.ts';";
+  const settings = ['temrax.config.json', 'scripts/test/self-hosting.test.ts'];
+  const matrix = (changes: string[], installer: string) => {
+    const tree: RepositoryTree = {
+      files: [...TOY.files, checker],
+      read(file) {
+        if (file === keeper) return installer;
+        if (file === caller)
+          return "import './keeper-runtime.ts'; import './release-workflows.ts';";
+        if (file === checker) return 'const pattern = /\\bsecrets\\./;';
+        return TOY.read(file);
+      },
+    };
+    const selection = select(changes, tree);
+    assert.equal(selection.jobs['windows-proof'], true);
+    if (changes.includes(caller))
+      assert.ok(selection.linuxTests?.includes('scripts/test/keeper-runtime.test.ts'));
+    return selection.jobs['windows-test-part'];
+  };
+
+  assert.equal(matrix([caller], comment), false);
+  assert.equal(matrix([caller], comment + dependency), true);
+  assert.equal(matrix([caller], "log('//'); /* scripts/release.ts */"), false);
+  assert.equal(matrix([caller], "log('//'); read('scripts/release.ts');"), true);
+  assert.equal(matrix(settings, comment), false);
+  assert.equal(matrix([...settings, keeper], comment), true);
+  // Give the checker a real path to the installer to isolate the pattern from the comment.
+  assert.equal(matrix(settings, dependency), false);
+  assert.equal(matrix(settings, dependency + " read('./');"), true);
+  assert.equal(matrix([checker], dependency), true);
+  assert.equal(matrix([caller], comment + " read('scripts/release.ts');"), true);
+  assert.equal(matrix([caller], comment + 'import {'), true);
+
+  // A rename supplies both paths, even when the old input is absent from the new tree.
+  const fixture = "read('scripts/old.json');";
+  assert.equal(matrix(['scripts/new.json'], comment + fixture), false);
+  assert.equal(matrix(['scripts/old.json', 'scripts/new.json'], comment + fixture), true);
+  const pin = "import '../packages/supervisor/src/windows/runtime-pin.ts';";
+  assert.equal(matrix(['packages/supervisor/src/windows/runtime-pin.ts'], pin), true);
+  assert.equal(matrix(['packages/router/src/router.ts'], pin), true);
+});
+
 test('select: a tree it cannot read, or an explicit test that does not exist, runs broad', () => {
   const unreadable: RepositoryTree = {
     files: TOY.files,
