@@ -19,7 +19,8 @@ import {
   readCollectionState,
   readCommitDeliveries,
   readDecisionCommits,
-  readDeliveryMerges,
+  processChanges,
+  readMainLine,
   readProcessHistory,
   reportVersion2,
   readWorktrees,
@@ -947,7 +948,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   let merges;
   let worktrees;
   try {
-    merges = await readDeliveryMerges(request.repository, {
+    merges = await readMainLine(request.repository, {
       main: request.main,
       idPattern: request.deliveryPattern,
     });
@@ -1043,6 +1044,30 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     collected.lines.push(...github.lines);
   }
 
+  const oldest = merges.landings[0];
+  const newest = merges.landings.at(-1);
+  const history =
+    request.reportVersion === '2' || !oldest || !newest
+      ? []
+      : await readProcessHistory(
+          request.repository,
+          { base: oldest.base ?? oldest.commit, tip: newest.commit },
+          {
+            rules: ['AGENTS.md', '.githooks'],
+            configuration: ['temrax.config.json'],
+            pin: ['temrax.pin.json'],
+            tooling: ['scripts', '.github/workflows'],
+          },
+        ).catch((error: unknown) => {
+          if (!(error instanceof GitReadFailure)) throw error;
+          tally(collected, 'process-change').refused++;
+          return [];
+        });
+  for (const change of processChanges(history, merges.landings, telemetry)) {
+    tally(collected, change.source.adapter).read++;
+    collected.lines.push(JSON.stringify(change));
+  }
+
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });
   const emitted = { written: 0, refused: 0, failed: 0 };
@@ -1064,27 +1089,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     delivery,
     merges: merges.merges.filter((merge) => merge.delivery === delivery),
   }));
-  const oldest = merges.merges[0];
-  const newest = merges.merges.at(-1);
-  const history =
-    request.reportVersion === '2' || !oldest || !newest
-      ? []
-      : await readProcessHistory(
-          request.repository,
-          {
-            base: oldest.base ?? oldest.commit,
-            tip: newest.commit,
-          },
-          {
-            rules: ['AGENTS.md', '.githooks'],
-            configuration: ['temrax.config.json'],
-            pin: ['temrax.pin.json'],
-            tooling: ['scripts', '.github/workflows'],
-          },
-        ).catch((error: unknown) => {
-          if (!(error instanceof GitReadFailure)) throw error;
-          return [];
-        });
   const analysis = analyze({
     history,
     journalLines: selected.lines,

@@ -83,6 +83,74 @@ function namespaceFiles(root: string): string[] {
   return found;
 }
 
+test('collection records all changed groups once per landing, including an unregistered one', async (t) => {
+  const world = makeWorld(t, { config: V2 });
+  const root = world.repository;
+  const observe = async () => {
+    assert.equal(
+      await run(
+        ['observe', '--repository', root, '--main', MAIN, '--delivery-pattern', PATTERN],
+        world.host,
+      ),
+      EXIT.passed,
+    );
+    const line = last(world);
+    return { appended: line.appended, report: reportOf(root, line) };
+  };
+  function land(n: number, title: string, files: string[]) {
+    for (const file of files) writeFileSync(join(root, file), `example ${n}\n`);
+    git(root, null, 'add', '--', ...files);
+    git(root, `2030-01-0${n}T10:00:00Z`, 'commit', '-m', title);
+    return git(root, null, 'rev-parse', MAIN);
+  }
+  const subject = (name: string, n: number) => `${name} Example (#${n})`;
+  land(1, subject('TOY.1', 1), ['first.txt']);
+  land(2, 'ordinary commit', ['AGENTS.md']);
+  land(3, subject('TOY.2', 2), ['second.txt']);
+  const change = land(4, subject('TOY.3', 3), ['AGENTS.md', 'temrax.pin.json']);
+  land(5, subject('TOY.4', 4), ['last.txt']);
+  const emit = async (...args: string[]) => {
+    assert.equal(
+      await run(['observe', 'emit', '--repository', root, ...args], world.host),
+      EXIT.passed,
+    );
+  };
+  await emit('--kind', 'mark', '--name', 'trial', '--at', '2030-01-03T12:00:00Z');
+  for (const delivery of ['TOY.1', 'TOY.2', 'TOY.3', 'TOY.4'])
+    await emit('--kind', 'size', '--size', 'S', '--delivery', delivery);
+  const first = await observe();
+  assert.equal(first.appended, 6);
+  const { windows } = first.report.processComparisons;
+  assert.equal(windows.length, 2);
+  assert.deepEqual(windows[0]!.boundary, {
+    kind: 'change',
+    commit: change,
+    groups: ['pin', 'rules'],
+    at: '2030-01-04T10:00:00.000Z',
+  });
+  assert.deepEqual(windows[0]!.before.deliveries, ['TOY.1', 'TOY.2']);
+  assert.deepEqual(windows[0]!.after.deliveries, ['TOY.4']);
+  assert.deepEqual(windows[1]!.after.deliveries, ['TOY.3', 'TOY.4']);
+  const again = await observe();
+  assert.equal(again.appended, 0);
+  assert.deepEqual(again.report.processComparisons, first.report.processComparisons);
+  const unregistered = land(6, subject('other', 5), ['AGENTS.md']);
+  const next = await observe();
+  assert.equal(next.appended, 1);
+  assert.deepEqual(next.report.processComparisons.windows[1]!.boundary, {
+    kind: 'change',
+    commit: unregistered,
+    groups: ['rules'],
+    at: '2030-01-06T10:00:00.000Z',
+  });
+  assert.equal(next.report.run!.merges.unregistered, 1);
+  const destination = fileDestination(streamLayout(root, observationDefaults, 'operational'));
+  const journal = await readJournal(destination);
+  const changes = journal.entries.filter(({ event }) => event.source.adapter === 'process-change');
+  assert.equal(changes.length, 2);
+  assert.doesNotMatch(JSON.stringify(changes), /AGENTS|temrax\.pin|Example/u);
+});
+
 test('observe journals the project and writes its report below the namespace only', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

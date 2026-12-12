@@ -232,13 +232,50 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
-The report (format `temrax-observation-report/2`; version 2 drops `run.merges.ambiguous` and the
-gap `merges_ambiguous` of version 1, since a merge subject names at most one delivery) is built
-from one stream's analysis. It is
-English and uses fixed identifiers for every section, state and gap (record 0014 decision 11); a
-display per locale is a later phase. It holds identifiers and counts only: delivery, cut, role,
-adapter and model identifiers as the journal's schema admits them; a run is named
-`run-<12 hex digits>` of a digest of its id; no path, no session pseudonym, no free text.
+The default format is `temrax-observation-report/3`. Read `format` before interpreting a
+report. `temrax observe --report-version 3` includes the delivery process and comparisons
+in JSON and Markdown. For earlier readers use `--report-version 2` or `reportVersion2(report)`.
+The projection omits both additions and keeps the original figures and measurement line.
+
+Reports use one stream's analysis and fixed English identifiers (record 0014 decision 11).
+They contain measurements and identifiers, including fingerprints. A run is named
+`run-<12 hex digits>` from its digest. Paths, session pseudonyms and free text stay out.
+
+### Process and comparisons in version 3
+
+[`deliveries[].process`](../../docs/design/observation-contracts.md#delivery-process-in-report-version-3)
+shows roles as run, review rounds and findings, interventions, amendments, seconds by
+phase and wait reason, measured CI, start and ready times to merge with and without
+owner waiting, Git size and process fingerprints at start and merge. `gaps` explains
+missing measurements. `sizeClass` is the declared package size. File and line counts
+never establish this class.
+
+The GitHub timeline source omits the pull request body. Use the declared size from its
+measurement line. A mark can name any instant independently of a merge. For example,
+with the observation repository and root configured, run
+
+```text
+temrax observe emit --kind size --delivery TOY.1 --size M
+temrax observe emit --kind mark --name trial-start --at 2030-01-02T08:00:00Z
+temrax observe
+```
+
+The collector keeps one change per first-parent landing that changes `rules`, `pin`,
+`configuration` or `tooling`. [`processComparisons`](../../docs/design/process-comparisons.md)
+counts landed deliveries with absent or conflicting declarations in `classUnknown`,
+class L in `large` and changes outside the available history in `unplacedChanges`.
+Each entry of `windows` identifies a change or mark in `boundary`. Its `before` and
+`after` sides list up to five S or M deliveries each, their `count` and `tooFew`.
+Another change sharing a group in the window sets `overlapped`.
+
+Each side gives a `median` and the number `excluded` for each of `costUpperUsd`
+(upper USD amount), `workingSeconds` and `readySeconds` (both excluding owner waits),
+`reviewRounds` and `reviewSharePpm` (review's share of time in parts per million).
+Fewer than three known observations give a null median. `aboveTarget` is a hint when
+the after median of `readySeconds` exceeds 1,800 seconds. It stays null when the median
+is unknown. Comparisons never affect a delivery judgement.
+
+### Common report fields
 
 `measurementLine(report, delivery)` gives one delivery's measurement line (REQ-OBS-019): its state
 and reasons, cost and review cost in the report's money form with state, method, valued count and

@@ -27,7 +27,7 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
-import { readEvents } from './event-content.ts';
+import { instant, readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
@@ -175,6 +175,8 @@ export interface CostFigure {
 }
 
 export interface Analysis {
+  /** Commit ids in first-parent order, including landings without a registered delivery. */
+  readonly mainLine: readonly string[];
   readonly deliveries: readonly DeliveryAnalysis[];
   /** Cost per checked delivery: checked deliveries with at least one valued cost. */
   readonly costPerCheckedDelivery: CostFigure;
@@ -323,10 +325,6 @@ interface WorkWindow {
   readonly start: string;
   readonly end: string;
 }
-
-// Compare UTC instants at the same precision as the telemetry attribution.
-const instant = (at: string) =>
-  at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
 
 function workWindows(events: readonly ObserverEvent[]): Map<string, WorkWindow> {
   const starts = new Map<string, Of<'time_span'>>();
@@ -955,6 +953,7 @@ export function analyze(input: AnalysisInput): Analysis {
   const valuationsOf = (items: readonly DeliveryAnalysis[]) =>
     items.map((item) => (valuedBy.get(item.delivery) ?? []).map((entry) => entry.valuation));
   return {
+    mainLine: history.map((revision) => revision.commit),
     deliveries: analyses,
     costPerCheckedDelivery: figure(valuationsOf(checkedWithCost), checkedWithCost.length),
     fullCostPerSuccessfulDelivery: figure(valuationsOf(analyses), checked.length),

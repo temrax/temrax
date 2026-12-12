@@ -135,6 +135,46 @@ for (const { kind, args, invalid, context, payload } of examples) {
   });
 }
 
+test('a named mark and a declared class survive collection without opening work spans', async (t) => {
+  const { emit, drain, stderr, report } = setup(t);
+  const mark = ['--kind', 'mark', '--name', 'trial'];
+  await emit(mark);
+  await emit([...mark, '--at', recordedAt.replace('.000Z', 'Z')], { now: () => new Date(later) });
+  await emit(['--kind', 'size', '--delivery', 'TOY.1', '--size', 'M']);
+  assert.deepEqual(stderr, []);
+  const journal = await drain();
+  assert.equal(journal.length, 2);
+  const result = await report();
+  assert.deepEqual(
+    result.processComparisons.windows.map((window) => window.boundary),
+    [{ kind: 'mark', name: 'trial', at: recordedAt }],
+  );
+  assert.equal(result.deliveries[0]!.process.sizeClass, 'M');
+  assert.equal(result.deliveries[0]!.time.openSpans, 0);
+  assert.deepEqual(result.deliveries[0]!.coverage.operations, []);
+});
+
+test('a mark takes only a name and a size declaration takes only a delivery and class', async (t) => {
+  const { emit, drain, stderr, report } = setup(t);
+  for (const args of [
+    ['--kind', 'mark', '--name', 'some free text'],
+    ['--kind', 'mark', '--name', 'a/path'],
+    ['--kind', 'mark', '--name', 'trial', '--delivery', 'TOY.1'],
+    ['--kind', 'size', '--delivery', 'TOY.1', '--size', 'XL'],
+    ['--kind', 'size', '--size', 'M'],
+    ['--kind', 'mark', '--name', 'trial', '--format-version', '2'],
+  ])
+    await emit(args);
+  const entries = await drain();
+  assert.equal(entries.length, 6);
+  assert.ok(entries.every((entry) => entry.kind === 'gap'));
+  assert.doesNotMatch(JSON.stringify([entries, stderr]), /some free text|a\/path|trial/u);
+  assert.equal(stderr.at(-1), 'observe emit: unknown_format_version\n');
+  const result = await report();
+  assert.deepEqual(result.processComparisons.windows, []);
+  assert.equal(result.deliveries[0]!.process.sizeClass, null);
+});
+
 const span = examples.find((example) => example.kind === 'time_span')!;
 
 for (const [field, listed, typo] of [

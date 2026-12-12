@@ -1,5 +1,6 @@
 // The parts of a process record that need the same attribution and Git snapshot as the analysis.
 import type { ObserverEvent } from '@temrax/schema/observer-event';
+import { instant } from './event-content.ts';
 import type { DeliveryFacts } from './predicates.ts';
 import type { ChangeSize, ProcessRevision, ProcessState } from './process-state.ts';
 
@@ -13,6 +14,8 @@ export interface RoleRun {
 export interface ProcessFacts {
   readonly roles: readonly RoleRun[];
   readonly mergedAt: string | null;
+  /** Time to order a landing against a mark, preferring the platform over Git's clock. */
+  readonly comparisonAt: string | null;
   readonly size: ChangeSize | null;
   readonly atStart: ProcessState | null;
   readonly atMerge: ProcessState | null;
@@ -152,12 +155,23 @@ export function gitFacts(
   for (const merge of delivery.merges) record(merge.commit, merge.mergedAt);
   const start = deliveryStart(events);
   const landing = merges.size === 1 ? [...merges][0] : undefined;
-  const instant = landing?.[1].size === 1 ? [...landing[1]][0]! : null;
+  const gitTime = landing?.[1].size === 1 ? [...landing[1]][0]! : null;
   const end = history.findIndex((revision) => revision.commit === landing?.[0]);
   const last = history[end];
   const first = start === null ? undefined : revisionAtStart(history, start, end);
+  const mergedAt = gitTime === null ? null : new Date(gitTime).toISOString();
+  const platform = events.flatMap((event) =>
+    event.kind === 'merge' &&
+    event.source.adapter === 'github-pull' &&
+    event.payload.commit === landing?.[0] &&
+    event.payload.delivery === delivery.delivery &&
+    event.occurredAt !== null
+      ? [instant(event.occurredAt)]
+      : [],
+  );
   return {
-    mergedAt: instant === null ? null : new Date(instant).toISOString(),
+    mergedAt,
+    comparisonAt: platform.length === 0 ? mergedAt : unique(platform),
     size: end > 0 ? last!.size : null,
     atStart: state(first),
     atMerge: state(last),
