@@ -21,7 +21,7 @@ export interface EventContext {
   /** A 64-digit hex pseudonym, never the client's own session identifier. */
   readonly session?: string;
 }
-interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 | 3 = 1> {
+export interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 | 3 = 1> {
   readonly schemaVersion: V;
   readonly kind: K;
   /** SHA-256 of the emitter's stable source identity; the same record keeps the same id. */
