@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "job": "toy-weave-2",
+  "operation": "work",
+  "route": "subscription-only",
+  "binding": {
+    "delivery": "toy-weave",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "worktreeClean": true,
+  "conversation": "sample-thread",
+  "attempts": [
+    {
+      "model": "toy-shuttle",
+      "effort": "high",
+      "channel": "agy-cli",
+      "outcome": "completed",
+      "usage": { "inputTokens": 5000, "outputTokens": 750 },
+      "priceCatalog": "sample-prices",
+      "apiEquivalentCostUsd": 0.013,
+      "amountPaidUsd": null
+    }
+  ],
+  "status": "finished",
+  "reportState": "owner_needed"
+}

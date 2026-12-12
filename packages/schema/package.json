@@ -14,6 +14,8 @@
   "exports": {
     ".": "./src/result.ts",
     "./result-v1.schema.json": "./result-v1.schema.json",
+    "./work-result": "./src/work-result.ts",
+    "./result-v2.schema.json": "./result-v2.schema.json",
     "./config": "./src/config.ts",
     "./config-v1.schema.json": "./config-v1.schema.json",
     "./config-v2.schema.json": "./config-v2.schema.json",
@@ -74,6 +76,11 @@
         "default": "./dist/src/result.js"
       },
       "./result-v1.schema.json": "./dist/result-v1.schema.json",
+      "./work-result": {
+        "types": "./dist/src/work-result.d.ts",
+        "default": "./dist/src/work-result.js"
+      },
+      "./result-v2.schema.json": "./dist/result-v2.schema.json",
       "./config": {
         "types": "./dist/src/config.d.ts",
         "default": "./dist/src/config.js"

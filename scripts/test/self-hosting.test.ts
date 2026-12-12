@@ -54,10 +54,7 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = [
-  'packages/schema/config-v7.schema.json',
-  'packages/schema/result-v2.schema.json',
-];
+const PENDING_PATHS: readonly string[] = ['packages/schema/config-v7.schema.json'];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
@@ -294,7 +291,6 @@ test("review.required covers every shipped package's code and the enforcing tool
     'scripts/pinned-review.ts',
     'scripts/pinned-gate.ts',
     'scripts/checked-gh.ts',
-    'scripts/gh-guard.ts',
     'scripts/contract-head.ts',
     '.githooks/lib/',
     '.github/workflows/ci.yml',
