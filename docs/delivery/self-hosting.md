@@ -1807,6 +1807,47 @@ that state, because a later pull request changed it, is not of the recovery clas
 it, and the launcher's gate only observes. When the launcher refuses either form, the owner adds it
 to the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+## Raising the pin to `pin-15` and the configuration to version 7
+
+`pin-15` names `3e0845c`, the merge of the [worker path](../design/work-path.md)
+([pull request 245](https://github.com/temrax/temrax/pull/245)). The pin and
+[configuration version 7](../design/config-v7-work.md) move together. The base still selects
+the tool, so `pin-14` reviews this change. All stages, review assignments and family policies
+stay in place. The personal host mark carries over. The probe criteria and script audit stay
+at versions 4 and 3 respectively.
+
+The project adds `work` only to the `openai` release (REQ-SEC-003). It keeps `review` and
+`role` for `openai` and only `review` for `anthropic`. Both entries cover base and candidate
+with no attachments or extra exclusions. The router reads the release from the base of the
+project whose code it sends.
+
+Only `work-codex` may start a turn. It selects `openai-work` at high effort. The worker path
+uses the native `codex-cli` subscription with no API fallback. Each turn has three hours and
+the project permits four concurrent turns. The observer can read work results in version 2.
+The project leaves `observation.measurementLine` absent, so automatic posting stays off.
+
+On a scratch base both authors passed the starter check and a full review of an example
+change recorded an approval. With a stub client the worker started once. Removing `work`
+from the release stopped it before login with `provider_data_unreleased`. The same release
+check rejects `anthropic` for work. The CLI rejects an Anthropic profile even earlier with
+`route_unsupported` because it has no writer for that provider. Neither refusal starts a client.
+
+At this pin `doctor --config-dir` reports `role_entries_skipped` for `work-codex`. It checks
+every router assignment for a review policy. This role has none and cannot take reviews.
+
+### The way back to `pin-14`
+
+Restore **both files in one rule pull request** from the parent of the raise on `main`.
+Restore `temrax.pin.json` pointing to `pin-14` (`cb0c7b4`) and the complete version 6
+`temrax.config.json`, including its original provider release. This removes the worker
+assignment, profile, turn limits and permission to send work. In a scratch copy,
+`pin-14`'s `temrax slot status --config-dir` refused version 7 with `unsupported_version`
+and succeeded after both files were restored.
+
+Keep the `pin-14` clone. For an exact restoration with unchanged launcher and queue wrapper,
+pass that clone as `--preceding-tool` so the preceding pin judges the recovery. The base pin
+still handles the review.
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
