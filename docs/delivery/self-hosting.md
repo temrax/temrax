@@ -251,13 +251,13 @@ and nothing is written anywhere. The other sources come from the host's variable
 that carries them on: the trigger itself passes only the repository and the root, so an older pin
 collects into the named root with its defaults.
 
-**The measurement line of a pull request (REQ-OBS-019).** No pull request carries a measurement line
-written by hand any more. When the host switches it on with
-`TEMRAX_OBS_<NAMESPACE>_MEASUREMENT_LINE=on` (any other value is off, and off is the default), the
-detached collection posts each landed delivery's line once, as one comment through the checked
-command. This host variable is the stop-gap for the project switch REQ-OBS-019 names; the switch
-moves into the configuration with its next version. The collection after a landing posts for what
-has landed since the last post, so a sleeping host loses nothing and no process waits for a merge:
+**The measurement line of a pull request (REQ-OBS-019).** From configuration version 7 the
+project alone enables the line with `observation.measurementLine: true` (default off). Only
+versions 1 through 6 use `TEMRAX_OBS_<NAMESPACE>_MEASUREMENT_LINE=on`. The
+[starter](../design/review-starter.md#observation-trigger) checks at submission and again after
+landing. With permission at both points, the detached collection posts each landed delivery's line
+once as a comment through the checked command. It covers landings since the last post, so a
+sleeping host loses nothing and no process waits for a merge.
 
 - Only the host that submitted a pull request posts its line: the launcher records an enqueued
   pull request with the switch on as submitted from this host, in the host's tool-state folder of the
