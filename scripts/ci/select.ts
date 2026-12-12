@@ -46,6 +46,7 @@
 // Threat model: the change set and the tree come from Git in the plan job, at the commit under
 // test; they are read as data, and anything unknown runs broad. The rules themselves come from
 // that commit, as every workflow of a pull request does, and changing them is a broad input.
+import { stripTypeScriptTypes } from 'node:module';
 import { posix } from 'node:path';
 
 import { OBLIGATIONS, isContractTestPath, type Obligation } from './gate.ts';
@@ -117,10 +118,12 @@ export const PACKAGING_TESTS = [
 ];
 const SHIPPED_ROOT_FILES = new Set(['LICENSE', 'NOTICE']);
 
+const KEEPER = 'scripts/keeper-runtime.ts';
+
 /** Files outside the packages that a job of ci.yml runs directly. */
 export const JOB_INPUTS: readonly { readonly paths: string; readonly jobs: Obligation[] }[] = [
   { paths: '.github/python/requirements.txt', jobs: ['synthetic-suite'] },
-  { paths: 'scripts/keeper-runtime.ts', jobs: ['windows-test-part', 'windows-proof'] },
+  { paths: KEEPER, jobs: ['windows-test-part', 'windows-proof'] },
   { paths: 'scripts/windows-proof/', jobs: ['windows-proof'] },
 ];
 
@@ -315,14 +318,51 @@ function isCandidate(file: string): boolean {
   return !UNSEARCHED_READERS.some((paths) => isUnder(file, paths));
 }
 
+/** A pattern such as /\bsecrets\./ ends in an escaped dot and delimiter, not a folder word. */
+const WORD_DOT_PATTERN = /\/\\b\w+\\\.\//g;
+
+function runtimeReferences(file: string, text: string): Reference[] | undefined {
+  if (!/\.[cm]?[jt]s$/.test(file)) return undefined;
+  let code: string;
+  try {
+    // Node removes comments without treating comment markers in strings as comments.
+    code = stripTypeScriptTypes(text, { mode: 'transform' });
+  } catch {
+    return undefined;
+  }
+  return referencesOf(file, code.replace(WORD_DOT_PATTERN, ' '));
+}
+
 /** Who reads what: the candidates of the search with the paths they name. */
 class ReaderIndex {
-  private readonly candidates: { readonly file: string; readonly references: Reference[] }[];
+  private readonly candidates: {
+    readonly file: string;
+    readonly text: string;
+    readonly references: Reference[];
+  }[];
 
   constructor(tree: RepositoryTree) {
-    this.candidates = tree.files
-      .filter(isCandidate)
-      .map((file) => ({ file, references: referencesOf(file, tree.read(file)) }));
+    this.candidates = tree.files.filter(isCandidate).map((file) => {
+      const text = tree.read(file);
+      return { file, text, references: referencesOf(file, text) };
+    });
+  }
+
+  /** Walk from the installer to its inputs. Only the Windows package matrix uses this check. */
+  keeperMayRead(changes: readonly string[]): boolean {
+    const inputs = new Set([KEEPER]);
+    for (const file of inputs) {
+      if (changes.includes(file)) return true;
+      const source = this.candidates.find((candidate) => candidate.file === file);
+      if (source === undefined) return true;
+      const references = runtimeReferences(file, source.text);
+      if (references === undefined) return true;
+      const reads = (path: string) => references.some((reference) => names(reference, path));
+      if (changes.some(reads)) return true;
+      for (const candidate of this.candidates)
+        if (reads(candidate.file)) inputs.add(candidate.file);
+    }
+    return false;
   }
 
   /** The candidates that name a path; through a folder word too, unless only exactly. */
@@ -482,6 +522,13 @@ export function select(changes: readonly string[] | undefined, tree: RepositoryT
     for (const test of need.linuxTests) total.linuxTests.add(test);
     total.reasons.push(...need.reasons);
   }
+  // Only a job input can request the matrix without also requesting the whole Linux suite.
+  if (
+    !total.wholeLinuxSuite &&
+    total.jobs.has('windows-test-part') &&
+    !index.keeperMayRead(changes)
+  )
+    total.jobs.delete('windows-test-part');
   const tracked = new Set(tree.files);
   const missing = [...total.linuxTests].find((test) => !tracked.has(test));
   const unnamed = [...total.linuxTests].find((test) => !isContractTestPath(test));
