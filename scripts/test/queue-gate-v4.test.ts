@@ -173,7 +173,10 @@ test('shadow: V ends at its first step unless P planned; Q is checked out withou
   const fetchS = rest.find(
     (step) => step.name === "Fetch the workflow's own commit without a token",
   )!;
-  assert.match(fetchS.run, /git fetch --quiet --no-tags origin "\$GITHUB_WORKFLOW_SHA"/u);
+  assert.match(
+    fetchS.run,
+    /git -C "\$GITHUB_WORKSPACE" fetch --quiet --no-tags origin "\$GITHUB_WORKFLOW_SHA"/u,
+  );
   assert.equal(fetchS.env, undefined);
   assert.match(
     checkout.run,
@@ -632,6 +635,11 @@ test('P hands out the ordered parts, with pinned tools only where they are neede
 
 test('V installs by the CI identities and leaves the original search path intact', () => {
   const steps = shadow().jobs.verify.steps as Workflow[];
+  const pnpm = steps.find((step) => String(step.uses).startsWith('pnpm/action-setup@'))!;
+  assert.equal(
+    'pnpm@' + pnpm.with.version,
+    JSON.parse(own('package.json')!.toString('utf8')).packageManager,
+  );
   const setup = (name: string) => steps.find((step) => step.id === name)!;
   for (const { name, digest } of suite.tools) {
     const step = setup(name);
@@ -657,7 +665,14 @@ test('V installs by the CI identities and leaves the original search path intact
       );
     }
   }
-  assert.ok(setup('pytest').run.includes('--no-deps --only-binary=:all: --require-hashes'));
+  const wheels = setup('pytest').run as string;
+  assert.deepEqual(wheels.split('\n').slice(0, 3), [
+    'lock="$RUNNER_TEMP/queue-gate-requirements.txt"',
+    'git -C "$GITHUB_WORKSPACE" cat-file blob "$GITHUB_WORKFLOW_SHA:.github/python/requirements.txt" > "$lock"',
+    'echo "$DIGEST  $lock" | sha256sum --check --strict',
+  ]);
+  assert.ok(wheels.includes('--no-deps --only-binary=:all: --require-hashes -r "$lock"'));
+  assert.ok(wheels.includes("-I -c 'import pytest; print(pytest.__version__)'"));
 });
 
 test('V passes the verified assignment, refusing any different input before installing Q', async () => {

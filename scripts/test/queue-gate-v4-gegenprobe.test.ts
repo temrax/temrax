@@ -142,6 +142,8 @@ const RULES = [
   // change no byte, written before the checkout.
   'verify-first-step-decides',
   'verify-steps-conditioned',
+  'verify-setup-outside-checkout',
+  'verify-isolated-python',
   'verify-no-checkout-action',
   'verify-fetches-own-commit-without-token',
   'verify-group-checkout-without-git-configuration',
@@ -318,10 +320,12 @@ function fetchesOwnCommitWithoutToken(steps: readonly JsonObject[], launcher: nu
     return false;
   if (launcher >= 0 && named[0]! > launcher) return false;
   const at = (pattern: RegExp) => commands.findIndex((command) => pattern.test(command));
-  const created = at(/^git init(?: --quiet)?(?: \.)?$/u);
-  const remote = at(/^git remote add origin "\$GITHUB_SERVER_URL\/\$GITHUB_REPOSITORY"$/u);
-  const fetched = at(/^git fetch\b[^"]* origin "\$GITHUB_WORKFLOW_SHA"$/u);
-  const checkedOut = at(/^git checkout\b[^"]* --detach FETCH_HEAD$/u);
+  const created = at(/^git -C "\$GITHUB_WORKSPACE" init --quiet \.$/u);
+  const remote = at(
+    /^git -C "\$GITHUB_WORKSPACE" remote add origin "\$GITHUB_SERVER_URL\/\$GITHUB_REPOSITORY"$/u,
+  );
+  const fetched = at(/^git -C "\$GITHUB_WORKSPACE" fetch\b[^"]* origin "\$GITHUB_WORKFLOW_SHA"$/u);
+  const checkedOut = at(/^git -C "\$GITHUB_WORKSPACE" checkout\b[^"]* --detach FETCH_HEAD$/u);
   return created >= 0 && created < remote && remote < fetched && fetched < checkedOut;
 }
 
@@ -431,6 +435,22 @@ function trustViolations(workflow: unknown): string[] {
   });
   if (!fetchesOwnCommitWithoutToken(verifySteps, launcherAt.verify!))
     violate('verify-fetches-own-commit-without-token', 'jobs.verify.steps');
+  // Actions run in the workspace, so they must finish before Git populates it.
+  // Shell steps can and must work outside both trees until the launcher takes over.
+  let checkedOut = false;
+  for (let index = 0; index < launcherAt.verify!; index++) {
+    const step = verifySteps[index]!;
+    const place = `jobs.verify.steps[${index}]`;
+    if (typeof step.run !== 'string') {
+      if (checkedOut) violate('verify-setup-outside-checkout', place);
+      continue;
+    }
+    if (step['working-directory'] !== '${{ runner.temp }}' || /\b(?:cd|pushd)\s/u.test(step.run))
+      violate('verify-setup-outside-checkout', place);
+    if (/\bpython[0-9.]*["']?\s+(?!-I\s)/iu.test(step.run) || /\/bin\/pytest\b/u.test(step.run))
+      violate('verify-isolated-python', place);
+    if (/\bgit\b.*\bcheckout\b/u.test(step.run)) checkedOut = true;
+  }
   const groupCheckouts = verifySteps.flatMap((step, index) =>
     checksOutGroupCommit(step) ? [index] : [],
   );
@@ -668,7 +688,7 @@ const MUTATIONS: readonly Mutation[] = [
     at: 'jobs.verify.steps[',
     mutate: (w) => {
       const launcher = launcherIn(w, 'verify');
-      stepsIn(w, 'verify').splice(stepsIn(w, 'verify').indexOf(launcher), 0, {
+      stepsIn(w, 'verify').splice(1, 0, {
         if: launcher.if,
         uses: `actions/cache@${'a'.repeat(40)}`,
         with: { path: '~/.local/share/pnpm/store', key: 'pnpm-store' },
@@ -730,13 +750,39 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'a step of V without the condition',
     rule: 'verify-steps-conditioned',
     at: 'jobs.verify.steps[',
-    mutate: (w) =>
-      void delete stepIn(
-        w,
-        'verify',
-        (step) => typeof step.run === 'string' && step.run.startsWith('git fetch'),
-      ).if,
+    mutate: (w) => void delete ownCommitFetchIn(w).if,
   },
+  {
+    name: 'the wheel install defaults to the candidate directory',
+    rule: 'verify-setup-outside-checkout',
+    at: 'jobs.verify.steps[',
+    mutate: (w) =>
+      void delete stepIn(w, 'verify', (step) => step.id === 'pytest')['working-directory'],
+  },
+  {
+    name: 'the Python action runs after checkout',
+    rule: 'verify-setup-outside-checkout',
+    at: 'jobs.verify.steps[',
+    mutate: (w) => {
+      const steps = stepsIn(w, 'verify');
+      const [python] = steps.splice(
+        steps.indexOf(usingIn(w, 'verify', 'actions/setup-python@')),
+        1,
+      );
+      steps.splice(steps.indexOf(ownCommitFetchIn(w)) + 1, 0, python!);
+    },
+  },
+  ...['-m venv', '-m pip', '-c'].map((operation): Mutation => ({
+    name: 'Python without isolation for ' + operation,
+    rule: 'verify-isolated-python',
+    at: 'jobs.verify.steps[',
+    mutate: (w) =>
+      rewriteRun(
+        stepIn(w, 'verify', (step) => step.id === 'pytest'),
+        '-I ' + operation,
+        operation,
+      ),
+  })),
   {
     name: 'the launcher step of V always',
     rule: 'verify-steps-conditioned',
@@ -811,8 +857,8 @@ const MUTATIONS: readonly Mutation[] = [
     mutate: (w) =>
       rewriteRun(
         ownCommitFetchIn(w),
-        'git fetch --quiet',
-        'git -c http.extraheader="AUTHORIZATION: basic $CREDENTIAL" fetch --quiet',
+        'fetch --quiet',
+        '-c http.extraheader="AUTHORIZATION: basic $CREDENTIAL" fetch --quiet',
       ),
   },
   {
