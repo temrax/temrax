@@ -357,6 +357,8 @@ export type ConfigRefusalCode =
   | 'secret_value'
   | 'invalid_pattern'
   | 'invalid_reference'
+  | 'team_queue_gate_required'
+  | 'team_approvers_required'
   | 'protected_override'
   | 'unsupported_source'
   | 'source_unavailable';

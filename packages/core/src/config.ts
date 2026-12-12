@@ -158,8 +158,14 @@ function checkReferences(config: ConfigLayer): void {
   }
 }
 
-/** What the `team` preset sets below the project layer of a version-5 project. */
+/**
+ * Differences from single-user defaults. Slots and credentials stay local in both modes.
+ * Empty stages and approvers grant nothing: the effective reader requires the project to
+ * supply both, even when the input layer omitted them entirely.
+ */
 export const teamPreset = Object.freeze({
+  delivery: Object.freeze({ stages: Object.freeze([]) }),
+  observation: Object.freeze({ destination: 'git-ref' }),
   evidence: Object.freeze({ verify: Object.freeze({ effectLevel: 'required' }) }),
   mergeGovernance: Object.freeze({
     gate: Object.freeze({ effectLevel: 'required' }),
@@ -223,8 +229,6 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
       review: structuredClone(reviewDefaults),
       mergeGovernance: structuredClone(mergeGovernanceDefaults),
     });
-    // The team preset sets every effect level to `required` (REQ-TEAM-001, -006); the project may
-    // state them again, but never `observing`, which the reader refuses in team mode.
     if (project !== undefined && fromVersion5(project) && project.operation?.mode === 'team')
       merged = mergeObjects(merged, structuredClone(teamPreset));
   }

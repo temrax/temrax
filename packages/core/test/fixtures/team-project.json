@@ -1,0 +1,15 @@
+{
+  "operation": { "mode": "team" },
+  "delivery": {
+    "stages": [
+      {
+        "component": "queue-gate",
+        "stage": "required",
+        "date": "2026-01-01",
+        "evidence": "server check",
+        "decision": "require the server gate"
+      }
+    ]
+  },
+  "mergeGovernance": { "approvers": ["toy-owner"] }
+}
