@@ -40,10 +40,15 @@ if (input === 'stop') {
 
 export function writer(f: WorkFixture, name = 'worker-home') {
   const home = join(f.root, name);
-  mkdirSync(home);
   const script = join(home, 'stub.cjs');
-  writeFileSync(script, '#!' + process.execPath + '\n' + stub, { mode: 0o755 });
-  const executable = process.platform === 'win32' ? compileStarter(home, 'writer') : script;
+  // The CLI template already contains a pristine starter. It looks up the
+  // script beside the executable, so each copy records only its own calls.
+  if (!existsSync(home)) {
+    mkdirSync(home);
+    writeFileSync(script, '#!' + process.execPath + '\n' + stub, { mode: 0o755 });
+    if (process.platform === 'win32') compileStarter(home, 'writer');
+  }
+  const executable = process.platform === 'win32' ? join(home, 'writer.exe') : script;
   return {
     home,
     executable,

@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { runWorkTurn } from '../../router/src/work/turn.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { run } from '../src/cli.ts';
+import { createPrivateFolder, placesOf } from '../src/places.ts';
+import { workCommand } from './support/work.ts';
+import { makeHost } from './support/world.ts';
+
+test(
+  'a failed login produces no subscription attempt and releases both reservations',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const flag = join(c.client.home, 'login-fails');
+    writeFileSync(flag, '');
+    const result = join(c.f.root, 'result.json');
+    const refusal = await c.invoke({ '--result': result });
+    assert.equal(refusal.refusal, 'authentication_failed');
+    assert.deepEqual(
+      c.client.calls().map((call) => call.args[0]),
+      ['login'],
+    );
+    for (const folder of [c.f.root, c.jobDirectory(c.announced[0]!)])
+      for (const name of ['result.json', 'job-record.json'])
+        assert.equal(existsSync(join(folder, name)), false);
+    unlinkSync(flag);
+    assert.equal((await c.invoke({ '--result': result })).exit, 0);
+  },
+);
+
+test(
+  'a POSIX executable removed during login fails before reservation without any result or record',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const c = workCommand(t);
+    const once = join(c.client.home, 'once.cjs');
+    writeFileSync(
+      once,
+      '#!' +
+        process.execPath +
+        '\n' +
+        "require('node:fs').unlinkSync(__filename); require('./stub.cjs');\n",
+      { mode: 0o755 },
+    );
+    const output = join(c.f.root, 'result.json');
+    const refusal = await c.invoke({ '--codex': once, '--result': output });
+    assert.equal(refusal.refusal, 'launch_failed');
+    assert.deepEqual(
+      c.client.calls().map((call) => call.args[0]),
+      ['login'],
+    );
+    for (const folder of [c.f.root, c.jobDirectory(c.announced[0]!)])
+      for (const name of ['result.json', 'job-record.json'])
+        assert.equal(existsSync(join(folder, name)), false);
+    assert.equal((await c.invoke({ '--result': output })).exit, 0);
+  },
+);
+
+test(
+  'only the original job can reap an uncertain login through the shared Git directory',
+  compiledToyOptions(),
+  async (t) => {
+    const c = workCommand(t);
+    const request = c.f.request();
+    const state = placesOf(c.host.home).state;
+    createPrivateFolder(state, c.host.platform, c.host.environment);
+    const other = makeHost(t, ['openai']).host;
+    const reap = (host: typeof c.host) =>
+      run(
+        ['route', 'reap', '--job', request.job, '--worktree', c.f.tree, '--git', request.git],
+        host,
+      );
+    await assert.rejects(
+      runWorkTurn({
+        ...request,
+        state,
+        adapter: {
+          ...request.adapter,
+          async run(input) {
+            input.starting('login');
+            const proof = await nativeExecution(join(input.directory, 'login'))({
+              executable: process.execPath,
+              args: ['-e', ''],
+              env: request.environment,
+              input: '',
+              cwd: c.f.tree,
+              deadline: input.deadline,
+            });
+            assert.ok(proof.confirmedEnd);
+            throw new UnconfirmedEnd();
+          },
+        },
+      }),
+      { code: 'end_unconfirmed' },
+    );
+    assert.equal(await reap(other), 2);
+    assert.equal((await c.invoke({}, 'write', other)).refusal, 'worktree_busy');
+    assert.equal(c.client.calls().length, 0);
+    assert.equal(await reap(c.host), 0);
+    assert.equal((await c.invoke()).exit, 0);
+  },
+);

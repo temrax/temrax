@@ -1,0 +1,49 @@
+import test from 'node:test';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+
+const refused: readonly Refusal[] = [
+  [
+    'unregistered',
+    'worktree_invalid',
+    {},
+    ({ options, f }) => {
+      options['--worktree'] = f.state;
+    },
+  ],
+  [
+    'detached',
+    'branch_invalid',
+    {},
+    ({ f }) => {
+      f.git('switch', '--detach');
+    },
+  ],
+  [
+    'wrong hooks',
+    'hooks_invalid',
+    {},
+    ({ f }) => {
+      f.git('config', 'core.hooksPath', f.root);
+    },
+  ],
+  [
+    'main checkout',
+    'worktree_invalid',
+    {},
+    ({ f, options }) => {
+      options['--worktree'] = f.main;
+    },
+  ],
+  [
+    'foreign branch',
+    'branch_invalid',
+    {},
+    ({ f }) => {
+      f.git('switch', '-c', 'foreign/branch');
+    },
+  ],
+];
+
+for (const row of refused)
+  test('public refusal and twin: ' + row[0], compiledToyOptions(), (t) => checkRefusal(t, row));

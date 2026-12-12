@@ -1,0 +1,46 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+
+const refusals: readonly Refusal[] = [
+  [
+    'main checkout',
+    'worktree_invalid',
+    (f) => {
+      f.tree = f.main;
+    },
+  ],
+  [
+    'unregistered',
+    'worktree_invalid',
+    (f) => {
+      f.tree = join(f.root, 'loose');
+      mkdirSync(f.tree);
+    },
+  ],
+  [
+    'foreign branch',
+    'branch_invalid',
+    (f) => {
+      f.git('switch', '-c', 'other/package');
+    },
+  ],
+  [
+    'detached',
+    'branch_invalid',
+    (f) => {
+      f.git('switch', '--detach');
+    },
+  ],
+  [
+    'unrelated history',
+    'base_unrelated',
+    (f) => {
+      f.base = f.git('commit-tree', 'HEAD^{tree}', '-m', 'Independent root');
+    },
+  ],
+];
+
+for (const row of refusals)
+  test('work refuses before any start and admits the twin: ' + row[0], (t) => checkRefusal(t, row));

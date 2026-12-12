@@ -6,10 +6,10 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { makeWorld } from './support/world.ts';
+import { makeHost } from './support/world.ts';
 
 test('route status reports only progress and never follows a caller-supplied path', async (t) => {
-  const { lines, host } = makeWorld(t);
+  const { lines, host } = makeHost(t);
   const id = randomUUID();
   const folder = join(placesOf(host.home).state, 'work', 'v1', 'jobs', id);
   mkdirSync(join(folder, 'progress'), { recursive: true });
