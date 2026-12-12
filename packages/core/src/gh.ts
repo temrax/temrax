@@ -29,7 +29,9 @@ export interface GhCommandOptions {
 const droppedVariables = new Set(['GH_HOST', 'GH_REPO', 'GH_DEBUG', 'DEBUG']);
 
 /** The child environment: the caller's, without the dropped variables, never prompting. */
-export function ghEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+export function ghEnvironment(
+  source: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
   const environment: Record<string, string> = Object.create(null);
   for (const [name, value] of Object.entries(source))
     if (value !== undefined && !droppedVariables.has(name.toUpperCase())) environment[name] = value;
