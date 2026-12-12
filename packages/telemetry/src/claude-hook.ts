@@ -3,11 +3,18 @@ import type {
   TelemetryRecord,
   VersionedTelemetrySource,
 } from '@temrax/core/observation';
-import type { TimeSpanPayload } from '@temrax/schema/observer-event';
+import {
+  parseHookRecordV2,
+  type HookRecordV2,
+  type TimeSpanPayload,
+} from '@temrax/schema/observer-event';
 import { claudeSessionPseudonym } from './claude-transcript.ts';
-import { eventLine, pseudonym, type RecordFrame } from './event-line.ts';
+import { clientVersionOf } from './structure.ts';
+import { hookWorktree } from './worktree.ts';
+import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
   isPlainObject,
+  isUtcTimestamp,
   readJsonObject,
   schemaVersionOf,
   sha256,
@@ -17,7 +24,8 @@ import {
 
 const adapter = 'claude-hook';
 const adapterVersion = 1;
-const maximumRecordBytes = 4 * 1024;
+export const HOOK_INPUT_BYTES = 1024 * 1024;
+export const HOOK_RECORD_BYTES = 4 * 1024;
 
 // The hook events that mark time; each names its span phase and edge. Every other hook event is
 // not projected.
@@ -59,6 +67,40 @@ export function projectClaudeHookInput(input: unknown, at: string): string | nul
   });
 }
 
+// Only these scalar fields can contribute to a marker. Ignore message and tool payloads.
+export function projectClaudeHookRecord(
+  input: TelemetryRecord,
+  at: string,
+  platform: NodeJS.Platform,
+): string | null {
+  const { document } = readJsonObject(input, HOOK_INPUT_BYTES);
+  const event = document.hook_event_name;
+  if (!isHookEvent(event) || !isUtcTimestamp(at)) return null;
+  const session = textOf(document, 'session_id');
+  const agent = textOf(document, 'agent_id');
+  const turn = textOf(document, 'turn_id');
+  const child = hookEdges[event].phase === 'subagent';
+  if (!session?.trim() || (child && !agent?.trim())) return null;
+  const version =
+    clientVersionOf(document, 'client_version') ??
+    clientVersionOf(document, 'version') ??
+    clientVersionOf(document, 'clientVersion');
+  const marker: HookRecordV2 = {
+    schemaVersion: 2,
+    client: 'claude-code',
+    event,
+    at,
+    session: claudeSessionPseudonym(session),
+    turn: turn?.trim() ? pseudonym('claude-turn', session, turn) : null,
+    agent: child ? pseudonym('claude-agent', session, agent!) : null,
+    worktree: hookWorktree(platform, textOf(document, 'cwd')),
+    clientVersion: version !== null && /^v?[0-9]/u.test(version) ? version : null,
+  };
+  const text = JSON.stringify(marker);
+  parseHookRecordV2(text);
+  return text;
+}
+
 interface HookRecord {
   readonly event: HookEvent;
   readonly at: string;
@@ -68,7 +110,7 @@ interface HookRecord {
 const recordKeys = ['agent', 'at', 'event', 'schemaVersion', 'session'];
 
 function readHookRecord(record: TelemetryRecord): HookRecord {
-  const { document } = readJsonObject(record, maximumRecordBytes);
+  const { document } = readJsonObject(record, HOOK_RECORD_BYTES);
   const keys = Object.keys(document).sort();
   const { event, at, session, agent } = document;
   if (
@@ -92,6 +134,7 @@ function decodeHook(
   formatVersion: string,
   telemetry: TelemetryContext,
 ): string[] {
+  if (formatVersion === '2') return [decodeMarker(record, telemetry)];
   if (formatVersion !== '1') throw new TelemetryRecordRefusal();
   const hook = readHookRecord(record);
   const { phase, edge } = hookEdges[hook.event];
@@ -115,16 +158,57 @@ function decodeHook(
   return [eventLine(frame, 'time_span', 'edge', payload, hook.at)];
 }
 
-/**
- * A Temrax hook record (written by `projectClaudeHookInput` when the hook fires) as one time-span
- * edge of a session, a turn or a subagent. Version 1, closed: exactly its five keys.
- */
+function decodeMarker(record: TelemetryRecord, telemetry: TelemetryContext): string {
+  const { text, document } = readJsonObject(record, HOOK_RECORD_BYTES);
+  const base = { adapter, adapterVersion, formatVersion: '2', telemetry };
+  let marker;
+  try {
+    marker = parseHookRecordV2(text);
+  } catch {
+    // Count a malformed record without storing its contents or keying a gap on a version.
+    const { schemaVersion, clientVersion, ...facts } = document;
+    const recordDigest = sha256(
+      JSON.stringify(Object.entries(facts).sort(([a], [b]) => a.localeCompare(b))),
+    );
+    return gapLine({ ...base, recordDigest }, 'record', {
+      dimension: 'source',
+      reason: 'invalid_record',
+      records: 1,
+    });
+  }
+  const { client, event, at, session, turn, agent, worktree, clientVersion } = marker;
+  const { phase, edge } = hookEdges[event];
+  const span =
+    phase === 'session'
+      ? session
+      : phase === 'turn'
+        ? (turn ?? pseudonym('claude-turn', session))
+        : agent!;
+  const recordDigest = sha256(JSON.stringify([client, event, at, session, turn, agent, worktree]));
+  return eventLine(
+    {
+      ...base,
+      schemaVersion: 3,
+      recordDigest,
+      client,
+      session,
+      worktree,
+      clientVersion,
+    },
+    'time_span',
+    'edge',
+    { span, phase, edge, activity: 'work', waitReason: null },
+    at,
+  );
+}
+
+/** Read the original five-member record or a closed marker with worktree evidence. */
 export const claudeHookSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
   reading: 'versioned',
-  formatVersions: Object.freeze(['1']),
+  formatVersions: Object.freeze(['1', '2']),
   observeVersion: (record: TelemetryRecord) =>
-    schemaVersionOf(readJsonObject(record, maximumRecordBytes)),
+    schemaVersionOf(readJsonObject(record, HOOK_RECORD_BYTES)),
   decode: decodeHook,
 });

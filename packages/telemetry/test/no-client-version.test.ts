@@ -13,6 +13,7 @@ const files = [
       .map((name) => `${folder}${name}`),
   ),
   'cli/src/observe.ts',
+  'cli/src/observe-hook.ts',
 ];
 // A release version as clients write it: three or more dotted numbers, with or without a suffix.
 const releaseVersion = /(?<![\w.])\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?![\w.])/u;

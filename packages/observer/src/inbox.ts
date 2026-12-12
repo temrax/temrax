@@ -7,7 +7,15 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ObservationSettings } from '@temrax/core/observation';
 import { filterEvent, type FilterRefusalReason } from './filter.ts';
-import { inboxLevels, namespaceFolder, streamLayout } from './layout.ts';
+import { parseHookRecordV2 } from '@temrax/schema/observer-event';
+import {
+  ObservationPathError,
+  hookLevels,
+  inboxLevels,
+  namespaceFolder,
+  streamLayout,
+  type StreamLayout,
+} from './layout.ts';
 
 export type EmitOutcome =
   | { readonly status: 'written' }
@@ -39,27 +47,48 @@ function inboxFileName(): string {
 export function createInbox(options: InboxOptions): Inbox {
   return {
     emit(candidate: unknown): EmitOutcome {
-      let temporary: string | undefined;
       try {
         const { root, settings } = options;
         const outcome = filterEvent(candidate, settings);
         if (outcome.status === 'refused') return outcome;
         const layout = streamLayout(root, settings, outcome.event.stream);
         const folder = namespaceFolder(layout, inboxLevels(layout), true);
-        const name = inboxFileName();
-        temporary = join(folder, `.${name}.tmp`);
-        writeFileSync(temporary, `${outcome.line}\n`, { flag: 'wx', mode: 0o600 });
-        renameSync(temporary, join(folder, name));
+        publish(folder, outcome.line);
         return { status: 'written' };
       } catch {
-        if (temporary)
-          try {
-            rmSync(temporary, { force: true });
-          } catch {
-            // Nothing more to do; the collector ignores temporary names.
-          }
         return { status: 'failed' };
       }
     },
   };
+}
+
+function publish(folder: string, line: string): void {
+  const name = inboxFileName();
+  const temporary = join(folder, `.${name}.tmp`);
+  try {
+    writeFileSync(temporary, line + '\n', { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, join(folder, name));
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Temporary names are never collected.
+    }
+    throw error;
+  }
+}
+
+/** Staging contains only projected markers. The regular inbox holds validated events. */
+export function publishHook(layout: StreamLayout, text: string): void {
+  const marker = parseHookRecordV2(text);
+  publish(namespaceFolder(layout, hookLevels(layout), true), JSON.stringify(marker));
+}
+
+export function hookFolder(layout: StreamLayout): string | null {
+  try {
+    return namespaceFolder(layout, hookLevels(layout), false);
+  } catch (error) {
+    if (error instanceof ObservationPathError && error.code === 'missing') return null;
+    throw error;
+  }
 }

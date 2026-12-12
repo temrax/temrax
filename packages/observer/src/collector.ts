@@ -37,12 +37,15 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
+import { priorClosures, sessionVisits } from './visits.ts';
+import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
 
 export interface CollectResult {
+  readonly sessions?: { readonly placed: number; readonly unplaced: number };
   readonly status: CollectStatus;
   /** Entries written: accepted events and the gaps that disclose refused records. */
   readonly appended: number;
@@ -75,6 +78,11 @@ export interface CollectOptions {
   readonly assignmentRoles?: readonly string[];
   /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
   readonly workResults?: ReadonlyMap<string, string>;
+  /** Git evidence for the session markers of this stream, including earlier collections. */
+  readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
+    readonly repository: string;
+    readonly roots: ReadonlyMap<string, string | null>;
+  };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
 }
@@ -94,6 +102,7 @@ const temporaryAge = 60 * 60 * 1000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 interface InboxRead {
+  sessions?: NonNullable<CollectResult['sessions']>;
   readonly events: ObserverEvent[];
   readonly consumed: string[];
   duplicates: number;
@@ -130,12 +139,12 @@ export function readInboxEvent(
   }
 }
 
-function readInbox(
+async function readInbox(
   folder: string,
   options: CollectOptions,
   journal: JournalRead,
   observedAt: string,
-): InboxRead {
+): Promise<InboxRead> {
   const { settings, stream } = options;
   // A journal entry matches a reading in the form it was stored in, which the filter wrote once,
   // as it writes every inbox record once; or in the form the current settings keep of it, so that
@@ -174,8 +183,8 @@ function readInbox(
     } else {
       if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
         return false;
-      // Remember the first matching v2 duplicate for this batch without backfilling the journal.
-      if (event.schemaVersion === 2 && !prior.some((reading) => reading[0]!.schemaVersion === 2))
+      // Remember each richer reading for this batch without backfilling the journal.
+      if (!prior.some((reading) => reading[0]!.schemaVersion >= event.schemaVersion))
         prior.push([event]);
       read.duplicates++;
     }
@@ -254,6 +263,44 @@ function readInbox(
       disclose(conflictGap(filtered.event), 'invalid_record');
     }
   }
+  // Only admitted markers participate. Compute the intersections against this exact
+  // journal tip, so a replay and a compare-and-swap retry see the same evidence.
+  if (options.placement) {
+    const placement = options.placement;
+    const stored = journal.entries
+      .map((entry) => entry.event)
+      .filter((event) => event.stream === stream);
+    const { visits, unplaced, switches } = sessionVisits(
+      placement.sessions,
+      placement.roots,
+      [...stored, ...read.events],
+      stream,
+    );
+    const windows = await readWorkWindows(placement.repository, {
+      ...placement,
+      stream,
+      observedAt,
+      sessions: visits,
+    });
+    read.sessions = { placed: windows.placed, unplaced: windows.unplaced + unplaced };
+    for (const line of windows.lines) {
+      const edge = readObserverEvent(line);
+      // Hook sessions have passed the inbox filter already. Hash file sessions once too.
+      const filtered =
+        edge.context.client === 'claude-code'
+          ? filterStored(edge, settings)
+          : filterEvent(edge, settings);
+      if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
+      else if (!add(filtered.event)) {
+        read.olderReadingKept++;
+        disclose(conflictGap(filtered.event), 'invalid_record');
+      }
+    }
+    for (const edge of priorClosures([...stored, ...read.events], switches, observedAt)) {
+      const filtered = filterStored(edge, settings);
+      if (filtered.status === 'kept') add(filtered.event);
+    }
+  }
   return read;
 }
 
@@ -317,7 +364,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       const now = clock();
-      const inbox = readInbox(inboxFolder, options, journal, now.toISOString());
+      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString());
       const { lines } = journalLines(journal.tip, inbox.events, now.toISOString(), freeText);
       lease.guard();
       try {
@@ -331,6 +378,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',
+        ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
         appended: lines.length,
         duplicates: inbox.duplicates,
         refused: inbox.refused,

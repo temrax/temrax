@@ -135,6 +135,11 @@ Both versions are frozen on merge.
 
 # Observer event contract
 
+[Version 3](../../docs/design/client-hooks.md) covers hook time edges with a nullable worktree
+digest. The closed hook record has its own definition in `./observer-event-v3.schema.json`
+and reader `parseHookRecordV2`. The mixed readers accept versions 1, 2 and 3.
+`readObserverEventThroughV2` and `readJournalEntryThroughV2` stop at version 2.
+
 Use `readObserverEvent(text, options?)` and `readJournalEntry(text, options?)` from `@temrax/schema/observer-event` for mixed journals. They select the exact version on each line and require matching entry and event versions. The [version 2 contract](../../docs/design/observation-contracts.md#observer-event-version-2) defines the additional sources, fields and replay rules. The published schema is `./observer-event-v2.schema.json`. Older entries keep their values and their original hashes.
 
 ## Version 1 readers

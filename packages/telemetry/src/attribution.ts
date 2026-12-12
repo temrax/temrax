@@ -135,7 +135,10 @@ export function attributeUsage(journalLines: readonly string[]): AttributionResu
             (window) =>
               window.session === event.context.session &&
               instant(window.start) <= at &&
-              (window.end === null || at <= instant(window.end)),
+              (window.end === null ||
+                (window.adapter === 'git-work-window'
+                  ? at < instant(window.end)
+                  : at <= instant(window.end))),
           );
     if (holding.length === 0) unattributed.push(event.eventId);
     else {

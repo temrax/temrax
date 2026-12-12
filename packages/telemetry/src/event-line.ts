@@ -22,7 +22,8 @@ export function usageEffort(value: string | null): string | null {
 /** What every event read from one record shares. */
 export interface RecordFrame {
   /** Writers opt in together with the payload and source changes. */
-  readonly schemaVersion?: 2;
+  readonly schemaVersion?: 2 | 3;
+  readonly worktree?: string | null;
   readonly clientVersion?: string | null;
   readonly adapter: string;
   readonly adapterVersion: number;
@@ -82,9 +83,12 @@ export function buildEventLine<K extends Kind>(
       adapter: frame.adapter,
       adapterVersion: frame.adapterVersion,
       formatVersion: frame.formatVersion,
-      ...(frame.schemaVersion === 2 ? { clientVersion: frame.clientVersion ?? null } : {}),
+      ...(frame.schemaVersion !== undefined ? { clientVersion: frame.clientVersion ?? null } : {}),
     },
-    context: contextOf(frame),
+    context:
+      frame.schemaVersion === 3
+        ? { ...contextOf(frame), worktree: frame.worktree ?? null }
+        : contextOf(frame),
     payload,
   });
 }

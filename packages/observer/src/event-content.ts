@@ -54,8 +54,13 @@ export function comparableContent(
   event: ObserverEvent,
   version: ObserverEvent['schemaVersion'] = event.schemaVersion,
 ): string {
+  const context =
+    version !== 3 && event.schemaVersion === 3
+      ? Object.fromEntries(Object.entries(event.context).filter(([key]) => key !== 'worktree'))
+      : event.context;
   return canonical({
     ...event,
+    context,
     schemaVersion: null,
     observedAt: null,
     source: { adapter: event.source.adapter, adapterVersion: null, formatVersion: null },
@@ -64,7 +69,7 @@ export function comparableContent(
 }
 
 export function sameContent(a: ObserverEvent, b: ObserverEvent): boolean {
-  const shared = a.schemaVersion === 1 || b.schemaVersion === 1 ? 1 : 2;
+  const shared = a.schemaVersion < b.schemaVersion ? a.schemaVersion : b.schemaVersion;
   return comparableContent(a, shared) === comparableContent(b, shared);
 }
 
@@ -94,7 +99,7 @@ export function readEvents(given: readonly string[], stream?: ObservationStream)
       comparisons.set(event.eventId, event);
     } else if (sameContent(earlier, event)) {
       duplicates += 1;
-      // A matching v2 reading covers all v1 facts and can also detect a later v2 conflict.
+      // Compare subsequent readings against the richest matching one.
       if (event.schemaVersion > earlier.schemaVersion) comparisons.set(event.eventId, event);
     } else conflicting.add(event.eventId);
   }

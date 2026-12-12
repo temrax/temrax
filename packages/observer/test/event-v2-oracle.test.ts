@@ -245,7 +245,7 @@ const table: readonly [string, object, 'read' | 'invalid_record' | 'unknown_form
     { ...request, source: { ...request.source, clientVersion: undefined } },
     'invalid_record',
   ],
-  ['future version', { ...request, schemaVersion: 3 }, 'unknown_format_version'],
+  ['future version', { ...request, schemaVersion: 4 }, 'unknown_format_version'],
 ];
 
 test('a valid version 2 line is an unknown-format gap at the version 1 inbox reader', () => {

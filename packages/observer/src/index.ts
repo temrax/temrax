@@ -10,6 +10,8 @@ export {
 } from './filter.ts';
 export {
   createInbox,
+  hookFolder,
+  publishHook,
   inboxFilePattern,
   type EmitOutcome,
   type Inbox,

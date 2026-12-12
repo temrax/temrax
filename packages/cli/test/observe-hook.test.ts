@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
+import test, { type TestContext } from 'node:test';
+import { observationDefaults } from '@temrax/core/observation';
+import {
+  fileDestination,
+  readJournal,
+  streamLayout,
+  type ObservationReport,
+} from '@temrax/observer';
+import { attributeUsage } from '@temrax/telemetry';
+import { allBytes } from '../../observer/test/support/world.ts';
+import { run } from '../src/cli.ts';
+import { git, MAIN, observed, PATTERN, SESSION_CANARY } from './support/observed.ts';
+import { makeWorld } from './support/world.ts';
+
+const canaries = [
+  'example-prompt-canary',
+  'example-answer-canary',
+  'example-tool-canary',
+  'example-path-canary',
+  SESSION_CANARY,
+];
+const input = {
+  hook_event_name: 'UserPromptSubmit',
+  session_id: SESSION_CANARY,
+  turn_id: 'example-turn',
+  prompt: canaries[0],
+  last_assistant_message: canaries[1],
+  tool_result: { output: canaries[2] },
+  cwd: '/synthetic/' + canaries[3],
+};
+const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+const at = '2030-01-04T00:00:00.000Z';
+const args = ['observe', 'hook', '--client'];
+function setup(t: TestContext) {
+  const world = makeWorld(t);
+  const root = join(world.root, 'observations');
+  mkdirSync(root);
+  const hooks = join(root, '.temrax', 'observation', 'operational', 'hooks');
+  const host = { ...world.host, environment: { TEMRAX_OBS_OBSERVATION_ROOT: root } };
+  const send = async (message: object | string | Buffer, when = at, client = 'claude-code') => {
+    const bytes = Buffer.isBuffer(message)
+      ? message
+      : Buffer.from(typeof message === 'string' ? message : JSON.stringify(message));
+    assert.equal(
+      await run([...args, client], {
+        ...host,
+        stdin: () => Readable.from([bytes]),
+        now: () => new Date(when),
+      }),
+      0,
+    );
+    assert.deepEqual(world.lines, []);
+    assert.deepEqual(world.output, { stdout: '', stderr: '' });
+  };
+  const privateValuesAbsent = () => {
+    const written = allBytes(root) + JSON.stringify([world.lines, world.output]);
+    for (const value of canaries) assert.ok(!written.includes(value));
+  };
+  return { world, root, hooks, host, send, privateValuesAbsent };
+}
+
+test('the background hook publishes one closed marker, and ignores unrelated events and reserved clients', async (t) => {
+  const { root, hooks, send, privateValuesAbsent } = setup(t);
+  for (const client of ['codex', 'antigravity', 'other']) await send(input, at, client);
+  await send({ ...input, hook_event_name: 'PostToolUse' });
+  assert.deepEqual(readdirSync(root), []);
+  await send(input);
+  const files = readdirSync(hooks);
+  assert.equal(files.length, 1);
+  assert.match(files[0]!, /^[0-9a-f-]+\.json$/u);
+  assert.deepEqual(JSON.parse(readFileSync(join(hooks, files[0]!), 'utf8')), {
+    schemaVersion: 2,
+    client: 'claude-code',
+    event: 'UserPromptSubmit',
+    at,
+    session: hash('claude-session\n' + SESSION_CANARY),
+    turn: hash(['claude-turn', SESSION_CANARY, 'example-turn'].join('\n')),
+    agent: null,
+    worktree: hash('worktree\n' + input.cwd),
+    clientVersion: null,
+  });
+  privateValuesAbsent();
+});
+
+test('an absent, relative, linked or non-directory root never opens stdin or falls back to the repository', async (t) => {
+  const { world, root, host } = setup(t);
+  const link = join(world.root, 'alias');
+  symlinkSync(root, link, 'junction');
+  const file = world.file('ordinary-file', 'ordinary');
+  const missing = join(world.root, 'missing');
+  const before = world.listing(world.repository);
+  let reads = 0;
+  for (const value of [
+    undefined,
+    '',
+    'relative',
+    missing,
+    file,
+    link,
+    link + '/',
+    root + '\0bad',
+  ]) {
+    const environment = {
+      TEMRAX_OBS_REPOSITORY: world.repository,
+      TEMRAX_OBS_OBSERVATION_ROOT: value,
+    };
+    assert.equal(
+      await run([...args, 'claude-code'], {
+        ...host,
+        environment,
+        stdin: () => {
+          reads++;
+          return Readable.from([]);
+        },
+      }),
+      0,
+    );
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(readdirSync(root), []);
+  assert.ok(!readdirSync(world.root).includes('missing'));
+  assert.deepEqual(world.listing(world.repository), before);
+  assert.deepEqual(world.lines, []);
+  assert.deepEqual(world.output, { stdout: '', stderr: '' });
+});
+
+test('malformed, truncated, oversized and stalled input leave no file', async (t) => {
+  const { root, send, host } = setup(t);
+  for (const value of [
+    '{',
+    'null',
+    JSON.stringify(input).slice(0, -1),
+    Buffer.from([0xff]),
+    {},
+    { ...input, session_id: null },
+    { ...input, prompt: 'a'.repeat(1024 * 1024) },
+    JSON.stringify(input).replace('{', '{"session_id":"other",'),
+  ])
+    await send(value);
+  const pipe = new PassThrough();
+  pipe.write(JSON.stringify(input));
+  assert.equal(await run([...args, 'claude-code'], { ...host, stdin: () => pipe }), 0);
+  assert.ok(pipe.destroyed);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('a blocked or linked staging folder leaves neither a partial marker nor a diagnostic', async (t) => {
+  const { root, hooks, send, privateValuesAbsent } = setup(t);
+  const stream = join(root, '.temrax', 'observation', 'operational');
+  mkdirSync(stream, { recursive: true });
+  writeFileSync(hooks, 'blocked');
+  const before = allBytes(root);
+  const started = performance.now();
+  await send(input);
+  assert.ok(performance.now() - started < 2000);
+  assert.equal(allBytes(root), before);
+  const linked = setup(t);
+  mkdirSync(join(linked.hooks, '..'), { recursive: true });
+  symlinkSync(root, linked.hooks, 'junction');
+  await linked.send(input);
+  assert.equal(allBytes(root), before);
+  privateValuesAbsent();
+});
+
+function projectWithHooks(t: TestContext) {
+  const { world, host, root, hooks, privateValuesAbsent } = setup(t);
+  const { repository, worktree } = observed(world, {
+    schemaVersion: 2,
+    observation: { predicate: 'merged-router-approval' },
+  });
+  const second = join(world.root, 'wt-toy-two');
+  const layout = streamLayout(root, observationDefaults, 'operational');
+  const collect = async () => {
+    assert.equal(
+      await run(
+        ['observe', '--repository', repository, '--main', MAIN, '--delivery-pattern', PATTERN],
+        host,
+      ),
+      0,
+    );
+    privateValuesAbsent();
+    const result = JSON.parse(world.lines.pop()!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(root, result.reportJson), 'utf8'),
+    );
+    const destination = fileDestination(layout);
+    const { entries, invalid, outOfChain } = await readJournal(destination);
+    assert.deepEqual([invalid, outOfChain], [0, 0]);
+    const windows = entries
+      .map(({ event }) => event)
+      .filter(
+        (event) =>
+          event.kind === 'time_span' &&
+          event.source.adapter === 'git-work-window' &&
+          event.context.client === 'claude-code',
+      );
+    const lines = await Array.fromAsync(destination.lines());
+    return { windows, lines, entries, report, appended: result.appended };
+  };
+  const mark = async (seconds: number, cwd: string, event: string, version?: string) => {
+    const when = new Date(Date.parse(at) + seconds * 1000);
+    const message = { ...input, cwd, hook_event_name: event, version };
+    assert.equal(
+      await run([...args, 'claude-code'], {
+        ...host,
+        now: () => when,
+        stdin: () => Readable.from([Buffer.from(JSON.stringify(message))]),
+      }),
+      0,
+    );
+  };
+  const land = () => {
+    git(repository, at, 'merge', '--squash', '--quiet', 'toy/two');
+    git(
+      repository,
+      at,
+      'commit',
+      '--quiet',
+      '--no-gpg-sign',
+      '-m',
+      `TOY.2 Second delivery (#${12})`,
+    );
+  };
+  return { world, worktree, second, hooks, collect, mark, land };
+}
+
+test('one worktree gives one window, and replay after staged input is gone is byte stable', async (t) => {
+  const { worktree, mark, collect, hooks } = projectWithHooks(t);
+  await mark(0, worktree, 'SessionStart');
+  await mark(1, worktree, 'UserPromptSubmit');
+  await mark(5, worktree, 'Stop');
+  await mark(8, worktree, 'SessionEnd');
+  const first = await collect();
+  assert.deepEqual(
+    first.windows.map((event) => event.context.delivery),
+    ['TOY.1', 'TOY.1'],
+  );
+  assert.equal(first.report.deliveries[0]!.time.secondsByPhase.turn, 4);
+  assert.deepEqual(readdirSync(hooks), []);
+  assert.deepEqual((await collect()).lines, first.lines);
+  for (const version of ['7.5.2', '8.3.1']) {
+    await mark(1, worktree, 'UserPromptSubmit', version);
+    const replay = await collect();
+    assert.equal(replay.appended, 0);
+    assert.deepEqual(replay.lines, first.lines);
+    assert.deepEqual(replay.report.deliveries, first.report.deliveries);
+  }
+});
+
+test('two worktrees bind to separate deliveries, including a late merge and a revisit', async (t) => {
+  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+  await mark(10, second, 'Stop');
+  await mark(0, worktree, 'UserPromptSubmit');
+  await mark(10, second, 'Stop');
+  const early = await collect();
+  assert.equal(early.windows.length, 2);
+  land();
+  const two = await collect();
+  assert.deepEqual(
+    two.windows.map((event) => event.context.delivery),
+    ['TOY.1', 'TOY.1', 'TOY.2'],
+  );
+  await mark(20, worktree, 'UserPromptSubmit');
+  await mark(30, worktree, 'Stop');
+  await mark(31, worktree, 'SessionEnd');
+  const three = await collect();
+  assert.equal(three.windows.length, 6);
+  const starts = three.windows.filter(
+    (event) => event.kind === 'time_span' && event.payload.edge === 'start',
+  );
+  assert.deepEqual(
+    starts.map((event) => event.context.delivery),
+    ['TOY.1', 'TOY.2', 'TOY.1'],
+  );
+  assert.equal(new Set(starts.map((event) => event.eventId)).size, 3);
+  assert.equal(three.report.deliveries[0]!.time.secondsByPhase.turn, 20);
+  assert.equal(three.report.deliveries[1]!.time.waitSecondsByReason.owner, 10);
+  assert.deepEqual((await collect()).lines, three.lines);
+});
+
+test('usage at a switch belongs to the new worktree, an unmatched child folder closes it', async (t) => {
+  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+  land();
+  await mark(0, worktree, 'SessionStart');
+  await mark(10, second, 'UserPromptSubmit');
+  await mark(20, join(second, 'nested'), 'Stop');
+  const { windows, entries, lines } = await collect();
+  assert.equal(windows.length, 4);
+  const session = windows[0]!.context.session;
+  const usage = entries
+    .map((entry) => entry.event)
+    .find((event) => event.kind === 'usage' && event.context.session === session)!;
+  assert.ok(usage);
+  const probes = [9, 10, 20].map((second, index) =>
+    JSON.stringify({
+      ...entries[0],
+      schemaVersion: usage.schemaVersion,
+      event: {
+        ...usage,
+        eventId: hash('usage-' + index),
+        occurredAt: new Date(Date.parse(at) + second * 1000).toISOString(),
+      },
+    }),
+  );
+  const outcome = attributeUsage([...lines, ...probes]);
+  assert.deepEqual(
+    outcome.attributed.slice(-2).map((item) => item.unit.delivery),
+    ['TOY.1', 'TOY.2'],
+  );
+  assert.ok(outcome.unattributed.includes(hash('usage-2')));
+});
+
+test('contradictory markers at one instant cannot leave a previously open window in effect', async (t) => {
+  const { worktree, second, mark, collect, land } = projectWithHooks(t);
+  land();
+  await mark(0, worktree, 'SessionStart');
+  await collect();
+  await mark(0, second, 'UserPromptSubmit');
+  const result = await collect();
+  assert.deepEqual(
+    result.windows.map((edge) => edge.occurredAt),
+    [at, at],
+  );
+  assert.deepEqual((await collect()).lines, result.lines);
+});

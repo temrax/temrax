@@ -1,0 +1,58 @@
+# Client hook observations
+
+A hook marks an instant on the host. The writer captures that instant before reading standard
+input. The collector can run later, including after a merge establishes which delivery used a
+worktree. These two operations share a local directory and have independent lifetimes.
+
+## Writing a marker
+
+`temrax observe hook --client claude-code` uses the operational stream of the default namespace.
+The host must name an existing absolute directory in `TEMRAX_OBS_OBSERVATION_ROOT`. The writer
+rejects links, including linked parents, before opening stdin. It does no project discovery.
+Missing configuration, an unsupported client (including the reserved `codex` and `antigravity`),
+bad input and storage errors all give a silent exit 0. The writer takes one UTF-8 object up to
+1 MiB, stops waiting for input within two seconds and publishes by rename in `hooks/`. It never
+acquires the collection lock. Registration is a separate deployment step.
+
+The projection reads the hook name, session and, when available, turn, child agent, working
+folder and client version. The rest of the input is discarded in memory. Only SessionStart,
+SessionEnd, UserPromptSubmit, Stop, SubagentStart and SubagentStop mark edges. Child edges
+need an agent. No string from message content, tool arguments, tool results or paths goes to
+disk. Session hashes agree with transcript hashes. The other identifiers have separate SHA-256
+domains. Folder comparison uses absolute normalized names, with platform case and separator
+rules, without resolving a path from the client.
+
+## Two boundaries
+
+The [event schema](../../packages/schema/observer-event-v3.schema.json) also defines the
+intermediate hook record in `$defs/hookRecordV2`. Its nine required members are
+`schemaVersion`, `client`, `event`, `at`, `session`, `turn`, `agent`, `worktree` and
+`clientVersion`. Missing optional facts are explicit nulls. A record fits in 4 KiB. The old
+five-member format keeps its reader, span names and event identities. A malformed stored
+record or a foreign format produces a source gap.
+
+Event version 3 is confined to hook time edges. It requires the nullable worktree digest in
+the closed context. It keeps the source attributes, clock checks, privacy rules and journal
+chain of [version 2](observation-contracts.md#observer-event-version-2). Earlier writers keep
+their formats. The envelope and the event inside it must agree on their version. A reader
+through version 2 leaves version 3 pending. Replaying a marker without a client version or
+with a different one gives the same ID. The collector compares only shared facts across
+versions and retains the first reading. Two version 3 readings must also agree on worktree.
+
+## Assigning time and usage
+
+The collector uses both durable and newly accepted markers. It compares each worktree digest
+with the digests of roots Git enumerated for the project. A unique exact match is required.
+Repeated observations of the same root continue a visit. A switch ends it and a return opens
+a new visit with a distinct start. An unknown or conflicting place breaks continuity. Session
+end closes the visit. A file's starting folder alone cannot override later hook evidence.
+
+Intersect each visit with the intervals during which the Git history proves a single
+delivery. Use half-open intervals so usage at a switch belongs only to the arriving side.
+Keep usage without evidence in the totals. An open interval supplies no invented duration.
+The delivery binding and the measurements remain readable after removal of the source file.
+
+Count closed turns as work. For the interval from a stop to the next prompt, count the
+overlap with review, CI and slot activity in that order, counting each instant once. The
+uncovered part is waiting for input (`owner`). Only evidence for the same delivery applies.
+Keep the full job durations by phase even when they overlap a wait.

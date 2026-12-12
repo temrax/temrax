@@ -2,7 +2,14 @@
 // only; the entry layer reads the records and hands their bytes over.
 export { attributeUsage } from './attribution.ts';
 export type { Attribution, AttributionResult, WorkUnit } from './attribution.ts';
-export { claudeHookSource, projectClaudeHookInput } from './claude-hook.ts';
+export { folds, folderKey, hookWorktree } from './worktree.ts';
+export {
+  claudeHookSource,
+  projectClaudeHookInput,
+  projectClaudeHookRecord,
+  HOOK_INPUT_BYTES,
+  HOOK_RECORD_BYTES,
+} from './claude-hook.ts';
 export { claudeTranscriptSource } from './claude-transcript.ts';
 export { codexRolloutSource } from './codex-rollout.ts';
 export { githubPullSource } from './github-pull.ts';
