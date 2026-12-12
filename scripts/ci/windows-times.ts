@@ -1,7 +1,6 @@
-// Per-file times of the Windows package tests, read from saved job logs of `windows-test` parts.
-// Writes scripts/ci/windows-times.json, the weights of scripts/ci/windows-parts.ts.
+// Refresh one platform's weights from saved job logs. The original Windows command still works.
 //
-//   node scripts/ci/windows-times.ts <log> ...
+//   node scripts/ci/windows-times.ts [--platform linux|windows] <log> ...
 //
 // Every part prints one line per test file (scripts/ci/test-file-times-reporter.ts), measured from
 // the test runner's own events that name the file: `TEMRAX_FILE_TIME {"file":…,"ms":…}`. A saved
@@ -14,10 +13,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { MARKER } from './test-file-times-reporter.ts';
-import { PACKAGE_TEST } from './windows-parts.ts';
+import { TIMES_FILE, isSuiteFile } from './test-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-export const TIMES_FILE = 'scripts/ci/windows-times.json';
 /** The measurements a file should rest on; fewer are named in the output. */
 export const WANTED_RUNS = 3;
 /** No file takes longer than the job that runs it (10 minutes): anything above is no measurement. */
@@ -99,13 +97,19 @@ export function weightsFor(
 
 function main(): void {
   const names = process.argv.slice(2);
-  if (names.length === 0) throw new Error('usage: node scripts/ci/windows-times.ts <log> ...');
-  const suite = execFileSync('git', ['ls-files', '-z', 'packages'], { cwd: ROOT, encoding: 'utf8' })
+  let platform = 'windows';
+  if (names[0] === '--platform') {
+    names.shift();
+    platform = names.shift() ?? '';
+  }
+  if ((platform !== 'linux' && platform !== 'windows') || names.length === 0)
+    throw new Error('usage: node scripts/ci/windows-times.ts [--platform linux|windows] <log> ...');
+  const suite = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
     .split('\0')
-    .filter((file) => PACKAGE_TEST.test(file));
+    .filter((file) => isSuiteFile(platform, file));
   const measured = medianTimes(names.map((file) => readFileSync(file, 'utf8')));
   const times = weightsFor(suite, measured);
-  writeFileSync(path.join(ROOT, TIMES_FILE), `${JSON.stringify(times, null, 2)}\n`);
+  writeFileSync(path.join(ROOT, TIMES_FILE[platform]), `${JSON.stringify(times, null, 2)}\n`);
   const few = suite.filter((file) => measured.get(file)!.runs < WANTED_RUNS);
   const gone = [...measured.keys()].filter((file) => !suite.includes(file));
   process.stdout.write(
