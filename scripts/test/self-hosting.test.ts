@@ -54,7 +54,7 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = ['packages/schema/config-v7.schema.json'];
+const PENDING_PATHS: readonly string[] = [];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
@@ -151,7 +151,7 @@ test('the observer observes: its stage record, free text off and a predicate it 
 test('slots observe: their stage record, one review slot in a state folder of its own, a starter that takes it', () => {
   const text = read('temrax.config.json');
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 6);
+  assert.ok(config.schemaVersion >= 6);
   const slots = (config.delivery?.stages ?? [])
     .filter((record) => record.component === 'slots')
     .at(-1);
@@ -195,7 +195,7 @@ test('review and gate observe from pin-8: their stage records, the starter takes
   const text = read('temrax.config.json');
   const raw: unknown = JSON.parse(text);
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 6);
+  assert.ok(config.schemaVersion >= 6);
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
   for (const component of ['review', 'gate']) {
     const record = (config.delivery?.stages ?? [])

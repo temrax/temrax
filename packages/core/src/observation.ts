@@ -2,6 +2,8 @@
 // Telemetry adapters and the observer both depend on these and never on each other.
 import {
   ConfigRefusal,
+  fromVersion2,
+  fromVersion7,
   observationDefaults,
   observationVariablePrefix,
   type EffectiveConfig,
@@ -97,10 +99,10 @@ const namespacePattern = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 /**
  * The observation settings of an effective configuration. Version 1 has no observation section and
  * keeps its meaning; its observer uses the defaults unless a credential name lies in the
- * observation variable prefix, which versions 2 and 3 already refuse.
+ * observation variable prefix, which later versions refuse.
  */
 export function observationSettings(config: EffectiveConfig): ObservationSettings {
-  if (config.schemaVersion !== 1) return config.observation;
+  if (fromVersion2(config)) return config.observation;
   const names = [
     ...config.credentials.names.map((credential) => credential.name),
     ...config.models.flatMap((model) => model.credentialName ?? []),
@@ -108,6 +110,17 @@ export function observationSettings(config: EffectiveConfig): ObservationSetting
   if (names.some((name) => name.startsWith(observationVariablePrefix)))
     throw new ConfigRefusal('invalid_reference', 'effective');
   return observationDefaults;
+}
+
+/** Older projects allow local requests and opt in to posting through their own namespace. */
+export function measurementLineEnabled(
+  config: EffectiveConfig,
+  target: 'local' | { readonly environment: Readonly<Record<string, string | undefined>> },
+): boolean {
+  if (fromVersion7(config)) return config.observation.measurementLine;
+  if (target === 'local') return true;
+  const prefix = observationNamespace(observationSettings(config)).variablePrefix;
+  return target.environment[`${prefix}MEASUREMENT_LINE`] === 'on';
 }
 
 /** Declares the namespace (record 0013 decision 3); a pure function of the settings. */
