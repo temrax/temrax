@@ -82,6 +82,14 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   const { delivery, report, gaps } = await observe([], {
     TEMRAX_OBS_OBSERVATION_GITHUB_REPOSITORY: repository,
   });
+  assert.equal(report.format, 'temrax-observation-report/3');
+  assert.deepEqual(delivery.process.size, { files: 2, additions: 2, deletions: 0 });
+  assert.equal(delivery.process.atMerge?.commit, commit);
+  assert.equal(delivery.process.atStart?.commit, git(root, null, 'rev-parse', MAIN + '^'));
+  assert.equal(delivery.process.readyToMergeSeconds, 1440);
+  assert.equal(delivery.process.aboveTarget, false);
+  assert.equal(delivery.process.ciSeconds, null);
+  assert.equal(delivery.process.gaps.ciSeconds, 'ci_not_measured');
   assert.equal(calls.length, 3);
   assert.deepEqual(gaps, []);
   assert.equal(report.run!.sources.find((item) => item.adapter === adapter)!.read, 3);
@@ -128,6 +136,23 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   );
 });
 
+test('the CLI keeps version 2 JSON and Markdown available to previous readers', async (t) => {
+  const { root, observe } = project(t);
+  const current = await observe();
+  const legacy = await observe([...options, '--report-version', '2']);
+  assert.equal(legacy.report.format, 'temrax-observation-report/2');
+  const { process: _process, ...previous } = current.delivery;
+  assert.deepEqual(legacy.delivery, previous);
+  assert.deepEqual(legacy.report.figures, current.report.figures);
+  const text = (path: string) => readFileSync(join(root, path), 'utf8');
+  assert.match(text(current.line.report), /Ready to merge 1440 s/u);
+  assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
+  for (const item of [current.line.report, current.line.reportJson]) {
+    for (const hidden of [root, SESSION_CANARY, PROMPT_CANARY, 'one.txt', 'claim.txt'])
+      assert.ok(!text(item).includes(hidden));
+  }
+});
+
 test('an explicit completion measures CI even when the last update was later', async (t) => {
   const { answers, observe } = project(t);
   // Twin of the listed attempt above with a separately supplied completion timestamp.
@@ -135,6 +160,7 @@ test('an explicit completion measures CI even when the last update was later', a
   const { delivery, gaps } = await observe();
   assert.deepEqual(gaps, []);
   assert.equal(delivery.time.secondsByPhase.ci, 4 * 60);
+  assert.equal(delivery.process.ciSeconds, 4 * 60);
   assert.equal(delivery.time.secondsByPhase.ci_estimated, 8 * 60);
   assert.equal(delivery.time.waitSecondsByReason.ci, (4 + 2 + 10) * 60);
 });
@@ -148,6 +174,8 @@ test('a draft at merge has an opening and a merge, but no ready duration', async
   assert.equal(calls.length, 2);
   assert.equal(delivery.time.secondsByPhase.opened_to_merge, 44 * 60);
   assert.equal(delivery.time.secondsByPhase.ready_to_merge, undefined);
+  assert.equal(delivery.process.readyToMergeSeconds, null);
+  assert.equal(delivery.process.aboveTarget, null);
   assert.equal(delivery.time.secondsByPhase.queue, undefined);
   assert.deepEqual(gaps, [{ id: 'source_gap', adapter, key: 'time/missing_time', records: 1 }]);
 });

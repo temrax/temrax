@@ -21,6 +21,7 @@ export class GitReadFailure extends Error {
 /** The read-only forms, by name; each builds its own argv from checked parts. */
 export const gitReadForms: ReadonlySet<string> = new Set([
   'first-parent-log',
+  'process-history',
   'reflog',
   'refs-containing',
   'is-ancestor',
@@ -86,6 +87,30 @@ export function firstParentLog(repository: string, main: string): Promise<string
     '--reverse',
     '--no-show-signature',
     '--format=%H%x00%T%x00%cI%x00%s%x00%P',
+    main,
+    '--',
+  ]);
+}
+
+/** First-parent file identities and line counts in one pass, including the initial tree. */
+export function processLog(repository: string, main: string): Promise<string> {
+  checked(refName.test(main));
+  return run(repository, 'process-history', [
+    'log',
+    '--first-parent',
+    '--reverse',
+    '--root',
+    '--diff-merges=first-parent',
+    '--no-show-signature',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-renames',
+    '--no-abbrev',
+    '--no-color',
+    '--raw',
+    '--numstat',
+    '-z',
+    '--format=@%H %ct',
     main,
     '--',
   ]);

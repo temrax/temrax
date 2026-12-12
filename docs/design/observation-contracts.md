@@ -610,6 +610,59 @@ list order, read time and version attributes. The run ID is pseudonymised with a
 and can be recovered by testing candidate IDs. A server can supply the same inputs. The observer
 receives ordinary events through its inbox and has no network dependency.
 
+## Delivery process in report version 3
+
+Read the top-level `format` before reading the deliveries. The default
+`temrax-observation-report/3` adds `deliveries[].process` and a Markdown section for the
+same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014). For an existing reader use
+`temrax observe --report-version 2`. The `temrax-observation-report/2` output retains the
+original fields and Markdown without the section. Both use the same journal, predicate,
+coverage and cost figures. The opt-in measurement line stays unchanged.
+
+The process view records only identifiers, fingerprints, counts and durations. A missing
+measurement is `null` with its reason in `gaps`. Maps list observed keys only. An absent
+key is unknown. A closed zero-length span or a recorded count of zero is evidence of zero.
+Replaying uses the same selected journal, usage attribution, Git facts, catalog, observation
+time and run facts. Rendering consults neither the working tree nor the original sources.
+
+- **Roles.** Keep distinct combinations of role, client, model and effort from usage and
+  the profile actually used in a verdict or role result. The attribution of session usage
+  comes from its work window. Match a router result to its assignment by result digest.
+  Preserve switches and missing fields. A role on a span alone proves only that role.
+  Do not infer a client from a provider or read a configured model as an observed one.
+- **Reviews.** Count recorded assignment rounds by repository, pull request, role and round.
+  A router result alone carries no round number. Sum findings of finished reviews once
+  per result digest across the router and verdict store. QA, other role calls and blocked
+  attempts supply no findings. Disagreement leaves the affected measure unknown.
+- **Operations.** Sum reported interventions by class. Count amendments and late questions
+  by subject and class only for the delivery they name. A cut-only operation remains in
+  the cut report, even if only one delivery currently names that cut.
+- **Time.** Phase and wait totals come from closed spans. Measured CI seconds exclude
+  `ci_estimated` and queue stays. Start is the first recorded delivery work start, even
+  when its window remains open. Use the Git landing time for elapsed time from start.
+  Readiness requires a closed `ready_to_merge` interval with its own platform endpoints.
+  Neither opening a pull request nor collecting the journal establishes start or readiness.
+  For each elapsed interval also show the duration after subtracting the union of recorded
+  owner waits within it. Missing or incomplete owner waits leave that adjustment unknown.
+  The [30-minute reference](../architecture/adr/0016-self-hosting-and-stages.md) gives
+  a hint only above 1,800 seconds from ready to merge. Use the adjusted interval when
+  available and label an elapsed-only comparison explicitly. Git counts cannot establish
+  a planning size class. The hint has no effect on a gate or predicate.
+- **Git.** The CLI takes a local first-parent history snapshot. Size counts changed files
+  and added and deleted lines against the first parent, with renames counted as deletion
+  and addition. Binary changes leave line totals unknown. A single Git landing identifies
+  the merge endpoint. With multiple landing commits the endpoint and size stay unknown.
+  A shallow boundary without a preceding tree cannot supply size either.
+  Process fingerprints use the
+  [process state](../../packages/observer/src/process-state.ts) algorithm on the main line
+  at work start and on the landed revision. They describe the project on that line.
+  They cannot establish the contents of an individual worktree. Keep only commit and
+  group identifiers and digests. The CLI groups are `rules` (the start text and hooks),
+  `configuration` (the project configuration), `pin` (the pin record) and `tooling`
+  (scripts and workflows). A library caller supplies the path groups to `readProcessHistory`
+  and passes the returned revisions as `history` to `analyze`. Missing history leaves a gap.
+  No event format changes.
+
 ## Threat model and evidence
 
 In scope: an invalid event or configuration accepted; an unknown version accepted or read as zero; a

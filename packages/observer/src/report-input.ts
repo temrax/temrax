@@ -8,6 +8,9 @@
 // coerced; anything else is a `TypeError` before the report reads a value.
 import type { ValuationTotal } from '@temrax/pricing';
 import type { Analysis, CutAnalysis, DeliveryAnalysis } from './analysis.ts';
+import type { ProcessFacts } from './process-facts.ts';
+import type { ChangeSize, ProcessRevision, ProcessState } from './process-state.ts';
+import { fullId } from './local-git.ts';
 import type { RunFacts } from './report.ts';
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -232,11 +235,77 @@ const PART_SHARES = (value: unknown, where: string) => {
   ) as DeliveryAnalysis['costShares'];
 };
 
+function stateFields(state: Plain, where: string): ProcessState {
+  return {
+    commit: text(state.commit, fullId, where),
+    groups: record(
+      state.groups,
+      (name) => /^[a-z][a-z0-9-]{0,31}$/u.test(name),
+      (digest, at) => (digest === null ? null : text(digest, EVENT_ID, at)),
+      where,
+    ),
+  };
+}
+
+function copyState(value: unknown, where: string): ProcessState | null {
+  return value === null ? null : stateFields(object(value, ['commit', 'groups'], where), where);
+}
+
+function copySize(value: unknown, where: string): ChangeSize {
+  const size = object(value, ['files', 'additions', 'deletions'], where);
+  if ((size.additions === null) !== (size.deletions === null)) fail(where);
+  return {
+    files: count(size.files, where),
+    additions: size.additions === null ? null : count(size.additions, where),
+    deletions: size.deletions === null ? null : count(size.deletions, where),
+  };
+}
+
+/** The Git snapshot passed to analysis has the same allowed fields as the report. */
+export function copyHistory(value: unknown): readonly ProcessRevision[] {
+  return list(
+    value,
+    (item, where) => {
+      const entry = object(item, ['commit', 'groups', 'at', 'size'], where);
+      return {
+        ...stateFields(entry, where),
+        at: count(entry.at, where),
+        size: copySize(entry.size, where),
+      };
+    },
+    'history',
+  );
+}
+
+function copyProcessFacts(value: unknown, where: string): ProcessFacts {
+  const facts = object(value, ['roles', 'mergedAt', 'size', 'atStart', 'atMerge'], where);
+  return {
+    roles: list(
+      facts.roles,
+      (item, at) => {
+        const run = object(item, ['role', 'client', 'model', 'effort'], at);
+        return {
+          role: run.role === null ? null : text(run.role, IDENTIFIER, at),
+          client: run.client === null ? null : text(run.client, PHASE, at),
+          model: run.model === null ? null : text(run.model, MODEL, at),
+          effort: run.effort === null ? null : text(run.effort, PHASE, at),
+        };
+      },
+      where,
+    ),
+    mergedAt: facts.mergedAt === null ? null : text(facts.mergedAt, TIMESTAMP, where),
+    size: facts.size === null ? null : copySize(facts.size, where),
+    atStart: copyState(facts.atStart, where),
+    atMerge: copyState(facts.atMerge, where),
+  };
+}
+
 function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
   const item = object(
     value,
     [
       'delivery',
+      'processFacts',
       'judgement',
       'cost',
       'costByPart',
@@ -262,6 +331,7 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
   );
   return {
     delivery: text(item.delivery, IDENTIFIER, `${where}.delivery`),
+    processFacts: copyProcessFacts(item.processFacts, `${where}.processFacts`),
     judgement: {
       checked: bool(judgement.checked, `${where}.judgement.checked`),
       reasons: list(
