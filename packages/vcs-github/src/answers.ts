@@ -2,10 +2,20 @@
 // field by field: every object must hold exactly the fields asked for, a missing, foreign,
 // duplicated or malformed field refuses, and nothing of an answer is used before it passed its
 // reader. `docs/design/vcs-github.md` is the note.
-import { AdapterRefusal } from '@temrax/core/vcs';
+import { AdapterRefusal, isVcsAccount } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
-/** The one read: the pull request and whether the target branch has a merge queue. */
+export const ACCOUNT_QUERY = 'query { viewer { login } }';
+
+export function readAccountAnswer(document: Json): string {
+  const data = nested(exactly(document, 'data'), 'data');
+  const viewer = nested(exactly(data, 'viewer'), 'viewer');
+  const { login } = exactly(viewer, 'login');
+  if (!isVcsAccount(login)) throw invalid();
+  return login;
+}
+
+/** The pull read: the pull request and whether the target branch has a merge queue. */
 export const READ_QUERY =
   'query($owner: String!, $name: String!, $number: Int!, $target: String!) { ' +
   'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +

@@ -11,13 +11,13 @@
 //   transfers only when it excludes no group and the groups, their members, the fixed obligations
 //   and the contract are the same; a moved selection rule or stack adapter is
 //   `configuration_changed`.
-import type { BasePlan, PlanApprovalV2, PlanScaffold, PlanSubject } from '@temrax/schema/verify';
+import type { BasePlan, Confirmation, PlanScaffold, PlanSubject } from '@temrax/schema/verify';
 import { canonicalJson, recordDigest } from './canonical.ts';
 import { VerifyRefusal } from './refusal.ts';
 
-/** A confirmation as stored: the version-2 approval with the scaffold and base plan it names. */
+/** A confirmation as stored: the approval with the scaffold and base plan it names. */
 export interface Confirmed {
-  readonly approval: PlanApprovalV2;
+  readonly approval: Confirmation;
   readonly scaffold: PlanScaffold;
   readonly basePlan: BasePlan;
 }

@@ -262,7 +262,7 @@ function serverVerify(
       } catch (error) {
         if (!(error instanceof HistoryRefusal)) throw error;
       }
-    const threshold = (await baseConfiguration(git, run.base)).settings.verify.growthApproval;
+    const configuration = await baseConfiguration(git, run.base);
     const target = { id: String(run.id), head: run.group };
     const context: RunContext = {
       repository: run.name,
@@ -282,7 +282,8 @@ function serverVerify(
       const artifacts = await collectVerifyArtifacts(api, target);
       kept.judgement = judgeServerVerify(context, verify.planDigest, plans, artifacts, {
         history: kept.history,
-        threshold,
+        config: configuration.config,
+        threshold: configuration.settings.verify.growthApproval,
       });
       return kept.judgement;
     } catch (error) {

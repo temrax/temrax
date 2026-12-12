@@ -18,7 +18,7 @@ import {
   type BasePlan,
   type Dispatch,
   type GreenRecord,
-  type PlanApprovalV2,
+  type Confirmation,
   type PlanBinding,
   type PlanScaffold,
   type StepClass,
@@ -27,6 +27,7 @@ import {
 import {
   canonicalJson,
   chooseBasis,
+  isConfirmation,
   correspondence,
   growthAfterRun,
   growthBeforeStart,
@@ -39,6 +40,7 @@ import {
   type Confirmed,
   type History,
 } from '@temrax/verify';
+import type { EffectiveConfig } from '@temrax/core/config';
 import type { VerifyInput } from './types.ts';
 
 /** What G knows of its own run before it reads V's artifact. */
@@ -263,7 +265,7 @@ export type VerifyRunJudgement =
       readonly green: GreenRecord;
       readonly steps: readonly StepRecord[];
       /** The server approval G derived and V ran under. */
-      readonly serverApproval: PlanApprovalV2;
+      readonly serverApproval: Confirmation;
       /** The scaffold G derived from V's inventory, and the base plan it binds. */
       readonly scaffold: PlanScaffold;
       readonly basePlan: BasePlan;
@@ -290,6 +292,7 @@ export type VerifyRunJudgement =
  * one) and the growth threshold of the base's configuration.
  */
 export interface ServerGrowth {
+  readonly config?: EffectiveConfig;
   readonly history: History | null;
   readonly threshold: number;
 }
@@ -326,12 +329,12 @@ export function judgeVerifyRun(
   growth: ServerGrowth,
 ): VerifyRunJudgement {
   let basePlan: BasePlan;
-  let confirmation: PlanApprovalV2;
+  let confirmation: Confirmation;
   let confirmed: Confirmed;
   try {
     basePlan = planRecord(records, plan.binding.basePlan, 'base-plan');
     const approval = planRecord(records, plan.confirmation, 'plan-approval');
-    if (approval.schemaVersion !== 2) throw new PlanUnreadable();
+    if (!isConfirmation(approval, growth.config)) throw new PlanUnreadable();
     confirmation = approval;
     confirmed = {
       approval,
@@ -346,7 +349,7 @@ export function judgeVerifyRun(
   // The growth basis by package, from G's own donor: P chose it from the same history, so another
   // basis in V's approval is `artifact_plan_mismatch`.
   const basis = chooseBasis(growth.history, binding.package, plan.plannedAt);
-  let derived: { scaffold: PlanScaffold; approval: PlanApprovalV2 } | null = null;
+  let derived: { scaffold: PlanScaffold; approval: Confirmation } | null = null;
   const expected: ExpectedPlan = {
     basePlan: binding.basePlan,
     confirmation: plan.confirmation,

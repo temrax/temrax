@@ -1,0 +1,60 @@
+// The protected base decides whether an approval can count, regardless of its declared mode.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { resolveConfig } from '@temrax/core/config';
+import type { PlanApprovalV3 } from '@temrax/schema/verify';
+import {
+  admitPlan,
+  isConfirmation,
+  serverApproval,
+  storeApproval,
+  storedConfirmations,
+} from '../src/index.ts';
+import { toyWorld, approvalOf } from './support/approved.ts';
+
+test('team admission and confirmation lookup require an account, including in a mixed store', async (t) => {
+  const configuration = { schemaVersion: 5, ...teamProject };
+  const config = resolveConfig({ project: JSON.stringify(configuration) });
+  const world = await toyWorld(t, { configuration });
+  const { store, contract, plan, scaffold } = world;
+  const old = approvalOf(scaffold);
+  const subject = { base: world.base, head: world.head, tree: scaffold.binding.tree };
+  const actor = { role: 'architect', profile: 'toy-architect', account: 'toy-owner' } as const;
+  const approval: PlanApprovalV3 = {
+    ...old,
+    schemaVersion: 3,
+    mode: 'team',
+    approver: actor,
+    subject: null,
+    growth: { initial: old.scaffold, previous: null, decision: 'within', approver: null },
+  };
+  const bundle = { contract, basePlan: plan, scaffold };
+  const lookup = () => storedConfirmations(store, subject, old.binding.contract, config);
+  const legacy = await storeApproval(store, {
+    ...bundle,
+    approval: { ...old, schemaVersion: 2, mode: 'team', subject },
+  });
+  for (const digest of [world.admission().approval, legacy]) {
+    const result = await admitPlan(world.admission({ approval: digest }));
+    assert.ok(
+      result.outcome === 'refused' && result.reason === 'unsupported_mode',
+      JSON.stringify(result),
+    );
+  }
+  const approved = await storeApproval(store, { ...bundle, approval });
+  const admitted = await admitPlan(world.admission({ approval: approved }));
+  assert.equal(admitted.outcome, 'admitted', JSON.stringify(admitted));
+  assert.deepEqual(await lookup(), []);
+  const confirmation = { ...approval, subject };
+  const digest = await storeApproval(store, { ...bundle, approval: confirmation });
+  assert.deepEqual(await lookup(), [digest]);
+  assert.ok(isConfirmation(confirmation, config));
+  const derived = serverApproval(confirmation, scaffold, {
+    head: world.head,
+    plannedAt: old.approvedAt,
+    basis: { case: 'first', initial: null, previous: null },
+  });
+  assert.equal(derived.schemaVersion, 3);
+  assert.deepEqual(derived.approver, actor);
+});

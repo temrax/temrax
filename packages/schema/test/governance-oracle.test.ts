@@ -368,6 +368,24 @@ const textField: Readonly<Record<Kind, string>> = {
 
 for (const kind of kinds) {
   const doc = examples[kind];
+  const v2OldShape: Outcome = kind === 'gate-decision' ? 'unsupported_version' : bad;
+  if (kind !== 'gate-decision') {
+    const field = kind === 'acceptance' ? 'approver' : 'team';
+    const changes: Changes =
+      kind === 'acceptance'
+        ? { schemaVersion: 2, provenance: 'interactive-vcs-account' }
+        : { schemaVersion: 2, team: { account: 'example.writer' } };
+    add(`${kind}: team account`, kind, variant(doc, changes), ok);
+    for (const account of [null, '', 'two words', 'a'.repeat(101), absent] as const) {
+      const actor: JsonObject = account === absent ? {} : { account };
+      add(
+        `${kind}: invalid team account ${String(account)}`,
+        kind,
+        variant(doc, { ...changes, [field]: actor }),
+        bad,
+      );
+    }
+  }
   const valid = JSON.stringify(doc);
   const kindPair = `"kind":"${kind}"`;
   add(`${kind}: valid example`, kind, valid, ok);
@@ -385,28 +403,28 @@ for (const kind of kinds) {
       `${kind}: schemaVersion ${token}`,
       kind,
       variant(doc, { schemaVersion: new RawToken(token) }),
-      expect,
+      Number(token) === 2 && expect === 'unsupported_version' ? v2OldShape : expect,
     );
   add(`${kind}: schemaVersion missing`, kind, variant(doc, { schemaVersion: absent }), bad);
   add(`${kind}: only schemaVersion 1`, kind, '{"schemaVersion":1}', bad);
-  add(`${kind}: only schemaVersion 2`, kind, '{"schemaVersion":2}', 'unsupported_version');
+  add(`${kind}: only schemaVersion 2`, kind, '{"schemaVersion":2}', v2OldShape);
   add(
     `${kind}: version 2 without kind`,
     kind,
     variant(doc, { schemaVersion: 2, kind: absent }),
-    'unsupported_version',
+    v2OldShape,
   );
   add(
     `${kind}: version 2 with an extra field`,
     kind,
     variant(doc, { schemaVersion: 2, extra: true }),
-    'unsupported_version',
+    v2OldShape,
   );
   add(
     `${kind}: version 2 with a lone surrogate`,
     kind,
     variant(doc, { schemaVersion: 2, [textField[kind]]: 'x' + character(0xd800) }),
-    'unsupported_version',
+    v2OldShape,
   );
   add(
     `${kind}: version 2 with a secret`,
@@ -595,7 +613,7 @@ for (const kind of kinds) {
     variant(doc, { schemaVersion: 2, [textField[kind]]: placeholder })
       .split(placeholder)
       .join('x' + character(0xdc00)),
-    'unsupported_version',
+    v2OldShape,
   );
   add(
     `${kind}: unescaped lone surrogate outside strings`,

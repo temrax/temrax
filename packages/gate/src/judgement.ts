@@ -3,7 +3,8 @@
 // only, and every required surface against the acceptances. Closed by default: the gate is open
 // only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
 // is the note.
-import { fromVersion5 } from '@temrax/core/config';
+import { isVcsAccount } from '@temrax/core/vcs';
+import { operationSettings, fromVersion5 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { eligibleUse } from '@temrax/review';
@@ -147,7 +148,8 @@ function judgeRole(
   const disclosures: GateDisclosure[] = [];
   if (
     binding.repository !== input.subject.repository ||
-    binding.pullRequest !== input.subject.pullRequest
+    binding.pullRequest !== input.subject.pullRequest ||
+    (operationSettings(config).mode === 'team' && !isVcsAccount(record.team?.account))
   )
     reasons.push(reason('binding_mismatch', at));
   if (validity.status === 'unknown') reasons.push(reason('validity_unknown', at));

@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { loadConfig } from '@temrax/core/config';
 import { releasedPaths, verdictValidity } from '@temrax/review';
 import type { ReviewView } from '@temrax/router';
@@ -262,6 +263,44 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
     },
   };
 }
+
+test('the developer attests under the authenticated login and only that account can report the current review again', async (t) => {
+  const config = {
+    ...CONFIG,
+    ...teamProject,
+    mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+  };
+  const p = onPlatform(t, config);
+  let login = 'Example-Developer';
+  const host: Host = {
+    ...p.host,
+    github: (gh) => ({
+      async run(args, input, limit) {
+        if (args.some((field) => field.includes('viewer'))) {
+          assert.deepEqual(args, [
+            'api',
+            'graphql',
+            '--hostname',
+            'github.com',
+            '-f',
+            'query=query { viewer { login } }',
+          ]);
+          return { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) };
+        }
+        return p.host.github!(gh).run(args, input, limit);
+      },
+    }),
+  };
+  assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual(p.verdicts()[0]!.team, { account: login });
+  login = 'Someone-Else';
+  assert.equal(await run(p.args('run'), host), EXIT.refused);
+  assert.equal(p.last().refusal, 'account_mismatch');
+  login = 'example-developer';
+  assert.equal(await run(p.args('run'), host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+  assert.equal(p.api.requests, 1);
+});
 
 test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {
   const p = onPlatform(t);

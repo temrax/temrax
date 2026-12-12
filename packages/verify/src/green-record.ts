@@ -3,6 +3,8 @@
 // basis of case growth. Everything is read exactly from the stores and the journal folder.
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
+import { approvalAccountAllowed } from './approval.ts';
+import { baseConfiguration } from './provenance.ts';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
@@ -167,6 +169,10 @@ export async function checkGreenRecord(
     canonicalJson(scaffold.binding) !== bound ||
     plan.base !== binding.base
   )
+    return invalid('unbound_record');
+  // Rechecking a green result must enforce the same account rule as admission.
+  const base = await baseConfiguration(input.store, binding.base).catch(() => null);
+  if (base === null || !approvalAccountAllowed(approval, base.config))
     return invalid('unbound_record');
   // Every obligation the approval runs has its step record, and each is a receipt of the run.
   const runs = new Set(

@@ -10,6 +10,7 @@ export {
   type MergeTree,
 } from './git.ts';
 export {
+  githubAccount,
   githubVcs,
   PlatformUnavailable,
   type GitHubRunner,

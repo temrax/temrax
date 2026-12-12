@@ -157,6 +157,7 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const approval = input.approval === null ? null : await readApproval(input.store, input.approval);
   if (approval === null) return { outcome: 'refused', reason: 'unbound_plan' };
   const verdict = await checkApproval(approval, {
+    config: configuration.config,
     binding,
     scaffold,
     basePlan,

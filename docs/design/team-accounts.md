@@ -12,8 +12,11 @@ The [VCS adapter](vcs-contracts.md) gains one read, `currentAccount(): Promise<s
 ([ADR-0012](../architecture/adr/0012-vcs-and-ci-adapters.md), decision 2). On GitHub the
 adapter asks for the login of the user authenticated by its own credential on the configured
 host. For bench emulation `vcs-local` reads the account from the bench repository's own Git
-configuration. An absent or invalid answer or a failed lookup stops the team write. Neither
-a prompt nor an option can supply the account.
+configuration (`temrax.account` in the common Git directory, without includes). An
+absent or invalid answer or a failed lookup stops the team write. Neither a prompt nor an
+option can supply the account. Like the pull request commands, `verify approve` and
+`verify confirm` use the local adapter by default and take `--vcs github --gh <path>`
+to select GitHub.
 
 The writer uses the [governance account form](governance-records.md#forms), keeps the
 returned spelling and includes the account in the canonical record before computing its
@@ -46,7 +49,7 @@ correspondence or transfer when deriving its own approval, retaining the existin
 selection checks and its own environment binding.
 
 Team `gate accept` still requires explicit interactive consent to the displayed revision
-and surfaces. Both the writer and the gate check the account against
+and surfaces. The terminal accepts only `yes` as consent. Both the writer and the gate check the account against
 `mergeGovernance.approvers`. The [head, tree, contract and image checks](gate.md) still apply.
 Only listed approvers can supply owner decisions, acceptances or risk acceptances.
 The gate computes a reproducible result from its inputs and records their digests.

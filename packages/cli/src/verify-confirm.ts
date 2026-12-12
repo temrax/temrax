@@ -1,7 +1,7 @@
 // `temrax verify confirm`: the architect's confirmation of the merge predicted for a pull request
 // (stage 1b, REQ-VERIFY-024). It forms the merge of `--head` into `--base` in `--repository`,
 // refuses a conflict and any changed path outside the contract's scope before anything runs, then
-// plans, counts and stores a version-2 plan approval in a detached worktree of that merge, which
+// plans, counts and stores a bound plan approval in a detached worktree of that merge, which
 // it removes afterwards. The command runs in the architect's session, never the implementer's: the
 // launcher only checks and publishes what it stored.
 import { execFile } from 'node:child_process';

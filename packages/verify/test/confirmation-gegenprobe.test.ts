@@ -340,16 +340,16 @@ const readerCases: readonly ReaderCase[] = [
     refusal: null,
   },
   {
-    name: 'version 3 of the same content is unsupported',
+    name: 'version 4 of the same content is unsupported',
     change: (draft) => {
-      draft.schemaVersion = 3;
+      draft.schemaVersion = 4;
     },
     refusal: 'unsupported_version',
   },
   {
-    name: 'version 3 without a subject is unsupported',
+    name: 'version 4 without a subject is unsupported',
     change: (draft) => {
-      draft.schemaVersion = 3;
+      draft.schemaVersion = 4;
       Reflect.deleteProperty(draft, 'subject');
     },
     refusal: 'unsupported_version',

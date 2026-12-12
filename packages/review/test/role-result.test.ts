@@ -21,6 +21,7 @@ import {
   writeVerdict,
 } from '../src/index.ts';
 import type { RoleResultInput, RoleResultWrite } from '../src/index.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { finishedJob, reviewConfig, verdictInput } from './support/verdict-world.ts';
 
 const config = reviewConfig();
@@ -94,6 +95,22 @@ const written = (answer: RoleResultWrite) => {
   assert.equal(answer.status, 'written', JSON.stringify(answer));
   return answer as Extract<RoleResultWrite, { status: 'written' }>;
 };
+
+test('a role attestation needs the acting account only in team mode', async () => {
+  const input = roleInput();
+  const team = reviewConfig({ sections: teamProject });
+  const store = resultStore();
+  const missing = await writeRoleResult(store, input, team);
+  assert.equal(missing.status, 'refused');
+  assert.deepEqual(await store.list(), []);
+  const vcs = { currentAccount: async () => 'example-writer' };
+  const account = written(await writeRoleResult(store, { ...input, vcs }, team)).record;
+  assert.equal(account.schemaVersion, 2);
+  assert.deepEqual(account.team, { account: 'example-writer' });
+  const single = written(await writeRoleResult(resultStore(), { ...input, vcs }, config)).record;
+  assert.equal(single.schemaVersion, 1);
+  assert.equal(single.team, null);
+});
 
 test('a finished role job is written as a bound role result that its version-1 reader reads', async () => {
   for (const operation of ['role', 'qa'] as const)
