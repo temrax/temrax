@@ -1,15 +1,18 @@
-// The mixed-change guard (REQ-VERIFY-017): a change that touches product code together with
-// selection, approval or procedure rules, configuration, rule text or CI is refused with its paths
-// as the reason; a change of rules alone, or of product code alone, passes. Rule paths are this
-// installation's fixed list, never the candidate's; product code is what the trusted stack adapter
-// maps to a path class.
+// Verify and the queue gate use the same rule for a mixed change (REQ-VERIFY-017, REQ-PROC-010).
+// The installation, the trusted caller and the base supply the rules. The candidate supplies none.
+import { reviewSettings, type EffectiveConfig } from '@temrax/core/config';
+import { scopeCovers } from './scope.ts';
 
 export type RuleKind = 'configuration' | 'ci' | 'hooks' | 'rule_text';
 
-// Windows drops trailing dots and spaces of a name and compares names without case: a path counts
-// as a rule path when it would open one on any supported platform.
+// Windows drops trailing dots and spaces and compares names without case. Compare both sides
+// of a change that way, keeping the original spelling for the verdict.
 function folded(path: string): string[] {
   return path.split('/').map((segment) => segment.replace(/[. ]+$/u, '').toLowerCase());
+}
+
+function foldedPath(path: string): string {
+  return folded(path).join('/');
 }
 
 const ruleTextNames: ReadonlySet<string> = new Set([
@@ -43,6 +46,56 @@ export function ruleKindOf(path: string): RuleKind | null {
   return null;
 }
 
+/** A folder prefix also covers the folder itself, since a link can replace it. */
+export function enforcingCovers(prefix: string, path: string): boolean {
+  const target = foldedPath(path);
+  if (!prefix.endsWith('/')) return target === foldedPath(prefix);
+  const folder = foldedPath(prefix.slice(0, -1));
+  return target === folder || target.startsWith(`${folder}/`);
+}
+
+export type ChangeKind = 'none' | 'product' | 'rule' | 'mixed';
+
+export interface ChangeClass {
+  readonly kind: ChangeKind;
+  /** The changed paths on each side, in the order of the input. */
+  readonly rule: readonly string[];
+  readonly product: readonly string[];
+}
+
+/**
+ * Rule paths and the caller's enforcing paths take precedence, even when they require review.
+ * Outside that side only a required review in the base configuration makes a path product code.
+ */
+export function classifyChange(
+  changed: readonly string[],
+  config: EffectiveConfig,
+  enforcing: readonly string[],
+): ChangeClass {
+  const required = reviewSettings(config).required.map(({ paths }) =>
+    paths === 'repository' ? paths : paths.map(foldedPath),
+  );
+  const rule: string[] = [];
+  const product: string[] = [];
+  for (const path of changed) {
+    if (ruleKindOf(path) !== null || enforcing.some((prefix) => enforcingCovers(prefix, path))) {
+      rule.push(path);
+      continue;
+    }
+    const target = foldedPath(path);
+    if (required.some((scope) => scopeCovers(scope, target))) product.push(path);
+  }
+  const kind: ChangeKind =
+    rule.length === 0
+      ? product.length === 0
+        ? 'none'
+        : 'product'
+      : product.length === 0
+        ? 'rule'
+        : 'mixed';
+  return { kind, rule, product };
+}
+
 /** One answer of the stack adapter's layout: a path class, or `null` for an unmapped path. */
 export interface PathClass {
   readonly path: string;
@@ -50,7 +103,7 @@ export interface PathClass {
 }
 
 export type GuardVerdict =
-  | { readonly outcome: 'passed' }
+  | { readonly outcome: 'passed'; readonly kind: Exclude<ChangeKind, 'mixed'> }
   | { readonly outcome: 'refused'; readonly reason: 'invalid_layout' | 'layout_incomplete' }
   | {
       readonly outcome: 'refused';
@@ -81,24 +134,26 @@ function isLayout(layout: unknown): layout is readonly PathClass[] {
 }
 
 /**
- * Judges a change by its changed paths and the adapter's layout of exactly those paths. A layout of
- * another form refuses `invalid_layout`; one that misses a changed path, names another one or names
- * one twice is incomplete, and refuses.
+ * Check the adapter's layout of exactly the changed paths before judging the change.
+ * Its classes describe the stack for planning and have no say in review coverage.
  */
-export function mixedChangeGuard(changed: readonly string[], layout: unknown): GuardVerdict {
+export function mixedChangeGuard(
+  changed: readonly string[],
+  layout: unknown,
+  config: EffectiveConfig,
+  enforcing: readonly string[],
+): GuardVerdict {
   if (!isLayout(layout)) return { outcome: 'refused', reason: 'invalid_layout' };
-  const classes = new Map(layout.map((entry) => [entry.path, entry.class]));
+  const paths = new Set(layout.map((entry) => entry.path));
   const named = new Set(changed);
   if (
-    classes.size !== layout.length ||
+    paths.size !== layout.length ||
     named.size !== changed.length ||
-    classes.size !== named.size ||
-    changed.some((path) => !classes.has(path))
+    paths.size !== named.size ||
+    changed.some((path) => !paths.has(path))
   )
     return { outcome: 'refused', reason: 'layout_incomplete' };
-  const rules = changed.filter((path) => ruleKindOf(path) !== null);
-  const product = changed.filter((path) => ruleKindOf(path) === null && classes.get(path) !== null);
-  if (rules.length > 0 && product.length > 0)
-    return { outcome: 'refused', reason: 'mixed_change', rules, product };
-  return { outcome: 'passed' };
+  const { kind, rule: rules, product } = classifyChange(changed, config, enforcing);
+  if (kind === 'mixed') return { outcome: 'refused', reason: 'mixed_change', rules, product };
+  return { outcome: 'passed', kind };
 }

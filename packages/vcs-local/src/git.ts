@@ -3,6 +3,13 @@ import { execFile } from 'node:child_process';
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
 
 export function git(directory: string, args: string[], input?: string): Promise<GitResult> {
+  return gitProcess.run(directory, args, input);
+}
+
+/** Process seam for the bare repository. */
+export const gitProcess = { run: runGit };
+
+function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );

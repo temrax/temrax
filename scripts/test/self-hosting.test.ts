@@ -55,10 +55,13 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Row M1.W0 names the config v7 schema before M1.W1 and the result v2 schema before M1.W2.
  * Row M2.O7p names the version 3 observer event schema before M2.O7 adds it.
  * Row M7.13p names the four team account schema versions before M7.13 adds them.
+ * Row M7.6sp names the version 2 verify plan and run manifests before M7.6s adds them.
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
 const PENDING_PATHS: readonly string[] = [
+  'packages/schema/ci-verify-plan-v2.schema.json',
+  'packages/schema/ci-verify-run-v2.schema.json',
   'packages/schema/gate-acceptance-v2.schema.json',
   'packages/schema/review-role-result-v2.schema.json',
   'packages/schema/review-verdict-v2.schema.json',

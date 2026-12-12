@@ -21,12 +21,15 @@ import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { queueWorld } from './support/queue-world.ts';
-import { APPROVE } from './support/verify.ts';
+import { APPROVE, PROJECT } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
 const PULL = 7;
 const CONTRACTS = 'refs/temrax/contracts';
+// The toy caller names its own reviewed checker. Without this prefix, the pin and
+// checker together would be mixed at confirmation, in V and in G.
+const ENFORCING = ['--enforcing', 'example.ts'];
 
 /** Git without user or system configuration, as the workflow runs it for V's checkout. */
 const plainGit = {
@@ -65,7 +68,15 @@ function heads(): { one: ContractHeadV2; two: ContractHeadV2 } {
 }
 
 async function ciWorld(t: TestContext) {
-  const world = queueWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
+  const configText = projectText({
+    gateEffect: 'observing',
+    required: [{ role: 'review', paths: ['example.ts'] }],
+  });
+  const world = queueWorld(t, JSON.parse(configText), {
+    ...PROJECT,
+    'temrax.pin.json': '{}\n',
+    'docs/example.md': 'The new pin.\n',
+  });
   const records = { repository: world.repository, git: gitPath() };
   const head = world.candidate;
   const base = world.base;
@@ -126,6 +137,7 @@ async function ciWorld(t: TestContext) {
     gitPath(),
     '--head',
     head,
+    ...ENFORCING,
     ...APPROVE,
     '--growth-approved',
   ];
@@ -191,6 +203,7 @@ async function ciWorld(t: TestContext) {
     repository,
     '--plan',
     planAt,
+    ...ENFORCING,
     '--out',
     out,
     '--attempt',
@@ -393,8 +406,7 @@ test('G admits the green artifact V wrote in the CI-shaped world; one bound to a
         join(w.world.root, 'gh-stand-in'),
         '--git',
         gitPath(),
-        '--enforcing',
-        'scripts/ci/',
+        ...ENFORCING,
         '--plan-digest',
         w.planDigest,
         '--workflow-ref',
@@ -413,6 +425,7 @@ test('G admits the green artifact V wrote in the CI-shaped world; one bound to a
     return w.world.line();
   };
   const admitted = await g(out, 'g');
+  assert.equal(admitted.content.kind, 'rule');
   assert.deepEqual(admitted.verify, { status: 'verified', green }, JSON.stringify(admitted));
   // The twin: V's manifest bound to another contract than P's plan.
   const other = join(w.world.root, 'v-other');

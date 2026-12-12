@@ -183,9 +183,9 @@ export const INV_2: CaseInventory = {
 export const APPROVAL_REF = 'refs/toy/approvals';
 export const CAND_REF = 'refs/toy/cand-approvals';
 export const CONFIG_BASE =
-  '{"schemaVersion":4,"evidence":{"verify":{"unknown":"broad"},"git":{"approvalRef":"refs/toy/approvals"},"stack":{"adapter":"toy-stack"}}}\n';
+  '{"schemaVersion":5,"review":{"required":[{"role":"review","paths":["toy/src/"]}]},"evidence":{"verify":{"unknown":"broad"},"git":{"approvalRef":"refs/toy/approvals"},"stack":{"adapter":"toy-stack"}}}\n';
 export const CONFIG_BLOCK =
-  '{"schemaVersion":4,"evidence":{"verify":{"unknown":"block"},"git":{"approvalRef":"refs/toy/approvals"},"stack":{"adapter":"toy-stack"}}}\n';
+  '{"schemaVersion":5,"review":{"required":[{"role":"review","paths":["toy/src/"]}]},"evidence":{"verify":{"unknown":"block"},"git":{"approvalRef":"refs/toy/approvals"},"stack":{"adapter":"toy-stack"}}}\n';
 export const CONFIG_CAND =
   '{"schemaVersion":4,"evidence":{"verify":{"unknown":"block"},"git":{"approvalRef":"refs/toy/cand-approvals"},"stack":{"adapter":"toy-evil"}}}\n';
 
@@ -702,6 +702,7 @@ export async function admit(
       basePlan: s.plan,
       inventory: s.inventory,
       layout: options.layout ?? layoutOf(s.plan.changed),
+      enforcing: [],
       ...(options.checkers === undefined ? {} : { checkers: options.checkers }),
     });
     return normalize(result);

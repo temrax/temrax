@@ -12,6 +12,7 @@ import type { LocalVcs } from '@temrax/vcs-local';
 import { approvalStoreMessage, canonicalText, sha256, storeContract } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
 import type { Host } from '../../src/host.ts';
+import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { contractHead, projectText, screens } from '../../../gate/test/support/world.ts';
 import type { ConfigOptions } from '../../../gate/test/support/world.ts';
 import { gitPath, makeWorld } from './world.ts';
@@ -20,6 +21,13 @@ import type { World } from './world.ts';
 export const PULL = 7;
 export const NAME = 'example-org/example-repo';
 export const APPROVER = 'Owner-One';
+/** The serialized merge tests require the server gate and isolate verification from reviews. */
+export const teamGateConfig: ConfigOptions = {
+  required: [],
+  gateEffect: 'required',
+  approvers: [APPROVER],
+  extra: { operation: teamProject.operation, delivery: teamProject.delivery },
+};
 /** A digest no evidence store holds: the gate judges without a green record. */
 export const ABSENT_GREEN = sha256('no green record of this delivery');
 
