@@ -7,6 +7,7 @@ import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/
 import type { EvidenceStore, MarkerStore, StackAdapter } from '@temrax/core/evidence';
 import type { BasePlan, Marker, MarkerHolder, PlanBinding } from '@temrax/schema/verify';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
+import { bindingDifferences } from './binding.ts';
 import { canonicalText, checkedRecord, readCanonicalRecord } from './canonical.ts';
 import { gitText, isAncestor, resolveCommit, treeOf, type GitRepository } from './git.ts';
 import { planChange } from './selection.ts';
@@ -32,7 +33,9 @@ export async function readMarker(markers: MarkerStore): Promise<StoredMarker> {
   const text = await markers.read();
   if (text === null) return { text: null, marker: null };
   try {
-    return { text, marker: readCanonicalRecord(text, 'marker') };
+    const marker = readCanonicalRecord(text, 'marker');
+    if (marker.schemaVersion !== 1) throw new VerifyRefusal('marker_store_broken');
+    return { text, marker };
   } catch {
     throw new VerifyRefusal('marker_store_broken');
   }
@@ -255,6 +258,30 @@ async function breadth(
   if (broad.outcome !== 'planned') return 'breadth_unknown';
   const held = new Set(plan.steps.map((step) => step.id));
   return broad.basePlan.steps.every((step) => held.has(step.id)) ? null : 'narrowed';
+}
+
+/** Team planning checks the complete approved selection before any listing can run. */
+export async function approvedAggregatePlan(input: {
+  readonly repository: GitRepository;
+  readonly adapter: StackAdapter;
+  readonly approvals: ApprovalStore;
+  readonly approval: string;
+  readonly plan: BasePlan;
+  readonly binding: PlanBinding;
+}) {
+  const { plan, binding, approvals } = input;
+  const approval = await readApproval(approvals, input.approval);
+  if (
+    approval?.schemaVersion !== 3 ||
+    approval.subject !== null ||
+    bindingDifferences(approval.binding, binding).length ||
+    approval.decisions.length !== plan.groups.length ||
+    !plan.groups.every((group) =>
+      approval.decisions.some((entry) => entry.group === group.group && entry.decision === 'run'),
+    )
+  )
+    return false;
+  return (await breadth(input, approvals, binding.head, plan, binding)) === null;
 }
 
 /**

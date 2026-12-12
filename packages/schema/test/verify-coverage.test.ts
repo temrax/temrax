@@ -166,6 +166,13 @@ const exactlyOnce = 'the inventory names each scaffold group exactly once';
 const bounds: Bound[] = [
   ...stepBounds(),
   {
+    kind: 'aggregate-assignment',
+    path: 'scope',
+    min: 1,
+    max: 1024,
+    at: edit('aggregate-assignment', (r, n) => (r.scope = prefixes(n))),
+  },
+  {
     kind: 'contract-head',
     path: 'scope',
     min: 1,

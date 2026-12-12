@@ -11,6 +11,8 @@ import dispatchV1 from '../verify-dispatch-v1.schema.json' with { type: 'json' }
 import stepRecordV1 from '../verify-step-record-v1.schema.json' with { type: 'json' };
 import greenRecordV1 from '../verify-green-record-v1.schema.json' with { type: 'json' };
 import markerV1 from '../verify-marker-v1.schema.json' with { type: 'json' };
+import markerV2 from '../verify-marker-v2.schema.json' with { type: 'json' };
+import assignmentV1 from '../verify-aggregate-assignment-v1.schema.json' with { type: 'json' };
 import historyIndexV1 from '../verify-history-index-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
@@ -21,7 +23,6 @@ import {
   type ContractHeadV2,
   type GreenRecord,
   type HistoryIndex,
-  type Marker,
   type PathScope,
   type PlanApproval,
   type PlanBinding,
@@ -58,8 +59,15 @@ const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
   ['dispatch', new Map([[1, compileResultSchema(dispatchV1)]])],
   ['step-record', new Map([[1, compileResultSchema(stepRecordV1)]])],
   ['green-record', new Map([[1, compileResultSchema(greenRecordV1)]])],
-  ['marker', new Map([[1, compileResultSchema(markerV1)]])],
+  [
+    'marker',
+    new Map([
+      [1, compileResultSchema(markerV1)],
+      [2, compileResultSchema(markerV2)],
+    ]),
+  ],
   ['history-index', new Map([[1, compileResultSchema(historyIndexV1)]])],
+  ['aggregate-assignment', new Map([[1, compileResultSchema(assignmentV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
 export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...schemas.keys()]);
@@ -300,7 +308,11 @@ function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
         ? []
         : [record.original.head, record.original.tree, record.original.base];
     case 'marker':
-      return [record.lastGreen, record.running?.candidate].filter((id) => typeof id === 'string');
+      return [
+        record.lastGreen,
+        record.running?.candidate,
+        record.schemaVersion === 2 ? record.start : null,
+      ].filter((id) => typeof id === 'string');
     case 'history-index':
       return record.recordTips.flatMap((tip) => (tip.commit === null ? [] : [tip.commit]));
     default:
@@ -310,6 +322,8 @@ function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
 
 function timestamps(record: VerifyRecords[VerifyRecordKind]): string[] {
   switch (record.kind) {
+    case 'aggregate-assignment':
+      return [record.validFrom, record.validUntil];
     case 'plan-approval':
       return [record.approvedAt];
     case 'dispatch':
@@ -342,6 +356,30 @@ const semantics: { readonly [K in VerifyRecordKind]?: (record: VerifyRecords[K])
   'plan-approval': checkApproval,
   'step-record': checkStepRecord,
   'green-record': checkGreenRecord,
+  'aggregate-assignment': (record) => {
+    invalidUnless(scopeIsCanonical(record.scope));
+    invalidUnless(Date.parse(record.validFrom) < Date.parse(record.validUntil));
+    invalidUnless(
+      !record.target.includes('..') &&
+        record.target
+          .split('/')
+          .every(
+            (part) =>
+              part !== '' &&
+              !part.startsWith('.') &&
+              !part.endsWith('.') &&
+              !part.endsWith('.lock'),
+          ),
+    );
+  },
+  marker: (record) => {
+    if (record.schemaVersion === 1) return;
+    invalidUnless(record.lastGreen === null || record.start === record.lastGreen);
+    if (record.running) {
+      invalidUnless(record.running.since === record.updatedAt);
+      invalidUnless(record.running.candidate !== record.start);
+    }
+  },
   'history-index': checkHistoryIndex,
 };
 
