@@ -136,7 +136,7 @@ async function execute(
   const { state } = placesOf(host.home);
   createPrivateFolder(state, host.platform, host.environment);
   const job = randomUUID();
-  const { result, text, directory, profile } = await runCodexWork({
+  const { result, text, directory, profile, reason } = await runCodexWork({
     ...request,
     common: realpathSync.native(await commonDirectory(request)),
     project,
@@ -173,6 +173,7 @@ async function execute(
       status: result.status,
       reportState: result.reportState,
       ...(result.status === 'blocked' ? { cause: result.cause } : {}),
+      reason,
       result: file,
       probeRecord: record.file,
       answer: text === null ? null : (answerFile ?? join(directory, 'answer')),
