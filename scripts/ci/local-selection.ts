@@ -88,14 +88,13 @@ export function localPlan(changes: readonly string[], tree: RepositoryTree): Loc
   return partitionTests(selected, tree.files);
 }
 
-// Dedicated integration jobs and native build tools absent from a workspace-only install.
+// Dedicated integration jobs and tests that run package managers stay in CI.
 const CI_TOOLS = new Map([
   ['packages/cli/test/synthetic-suite.test.ts', 'pytest'],
   ['packages/cli/test/stack-adapter.test.ts', 'pytest'],
   ['packages/runner-pytest/test/real-pytest.test.ts', 'pytest'],
   ['packages/bench/test/resources-docker.test.ts', 'Docker'],
-  ['packages/bench/test/directions.test.ts', 'Linux TypeScript'],
-  ['packages/core/test/packed.test.ts', 'pnpm and Linux TypeScript'],
+  ['packages/core/test/packed.test.ts', 'npm'],
 ]);
 
 function requiredTool(file: string): keyof WslTools | undefined {
@@ -399,11 +398,11 @@ async function main(): Promise<void> {
             pack: headPack(env, head),
             links: installedLinks(tree),
           })
-        : { run: 0, failed: 0 };
+        : { run: 0, failed: 0, left: 0 };
     const summary = selectionSummary({
       head,
       seconds: seconds(start),
-      left: left.length,
+      left: left.length + wslCounts.left,
       host: { run: plan.run.length, failed },
       wsl: distribution ? { distribution, ...wslCounts, seconds: seconds(wslStart) } : undefined,
     });
