@@ -5,6 +5,16 @@ From `pin-8` every delivery package of this repository has a contract head of ve
 stored before the work starts. One delivery package is one pull request; the gate and verify bind
 the pull request to its package's latest authorized revision.
 
+## Claiming a package
+
+Use the [pull request template](../../.github/pull_request_template.md) to claim the package
+in a draft PR. Start the title with the package ID because the observer reads it from the
+squash commit's subject.
+
+In the template's **Package head**, state the order, the requirements the package serves and
+the acceptance evidence. Say whether the change touches a protective function and list the
+open architecture points the package closes.
+
 ## The rule
 
 - One delivery package per pull request. Its authorized version-2 head exists in the contract store
