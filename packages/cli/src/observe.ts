@@ -1,6 +1,13 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, posix, resolve, win32 } from 'node:path';
-import { ConfigRefusal, loadConfig, type EffectiveConfig } from '@temrax/core/config';
+import { actingAccount } from '@temrax/core/vcs';
+import { approvalAccount, vcsChoice } from './pull-vcs.ts';
+import {
+  ConfigRefusal,
+  operationSettings,
+  loadConfig,
+  type EffectiveConfig,
+} from '@temrax/core/config';
 import {
   measurementLineEnabled,
   observationNamespace,
@@ -11,6 +18,12 @@ import type { ObservationSettings, OutsideReading } from '@temrax/core/observati
 import {
   analyze,
   buildReport,
+  readJournal,
+  teamFacts,
+  teamGap,
+  teamRefusal,
+  writeTeamReport,
+  type UsageMeasurement,
   collect,
   openDestination,
   predicateById,
@@ -40,7 +53,11 @@ import {
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
-import { readObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
+import {
+  teamAccount,
+  readObserverEvent,
+  type ObservationStream,
+} from '@temrax/schema/observer-event';
 import {
   parseRouterJobRecord,
   RouterJobRecordRefusal,
@@ -71,7 +88,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { hostPath } from './settings.ts';
+import { hostPath, gitExecutable } from './settings.ts';
 import { checkCi, ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { rootState } from './observe-root.ts';
@@ -93,6 +110,8 @@ import {
 } from './observe-github.ts';
 
 const TARGET_OPTIONS = {
+  '--vcs': 'value',
+  '--git': 'value',
   '--repository': 'value',
   '--root': 'value',
   '--config-dir': 'value',
@@ -881,6 +900,24 @@ async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
   return lines;
 }
 
+async function observerAccount(host: Host, options: ParsedOptions, repository: string) {
+  const chosen =
+    options.value('--vcs') === undefined
+      ? { vcs: 'local' as const, gh: null }
+      : vcsChoice(host, options);
+  try {
+    const account = await actingAccount(
+      approvalAccount(host, chosen, {
+        repository,
+        git: chosen.vcs === 'local' ? gitExecutable(host, options) : '',
+      }),
+    );
+    return teamAccount(account) ? account : null;
+  } catch {
+    return null;
+  }
+}
+
 // An emitter needs only the destination. In particular it never checks collection inputs,
 // reads a worktree, acquires a lock or waits for the collector.
 async function emitOperation(argv: readonly string[], host: Host): Promise<ExitCode> {
@@ -892,11 +929,15 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     }
   };
   try {
-    const options = parseOptions(argv, { ...TARGET_OPTIONS, ...OPERATION_OPTIONS });
+    const options = parseOptions(argv, {
+      ...TARGET_OPTIONS,
+      '--gh': 'value',
+      ...OPERATION_OPTIONS,
+    });
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
     const base = observeBase(host, options);
-    const { settings, assignmentRoles } = await observeSettings(base);
+    const { config, settings, assignmentRoles } = await observeSettings(base);
     const event = operationEvent(options, stream, observedAt, assignmentRoles);
     if (event.kind === 'gap') warn(event.payload.reason);
     const prefix = observationNamespace(settings).variablePrefix;
@@ -906,7 +947,15 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
       warn(state === 'absent' ? 'source_missing' : 'source_refused');
       return EXIT.passed;
     }
-    const inbox = createInbox({ root, settings });
+    const account =
+      operationSettings(config).mode === 'team'
+        ? await observerAccount(host, options, base.repository)
+        : undefined;
+    if (account === null) {
+      warn('missing_source');
+      return EXIT.passed;
+    }
+    const inbox = createInbox({ root, settings: { ...settings, privateAccount: account } });
     let outcome = inbox.emit(event);
     if (outcome.status === 'refused') {
       warn(outcome.reason);
@@ -997,6 +1046,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     request.github === null
       ? null
       : await collectGitHub(host, request.github, merges.merges, telemetry);
+  const team = operationSettings(config).mode === 'team';
+  const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
       lines: collected.lines,
@@ -1008,7 +1059,30 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     request,
     merges.merges,
     github?.pull ?? null,
+    accounts,
   );
+  const account = team ? await observerAccount(host, options, request.repository) : undefined;
+  const local = { ...settings, privateAccount: account ?? undefined };
+  const layout = streamLayout(request.root, local, request.stream);
+  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
+    delivery,
+    merges: merges.merges.filter((merge) => merge.delivery === delivery),
+  }));
+  const scope = { ...telemetry, deliveries, predicate };
+  if (account === null) {
+    const result = await writeTeamReport(layout, scope, null, accounts!, [], true);
+    host.write(
+      JSON.stringify({
+        command: 'observe',
+        exit: EXIT.domainBlocked,
+        stream: request.stream,
+        collect: 'failed',
+        gaps: 1,
+        ...result,
+      }),
+    );
+    return EXIT.domainBlocked;
+  }
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
   // Every result source of the list, read alike; the router's places bind its job records.
@@ -1059,10 +1133,9 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   }
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
-  const inbox = createInbox({ root: request.root, settings });
+  const inbox = createInbox({ root: request.root, settings: local });
   const emitted = { written: 0, refused: 0, failed: 0 };
   for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
-  const layout = streamLayout(request.root, settings, request.stream);
   const destination = openDestination(layout, settings.destination);
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
@@ -1074,10 +1147,10 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     emitted.refused += hooks.refused;
   }
   // The last collection before this one: the newest report a collection of the stream wrote.
-  const previous = readCollectionState(request.root, settings, request.stream).lastReport;
+  const previous = readCollectionState(request.root, local, request.stream).lastReport;
   const collection: CollectResult = await collect({
     root: request.root,
-    settings,
+    settings: local,
     placement: {
       repository: request.repository,
       main: request.main,
@@ -1091,20 +1164,28 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     stream: request.stream,
     destination,
   });
-  const selected = selectStream(await journalLinesOf(destination), request.stream);
-  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
-    delivery,
-    merges: merges.merges.filter((merge) => merge.delivery === delivery),
-  }));
-  const analysis = analyze({
-    history,
-    journalLines: selected.lines,
-    attribution: attributeUsage(selected.lines),
-    deliveries,
-    predicate,
-    catalog: bundledCatalog,
-    expectedSources: request.expected,
-  });
+  const privateRead = account
+    ? await readJournal(destination, { account }).catch(() => null)
+    : null;
+  const selected = selectStream(
+    account
+      ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
+      : await journalLinesOf(destination),
+    request.stream,
+  );
+  const measurements = account ? new Map<string, UsageMeasurement>() : undefined;
+  const analysis = analyze(
+    {
+      history,
+      journalLines: selected.lines,
+      attribution: attributeUsage(selected.lines),
+      deliveries,
+      predicate,
+      catalog: bundledCatalog,
+      expectedSources: request.expected,
+    },
+    measurements,
+  );
   const run: RunFacts = {
     collect: collection.status,
     sources: [...collected.tallies]
@@ -1134,13 +1215,54 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     run,
   });
   const report = request.reportVersion === '2' ? reportVersion2(current) : current;
-  const written = writeReport(request.root, settings, report);
+  const written = writeReport(request.root, local, report);
+  let companion;
+  if (account && measurements && accounts) {
+    const facts = teamFacts(account, request.stream, selected.lines, measurements);
+    if (emitted.refused)
+      facts.push(
+        teamRefusal(
+          account,
+          request.stream,
+          'inbox',
+          teamGap('source', 'invalid_record', emitted.refused),
+        ),
+      );
+    const pending = readCollectionState(request.root, settings, request.stream).pendingInbox;
+    if (pending)
+      facts.push(
+        teamRefusal(
+          account,
+          request.stream,
+          'unbound',
+          teamGap('attribution', 'missing_source', pending),
+        ),
+      );
+    const incomplete =
+      !privateRead ||
+      !!(
+        privateRead.invalid ||
+        privateRead.outOfChain ||
+        selected.otherStream ||
+        emitted.failed ||
+        pending === null ||
+        collection.status !== 'collected'
+      );
+    companion = await writeTeamReport(
+      layout,
+      scope,
+      account,
+      accounts,
+      incomplete ? [] : facts.map((event) => JSON.stringify(event)),
+      incomplete,
+    );
+  }
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).
   const staleness = {
     collectedAt: observedAt,
     previousCollection: previous,
-    pendingInbox: readCollectionState(request.root, settings, request.stream).pendingInbox,
+    pendingInbox: readCollectionState(request.root, local, request.stream).pendingInbox,
     oldestUnstored:
       collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
   };
@@ -1158,6 +1280,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       gaps: report.gaps.length,
       report: written.markdown,
       reportJson: written.json,
+      ...companion,
       // The report's run facts name router results only; the job records and verify results left
       // for a later run are named here.
       routerJobRecordsAwaiting: jobRecordsAwaiting,

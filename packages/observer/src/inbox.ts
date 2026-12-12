@@ -27,7 +27,9 @@ export interface Inbox {
   emit(candidate: unknown): EmitOutcome;
 }
 
-export type InboxSettings = Pick<ObservationSettings, 'namespace' | 'freeText' | 'paths'>;
+export type InboxSettings = Pick<ObservationSettings, 'namespace' | 'freeText' | 'paths'> & {
+  readonly privateAccount?: string;
+};
 
 export interface InboxOptions {
   /** Absolute path of the repository root whose namespace receives the records. */

@@ -40,6 +40,14 @@ report an attribution gap and skip that write. Reading other refs can continue.
 The account identifies the collecting credential. A local ref cannot prove who
 controlled it.
 
+The command uses the local adapter by default. For GitHub select
+`--vcs github --gh <path>` on `observe` and `observe emit`. The optional GitHub
+pull source remains independent. The private stream stores its pending input
+and journal under `private/person-<folded-account>/`. Unbound background markers
+stay in staging and count as a gap. A missing account prevents a local collection
+but still permits a read-only team report. The command returns `teamReport` and
+`teamReportJson` alongside the private report paths when both reports exist.
+
 ## What reaches a team ref
 
 Run attribution, pricing and evidence binding locally. The inputs include model

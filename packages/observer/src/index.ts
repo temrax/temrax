@@ -1,3 +1,6 @@
+export { teamFacts, refusal as teamRefusal, gap as teamGap } from './team-facts.ts';
+export { writeTeamReport } from './team-report.ts';
+export type { UsageMeasurement } from './analysis.ts';
 export { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 export {
   filterEvent,

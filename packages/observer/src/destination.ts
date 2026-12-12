@@ -2,6 +2,7 @@ import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
   readJournalEntry,
+  readJournalEntryV4,
   type JournalEntry,
   type ObservationStream,
 } from '@temrax/schema/observer-event';
@@ -52,18 +53,38 @@ export class JournalLineRefused extends Error {
   }
 }
 
+/** Validate the stored envelope before exposing the original reading to local analysis. */
+export function localEntry(line: string, freeText: boolean, account?: string): JournalEntry {
+  if (account === undefined) return readJournalEntry(line, { freeText });
+  const { sequence, recordedAt, previous, event } = readJournalEntryV4(line, { freeText });
+  if (event.context.account.toLowerCase() !== account.toLowerCase())
+    throw new ObserverEventRefusal('invalid_document');
+  const observation = event.observation;
+  return {
+    sequence,
+    recordedAt,
+    previous,
+    schemaVersion: observation.schemaVersion,
+    event: observation,
+  } as JournalEntry;
+}
+
 /**
  * Every line a destination writes is a journal entry `readJournalEntry` accepts, of the
  * destination's stream, and the lines of one append continue each other.
  */
-export function checkLines(lines: readonly string[], stream: ObservationStream): void {
+export function checkLines(
+  lines: readonly string[],
+  stream: ObservationStream,
+  account?: string,
+): void {
   let previous: { readonly sequence: number; readonly hash: string } | null = null;
   for (const line of lines) {
     if (typeof line !== 'string' || line === '' || /[\r\n]/u.test(line))
       throw new JournalLineRefused();
     let entry: JournalEntry;
     try {
-      entry = readJournalEntry(line, { freeText: true });
+      entry = localEntry(line, true, account);
     } catch (error) {
       if (error instanceof ObserverEventRefusal) throw new JournalLineRefused();
       throw error;

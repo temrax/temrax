@@ -1,8 +1,10 @@
-import type { TelemetryRecord } from '@temrax/core/observation';
+import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
 import {
   governanceRecordDigest,
   parseGovernanceRecord,
   type GateDecision,
+  type Verdict,
+  type RoleResult,
 } from '@temrax/schema/governance';
 import type { GateDecisionPayload, GateReasonPayload } from '@temrax/schema/observer-event';
 import { eventId, eventLine, pseudonym, type RecordFrame } from './event-line.ts';
@@ -12,40 +14,63 @@ import { recordText } from './record.ts';
 function reviewSource(kind: 'verdict' | 'role-result') {
   return recordSource(kind === 'verdict' ? 'review-verdict' : kind, '1', (record, frame) => {
     const review = parseGovernanceRecord(recordText(record, recordLimit), kind);
-    const { repository, pullRequest, base, head, assignment } = review.binding;
-    checkRecord(assignment.role === frame.telemetry.context.role);
-    const digest = governanceRecordDigest(review);
-    const shared = {
-      status: 'finished' as const,
-      result: review.job.result,
-      record: digest,
-      binding: { repository: pseudonym('repository', repository), pullRequest, base, head },
-      round: assignment.round,
-      profile: review.profile.used,
-    };
-    return [
-      eventLine(
-        { ...frame, recordDigest: digest },
-        'review_outcome',
-        'outcome',
-        review.kind === 'verdict'
-          ? {
-              ...shared,
-              operation: 'review',
-              verdict: review.verdictLine === 'VERDICT: APPROVE' ? 'approve' : 'request_changes',
-              findings: review.findings,
-              roleState: null,
-            }
-          : {
-              ...shared,
-              operation: review.operation,
-              verdict: null,
-              findings: null,
-              roleState: review.state,
-            },
-      ),
-    ];
+    return reviewLines(review, frame);
   });
+}
+
+// The frozen observation stores the version 1 review fields. Retain the digest
+// of the complete, validated team record, including its account.
+export function teamReviewLines(
+  text: string,
+  kind: 'verdict' | 'role-result',
+  telemetry: TelemetryContext,
+) {
+  const review = parseGovernanceRecord(text, kind);
+  checkRecord(review.team !== null);
+  return reviewLines(review, {
+    adapter: kind === 'verdict' ? 'review-verdict' : kind,
+    schemaVersion: 2,
+    adapterVersion: 1,
+    formatVersion: '1',
+    recordDigest: governanceRecordDigest(review),
+    telemetry,
+  });
+}
+
+function reviewLines(review: Verdict | RoleResult, frame: RecordFrame) {
+  const { repository, pullRequest, base, head, assignment } = review.binding;
+  checkRecord(assignment.role === frame.telemetry.context.role);
+  const digest = governanceRecordDigest(review);
+  const shared = {
+    status: 'finished' as const,
+    result: review.job.result,
+    record: digest,
+    binding: { repository: pseudonym('repository', repository), pullRequest, base, head },
+    round: assignment.round,
+    profile: review.profile.used,
+  };
+  return [
+    eventLine(
+      { ...frame, recordDigest: digest },
+      'review_outcome',
+      'outcome',
+      review.kind === 'verdict'
+        ? {
+            ...shared,
+            operation: 'review',
+            verdict: review.verdictLine === 'VERDICT: APPROVE' ? 'approve' : 'request_changes',
+            findings: review.findings,
+            roleState: null,
+          }
+        : {
+            ...shared,
+            operation: review.operation,
+            verdict: null,
+            findings: null,
+            roleState: review.state,
+          },
+    ),
+  ];
 }
 
 export const verdictSource = reviewSource('verdict');

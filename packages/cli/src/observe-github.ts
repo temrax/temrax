@@ -23,7 +23,7 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
   const number = options.value('--github-pull-request');
   const program = options.value('--gh');
   if (repository === undefined) {
-    if (number !== undefined || program !== undefined)
+    if (number !== undefined || (program !== undefined && options.value('--vcs') !== 'github'))
       throw new CliRefusal('invalid_option', 'GitHub options need a GitHub repository');
     return null;
   }
