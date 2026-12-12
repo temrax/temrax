@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import {
   OBLIGATIONS,
   judge,
-  linuxPartsOf,
   readContract,
   needsGitleaks,
   testGitleaksOutput,
@@ -26,7 +25,8 @@ import {
 } from '../ci/plan.ts';
 import { queueProblem } from '../ci/queue-rules.ts';
 import type { RepositoryTree } from '../ci/select.ts';
-import { MAX_PARTS } from '../ci/windows-parts.ts';
+import { linuxArguments } from '../ci/linux-part.ts';
+import { MAX_PARTS, UNKNOWN_MS } from '../ci/test-parts.ts';
 
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -53,11 +53,13 @@ const TREE: RepositoryTree = {
     'packages/toy/test/toy.test.ts',
   ],
   read: (path) =>
-    path === 'test/glossary.test.mjs'
-      ? "readFileSync('../docs/glossary.md')"
-      : path === 'temrax.config.json'
-        ? '{"delivery":{"stages":[]}}'
-        : '',
+    path === 'scripts/ci/linux-times.json'
+      ? '{"test/glossary.test.mjs":80}'
+      : path === 'test/glossary.test.mjs'
+        ? "readFileSync('../docs/glossary.md')"
+        : path === 'temrax.config.json'
+          ? '{"delivery":{"stages":[]}}'
+          : '',
 };
 
 const LEGACY_RULES = [
@@ -322,7 +324,7 @@ test('gate: a plan for another commit or event is red', async () => {
     'the gate does not decide pushes',
   );
   for (const old of [
-    { ...contract, version: 3 },
+    { ...contract, version: 4 },
     { ...contract, mode: null },
   ])
     assert.equal(typeof readContract(JSON.stringify(old)), 'string', 'an older contract is red');
@@ -498,12 +500,88 @@ test('gate: Linux tests must be a sorted list of test files, and only with test-
     gate(needsOf(withoutPart), 'merge_group').problems.join('\n'),
     /names Linux tests but does not require test-part/,
   );
-  assert.equal(linuxPartsOf(null), 5);
-  assert.equal(linuxPartsOf(['test/a.test.mjs']), 1);
-  assert.equal(linuxPartsOf(Array.from({ length: 16 }, (_, at) => `test/${at}.test.mjs`)), 2);
-  assert.equal(linuxPartsOf(Array.from({ length: 45 }, (_, at) => `test/${at}.test.mjs`)), 3);
-  // A selection never gets the parts of the whole suite, however long it is.
-  assert.equal(linuxPartsOf(Array.from({ length: 999 }, (_, at) => `test/${at}.test.mjs`)), 3);
+});
+
+// Comparing a sorted list (with repetitions) to the inventory catches both omissions and overlap.
+function assertPartition(parts: readonly (readonly string[])[], expected: readonly string[]) {
+  assert.deepEqual(parts.flat().sort(), [...expected].sort());
+}
+
+test('Linux: both lines cover the whole checkout or just the selection, once per file', async () => {
+  const suite = [
+    '.githooks/test/hook.test.ts',
+    'packages/router/test/own-view.test.ts',
+    'packages/toy/test/toy.test.ts',
+    'scripts/test/sub/ci.test.ts',
+    'test/glossary.test.mjs',
+  ];
+  const tree = {
+    files: [...suite, 'docs/glossary.md', 'test/sub/extra.test.mjs'],
+    read: TREE.read,
+  };
+  for (const changes of [[], ['docs/glossary.md']]) {
+    const contract = await plan(mergeGroupEvent(), { ...sources({ changes }), tree: () => tree });
+    const expected = changes.length ? [suite[1]!, suite[4]!] : suite;
+    const matrix = JSON.parse(testMatrixOutput(contract));
+    assert.deepEqual(matrix.line, ['24.12', '26']);
+    assert.ok(contract.linuxParts);
+    const parts = matrix.part.map((n: number) =>
+      linuxArguments(contract, n, matrix.parts[0], suite),
+    );
+    assertPartition(parts, expected);
+    assert.throws(() => linuxArguments(contract, 1, parts.length, suite.slice(0, -1)));
+    assert.throws(() => linuxArguments(contract, 1, parts.length + 1, suite));
+  }
+});
+
+test('Linux: the oracle and the checkout both reject a missing file and an overlap', async () => {
+  const contract = await plan(mergeGroupEvent(), sources());
+  const a = 'test/a.test.mjs';
+  const b = 'test/b.test.mjs';
+  const c = 'test/c.test.mjs';
+  const suite = [a, b, c];
+  for (const linuxParts of [
+    [[a], [c]],
+    [
+      [a, b],
+      [b, c],
+    ],
+  ]) {
+    assert.throws(() => assertPartition(linuxParts, suite));
+    assert.throws(() => linuxArguments({ ...contract, linuxParts }, 1, 2, suite), /partition/);
+  }
+});
+
+test('Linux: unreadable weights send all files to five shards, missing entries get the default', async () => {
+  const files = Array.from({ length: 7 }, (_, at) => `test/${at}.test.mjs`);
+  const withTimes = (text?: string) =>
+    plan(mergeGroupEvent(), {
+      ...sources(),
+      tree: () => ({
+        files,
+        read: (file) => {
+          if (file !== 'scripts/ci/linux-times.json') return '';
+          if (text === undefined) throw new Error('unreadable');
+          return text;
+        },
+      }),
+    });
+  for (const text of [undefined, '{']) {
+    const contract = await withTimes(text);
+    assert.equal(contract.linuxParts, null);
+    assert.deepEqual(JSON.parse(testMatrixOutput(contract)).part, [1, 2, 3, 4, 5]);
+    for (let n = 1; n <= 5; n++)
+      assert.deepEqual(linuxArguments(contract, n, 5, files), [`--test-shard=${n}/5`, ...files]);
+  }
+  const last = files.at(-1)!;
+  const times = Object.fromEntries(files.slice(0, -1).map((file) => [file, 1000]));
+  const fresh = await withTimes(JSON.stringify(times));
+  const measured = await withTimes(JSON.stringify({ ...times, [last]: UNKNOWN_MS }));
+  const short = await withTimes(JSON.stringify({ ...times, [last]: 1000 }));
+  assert.deepEqual(fresh.linuxParts, measured.linuxParts);
+  assert.deepEqual(linuxArguments(fresh, 1, 2, files), [last]);
+  assert.deepEqual(linuxArguments(short, 3, 3, files), [last]);
+  assertPartition(short.linuxParts!, files);
 });
 
 test('plan: a run that owes Windows gives every package test file to exactly one part', async () => {
@@ -521,19 +599,25 @@ test('plan: a run that owes Windows gives every package test file to exactly one
 
 test('gate: the plan contract and the matrices carry the most Windows parts and the whole-suite Linux parts', async () => {
   const contract = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
-  const parts = Array.from({ length: MAX_PARTS }, (_, at) => [`packages/toy/test/${at}.test.ts`]);
+  const parts = Array.from({ length: MAX_PARTS.windows }, (_, at) => [
+    `packages/toy/test/${at}.test.ts`,
+  ]);
   const widest = { ...contract, windowsParts: parts };
   assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
   assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
   assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
-    part: Array.from({ length: MAX_PARTS }, (_, at) => at + 1),
-    parts: [MAX_PARTS],
+    part: Array.from({ length: MAX_PARTS.windows }, (_, at) => at + 1),
+    parts: [MAX_PARTS.windows],
   });
-  const whole = { ...contract, linuxTests: null };
+  const whole = {
+    ...contract,
+    linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
+  };
+  assert.deepEqual(gate(needsOf(whole), 'merge_group').problems, []);
   assert.deepEqual(JSON.parse(testMatrixOutput(whole)), {
     line: ['24.12', '26'],
-    part: [1, 2, 3, 4, 5],
-    parts: [5],
+    part: [1, 2, 3, 4, 5, 6, 7, 8],
+    parts: [8],
   });
 });
 
@@ -556,7 +640,7 @@ test('gate: Windows parts must match the plan outputs, exist exactly with the jo
     [[toy], [toy]],
     [[toy, 'packages/toy/test/b.test.ts']],
     [['scripts/test/x.test.ts']],
-    Array.from({ length: MAX_PARTS + 1 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
+    Array.from({ length: MAX_PARTS.windows + 1 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
     'packages/toy/test/toy.test.ts',
   ])
     assert.match(

@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { NODE_LINES, OBLIGATIONS, judge } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
-import { TEST_CONCURRENCY } from '../ci/windows-parts.ts';
+import { TEST_CONCURRENCY } from '../ci/test-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CI = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
@@ -588,6 +588,9 @@ test('run: a package change runs Linux, Windows and Python', async () => {
 
 // ---- The run lines -----------------------------------------------------------------------------
 
+const REPORTERS =
+  '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout';
+
 test('ci.yml: the plan reads the whole history, and test-part runs the matrix and files of the plan', () => {
   assert.match(JOBS.get('plan')!.block, /\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
   const part = JOBS.get('test-part')!.block;
@@ -602,10 +605,18 @@ test('ci.yml: the plan reads the whole history, and test-part runs the matrix an
       "          node-version: ${{ matrix.line == '24.12' && '24.12.0' || '26.13.1' }}\n",
     ),
   );
-  assert.ok(part.includes('          TEST_FILES: ${{ needs.plan.outputs.test-files }}\n'));
+  assert.ok(part.includes('          TEST_PLAN: ${{ needs.plan.outputs.contract }}\n'));
+  assert.ok(
+    part.includes('test "$(node -p \'require("./package.json").scripts.test\')" = "$expected"'),
+  );
   assert.ok(
     part.includes(
-      '          node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "${files[@]}"\n',
+      [
+        '          node scripts/ci/linux-part.ts ${{ matrix.part }} ${{ matrix.parts }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"',
+        '          mapfile -t args < "$RUNNER_TEMP/test-args"',
+        '          test "${#args[@]}" -gt 0',
+        `          node --test --test-concurrency=${TEST_CONCURRENCY} ${REPORTERS} "\${args[@]}"`,
+      ].join('\n'),
     ),
   );
   assert.ok(
@@ -626,11 +637,9 @@ test('ci.yml: windows-test-part runs the parts of the plan at the concurrency th
   assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
   // The spec reporter keeps the console readable and a failing test visible; the second reporter
   // adds one line per test file, which scripts/ci/windows-times.ts reads back.
-  const reporters =
-    '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout';
   assert.ok(
     part.includes(
-      `          $files = @(node scripts/ci/windows-parts.ts part \${{ matrix.part }})\n          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n          node --test --test-concurrency=${TEST_CONCURRENCY} ${reporters} @files\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`,
+      `          $files = @(node scripts/ci/windows-parts.ts part \${{ matrix.part }})\n          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n          node --test --test-concurrency=${TEST_CONCURRENCY} ${REPORTERS} @files\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`,
     ),
   );
   // One way to run the parts: no shard fallback, no second `node --test` line.
