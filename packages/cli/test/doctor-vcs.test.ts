@@ -1,12 +1,15 @@
-// `temrax doctor --vcs github`: the narrow check of the repository's GitHub settings, read only,
-// from recorded API answers through the host's `gh` seam. No live call, no process.
+// Recorded GitHub settings and local target capabilities for doctor. No live call or process.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import type { VcsCapabilities } from '@temrax/core/vcs';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
-import { VCS_SETTINGS_CHECK, vcsDoctorRequest, vcsSettingsCheck } from '../src/doctor-vcs.ts';
+import { doctorOutcome } from '../src/doctor-environment.ts';
+import { VCS_SETTINGS_CHECK, platformChecks, vcsDoctorRequest } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { parseOptions } from '../src/options.ts';
-import { CliRefusal } from '../src/outcome.ts';
+import { CliRefusal, EXIT } from '../src/outcome.ts';
 import {
   configured,
   fakeGh,
@@ -16,6 +19,7 @@ import {
   REPO_RULESET,
   repositoryRules,
   rulesAnswer,
+  workflowsRule,
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 
@@ -38,9 +42,11 @@ function hostWith(answers: ReadonlyMap<string, Answer>) {
 const request = (argv: readonly string[]) =>
   vcsDoctorRequest(hostWith(new Map()).host, parseOptions(argv, DOCTOR_OPTIONS));
 
-test('the check is asked for with --vcs github, its gh and the repository name only', () => {
+test('doctor needs the GitHub settings source or an explicit local pull target', () => {
   assert.equal(request([]), null);
   assert.equal(request(['--vcs', 'local']), null);
+  const local = ['--vcs', 'local', '--repository', process.cwd(), '--pull-request', '1'];
+  assert.ok('localTarget' in request(local)!);
   assert.deepEqual(request(['--vcs', 'github', '--gh', GH, '--repository-name', 'temrax/temrax']), {
     gh: GH,
     repository: 'temrax/temrax',
@@ -50,15 +56,111 @@ test('the check is asked for with --vcs github, its gh and the repository name o
     ['--vcs', 'github', '--gh', GH],
     ['--vcs', 'github', '--gh', GH, '--repository-name', 'not a name'],
     ['--repository-name', 'temrax/temrax'],
+    local.slice(2),
+    local.slice(0, -2),
     ['--gh', GH],
     ['--vcs', 'other'],
   ])
     assert.throws(() => request(argv), CliRefusal, argv.join(' '));
 });
 
+const single = resolveConfig({ project: '{"schemaVersion":7}' });
+const team = resolveConfig({ project: JSON.stringify({ schemaVersion: 7, ...teamProject }) });
+const github = { gh: GH, repository: 'temrax/temrax' };
+
+async function singleUserCheck(host: Host) {
+  const checks = await platformChecks(host, github, [single]);
+  assert.equal(checks.length, 1);
+  return checks[0]!;
+}
+
+test('a team needs platform evidence even when the other configuration is single-user', async () => {
+  const { host, calls } = hostWith(new Map());
+  assert.deepEqual(await platformChecks(host, null, [single]), []);
+  const configs = [single, team];
+  const checks = await platformChecks(host, null, configs);
+  assert.equal(checks[0]?.reason, 'settings_required');
+  assert.equal(
+    (await doctorOutcome(checks, configs, { launcher: 'native' }, [])).exit,
+    EXIT.domainBlocked,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('team guarantees use the same settings reads and each fails independently', async () => {
+  const unbound = workflowsRule();
+  unbound.parameters.workflows[0]!.ref = 'refs/heads/topic';
+  const direct = repositoryRules().filter((rule) => rule.type !== 'pull_request');
+  const withoutQueue = repositoryRules().filter((rule) => rule.type !== 'merge_queue');
+  for (const [rules, required, path, queue] of [
+    [rulesAnswer(), null, null, null],
+    [rulesAnswer([unbound]), 'required_workflow_unbound', null, null],
+    [rulesAnswer(undefined, direct), null, 'direct_path', null],
+    [rulesAnswer(undefined, withoutQueue), null, null, 'queue_missing'],
+  ] as const) {
+    const answers = configured();
+    answers.set(PATHS.rules, ok(rules));
+    const { host, calls } = hostWith(answers);
+    const checks = await platformChecks(host, github, [team]);
+    assert.equal(calls.length, 4);
+    const result = await doctorOutcome(checks, [team], { launcher: 'native' }, []);
+    assert.equal(result.exit, required || path || queue ? EXIT.domainBlocked : EXIT.passed);
+    assert.equal(
+      checks.find(({ id }) => id === 'team.merge-path')?.detail.path,
+      queue ? 'blocked' : 'queue',
+    );
+    assert.equal(checks.filter(({ reason }) => reason === 'queue_missing').length, queue ? 1 : 0);
+    assert.deepEqual(
+      result.environmentProbes
+        .filter(({ id }) => id.startsWith('team.'))
+        .map(({ id, status, reason }) => [id, status, reason]),
+      [
+        ['team.required-check', required ? 'failed' : 'passed', required],
+        ['team.direct-path', path ? 'failed' : 'passed', path],
+        ['team.merge-path', queue ? 'failed' : 'passed', queue],
+      ],
+    );
+  }
+});
+
+test('the recorded local target passes through serialization only with both guarantees', async () => {
+  const local: VcsCapabilities = {
+    queue: 'serialized-merge',
+    requiredCheck: 'local-gate',
+    checkStatusWithSha: 'local-ci',
+    draftStatus: 'available',
+    codeOwnerApproval: 'blocked',
+    soleWriter: 'single-user-repository',
+    conditionalUpdate: 'available',
+  };
+  const { host, calls } = hostWith(new Map());
+  const inspect = (target: VcsCapabilities) =>
+    platformChecks(host, { localTarget: async () => target }, [team]);
+  const checks = await inspect(local);
+  assert.equal(checks.find(({ id }) => id === 'team.merge-path')?.detail.path, 'serialized');
+  assert.equal((await doctorOutcome(checks, [team], { launcher: 'native' }, [])).exit, EXIT.passed);
+  for (const missing of ['soleWriter', 'conditionalUpdate'] as const) {
+    const refused = await inspect({ ...local, [missing]: 'blocked' });
+    const merge = refused.find(({ id }) => id === 'team.merge-path');
+    assert.equal(merge?.status, 'blocked', missing);
+    assert.equal(merge?.reason, 'queue_missing', missing);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('unreadable branch rules cannot establish a team merge path', async () => {
+  const answers = configured();
+  answers.set(PATHS.rules, ok(null));
+  const checks = await platformChecks(hostWith(answers).host, github, [team]);
+  assert.deepEqual(
+    checks.map(({ id, status, reason }) => [id, status, reason]),
+    [[VCS_SETTINGS_CHECK, 'blocked', 'settings_unreadable']],
+  );
+});
+
 test('the configured settings pass the check, read with GETs through the given gh', async () => {
   const { host, calls, asked } = hostWith(configured());
-  const check = await vcsSettingsCheck(host, { gh: GH, repository: 'temrax/temrax' });
+  const check = await singleUserCheck(host);
   assert.equal(check.id, VCS_SETTINGS_CHECK);
   assert.equal(check.status, 'passed');
   assert.equal(check.reason, null);
@@ -88,10 +190,7 @@ test('a problem blocks the check with its code; every problem is in the detail',
     (rule) => rule.type !== 'merge_queue' && rule.type !== 'deletion',
   );
   answers.set(PATHS.rules, ok(rulesAnswer(undefined, without)));
-  const check = await vcsSettingsCheck(hostWith(answers).host, {
-    gh: GH,
-    repository: 'temrax/temrax',
-  });
+  const check = await singleUserCheck(hostWith(answers).host);
   assert.equal(check.status, 'blocked');
   assert.equal(check.reason, 'queue_missing');
   assert.deepEqual(check.detail.problems, [
@@ -103,10 +202,7 @@ test('a problem blocks the check with its code; every problem is in the detail',
 test('a platform that gives no answer blocks the check as platform_unavailable', async () => {
   const answers = configured();
   answers.set(PATHS.repository, { exit: null, text: '' });
-  const check = await vcsSettingsCheck(hostWith(answers).host, {
-    gh: GH,
-    repository: 'temrax/temrax',
-  });
+  const check = await singleUserCheck(hostWith(answers).host);
   assert.deepEqual(
     [check.status, check.reason, check.detail],
     ['blocked', 'platform_unavailable', {}],

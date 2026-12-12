@@ -13,6 +13,7 @@ import type {
   ReportStore,
   ReviewReport,
   Vcs,
+  VcsCapabilities,
 } from '@temrax/core/vcs';
 import {
   ANSWER_LIMIT,
@@ -108,6 +109,19 @@ export async function graphqlCall(
   return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
 }
 
+/** The same target matrix for a pull request read and doctor's active branch rules. */
+export function githubCapabilities(target: { readonly queue: boolean }): VcsCapabilities {
+  return {
+    queue: target.queue ? 'available' : 'blocked',
+    requiredCheck: 'available',
+    checkStatusWithSha: 'available',
+    draftStatus: 'available',
+    codeOwnerApproval: 'available',
+    soleWriter: 'blocked',
+    conditionalUpdate: 'blocked',
+  };
+}
+
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
@@ -169,15 +183,7 @@ class GitHubAdapter implements Vcs {
     const platform = await this.snapshot(id);
     return {
       pull: pullOf(id, platform),
-      capabilities: {
-        queue: platform.queue ? 'available' : 'blocked',
-        requiredCheck: 'available',
-        checkStatusWithSha: 'available',
-        draftStatus: 'available',
-        codeOwnerApproval: 'available',
-        soleWriter: 'blocked',
-        conditionalUpdate: 'blocked',
-      },
+      capabilities: githubCapabilities(platform),
     };
   }
 
