@@ -1858,6 +1858,33 @@ Keep the `pin-14` clone. For an exact restoration with unchanged launcher and qu
 pass that clone as `--preceding-tool` so the preceding pin judges the recovery. The base pin
 still handles the review.
 
+## Raising the pin to `pin-16`
+
+`pin-16` names `b7c5560e` ([pull request 278](https://github.com/temrax/temrax/pull/278)).
+It includes [verification in parts](../design/verify-parts.md) and separates work roles
+from review. Configuration version 7, the project release, host mark and stages carry over.
+The base selects `pin-15` for review of the raise. The required workflow stays on version 3.
+
+In the shadow, P publishes one to eight assignments. Each V job uses the tools for its
+own files. G checks the complete set in index order. The first live proof needs a confirmed
+plan with several parts, passing V jobs and a verified join in G. A green workflow alone
+also covers runs in which P had no confirmation and V never started.
+
+On the new tool clone `doctor` passed with both providers marked and the review roles
+resolved. A review of an example change read both versions and recorded an approval.
+
+### The way back to `pin-15`
+
+Restore `temrax.pin.json`, `.github/workflows/queue-gate-shadow.yml` and the complete
+`scripts/queue-gate/v4/` directory from the parent of the raise in one rule pull request.
+Include the corresponding wrapper tests. Keep configuration version 7. The older CLI
+rejects `queue-plan --parts`, so the workflow and its launcher must return together.
+In a scratch copy the restored wrapper passed the workflow check, built the single-run
+command and `pin-15` read the configuration successfully.
+
+Keep the previous clone. For an exact recovery with unchanged required wrapper and local
+launchers, use it as `--preceding-tool`. The base pin still reviews the recovery.
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
