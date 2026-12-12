@@ -5,10 +5,12 @@ import {
   changedGroups,
   checkProcessGroups,
   GitReadFailure,
+  processChanges,
+  readMainLine,
   readProcessHistory,
   readProcessState,
 } from '../src/index.ts';
-import { git, toy } from './support/deliveries.ts';
+import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 
 const groups = { rules: ['RULES.md', 'rules'], prices: ['prices.json'], roles: ['roles'] };
 const head = (folder: string) => git(folder, null, 'rev-parse', 'HEAD').trim();
@@ -135,5 +137,27 @@ test('a merge brings in the side branch once, against the first parent only', as
   assert.deepEqual(
     history[2]!.groups,
     (await readProcessState(repo.repository, head(repo.repository), groups)).groups,
+  );
+  const { landings, merges } = await readMainLine(repo.repository, {
+    main: MAIN,
+    idPattern: ID_PATTERN,
+  });
+  assert.equal(merges.length, 0);
+  assert.equal(landings.length, 1);
+  const changes = processChanges(history, landings, {
+    stream: 'operational',
+    observedAt: '2026-01-02T00:00:00Z',
+  });
+  assert.deepEqual(
+    changes.map((item) => item.payload),
+    [
+      {
+        span: head(repo.repository),
+        phase: 'rules',
+        edge: 'start',
+        activity: 'work',
+        waitReason: null,
+      },
+    ],
   );
 });

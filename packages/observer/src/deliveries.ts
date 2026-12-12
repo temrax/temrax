@@ -28,6 +28,8 @@ export interface DeliveryMerges {
   readonly unregistered: number;
 }
 
+export type Landing = Pick<DeliveryMerge, 'commit' | 'base' | 'mergedAt'>;
+
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // GitHub's squash and merge subjects end with the pull request number.
@@ -67,6 +69,12 @@ export async function readDeliveryMerges(
   repository: string,
   settings: DeliverySettings,
 ): Promise<DeliveryMerges> {
+  const { merges, unregistered } = await readMainLine(repository, settings);
+  return { merges, unregistered };
+}
+
+/** Keep unregistered landings and native merges for process changes, without guessing an id. */
+export async function readMainLine(repository: string, settings: DeliverySettings) {
   if (
     typeof settings !== 'object' ||
     settings === null ||
@@ -76,6 +84,7 @@ export async function readDeliveryMerges(
     throw new TypeError('main must be a branch ref');
   const matcher = idMatcher(settings.idPattern);
   const merges: DeliveryMerge[] = [];
+  const landings: Landing[] = [];
   let unregistered = 0;
   for (const line of (await firstParentLog(repository, settings.main)).split('\n')) {
     if (line === '') continue;
@@ -89,22 +98,30 @@ export async function readDeliveryMerges(
     )
       continue;
     const number = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
-    if (number === undefined || !COMMIT.test(commit) || !COMMIT.test(tree)) continue;
+    if (number === undefined && !parents?.includes(' ')) continue;
+    if (!COMMIT.test(commit) || !COMMIT.test(tree)) continue;
     // Git writes the committer time in strict ISO 8601 with an offset; anything else is no time.
     if (!COMMITTED.test(committed) || !Number.isFinite(Date.parse(committed))) continue;
+    const landing = {
+      commit,
+      base: parent && COMMIT.test(parent) ? parent : null,
+      mergedAt: new Date(committed).toISOString(),
+    };
+    landings.push(landing);
+    if (number === undefined) continue;
     const delivery = deliveryOf(subject, matcher);
     if (delivery === null) unregistered += 1;
     else
       merges.push({
         delivery,
         commit,
-        base: parent && COMMIT.test(parent) ? parent : null,
+        base: landing.base,
         tree,
-        mergedAt: new Date(committed).toISOString(),
+        mergedAt: landing.mergedAt,
         pullRequest: Number.parseInt(number, 10),
       });
   }
-  return { merges, unregistered };
+  return { merges, unregistered, landings };
 }
 
 const MERGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;

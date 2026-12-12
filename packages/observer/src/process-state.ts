@@ -2,6 +2,7 @@
 // choice, prices) at a commit, from Git's own object ids, so a report can say which process a
 // delivery ran under and which deliveries changed it. The groups and their paths are settings.
 import { createHash } from 'node:crypto';
+import type { DeliveryMerge, Landing } from './deliveries.ts';
 import { fullId, GitReadFailure, processLog, treeFiles } from './local-git.ts';
 import { readList } from './read-list.ts';
 
@@ -99,16 +100,56 @@ export interface ProcessRevision extends ProcessState {
   readonly size: ChangeSize | null;
 }
 
+const HISTORY_MS = 5000;
+
+/** Every registered delivery is reported, including all five possible predecessors of
+ * each change or mark. Older, unregistered landings cannot contribute a sample. */
+export async function readReportHistory(
+  repository: string,
+  line: { merges: readonly DeliveryMerge[]; landings: readonly Landing[] },
+  groups: ProcessGroups,
+) {
+  const first = line.merges[0];
+  const last = line.merges.at(-1);
+  const tip = line.landings.at(-1);
+  let history: readonly ProcessRevision[] = [];
+  if (!first || !last) return { history, incomplete: false };
+  const deadline = performance.now() + HISTORY_MS;
+  try {
+    const base = first.base ?? first.commit;
+    history = await readRange(repository, { base, tip: last.commit }, groups, deadline);
+    // Later native or unregistered landings can still change the process. Spend only
+    // the remaining budget on them and keep the delivery range if the extension fails.
+    if (tip && tip.commit !== last.commit) {
+      const tail = { base: last.commit, tip: tip.commit };
+      const extra = await readRange(repository, tail, groups, deadline);
+      history = [...history, ...extra.slice(1)];
+    }
+    return { history, incomplete: false };
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return { history, incomplete: true };
+  }
+}
+
 /** Seed the oldest delivery's parent tree, then apply only the reported range of diffs. */
-export async function readProcessHistory(
+export function readProcessHistory(
+  repository: string,
+  range: { base: string; tip: string },
+  groups: ProcessGroups,
+): Promise<readonly ProcessRevision[]> {
+  return readRange(repository, range, groups, performance.now() + HISTORY_MS);
+}
+
+async function readRange(
   repository: string,
   { base, tip }: { base: string; tip: string },
   groups: ProcessGroups,
+  deadline: number,
 ): Promise<readonly ProcessRevision[]> {
   const checked = checkProcessGroups(groups);
   if (!fullId.test(base) || !fullId.test(tip)) throw new TypeError('expected full commit ids');
   const invalid = () => new GitReadFailure('process-history', null);
-  const deadline = performance.now() + 5000;
   function remaining() {
     const ms = Math.ceil(deadline - performance.now());
     if (ms <= 0) throw invalid();

@@ -37,6 +37,7 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
+import { validProcessEvent } from './process-events.ts';
 import { workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
@@ -234,6 +235,7 @@ function readInbox(
     if (
       filtered.status !== 'kept' ||
       filtered.event.stream !== stream ||
+      !validProcessEvent(filtered.event) ||
       (event.source.adapter === OPERATION_SOURCE &&
         event.kind === 'time_span' &&
         !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))

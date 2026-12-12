@@ -31,7 +31,9 @@ import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
-import { processMarkdown } from './process-markdown.ts';
+import { comparisonMarkdown, processMarkdown } from './process-markdown.ts';
+import { compareProcesses, type ProcessComparisons } from './process-comparisons.ts';
+import { processEvents } from './process-events.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
@@ -217,6 +219,7 @@ export interface ObservationReport {
     readonly supersededAttempts: number;
   };
   readonly deliveries: readonly DeliveryView[];
+  readonly processComparisons: ProcessComparisons;
   readonly spec: {
     readonly cuts: readonly CutView[];
     /** Deliveries by origin: a cut, no SPEC, unknown or conflicting records. */
@@ -225,15 +228,19 @@ export interface ObservationReport {
   readonly gaps: readonly GapView[];
 }
 
-export interface ObservationReportV2 extends Omit<ObservationReport, 'format' | 'deliveries'> {
+export interface ObservationReportV2 extends Omit<
+  ObservationReport,
+  'format' | 'deliveries' | 'processComparisons'
+> {
   readonly format: typeof PREVIOUS_FORMAT;
   readonly deliveries: readonly Omit<DeliveryView, 'process'>[];
 }
 
 /** Project the same measurements onto the previous wire format for existing readers. */
 export function reportVersion2(report: ObservationReport): ObservationReportV2 {
+  const { processComparisons: _comparisons, ...previous } = report;
   return {
-    ...report,
+    ...previous,
     format: PREVIOUS_FORMAT,
     deliveries: report.deliveries.map(({ process: _process, ...delivery }) => delivery),
   };
@@ -447,6 +454,7 @@ export function buildReport(given: ReportInput): ObservationReport {
   const lines = input.journalLines;
   const { events } = analysisEvents(lines);
   const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
+  const { sizes, boundaries } = processEvents(events, stream);
   const agreement = gateComparisons(events, stream);
   const byDelivery = new Map<string, ObserverEvent[]>();
   for (const event of events) {
@@ -461,7 +469,7 @@ export function buildReport(given: ReportInput): ObservationReport {
       item,
       operations,
       agreement(item.delivery),
-      processView(item, byDelivery.get(item.delivery) ?? []),
+      processView(item, byDelivery.get(item.delivery) ?? [], sizes.get(item.delivery)),
     ),
   );
   const cuts = analysis.cuts.map((cut): CutView => ({
@@ -556,6 +564,7 @@ export function buildReport(given: ReportInput): ObservationReport {
       supersededAttempts: analysis.supersededAttempts,
     },
     deliveries,
+    processComparisons: compareProcesses(analysis, deliveries, boundaries),
     spec: { cuts, origins },
     gaps,
   };
@@ -672,6 +681,7 @@ export function renderReport(report: Report): string {
     out.push('', '## `process`');
     if (!report.deliveries.length) out.push('', 'none');
     for (const item of report.deliveries) out.push(...processMarkdown(item.delivery, item.process));
+    out.push(...comparisonMarkdown(report.processComparisons));
   }
   out.push('', '## `spec`', '');
   const origins = report.spec.origins;

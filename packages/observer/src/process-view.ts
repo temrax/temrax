@@ -3,11 +3,12 @@ import type { AmendmentPayload, ObserverEvent } from '@temrax/schema/observer-ev
 import { closedSpans, type DeliveryAnalysis } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { deliveryStart } from './process-facts.ts';
+import type { SizeClass } from './process-events.ts';
 
 type Span = Extract<ObserverEvent, { kind: 'time_span' }>;
 type Interval = { readonly from: number; readonly to: number };
 type Findings = { readonly blocker: number; readonly major: number; readonly minor: number };
-const TARGET_SECONDS = 30 * 60;
+export const TARGET_SECONDS = 30 * 60;
 
 function reviews(events: readonly ObserverEvent[]) {
   const results = new Map<string, Findings>();
@@ -174,7 +175,11 @@ function recorded<T extends object>(values: T): T | null {
 
 export type ProcessView = ReturnType<typeof processView>;
 
-export function processView(item: DeliveryAnalysis, events: readonly ObserverEvent[]) {
+export function processView(
+  item: DeliveryAnalysis,
+  events: readonly ObserverEvent[],
+  sizeClass: SizeClass | null | undefined,
+) {
   const { roles, size, atStart, atMerge, mergedAt } = item.processFacts;
   const { reviewRounds, findings, conflictingRounds, conflictingCounts } = reviews(events);
   const spans = events.filter((event): event is Span => event.kind === 'time_span');
@@ -193,6 +198,7 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
     interventionsByClass: item.interventions,
     amendments: amendments(events),
     size,
+    sizeClass: sizeClass ?? null,
     ...elapsed,
     ciSeconds: ci.seconds,
     atStart,
@@ -212,6 +218,7 @@ export function processView(item: DeliveryAnalysis, events: readonly ObserverEve
     gaps.findings = conflictingCounts ? 'conflicting_findings' : 'findings_unavailable';
   if (!item.interventions) gaps.interventionsByClass = 'interventions_unavailable';
   if (!view.amendments) gaps.amendments = 'amendments_not_recorded';
+  if (!sizeClass) gaps.sizeClass = sizeClass === null ? 'conflicting_classes' : 'class_unknown';
   if (!size) gaps.size = 'git_size_unavailable';
   else if (size.additions === null) {
     gaps['size.additions'] = 'binary_change';
