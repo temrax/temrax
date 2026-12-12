@@ -86,6 +86,12 @@ Gaps that stay with `required`:
   ([record 0010](../architecture/adr/0010-distribution-and-packaging.md), decision 13) review no
   Temrax pull request; they stay on the external review tool.
 
+## Recovery
+
+Use the [recovery procedure](recovery.md) when a control blocks a valid change or misses a
+defect, the pin fails to start, CI itself breaks or no router can review a repair. It covers the
+owner's decisions for one repair pull request and the checks before the next merge.
+
 ## The pin
 
 - Tags of the form `pin-<n>`, annotated, on a commit of `main` whose required checks passed. They
