@@ -30,6 +30,7 @@ import {
 import { readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { readList } from './read-list.ts';
+import { resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -198,10 +199,11 @@ export interface Analysis {
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
 
 const ROUTER = 'router-result';
+const WORK = 'router-work-result';
 // The router job record's probe calls: valued as attempts are, beside the job's own attempts.
 const JOB_RECORD = 'router-job-record';
 /** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
-const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, JOB_RECORD]);
+const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, WORK, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
 const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
 const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
@@ -259,9 +261,9 @@ function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, Att
 }
 
 interface RouterAttempt {
-  readonly usage: Of<'usage'> | null;
+  readonly usage: Of<'usage'>;
   readonly recordedUsd: number | null;
-  readonly operation: 'review' | 'qa' | 'role';
+  readonly operation: 'review' | 'qa' | 'role' | 'work';
 }
 
 // A job record holds at most this many probes; its probe calls take the places `probe-0` onward.
@@ -307,12 +309,165 @@ export function supersededProbeGates(events: readonly ObserverEvent[]): Readonly
   return superseded;
 }
 
+interface WorkWindow {
+  readonly run: string;
+  readonly session: string | undefined;
+  readonly start: string;
+  readonly end: string;
+}
+
+// Compare UTC instants at the same precision as the telemetry attribution.
+const instant = (at: string) =>
+  at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
+
+function workWindows(events: readonly ObserverEvent[]): Map<string, WorkWindow> {
+  const starts = new Map<string, Of<'time_span'>>();
+  const ends = new Map<string, Of<'time_span'>>();
+  for (const event of events) {
+    const { run, delivery } = event.context;
+    if (event.source.adapter !== WORK || !run || !delivery) continue;
+    if (event.kind === 'time_span' && event.occurredAt !== null && event.payload.span === run)
+      (event.payload.edge === 'start' ? starts : ends).set(run, event);
+  }
+  const windows = new Map<string, WorkWindow>();
+  for (const [run, first] of starts) {
+    const last = ends.get(run);
+    const { delivery, session } = first.context;
+    if (!last || last.context.delivery !== delivery || last.context.session !== session) continue;
+    const start = instant(first.occurredAt!);
+    const end = instant(last.occurredAt!);
+    if (start <= end) windows.set(run, { run, session, start, end });
+  }
+  return windows;
+}
+
+// Collection can precede the landing or the job's end marker. Only the corresponding
+// facts of this same job retire those gaps from the report. The journal is unchanged.
+function resolvedWorkGaps(
+  events: readonly ObserverEvent[],
+  windows: ReadonlyMap<string, WorkWindow>,
+): Set<string> {
+  const resolved = resolvedVersions(events);
+  const bound = new Set<string>();
+  for (const event of events) {
+    const { run, delivery } = event.context;
+    if (event.source.adapter !== WORK || !run || !delivery) continue;
+    if (
+      event.kind === 'usage' ||
+      (event.kind === 'gap' && event.payload.reason === 'missing_usage')
+    )
+      bound.add(run);
+  }
+  for (const event of events)
+    if (
+      event.source.adapter === WORK &&
+      event.kind === 'gap' &&
+      event.payload.dimension === 'attribution' &&
+      event.payload.reason === 'missing_source' &&
+      !event.context.delivery &&
+      event.context.run &&
+      bound.has(event.context.run)
+    )
+      resolved.add(event.eventId);
+  for (const run of windows.keys()) resolved.add(adapterEventId(WORK, run, 'gap', 'turn'));
+  return resolved;
+}
+
 // Coverage and figures must see the same records. In particular neither a conflicting operation
 // nor a probe gap replaced by its job record can count as evidence in the report.
 export function analysisEvents(journalLines: readonly string[]) {
   const read = readEvents(journalLines);
   const replaced = supersededProbeGates(read.events);
-  return { ...read, events: read.events.filter((event) => !replaced.has(event.eventId)) };
+  const windows = workWindows(read.events);
+  const resolved = resolvedWorkGaps(read.events, windows);
+  return {
+    ...read,
+    windows,
+    events: read.events.filter(
+      (event) =>
+        !replaced.has(event.eventId) &&
+        !(
+          event.kind === 'gap' &&
+          (event.source.adapter === WORK || event.source.adapter === ROUTER) &&
+          resolved.has(event.eventId)
+        ),
+    ),
+  };
+}
+
+// Git has already bound each work job. A conversation can identify the delivery
+// even when the job has no usage, price or clock. If jobs name different
+// deliveries, leave the choice to the individual response's window.
+function workDeliveries(events: readonly ObserverEvent[]) {
+  const deliveries = new Map<string, string | null>();
+  for (const event of events) {
+    const { delivery, session, run } = event.context;
+    if (event.source.adapter !== WORK || !session || !run || !delivery) continue;
+    if (
+      event.kind !== 'usage' &&
+      !(event.kind === 'gap' && event.payload.reason === 'missing_usage')
+    )
+      continue;
+    const previous = deliveries.get(session);
+    deliveries.set(session, previous === undefined || previous === delivery ? delivery : null);
+  }
+  return (event: ObserverEvent) => {
+    if (event.kind !== 'usage' || !PER_RESPONSE.has(event.source.adapter)) return;
+    const { session } = event.context;
+    return session === undefined ? undefined : deliveries.get(session);
+  };
+}
+
+// A closed job window reserves its responses even if its attempt is unpriced or
+// missing. Only the remaining responses can belong to a priced job without a clock.
+function workCoverage(
+  windows: ReadonlyMap<string, WorkWindow>,
+  attempts: ReadonlyMap<string, RouterAttempt>,
+  values: ReadonlyMap<string, Valuation>,
+) {
+  const timed = new Map<string, WorkWindow[]>();
+  for (const window of windows.values()) {
+    if (!window.session) continue;
+    const group = timed.get(window.session) ?? [];
+    group.push(window);
+    timed.set(window.session, group);
+  }
+  const untimed = new Set<string>();
+  for (const attempt of attempts.values()) {
+    const { delivery, run, session } = attempt.usage.context;
+    if (attempt.operation !== 'work' || !delivery || !run || !session) continue;
+    if (!windows.has(run) && values.get(run)?.status === 'valued') untimed.add(session);
+  }
+  return (response: Of<'usage'>) => {
+    const { session } = response.context;
+    if (!session) return false;
+    const at = response.occurredAt && instant(response.occurredAt);
+    let inside = false;
+    for (const window of timed.get(session) ?? []) {
+      if (!at || at < window.start || at > window.end) continue;
+      inside = true;
+      if (values.get(window.run)?.status === 'valued') return true;
+    }
+    return !inside && untimed.has(session);
+  };
+}
+
+// Work has no review outcome. Its one attempt and recorded cost share the job pseudonym.
+function workAttempt(
+  usage: Of<'usage'>,
+  run: string,
+  byId: ReadonlyMap<string, ObserverEvent>,
+): RouterAttempt {
+  const cost = byId.get(adapterEventId(WORK, run, 'cost', 'attempt-0-api-equivalent'));
+  const recordedUsd =
+    cost?.kind === 'cost' &&
+    cost.source.adapter === WORK &&
+    cost.context.run === run &&
+    cost.context.delivery === usage.context.delivery &&
+    cost.payload.basis === 'api_equivalent'
+      ? cost.payload.amountUsd
+      : null;
+  return { usage, recordedUsd, operation: 'work' };
 }
 
 // Router calls by their usage event id, paired with the recorded API-equivalent amount through the
@@ -323,6 +478,10 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
   const byId = new Map(events.map((event) => [event.eventId, event]));
   const attempts = new Map<string, RouterAttempt>();
   for (const outcome of events) {
+    if (outcome.kind === 'usage' && outcome.source.adapter === WORK && outcome.context.run) {
+      attempts.set(outcome.eventId, workAttempt(outcome, outcome.context.run, byId));
+      continue;
+    }
     if (outcome.kind !== 'review_outcome' || outcome.source.adapter !== ROUTER) continue;
     const digest = outcome.payload.result;
     for (const [adapter, prefix] of [
@@ -522,12 +681,14 @@ function spansOf(events: readonly Of<'time_span'>[]) {
  * call for router results and the probe calls of router job records (from the recorded amount, see
  * `valueAttempt`), unless per-response
  * usage of the same run (`context.run`, or the run its attribution gives) supersedes the attempt;
- * such a response takes the attempt's operation as its part. A usage belongs to the delivery its
- * own context names or, for session usage, the delivery its attribution names; every other usage is
- * unattributed and stays beside both cost figures.
+ * such a response takes the attempt's operation as its part. A work turn keeps its one
+ * valued attempt even if a rollout contains some of the same responses. A usage belongs to
+ * the delivery its own context names or, for responses, the unique delivery of its bound
+ * work conversation. Otherwise a session's window supplies the delivery where available.
+ * Every other usage is unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
-  const { events, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
+  const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
   const facts = readList(
     input.deliveries,
@@ -552,17 +713,27 @@ export function analyze(input: AnalysisInput): Analysis {
   if (new Set(sources).size !== sources.length)
     throw new TypeError('expectedSources must list distinct adapter ids');
   const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
+  const workDelivery = workDeliveries(events);
   const deliveryOf = (event: ObserverEvent) =>
-    event.context.delivery ?? units.get(event.eventId)?.delivery;
+    event.context.delivery ?? workDelivery(event) ?? units.get(event.eventId)?.delivery;
   const attempts = routerAttempts(events);
+  const workValues = new Map<string, Valuation>();
   // The operation of each run's router attempts, so a response that supersedes them keeps its part.
   const operations = new Map<string, Set<RouterAttempt['operation']>>();
-  for (const event of events) {
-    const attempt = attempts.get(event.eventId);
-    const run = runOf(event);
-    if (attempt === undefined || run === undefined) continue;
+  for (const attempt of attempts.values()) {
+    const run = runOf(attempt.usage);
+    if (run === undefined) continue;
+    if (attempt.operation === 'work')
+      workValues.set(
+        run,
+        valueAttempt(input.catalog, {
+          usage: attempt.usage.payload,
+          recordedUsd: attempt.recordedUsd,
+        }),
+      );
     operations.set(run, new Set([...(operations.get(run) ?? []), attempt.operation]));
   }
+  const coveredByWork = workCoverage(windows, attempts, workValues);
   const partOf = (operation: RouterAttempt['operation'] | undefined): SharedPart | null =>
     operation === 'review' ? 'review' : operation === 'qa' ? 'qa' : null;
   const runsWithResponses = new Set(
@@ -583,12 +754,16 @@ export function analyze(input: AnalysisInput): Analysis {
   for (const event of events) {
     if (event.kind !== 'usage') continue;
     const run = runOf(event);
+    const work = run === undefined ? undefined : workValues.get(run);
     let valuation: Valuation;
     let part: SharedPart | null = null;
     if (PER_RESPONSE.has(event.source.adapter)) {
+      if (coveredByWork(event)) continue;
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
+    } else if (event.source.adapter === WORK && work !== undefined) {
+      valuation = work;
     } else if (ROUTER_CALLS.has(event.source.adapter)) {
       if (run !== undefined && runsWithResponses.has(run)) {
         superseded += 1;

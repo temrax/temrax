@@ -28,6 +28,7 @@ export interface AttributionResult {
 }
 
 interface Window {
+  readonly adapter: string;
   readonly session: string;
   readonly start: string;
   readonly end: string | null;
@@ -68,6 +69,7 @@ function windowsOf(events: readonly ObserverEvent[]): Window[] {
     if (event.payload.edge === 'start') {
       if (!started)
         open.set(key, {
+          adapter: event.source.adapter,
           session: event.context.session!,
           start: event.occurredAt!,
           end: null,
@@ -78,7 +80,27 @@ function windowsOf(events: readonly ObserverEvent[]): Window[] {
       open.delete(key);
     }
   }
-  return [...windows, ...open.values()].filter((window) => Object.keys(window.unit).length > 0);
+  return [...windows, ...open.values()].filter(
+    (window) =>
+      Object.keys(window.unit).length > 0 &&
+      (window.adapter !== 'router-work-result' || window.end !== null),
+  );
+}
+
+// A job refines the Git window of the same delivery. A second job or a different
+// delivery still makes the response ambiguous.
+function holdingUnit(windows: readonly Window[]): WorkUnit | null {
+  const job = windows.find((window) => window.adapter === 'router-work-result');
+  const unit = (job ?? windows[0])!.unit;
+  return windows.every(
+    (window) =>
+      sameUnit(window.unit, unit) ||
+      (job &&
+        window.adapter === 'git-work-window' &&
+        sameUnit(window.unit, { delivery: unit.delivery })),
+  )
+    ? unit
+    : null;
 }
 
 /**
@@ -115,11 +137,12 @@ export function attributeUsage(journalLines: readonly string[]): AttributionResu
               instant(window.start) <= at &&
               (window.end === null || at <= instant(window.end)),
           );
-    const [first] = holding;
-    if (!first) unattributed.push(event.eventId);
-    else if (holding.every((window) => sameUnit(window.unit, first.unit)))
-      attributed.push({ eventId: event.eventId, unit: first.unit });
-    else ambiguous.push(event.eventId);
+    if (holding.length === 0) unattributed.push(event.eventId);
+    else {
+      const unit = holdingUnit(holding);
+      if (unit) attributed.push({ eventId: event.eventId, unit });
+      else ambiguous.push(event.eventId);
+    }
   }
   return { attributed, unattributed, ambiguous, refusedEntries };
 }
