@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
-import { checkRefusal, type Refusal } from './support/work-refusal.ts';
+import { refusalOracle, type Refusal } from './support/work-refusal.ts';
 import { removeWorkFixtures } from './support/work.ts';
 
 after(removeWorkFixtures);
@@ -45,5 +45,6 @@ const refusals: readonly Refusal[] = [
   ],
 ];
 
+const checkRefusal = refusalOracle();
 for (const row of refusals)
   test('work refuses before any start and admits the twin: ' + row[0], () => checkRefusal(row));
