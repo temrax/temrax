@@ -22,6 +22,7 @@ import {
   localGateSource,
   queueGateSourceFor,
   readTelemetryRecord,
+  recordGap,
 } from '@temrax/telemetry';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
@@ -239,6 +240,42 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
   assert.deepEqual(replay.delivery.process, delivery.process);
   assert.equal(replay.line.appended, 0);
   assert.deepEqual(replay.events, events);
+});
+
+test('a marked result at Q binds but supplies neither a verification outcome nor a step', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  collect.world.file('results/verify-result.json', '\uFEFF' + JSON.stringify(collect.result));
+  const { line, delivery, events } = await collect();
+  assert.deepEqual([line.verifyResultsAwaitingBinding, delivery.state], [0, 'not_checked']);
+  const records = events.filter((event) =>
+    ['verify-result', 'verify-step'].includes(event.source.adapter),
+  );
+  assert.deepEqual(records.map((event) => event.source.adapter).sort(), [
+    'verify-result',
+    'verify-step',
+  ]);
+  for (const event of records) {
+    assert.equal(event.kind, 'gap');
+    assert.equal(event.payload.reason, 'invalid_record');
+    assert.equal(event.payload.dimension, 'source');
+  }
+});
+
+test('a marked result at Q with the wrong tree keeps the original file digest in its gap', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'other-tree');
+  const text = '\uFEFF' + JSON.stringify(collect.result);
+  collect.world.file('results/verify-result.json', text);
+  const { line, events } = await collect();
+  assert.equal(line.verifyResultsAwaitingBinding, 1);
+  const expected = recordGap(
+    'verify-result',
+    { ...telemetry, context: {} },
+    sha(text),
+    'missing_source',
+    'attribution',
+  );
+  const gap = events.find((event) => event.source.adapter === 'verify-result');
+  assert.equal(gap?.eventId, eventsOf([expected])[0]!.eventId);
 });
 
 test('the observing writer leaves the gate unknown and the same delivery unchecked', async (t) => {
