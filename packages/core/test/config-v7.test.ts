@@ -10,6 +10,7 @@ import {
   resolveConfig,
   workSettings,
 } from '@temrax/core/config';
+import teamProject from './fixtures/team-project.json' with { type: 'json' };
 
 const model = {
   id: 'profile',
@@ -30,7 +31,7 @@ const project = {
   models: [model],
   router: { assignments: [assignment], timeoutMs: 4000 },
   security: { providerData: [release] },
-  operation: { mode: 'team' },
+  ...teamProject,
   work: { roles: ['build'], maxConcurrentTurns: 3 },
   observation: { measurementLine: true },
 };
@@ -120,7 +121,7 @@ test('a version 6 project carried into version 7 gains only the two new defaults
   const previous = {
     router: project.router,
     models: project.models,
-    operation: project.operation,
+    ...teamProject,
     security: { providerData: [{ ...release, operations: ['review'] }] },
     observation: { namespace: 'example', paths: 'shorten' },
   };
