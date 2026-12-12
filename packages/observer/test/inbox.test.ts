@@ -32,7 +32,7 @@ test('emit is synchronous: it returns a plain outcome, not a promise', (t) => {
 test('a refused candidate writes nothing and says why', (t) => {
   const root = world(t, { repository: false });
   const observer = observation(root);
-  assert.deepEqual(observer.emit({ ...intervention(), schemaVersion: 2 }), {
+  assert.deepEqual(observer.emit({ ...intervention(), schemaVersion: 3 }), {
     status: 'refused',
     reason: 'unsupported_version',
   });

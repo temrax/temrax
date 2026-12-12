@@ -1,10 +1,16 @@
 // What makes two events with one id the same event. A version is a stored attribute only: it never
 // decides identity or acceptance into the journal. So the comparison leaves out the time an event
 // was observed and every version attribute: the event schema version, the adapter's version and the
-// source's format version. A source read again under another version is the same event, and the
+// source's format and client versions. A source read again under another version is the same event, and the
 // journal keeps the attributes of its first reading. The content is written with the keys of every
 // object in sorted order, so the order in which a source or a reader wrote them never counts.
-import type { ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  ObserverEventRefusal,
+  readJournalEntry,
+  type ObservationStream,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
+import { isText, readList } from './read-list.ts';
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -18,12 +24,80 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The event's content as compared between two readings: no observation time, no version. */
-export function comparableContent(event: ObserverEvent): string {
+// A version 1 reading cannot contradict facts its schema could not express.
+function originalPayload(event: ObserverEvent) {
+  if (event.schemaVersion === 1) return event.payload;
+  switch (event.kind) {
+    case 'usage': {
+      const { provider, model, billing, tokens } = event.payload;
+      return { provider, model, billing, tokens };
+    }
+    case 'review_outcome': {
+      const { operation, status, verdict, findings, result } = event.payload;
+      return { operation, status, verdict, findings, result };
+    }
+    case 'verification_outcome': {
+      const { run, candidate, status, complete, gateValid } = event.payload;
+      return { run, candidate, status, complete, gateValid };
+    }
+    case 'merge': {
+      const { delivery, commit } = event.payload;
+      return { delivery, commit };
+    }
+    default:
+      return event.payload;
+  }
+}
+
+/** Preserve the original canonical form for existing disclosure IDs. */
+export function comparableContent(
+  event: ObserverEvent,
+  version: ObserverEvent['schemaVersion'] = event.schemaVersion,
+): string {
   return canonical({
     ...event,
     schemaVersion: null,
     observedAt: null,
-    source: { ...event.source, adapterVersion: null, formatVersion: null },
+    source: { adapter: event.source.adapter, adapterVersion: null, formatVersion: null },
+    payload: version === 1 ? originalPayload(event) : event.payload,
   });
+}
+
+export function sameContent(a: ObserverEvent, b: ObserverEvent): boolean {
+  const shared = a.schemaVersion === 1 || b.schemaVersion === 1 ? 1 : 2;
+  return comparableContent(a, shared) === comparableContent(b, shared);
+}
+
+// Every entry is read with the journal reader; an event repeated with the same content (an emitter
+// that sent it twice, or a source read again under another version) is read once, and an id that
+// names different content apart from the version attributes is left out whole.
+export function readEvents(given: readonly string[], stream?: ObservationStream) {
+  const lines = readList(given, isText, 'journalLines');
+  const first: ObserverEvent[] = [];
+  const comparisons = new Map<string, ObserverEvent>();
+  const conflicting = new Set<string>();
+  let refused = 0;
+  let duplicates = 0;
+  for (const line of lines) {
+    let event: ObserverEvent;
+    try {
+      event = readJournalEntry(line).event;
+    } catch (error) {
+      if (!(error instanceof ObserverEventRefusal)) throw error;
+      refused += 1;
+      continue;
+    }
+    if (stream !== undefined && event.stream !== stream) continue;
+    const earlier = comparisons.get(event.eventId);
+    if (earlier === undefined) {
+      first.push(event);
+      comparisons.set(event.eventId, event);
+    } else if (sameContent(earlier, event)) {
+      duplicates += 1;
+      // A matching v2 reading covers all v1 facts and can also detect a later v2 conflict.
+      if (event.schemaVersion > earlier.schemaVersion) comparisons.set(event.eventId, event);
+    } else conflicting.add(event.eventId);
+  }
+  const events = first.filter((item) => !conflicting.has(item.eventId));
+  return { events, refused, duplicates, conflicting: conflicting.size };
 }

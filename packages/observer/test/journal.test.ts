@@ -3,7 +3,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
 import {
@@ -335,4 +343,20 @@ test('git-ref: objects of an append whose ref never moved stay unreachable; the 
   for await (const line of destination.lines()) lines.push(line);
   assert.deepEqual(lines, [...first, ...winner]);
   assert.equal(read.entries.length, 2);
+});
+
+test('the recorded version 1 lines still form the same chain with the same event values', async () => {
+  const text = readFileSync(new URL('./fixtures/recorded-journal.jsonl', import.meta.url), 'utf8');
+  const lines = text.trimEnd().split('\n');
+  const journal = await readJournal({
+    async *lines() {
+      yield* lines;
+    },
+  });
+  assert.equal(lines.length, 24);
+  assert.deepEqual([journal.invalid, journal.outOfChain], [0, 0]);
+  assert.deepEqual(
+    journal.entries,
+    lines.map((line) => JSON.parse(line)),
+  );
 });

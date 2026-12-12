@@ -1,7 +1,9 @@
 import type { TelemetryContext } from '@temrax/core/observation';
+import { hasFixedSecret } from '@temrax/schema/json-text';
+import version2 from '@temrax/schema/observer-event-v2.schema.json' with { type: 'json' };
 import {
   ObserverEventRefusal,
-  parseObserverEvent,
+  readObserverEvent,
   type EventContext,
   type GapPayload,
   type ObserverEvent,
@@ -11,8 +13,17 @@ import { sha256 } from './record.ts';
 type Kind = ObserverEvent['kind'];
 export type PayloadOf<K extends Kind> = Extract<ObserverEvent, { kind: K }>['payload'];
 
+// Source formats admit wider effort strings. Only the added fact can be lost here.
+const key = new RegExp(version2.$defs.key.pattern, 'u');
+export function usageEffort(value: string | null): string | null {
+  return value !== null && key.test(value) && !hasFixedSecret([value]) ? value : null;
+}
+
 /** What every event read from one record shares. */
 export interface RecordFrame {
+  /** Writers opt in together with the payload and source changes. */
+  readonly schemaVersion?: 2;
+  readonly clientVersion?: string | null;
   readonly adapter: string;
   readonly adapterVersion: number;
   /** The observed format version; `null` only for a gap whose version is unknown. */
@@ -61,7 +72,7 @@ export function buildEventLine<K extends Kind>(
   occurredAt: string | null = null,
 ): string {
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: frame.schemaVersion ?? 1,
     kind,
     eventId: eventId(frame, kind, place),
     occurredAt,
@@ -71,6 +82,7 @@ export function buildEventLine<K extends Kind>(
       adapter: frame.adapter,
       adapterVersion: frame.adapterVersion,
       formatVersion: frame.formatVersion,
+      ...(frame.schemaVersion === 2 ? { clientVersion: frame.clientVersion ?? null } : {}),
     },
     context: contextOf(frame),
     payload,
@@ -79,7 +91,7 @@ export function buildEventLine<K extends Kind>(
 
 export function isValidEvent(line: string): boolean {
   try {
-    parseObserverEvent(line);
+    readObserverEvent(line);
     return true;
   } catch (error) {
     if (error instanceof ObserverEventRefusal) return false;
@@ -88,7 +100,7 @@ export function isValidEvent(line: string): boolean {
 }
 
 /**
- * One event of schema version 1 as a JSON line that `parseObserverEvent` reads. A value the
+ * One event as a JSON line that `readObserverEvent` reads. A value the
  * schema refuses (a path in a model name, free text in a catalogue name) never leaves an adapter:
  * the line becomes a gap `source`/`invalid_record` at the same place. Only a context that cannot
  * form any valid event is a `TypeError`.

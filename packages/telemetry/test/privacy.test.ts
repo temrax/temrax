@@ -12,7 +12,7 @@ import {
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '../src/index.ts';
-import { parseObserverEvent } from '@temrax/schema/observer-event';
+import { readObserverEvent } from '@temrax/schema/observer-event';
 import { fixtureObject, fixtureText, recordOf, telemetry } from './support.ts';
 
 const canary = (label: string) => ['canary', label, 'f00d'].join('-');
@@ -31,14 +31,14 @@ function assertNoContent(lines: readonly string[], canaries: readonly string[]) 
   assert.ok(lines.length > 0);
   for (const line of lines) {
     // Each line is a valid event even when the adapter is called directly, without the reader.
-    parseObserverEvent(line);
+    readObserverEvent(line);
     for (const text of canaries) assert.ok(!line.includes(text), `carried: ${text}`);
     for (const value of stringsOf(JSON.parse(line)))
       assert.doesNotMatch(value, /[\s/\\@]/u, `a string with space, slash or at sign: ${value}`);
   }
 }
 
-test('a router result carries no job id, cause, omission, effort or path into an event', () => {
+test('a router result carries no job id, cause, omission, free-text effort or path into an event', () => {
   const job = canary('job');
   const finished = fixtureObject('router-result-v1.json');
   finished.job = job;
@@ -71,12 +71,13 @@ test('a router result carries no job id, cause, omission, effort or path into an
 });
 
 test('a verify record carries no run id; one with scope, branch, steps or paths is not read', () => {
+  const bound = { ...telemetry, context: { delivery: 'example-delivery-7' } };
   const run = canary('run');
   const record = { ...fixtureObject('verify-result-recorded.json'), run };
   for (const input of [record, { ...record, candidate: null }])
     for (const lines of [
-      readTelemetryRecord(verifyResultSource, recordOf(input), telemetry),
-      verifyResultSource.decode(recordOf(input), 'recorded-1', telemetry),
+      readTelemetryRecord(verifyResultSource, recordOf(input), bound),
+      verifyResultSource.decode(recordOf(input), 'recorded-1', bound),
     ])
       assertNoContent(lines, [run]);
   const carrying = {
@@ -90,7 +91,7 @@ test('a verify record carries no run id; one with scope, branch, steps or paths 
     window: { from: canary('window'), reds: [sentence] },
     process: { note: canary('process') },
   };
-  assertNoContent(readTelemetryRecord(verifyResultSource, recordOf(carrying), telemetry), [
+  assertNoContent(readTelemetryRecord(verifyResultSource, recordOf(carrying), bound), [
     run,
     canary('prompt'),
     canary('answer'),
@@ -103,7 +104,7 @@ test('a verify record carries no run id; one with scope, branch, steps or paths 
     canary('process'),
   ]);
   assert.throws(
-    () => verifyResultSource.decode(recordOf(carrying), 'recorded-1', telemetry),
+    () => verifyResultSource.decode(recordOf(carrying), 'recorded-1', bound),
     TelemetryRecordRefusal,
   );
 });
