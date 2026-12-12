@@ -4,11 +4,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { resolveConfig } from '@temrax/core/config';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { judgeServerVerify, type RunArtifact, type RunContext } from '@temrax/gate';
 import { nodeTestCommand, nodePartStep, nodeRunner } from '@temrax/runner-node';
 import { parseCiRecord, type CiVerifyPlanV2, type CiVerifyRunV2 } from '@temrax/schema/ci';
 import {
   parseVerifyRecord,
+  type Confirmation,
   type GreenRecord,
   type PlanApprovalV2,
   type StepBody,
@@ -88,10 +91,28 @@ const scaffold = planScaffold({
   basePlan: original,
   inventory: unlistedInventory(original),
 });
+const singleUser = resolveConfig();
+const team = resolveConfig({ project: JSON.stringify({ schemaVersion: 5, ...teamProject }) });
 const confirmation: PlanApprovalV2 = {
-  ...approvalOf(scaffold, { mode: 'team' }),
+  ...approvalOf(scaffold),
   schemaVersion: 2,
   subject: { base: BASE, head, tree: TREE },
+};
+const approved: PlanApprovalV2 = {
+  ...confirmation,
+  growth: {
+    ...confirmation.growth,
+    decision: 'approved',
+    approver: { role: 'owner', profile: null },
+  },
+};
+const actor = { role: 'architect', profile: 'toy-architect', account: 'toy-owner' } as const;
+const teamConfirmation: Confirmation = {
+  ...confirmation,
+  schemaVersion: 3,
+  mode: 'team',
+  approver: actor,
+  growth: { initial: confirmation.scaffold, previous: null, decision: 'approved', approver: actor },
 };
 const ordered = (values: readonly string[]) => [...values].sort();
 const bytes = (value: unknown) => Buffer.from(canonicalJson(value));
@@ -102,9 +123,9 @@ const split = [
 ];
 
 interface Change {
+  confirmation?: Confirmation;
   lists?: string[][];
   extraCase?: boolean;
-  approved?: boolean;
   red?: boolean;
   old?: boolean;
   foreign?: boolean;
@@ -115,7 +136,7 @@ interface Change {
   changeGreen?: (record: GreenRecord) => GreenRecord;
 }
 
-function matrix(history: History | null, change: Change = {}) {
+function matrix(history: History | null, change: Change = {}, config = singleUser) {
   const lists = change.lists ?? split;
   const single = lists.length === 1;
   const tests = lists.map((list, at) => (single ? node : nodePartStep(node, list, at + 1)!));
@@ -123,16 +144,7 @@ function matrix(history: History | null, change: Change = {}) {
     ...common,
     groups: [{ group: 'suite', steps: [...fixed, ...tests] }],
   });
-  const confirmed: PlanApprovalV2 = change.approved
-    ? {
-        ...confirmation,
-        growth: {
-          ...confirmation.growth,
-          decision: 'approved',
-          approver: { role: 'owner', profile: null },
-        },
-      }
-    : confirmation;
+  const confirmed = change.confirmation ?? confirmation;
   const records = new Map(
     [original, execution, contract, scaffold, confirmed].map((record) => [
       recordDigest(record),
@@ -286,7 +298,7 @@ function matrix(history: History | null, change: Change = {}) {
       digest,
       plans,
       jobs,
-      { history, threshold: 20 },
+      { history, threshold: 20, config },
     );
   }
   return { judge, artifacts, digests, plan, digest, records };
@@ -326,8 +338,18 @@ function donor(): History {
   };
 }
 
+test('G checks a parted plan against the operation mode of its own base', () => {
+  const change = { confirmation: teamConfirmation };
+  assert.equal(matrix(null, change, team).judge().status, 'verified');
+  for (const mismatch of [
+    matrix(null, change, singleUser),
+    matrix(null, { confirmation: approved }, team),
+  ])
+    assert.deepEqual(mismatch.judge(), { status: 'refused', code: 'plan_unreadable' });
+});
+
 test('a single v2 job must supply exactly the green record G reconstructs', () => {
-  const single = { lists: [members], approved: true };
+  const single = { lists: [members], confirmation: approved };
   assert.equal(matrix(null, single).judge().status, 'verified');
   const changes: Record<string, (record: GreenRecord) => GreenRecord> = {
     steps: (green) => ({ ...green, steps: green.steps.slice(1) }),
@@ -398,7 +420,10 @@ test('the join requires both jobs once and counts both before green', () => {
     status: 'growth_blocked',
     reason: 'growth_unapproved',
   });
-  assert.equal(matrix(history, { extraCase: true, approved: true }).judge().status, 'verified');
+  assert.equal(
+    matrix(history, { extraCase: true, confirmation: approved }).judge().status,
+    'verified',
+  );
   assert.equal(matrix(null).judge().status, 'growth_blocked');
 });
 
@@ -412,16 +437,19 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     new Map([['node', { executable: tool, args: [] }]]),
   );
   const command = await partCommand();
-  function prepare(approved: boolean) {
-    const { plan, records } = matrix(null, { approved });
+  function prepare(confirmation: Confirmation) {
+    const { plan, records } = matrix(null, { confirmation });
     const planFolder = join(root, plan.confirmation);
     const evidence = join(planFolder, 'evidence');
     mkdirSync(evidence, { recursive: true });
     for (const [id, content] of records) writeFileSync(join(evidence, id), content);
     return { plan, planFolder };
   }
-  const approved = prepare(true);
-  const unapproved = prepare(false);
+  const plans = {
+    approved: prepare(approved),
+    within: prepare(confirmation),
+    team: prepare(teamConfirmation),
+  };
 
   // The oracle names the original fixed checks and members. It never asks V which steps to expect.
   const first = ordered([...fixed.map((step) => step.label), 'a,b']);
@@ -430,29 +458,33 @@ test('V admits the full selection, checks growth, then dispatches just its part 
   const labels = (steps: readonly StepBody[]) =>
     ordered(steps.map((step) => (step.class === 'test' ? step.members.join(',') : step.label)));
   interface JobChange {
+    teamBase?: boolean;
+    plan?: keyof typeof plans;
     attempt?: number;
     foreignPartition?: boolean;
     extraTool?: boolean;
     otherEnvironment?: boolean;
     replan?: boolean;
     omitFormat?: boolean;
-    noGrowthApproval?: boolean;
   }
   const rows: [JobChange, number, string, string[]][] = [
+    [{ plan: 'team', teamBase: true }, 2, 'ran', second],
+    [{ plan: 'team' }, 2, 'plan_unreadable', []],
+    [{ teamBase: true }, 2, 'plan_unreadable', []],
     [{ attempt: 1 }, 2, 'plan_unreadable', []],
     [{ foreignPartition: true }, 2, 'plan_unreadable', []],
     [{ extraTool: true }, 2, 'plan_unreadable', []],
     [{ otherEnvironment: true }, 2, 'environment_mismatch', []],
     [{ replan: true }, 2, 'plan_mismatch', []],
     [{ omitFormat: true }, 2, 'verification_blocked', []],
-    [{ noGrowthApproval: true }, 2, 'verification_blocked', []],
+    [{ plan: 'within' }, 2, 'verification_blocked', []],
     [{}, 1, 'ran', first],
     [{}, 2, 'ran', second],
     [{ attempt: 3 }, 2, 'ran', second],
   ];
   for (const [row, [change, index, expected, dispatched]] of rows.entries()) {
     const name = JSON.stringify({ index, ...change });
-    const { plan, planFolder } = change.noGrowthApproval ? unapproved : approved;
+    const { plan, planFolder } = plans[change.plan ?? 'approved'];
     const parts = plan.parts.map((part) =>
       change.foreignPartition && part.index === index ? { ...part, files: '0'.repeat(64) } : part,
     );
@@ -484,6 +516,7 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     };
     let starts = 0;
     const job = checkout({
+      config: change.teamBase ? team : singleUser,
       group: subject.group,
       replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
       incomplete: change.omitFormat ?? false,
@@ -535,6 +568,13 @@ test('V admits the full selection, checks growth, then dispatches just its part 
         expected === 'ran' ? (index === 1 ? ['a', 'b'] : ['c', 'd']) : [],
         name,
       );
+    }
+    if (expected === 'ran')
+      assert.equal(job.stored?.approval.binding.basePlan, plan.executionPlan, name);
+    if (change.plan === 'team' && expected === 'ran') {
+      assert.equal(job.stored?.approval.schemaVersion, 3);
+      assert.deepEqual(job.stored?.approval.approver, actor);
+      assert.deepEqual(job.stored?.approval.growth.approver, actor);
     }
     assert.equal(starts, expected === 'ran' ? 1 : 0, name);
     assert.deepEqual(

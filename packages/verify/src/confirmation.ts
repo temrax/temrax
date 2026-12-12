@@ -1,6 +1,6 @@
 // The confirmation of stage 1b (REQ-VERIFY-024, `docs/design/verify-contracts.md`, "The
 // confirmation"): the architect confirms the scaffold of the merge the launcher predicts for a pull
-// request, before the enqueue, in a version-2 plan approval that names the request's subject. This
+// request, before the enqueue, in a plan approval that names the request's subject. This
 // module forms that merge and judges the change against the contract's scope; the command plans,
 // counts and stores as `approve` does.
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
@@ -12,6 +12,8 @@ import type {
   VerifyRecordKind,
   VerifyRecords,
 } from '@temrax/schema/verify';
+import type { EffectiveConfig } from '@temrax/core/config';
+import { isConfirmation } from './approval.ts';
 import { type ApprovalStore } from './approval-store.ts';
 import { readCanonicalRecord } from './canonical.ts';
 import { checkStoreRef, readStoreBlob, readStoreEntries, readStoreTip } from './digest-store.ts';
@@ -206,13 +208,14 @@ function storedKind(text: string): VerifyRecordKind {
 
 /**
  * The digests of the stored confirmations of `subject` under `contract` (the contract head's
- * digest), sorted: version-2 plan approvals whose subject is exactly this base, head and tree.
+ * digest), sorted: plan approvals whose subject is exactly this base, head and tree.
  * Every stored record is read exactly; a record the store's readers refuse refuses (`forged_record`).
  */
 export async function storedConfirmations(
   store: ApprovalStore,
   subject: PlanSubject,
   contract: string,
+  config: EffectiveConfig,
 ): Promise<string[]> {
   await checkStoreRef(store, broken);
   const tip = await readStoreTip(store, broken);
@@ -233,7 +236,7 @@ export async function storedConfirmations(
     if (kind !== 'plan-approval') continue;
     const approval = record as VerifyRecords['plan-approval'];
     if (
-      approval.schemaVersion === 2 &&
+      isConfirmation(approval, config) &&
       approval.subject.base === subject.base &&
       approval.subject.head === subject.head &&
       approval.subject.tree === subject.tree &&

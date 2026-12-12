@@ -22,7 +22,13 @@ export {
   type StepDraft,
 } from './plan.ts';
 export { bindingDifferences, bindingFields, planBinding, type BindingInput } from './binding.ts';
-export { checkApproval, type ApprovalContext, type ApprovalVerdict } from './approval.ts';
+export {
+  approvalAccountAllowed,
+  isConfirmation,
+  checkApproval,
+  type ApprovalContext,
+  type ApprovalVerdict,
+} from './approval.ts';
 export {
   readApproval,
   readStoredRecord,

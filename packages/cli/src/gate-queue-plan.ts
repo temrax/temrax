@@ -28,6 +28,7 @@ import {
   environmentProfileDigest,
   HistoryRefusal,
   isAncestor,
+  isConfirmation,
   planBinding,
   planServerRun,
   readHistory,
@@ -416,7 +417,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const records = new Map<string, unknown>();
     for (const entry of approvals.records) {
       records.set(entry.digest, entry.record);
-      if (entry.kind === 'plan-approval' && entry.record.schemaVersion === 2)
+      if (entry.kind === 'plan-approval' && isConfirmation(entry.record, configuration.config))
         stored.push({ digest: entry.digest, approval: entry.record });
     }
     const ancestors = new Set<string>();

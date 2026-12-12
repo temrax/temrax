@@ -5,9 +5,9 @@
 import { realpathSync } from 'node:fs';
 import { ghCommand } from '@temrax/ci-github-actions';
 import { AdapterRefusal } from '@temrax/core/vcs';
-import type { PullTarget, Vcs } from '@temrax/core/vcs';
-import { githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
-import { localReportStore, openLocalVcs } from '@temrax/vcs-local';
+import type { AccountReader, PullRequest, PullTarget, Vcs } from '@temrax/core/vcs';
+import { githubAccount, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
+import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from './host.ts';
@@ -36,6 +36,18 @@ export function vcsChoice(host: Host, options: ParsedOptions): VcsChoice {
     throw new CliRefusal('invalid_option', 'option --gh is taken with --vcs github only');
   const gh = vcs === 'github' ? hostPath(host, requiredValue(options, '--gh'), '--gh') : null;
   return { vcs, gh };
+}
+
+/** Verification needs only the adapter's account read, even in a non-bare checkout. */
+export function approvalAccount(
+  host: Host,
+  chosen: VcsChoice,
+  target: GitRepository,
+): AccountReader {
+  if (chosen.vcs === 'local')
+    return { currentAccount: async () => localAccount(await commonFolder(target)) };
+  const gh = chosen.gh!;
+  return { currentAccount: () => githubAccount(host.github?.(gh) ?? ghCommand({ program: gh })) };
 }
 
 /** The real path of a repository's common Git directory, where its refs live. */

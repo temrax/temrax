@@ -3,7 +3,8 @@
 // store and read back exactly. The checks run in a fixed order and the first that fails decides;
 // each failure is a refusal with a structured reason (REQ-CORE-012), and nothing is written on any.
 // `docs/design/verdict-record.md` and `docs/design/review-command.md` are the notes.
-import { fromVersion5 } from '@temrax/core/config';
+import { actingAccount } from '@temrax/core/vcs';
+import { fromVersion5, operationSettings } from '@temrax/core/config';
 import { createHash } from 'node:crypto';
 import type { EffectiveConfig, EffectiveConfigFromV5 } from '@temrax/core/config';
 import {
@@ -21,6 +22,7 @@ import {
   parseGovernanceRecord,
   type GovernanceRecords,
   type RoleResult,
+  type ReviewAttestation,
   type Verdict,
 } from '@temrax/schema/governance';
 import type { Result } from '@temrax/schema';
@@ -46,10 +48,7 @@ type FinishedJob = Extract<Result, { status: 'finished' }>;
 type FinishedReview = Extract<FinishedJob, { operation: 'review' }>;
 type FinishedReport = Extract<FinishedJob, { operation: 'qa' | 'role' }>;
 /** The parts a verdict and a role result share. */
-type ReviewParts = Pick<
-  Verdict,
-  'schemaVersion' | 'binding' | 'profile' | 'job' | 'readProfile' | 'team'
->;
+type ReviewParts = ReviewAttestation & Pick<Verdict, 'binding' | 'profile' | 'job' | 'readProfile'>;
 
 function refused<C extends string>(
   code: C,
@@ -125,10 +124,11 @@ function reviewParts(
   input: VerdictInput,
   result: FinishedJob,
   used: Verdict['profile']['used'],
+  attestation: ReviewAttestation,
 ): ReviewParts {
   const { assigned, request, chain } = input;
   return {
-    schemaVersion: 1,
+    ...attestation,
     binding: {
       repository: input.repository,
       pullRequest: input.pullRequest,
@@ -159,7 +159,6 @@ function reviewParts(
       result: createHash('sha256').update(resultText(result), 'utf8').digest('hex'),
     },
     readProfile: input.readProfile,
-    team: null,
   };
 }
 
@@ -167,9 +166,10 @@ function verdictOf(
   input: VerdictInput,
   result: FinishedReview,
   used: Verdict['profile']['used'],
+  attestation: ReviewAttestation,
 ): Verdict {
   return {
-    ...reviewParts(input, result, used),
+    ...reviewParts(input, result, used, attestation),
     kind: 'verdict',
     familyMode: input.assigned.familyMode,
     verdictLine: result.verdictLine,
@@ -185,9 +185,10 @@ function roleResultOf(
   input: RoleResultInput,
   result: FinishedReport,
   used: Verdict['profile']['used'],
+  attestation: ReviewAttestation,
 ): RoleResult {
   return {
-    ...reviewParts(input, result, used),
+    ...reviewParts(input, result, used, attestation),
     kind: 'role-result',
     operation: input.operation,
     state: result.reportState,
@@ -216,7 +217,11 @@ async function writeRecord<K extends ReviewKind>(
   input: VerdictInput,
   config: EffectiveConfig,
   operation: FinishedJob['operation'],
-  build: (result: FinishedJob, used: Verdict['profile']['used']) => GovernanceRecords[K],
+  build: (
+    result: FinishedJob,
+    used: Verdict['profile']['used'],
+    attestation: ReviewAttestation,
+  ) => GovernanceRecords[K],
 ): Promise<Written<GovernanceRecords[K]> | VerdictRefused> {
   if (!fromVersion5(config)) return refused('review_unconfigured');
   const kinds = collisions(config);
@@ -233,7 +238,13 @@ async function writeRecord<K extends ReviewKind>(
   const used = checkUsedProfile(input.assigned, input.chain);
   if (used.status === 'blocked')
     return refused(used.reason.code as VerdictRefusalCode, used.reason.detail);
-  const record = build(result, used.used);
+  let attestation: ReviewAttestation = { schemaVersion: 1, team: null };
+  if (operationSettings(config).mode === 'team') {
+    const account = await actingAccount(input.vcs);
+    if (account === null) return refused('account_unavailable');
+    attestation = { schemaVersion: 2, team: { account } };
+  }
+  const record = build(result, used.used, attestation);
   const refusal = readerRefusal(record);
   if (refusal !== null) return refused('invalid_record', { refusal });
   const digest = governanceRecordDigest(record);
@@ -265,8 +276,8 @@ export async function writeVerdict(
   input: VerdictInput,
   config: EffectiveConfig,
 ): Promise<VerdictWrite> {
-  return writeRecord(store, input, config, 'review', (result, used) =>
-    verdictOf(input, result as FinishedReview, used),
+  return writeRecord(store, input, config, 'review', (result, used, attestation) =>
+    verdictOf(input, result as FinishedReview, used, attestation),
   );
 }
 
@@ -279,8 +290,8 @@ export async function writeRoleResult(
   input: RoleResultInput,
   config: EffectiveConfig,
 ): Promise<RoleResultWrite> {
-  return writeRecord(store, input, config, input.operation, (result, used) =>
-    roleResultOf(input, result as FinishedReport, used),
+  return writeRecord(store, input, config, input.operation, (result, used, attestation) =>
+    roleResultOf(input, result as FinishedReport, used, attestation),
   );
 }
 

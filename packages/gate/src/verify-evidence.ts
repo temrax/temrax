@@ -7,7 +7,7 @@ import {
   type Dispatch,
   type PlanBinding,
   type StepClass,
-  type PlanApprovalV2,
+  type Confirmation,
   type PlanScaffold,
   type StepRecord,
   type BasePlan,
@@ -124,7 +124,7 @@ export function passedStep(
 export function blockedGrowth(
   growth: ServerGrowth,
   basis: ServerBasis,
-  approval: PlanApprovalV2,
+  approval: Confirmation,
   scaffold: PlanScaffold,
   basePlan: BasePlan,
   steps: readonly StepRecord[],

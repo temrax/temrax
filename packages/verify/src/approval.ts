@@ -1,6 +1,13 @@
 // The rules a plan approval must meet before its plan may start (REQ-VERIFY-004 to -006, claim 2).
+import {
+  mergeGovernanceSettings,
+  operationSettings,
+  type EffectiveConfig,
+} from '@temrax/core/config';
+import { isVcsAccount } from '@temrax/core/vcs';
 import type {
   BasePlan,
+  Confirmation,
   ContractHead,
   PlanApproval,
   PlanBinding,
@@ -10,7 +17,34 @@ import { bindingDifferences } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import { mandatoryGroups, type MandatoryReason } from './plan.ts';
 
+/** Only an approval that can count under the protected base may be used again. */
+export function approvalAccountAllowed(approval: PlanApproval, config: EffectiveConfig): boolean {
+  if (!config || operationSettings(config).mode !== approval.mode) return false;
+  if (approval.mode === 'single-user') return true;
+  if (approval.schemaVersion !== 3 || !isVcsAccount(approval.approver.account)) return false;
+  const growth = approval.growth.approver;
+  return (
+    growth === null ||
+    mergeGovernanceSettings(config).approvers.some(
+      (account) => account.toLowerCase() === growth.account.toLowerCase(),
+    )
+  );
+}
+
+/** A regular team approval has no subject and can never stand in for a confirmation. */
+export function isConfirmation(
+  approval: PlanApproval,
+  config: EffectiveConfig,
+): approval is Confirmation {
+  return (
+    approval.schemaVersion !== 1 &&
+    approval.subject !== null &&
+    approvalAccountAllowed(approval, config)
+  );
+}
+
 export interface ApprovalContext {
+  readonly config: EffectiveConfig;
   /** The binding recomputed from the candidate as it is now. */
   readonly binding: PlanBinding;
   /** The scaffold recomputed under that binding. */
@@ -58,8 +92,8 @@ export async function checkApproval(
   const fields: string[] = bindingDifferences(approval.binding, context.binding);
   if (approval.scaffold !== recordDigest(context.scaffold)) fields.push('scaffold');
   if (fields.length > 0) return { valid: false, reason: 'stale_plan', fields };
-  // Team approvals are bound records of the team mode (REQ-VERIFY-024), which P4 does not provide.
-  if (approval.mode !== 'single-user') return { valid: false, reason: 'unsupported_mode' };
+  if (!approvalAccountAllowed(approval, context.config))
+    return { valid: false, reason: 'unsupported_mode' };
   if (approval.approver.role !== 'architect')
     return { valid: false, reason: 'approver_not_architect' };
   const scaffoldGroups = new Set(context.scaffold.groups.map((group) => group.group));

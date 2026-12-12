@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
 import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
 import {
   parseVerifyRecord,
@@ -283,7 +284,7 @@ function world(options: WorldOptions = {}): World {
     kind: 'plan-approval',
     binding: confirmedBinding,
     scaffold: scaffoldDigest,
-    mode: path === 'correspondence' ? 'team' : 'single-user',
+    mode: 'single-user',
     approver: { role: 'architect', profile: 'toy-architect' },
     decisions,
     growth,
@@ -598,6 +599,7 @@ function admit(w: World, options: VerifyOptions = {}, edit?: Edit): VerifyRunAdm
  * sets the basis and the server approval's growth basis is its own scaffold.
  */
 const firstRun: ServerGrowth = {
+  config: resolveConfig(),
   history: {
     manifest: {} as History['manifest'],
     index: {
@@ -679,7 +681,7 @@ test('the consistent world: V is verified under the server approval the spec der
     basePlan: digestOf(planAt(B)),
   });
   assert.equal(approval.scaffold, digestOf(parts.derived.scaffold));
-  assert.equal(approval.mode, 'team');
+  assert.equal(approval.mode, 'single-user');
   assert.deepEqual(approval.approver, { role: 'architect', profile: 'toy-architect' });
   assert.deepEqual(approval.subject, { base: B, head: H, tree: T });
   assert.deepEqual(approval.decisions, w.confirmation.decisions);

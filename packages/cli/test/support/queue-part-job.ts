@@ -2,7 +2,7 @@
 // Supply the checkout, adapter, approval store, admission answer and dispatches at their
 // module boundaries. No repository, helper, slot or candidate process is started.
 import { registerHooks } from 'node:module';
-import { resolveConfig } from '@temrax/core/config';
+import type { EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import type { BasePlan, StepBody } from '@temrax/schema/verify';
 import {
@@ -66,6 +66,7 @@ export async function partCommand(): Promise<typeof import('../../src/verify.ts'
 }
 
 interface Checkout {
+  config: EffectiveConfig;
   group: string;
   replan: BasePlan;
   incomplete: boolean;
@@ -93,7 +94,7 @@ export function runVerification(): never {
   throw Error('a part entered whole-plan verification');
 }
 export function baseConfiguration() {
-  const config = resolveConfig();
+  const { config } = job;
   return { config, settings: evidenceSettings(config), digest: job.replan.configuration };
 }
 export const readBase = baseConfiguration;

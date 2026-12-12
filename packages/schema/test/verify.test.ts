@@ -56,8 +56,7 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
   for (const kind of verifyRecordKinds) {
     const text = json(read(kind));
     assert.deepEqual(parseVerifyRecord(text, kind), JSON.parse(text));
-    // The contract head and the plan approval also read version 2; every other kind only version 1.
-    const next = kind === 'contract-head' || kind === 'plan-approval' ? 3 : 2;
+    const next = kind === 'plan-approval' ? 4 : kind === 'contract-head' ? 3 : 2;
     refused(
       text.replace('"schemaVersion":1', `"schemaVersion":${next}`),
       kind,
@@ -657,6 +656,38 @@ function confirmation(change: (record: Json) => void = () => {}): string {
   change(record);
   return json(record);
 }
+
+test('team plan approval and confirmation require a bound account', () => {
+  const team = (change: (record: Json) => void) =>
+    confirmation((record) => {
+      record.schemaVersion = 3;
+      record.mode = 'team';
+      record.approver.account = 'example-architect';
+      record.growth.approver = { ...record.approver };
+      change(record);
+    });
+  accepted(
+    team(() => {}),
+    'plan-approval',
+  );
+  accepted(
+    team((a) => {
+      a.subject = null;
+      a.growth.approver.account = 'Example-Architect';
+    }),
+    'plan-approval',
+  );
+  for (const change of [
+    (a: Json) => delete a.approver.account,
+    (a: Json) => (a.approver.profile = null),
+    (a: Json) => (a.mode = 'single-user'),
+    (a: Json) => delete a.subject,
+    (a: Json) => (a.subject.base = commit('e')),
+    (a: Json) => (a.subject.head = digest('d')),
+    (a: Json) => (a.growth.approver.account = 'another'),
+  ])
+    refused(team(change), 'plan-approval', 'invalid_document', String(change));
+});
 
 test('REQ-VERIFY-024, stage 1b: a version-2 approval names its subject, made by the architect with a model profile', () => {
   const text = confirmation();
