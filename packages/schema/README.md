@@ -11,6 +11,15 @@ Each attempt records its sent view and request digests, applied model and effort
 
 Version 1 is frozen. Any widening or narrowing of accepted instances or change in field meaning requires a new integer version. Keep old readers and version-stamped examples. Hand-written discriminated types avoid a generator. JSON Schema defines structure, and unsupported schema keywords, references or dialects fail at reader initialization. A frozen fixture corpus, independently authored decision table and comparison with a reference JSON Schema evaluator test the contract without adding a package dependency.
 
+## Work results
+
+Version 2 is the [work result](../../docs/design/work-result.md). The package exports
+`./result-v2.schema.json` and `@temrax/schema/work-result` with `parseWorkResult(text)`,
+`WorkResult`, `WorkAttempt` and `WorkResultRefusal`. The reader accepts only version 2 and
+checks the whole turn, including the delivery and both commits, the single subscription
+attempt and the report state. It uses the same refusal codes as version 1 plus `secret_value`
+for a fixed secret pattern. The version 1 reader and its accepted documents stay unchanged.
+
 # Configuration versions
 
 `@temrax/schema/config` exports `parseConfig(text)`, which reads the exact integer `schemaVersion` and validates against `config-v1.schema.json`, `config-v2.schema.json`, `config-v3.schema.json`, `config-v4.schema.json` or `config-v5.schema.json`. Version 1 is frozen and its schema file is pinned by hash in the tests. Version 2 equals version 1 except for its version constant and the opened `observation` section: `destination` (`file` or `git-ref`), `namespace` (lowercase words joined by single hyphens, at most 32 characters), `freeText` (boolean), `paths` (`shorten` or `pseudonymize`) and `predicate` (identifier). All fields are optional; the loader in `@temrax/core/config` fills the defaults, which this entry exports as `observationDefaults` beside `observationVariablePrefix`. Version 2 refuses credential names that begin with `TEMRAX_OBS_`, the prefix reserved for observation variables. Versions 1 and 2 are frozen; both schema files are pinned by hash in the tests.
