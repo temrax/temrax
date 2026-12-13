@@ -87,6 +87,11 @@ export function scopeBlock(
   plan: Extract<RoundPlan, { status: 'review' }>,
   rounds: number,
 ): string {
+  // The stored view may have named paths outside this round's view. Keep those out of the prompt.
+  const required = new Set(plan.scope);
+  const delta = plan.delta.filter(
+    (path) => required.has(`base:${path}`) || required.has(`candidate:${path}`),
+  );
   const kind =
     plan.round === 1
       ? 'This is the first review of the change.'
@@ -97,9 +102,7 @@ export function scopeBlock(
     '## Review scope',
     '',
     `Role: ${role}. Round ${plan.round} of ${rounds}. ${kind}`,
-    ...(plan.delta.length > 0
-      ? ['', 'Delta paths:', ...plan.delta.map((path) => `- ${path}`)]
-      : []),
+    ...(delta.length > 0 ? ['', 'Delta paths:', ...delta.map((path) => `- ${path}`)] : []),
     '',
     'Required items of the view:',
     ...(plan.scope.length > 0 ? plan.scope.map((item) => `- ${item}`) : ['- none']),

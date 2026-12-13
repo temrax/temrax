@@ -100,6 +100,21 @@ A bad record refuses every read and every write of the store (fail-closed). The 
 verdict store's ref, `refs/temrax/verdicts`, in the repository; Temrax has no repair command for it in
 this version.
 
+## Review view
+
+The router selects paths once from both Git commits after applying the release rules. The API and
+checkout expose the same released files. Only withheld items inside the selection appear as
+omissions. The view hash binds the selection rule, so rebuilding an old whole-tree verdict after
+the pin gives `view_changed`. Each pending pull request needs one fresh review.
+
+1. Keep every changed path on each side where it exists, including both names of a rename.
+2. For each change under `packages/<name>/`, keep that entire package, including tests and manifest.
+3. Keep `src/` and `package.json` of each workspace package that a changed file under
+   `packages/*/src/` imports directly through `@temrax/<name>` or a relative path.
+4. Keep the root files `temrax.config.json`, `package.json`, `pnpm-workspace.yaml` and every
+   `tsconfig*.json` that exists.
+5. If any path changes outside `packages/` and `docs/`, keep the whole tree.
+
 ## Validity
 
 `verdictValidity(verdict, current)` is pure. `current` holds:
@@ -114,9 +129,9 @@ this version.
 A verdict is stale for each of these reasons, in this order, each with its delta:
 
 - `head_changed`: `head` differs from `binding.head`; the delta is `headChanges`.
-- `view_changed`: the view hash differs from `binding.view.sha256`; the delta is the symmetric
-  difference of the two path lists, or every path of the current view when the lists are equal (only
-  content or omissions changed).
+- `view_changed` applies when the rebuilt hash or sorted path list differs from `binding.view`.
+  The delta is the symmetric difference of the two path lists, or every path of the current view
+  when the lists are equal.
 - `base_moved_in_view`: `base` differs from `binding.base` and `baseChanges` meets
   `binding.view.paths`; the delta is that intersection. A base move outside the view, such as a
   change to a withheld item or a file the move adds, keeps the verdict effective.
