@@ -590,18 +590,21 @@ else.
   the pinned CLI and checks the plan digest, assignment and installed tool identities before
   installing Q's dependencies with lifecycle scripts and package manager hooks disabled.
   Each `temrax verify queue-run` starts with only `PATH` and `HOME` on the same runner image
-  as P. Its artifact is `temrax-verify-<attempt>-<index>-of-<count>`. A successful run supplies
-  the digest of its manifest in the output slot for its index. **The residual:** candidate code
+  as P. Its artifact is `temrax-verify-<attempt>-<index>-of-<count>`. With a manifest and exit
+  0 (passed) or 1 (domain blocked), the job succeeds and puts the digest of the manifest bytes
+  in its index's output slot. G judges the part. Any other exit, a signal, a timeout or a missing
+  manifest fails the job and leaves its slot empty. **The residual:** candidate code
   shares the runner with the steps that follow it in V (the upload of V's artifact and the post
   steps of the setup actions), and can change their files or read what they receive: the job
   token, which has no permission, and the run's artifact runtime token, with which it can upload
   or replace artifacts of this run. G trusts none of it: it takes P's plan only by the digest of
   P's job output, and admits V's artifact only bound to run, attempt, Q and that plan.
-- **G**, trusted, needs P and V and runs always in a merge group run: version 3's judgement, now
-  with the stage 1b options when P's output names a digest (`--plan-digest`, `--history-out`, the
-  workflow ref and commit, the pin). G passes `--part-digest` for each index in order only
-  when every V job succeeded and the slots match P's count. Missing evidence cannot verify
-  a version 2 plan. G uploads
+- **G**, trusted, needs P and V and runs in every merge group run. The wrapper always passes
+  the workflow ref and commit, the pin and `--history-out`. G writes the history even when P
+  produced no plan or verification failed. Only a valid manifest digest from P adds
+  `--plan-digest`. With it, the wrapper passes `--part-digest` for each index in order only
+  when every V job succeeded and the slots match P's count. G judges every part, including
+  refusals. Missing evidence cannot verify a version 2 plan. G uploads
   `queue-gate-attempt-<n>` and `temrax-history-<attempt>`.
 
 **Tool changes for pin-18 (M7.6h).** When a part stops before dispatch, V names the reason
@@ -611,10 +614,6 @@ passing part, including the server approval derived from G's donor. G checks gro
 bound inventory even if no step ran. If growth blocks, G reports `growth_blocked` with the
 reason. Otherwise it reports `failed` with the first incomplete part's index. Both leave
 `verify_missing`. Only a complete join can supply the final case counts and a green record.
-
-The wrapper change follows with pin-18 (M7.6hp). V's job will supply its digest and succeed
-when V wrote the manifest, even on a domain refusal. G will get `--history-out` on every
-merge group run, including those for which P produced no plan.
 
 **The required version 3 checks the shadow.** At every commit under test version 3's would-run
 check reads the shadow file in its one form (both triggers, every job with a runner and steps, every

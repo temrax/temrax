@@ -63,6 +63,7 @@ import {
   queuePlanArguments,
   runGate,
   runTool,
+  VERIFY_DOMAIN_BLOCKED,
   VERIFY_TIMEOUT_MS,
   verifyRunArguments,
   type GateRun,
@@ -426,24 +427,22 @@ export function placesOf(runnerTemp: string) {
   };
 }
 
-/**
- * G's stage 1b options (row M7.6c): the digest of P's manifest, as P's job output hands it over, and
- * the history folder. Without a digest P planned nothing, and G runs without them: verify missing.
- */
+/** Even without a plan G needs the workflow, pin and history folder to carry the index forward. */
 export function stageOf1b(
   sources: WrapperSources,
   run: RunEnvironment,
   pin: Pin,
   history: string,
-): GateStageOneB | null {
-  const planDigest = sources.env('QUEUE_GATE_PLAN_DIGEST');
-  if (planDigest === undefined || !DIGEST.test(planDigest)) return null;
+): GateStageOneB {
+  const digest = sources.env('QUEUE_GATE_PLAN_DIGEST');
   return {
     workflowRef: run.workflowRef,
     workflowSha: run.workflowSha,
     pin,
-    planDigest,
-    partDigests: partDigests(sources.env),
+    plan:
+      digest !== undefined && DIGEST.test(digest)
+        ? { digest, partDigests: partDigests(sources.env) }
+        : null,
     historyOut: history,
   };
 }
@@ -703,8 +702,8 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
     `- pin ${pin.tag} at ${pin.commit}; V ${part.index} of ${part.count} exit ${ran.exit ?? 'none'}`,
   );
   const bytes = sources.readFile(posix.join(places.verify, 'manifest.json'));
-  if (ran.exit !== 0 || bytes === null)
-    throw new Error(`part ${part.index} produced no successful run (exit ${ran.exit ?? 'none'})`);
+  if ((ran.exit !== 0 && ran.exit !== VERIFY_DOMAIN_BLOCKED) || bytes === null)
+    throw new Error(`part ${part.index} has no usable manifest (exit ${ran.exit ?? 'none'})`);
   sources.output('digest', part.index + ':' + sha256(bytes));
   return { lines };
 }

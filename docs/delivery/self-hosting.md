@@ -1903,6 +1903,24 @@ Restore only `temrax.pin.json` from the parent of the raise in one rule pull req
 Keep configuration version 7 and both workflows. The previous tool supports verification
 in parts, but it will again refuse publication on a store containing an approver revision.
 
+## Raising the pin to `pin-18`
+
+`pin-18` names `d4e0b882` ([pull request 301](https://github.com/temrax/temrax/pull/301)).
+The base selects `pin-17` for review of the raise. Configuration version 7, the host mark,
+the stages and both workflow files carry over.
+
+The [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c) hands G
+the manifest digest even when V reports a domain refusal. G can then explain the refusal
+and record missing verification while observing. Every merge group run carries the history
+forward, including a run without a plan.
+
+### The way back to `pin-17`
+
+In one rule pull request restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its
+two version 4 tests from the parent of the raise. Keep both workflows and configuration
+version 7. The old gate requires a plan digest whenever it receives the history folder.
+The old wrapper again omits history without a plan and fails V's job on a domain refusal.
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned

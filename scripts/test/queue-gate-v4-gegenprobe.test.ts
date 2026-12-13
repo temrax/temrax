@@ -1021,6 +1021,7 @@ interface WorldOptions {
   /** What P's tool leaves: its exit and the bytes of `manifest.json` in its output folder. */
   readonly planExit?: number | null;
   readonly manifest?: Buffer | null;
+  readonly verify?: { readonly exit: number | null; readonly manifest: Buffer | null };
 }
 
 const argumentAfter = (args: readonly string[], option: string) => {
@@ -1175,8 +1176,11 @@ function runWorld(options: WorldOptions = {}) {
           files.set(`${out}/manifest.json`, options.manifest);
         return answer('', options.planExit === undefined ? 0 : options.planExit);
       }
-      if (commandIs(args, 'verify', 'queue-run') && out !== undefined)
-        files.set(out + '/manifest.json', Buffer.from('run'));
+      if (commandIs(args, 'verify', 'queue-run') && out !== undefined) {
+        const result = options.verify ?? { exit: 0, manifest: Buffer.from('run') };
+        if (result.manifest !== null) files.set(out + '/manifest.json', result.manifest);
+        return answer('', result.exit);
+      }
       if (commandIs(args, 'gate', 'queue-run') && out !== undefined) {
         files.set(`${out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
         files.set(`${out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
@@ -1299,15 +1303,26 @@ test('run: V prepares the tool before its first candidate process and gives none
   assert.deepEqual(unknown.started.filter(isCandidate), [], unknownRun.trace);
 });
 
-/** The options of stage 1b, by the design note: the digest, the history and the workflow and pin. */
-const STAGE_ONE_B_OPTIONS = [
-  '--plan-digest',
-  '--history-out',
-  '--workflow-ref',
-  '--workflow-sha',
-  '--pin-tag',
-  '--pin-commit',
-];
+test('counter-test: V hands G the exact manifest only for a completed domain answer', async () => {
+  const refused = Buffer.from('{"complete":false,"steps":[]}\r\n');
+  const passed = Buffer.from('{"complete":true}\n');
+  const cases: [number | null, Buffer | null, boolean][] = [
+    [0, passed, true],
+    [1, refused, true],
+    [0, null, false],
+    [1, null, false],
+    [2, refused, false],
+    [3, refused, false],
+    [4, refused, false],
+    [null, refused, false],
+  ];
+  for (const [exit, manifest, accepted] of cases) {
+    const world = verifyWorld({ verify: { exit, manifest } });
+    const { run, trace } = await runJob(world, 'verify');
+    assert.equal(run.exitCode, accepted ? 0 : 1, trace);
+    assert.deepEqual(world.outputs, accepted ? [['digest', '1:' + sha256(manifest!)]] : [], trace);
+  }
+});
 
 /** The pinned gate's command line in G, given the digest in the variable the workflow sets. */
 async function gateArguments(digest: string | undefined, inputs: Record<string, string> = {}) {
@@ -1321,11 +1336,27 @@ async function gateArguments(digest: string | undefined, inputs: Record<string, 
   return gate[0]!.args;
 }
 
-test('run: G passes --plan-digest for 64 lowercase hex characters; the twins of another form pass no stage 1b option at all', async () => {
-  const args = await gateArguments(DIGEST);
+test('counter-test: G always carries history and binds part outputs only to a valid plan', async () => {
+  const inputs = {
+    QUEUE_GATE_COUNT: '1',
+    QUEUE_GATE_RESULT: 'success',
+    QUEUE_GATE_PARTS: JSON.stringify({ part1: '1:' + DIGEST }),
+  };
+  const history = (args: readonly string[]) => {
+    assert.equal(argumentAfter(args, '--history-out'), TEMP + '/queue-gate-history');
+    assert.equal(
+      argumentAfter(args, '--workflow-ref'),
+      `o/r/${WORKFLOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${COMMITS.B}`,
+    );
+    assert.equal(argumentAfter(args, '--workflow-sha'), COMMITS.Q);
+    assert.equal(argumentAfter(args, '--pin-tag'), PIN.tag);
+    assert.equal(argumentAfter(args, '--pin-commit'), PIN.commit);
+  };
+  const args = await gateArguments(DIGEST, inputs);
+  history(args);
   assert.equal(args.filter((arg) => arg === '--plan-digest').length, 1);
   assert.equal(argumentAfter(args, '--plan-digest'), DIGEST);
-  for (const option of STAGE_ONE_B_OPTIONS) assert.ok(args.includes(option), option);
+  assert.equal(argumentAfter(args, '--part-digest'), '1:' + DIGEST);
 
   const twins: [string, string | undefined][] = [
     ['absent', undefined],
@@ -1339,9 +1370,10 @@ test('run: G passes --plan-digest for 64 lowercase hex characters; the twins of 
     ['not hex', 'g'.repeat(64)],
   ];
   for (const [name, digest] of twins) {
-    const twinArgs = await gateArguments(digest);
-    for (const option of STAGE_ONE_B_OPTIONS)
-      assert.ok(!twinArgs.includes(option), `${name}: ${option}`);
+    const twinArgs = await gateArguments(digest, inputs);
+    history(twinArgs);
+    assert.ok(!twinArgs.includes('--plan-digest'), name);
+    assert.ok(!twinArgs.includes('--part-digest'), name);
   }
 });
 

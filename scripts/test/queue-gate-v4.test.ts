@@ -19,6 +19,7 @@ import {
   type Job,
   type WrapperSources,
 } from '../queue-gate/v4/main.ts';
+import { EXIT } from '../../packages/cli/src/outcome.ts';
 import { partRules } from '../../packages/cli/src/queue-parts.ts';
 import { matrixOf, checkPythonAction } from '../queue-gate/v4/parts.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
@@ -27,6 +28,7 @@ import {
   QUEUE_COMMAND_PATH,
   queuePlanArguments,
   queueRunArguments,
+  VERIFY_DOMAIN_BLOCKED,
   verifyRunArguments,
   type ProcessAnswer,
   type Tool,
@@ -244,7 +246,8 @@ const STAGE = {
   pin: { tag: 'pin-13', commit: 'e'.repeat(40) },
 };
 
-test('command lines: P resolves its subject from Q and B; V runs in its checkout; G takes stage 1b only with a digest', () => {
+test('command lines: P resolves its subject from Q and B, V runs in its checkout and G always carries history', () => {
+  assert.equal(VERIFY_DOMAIN_BLOCKED, EXIT.domainBlocked);
   assert.deepEqual(queuePlanArguments(TOOL, TARGET, STAGE, '/o/plan'), [
     '/t/tool/packages/cli/src/main.ts',
     'gate',
@@ -306,15 +309,18 @@ test('command lines: P resolves its subject from Q and B; V runs in its checkout
       '/g',
     ],
   );
-  const without = queueRunArguments(TOOL, TARGET, ['scripts/ci/'], '/o/run');
+  const stage = { ...STAGE, historyOut: '/o/history' };
+  const without = queueRunArguments(TOOL, TARGET, ['scripts/ci/'], '/o/run', {
+    ...stage,
+    plan: null,
+  });
   assert.ok(!without.includes('--plan-digest'));
-  assert.ok(!without.includes('--history-out'));
+  assert.ok(!without.includes('--part-digest'));
+  assert.equal(without[without.indexOf('--history-out') + 1], stage.historyOut);
   const digest = 'f'.repeat(64);
   const withStage = queueRunArguments(TOOL, TARGET, ['scripts/ci/'], '/o/run', {
-    ...STAGE,
-    planDigest: digest,
-    partDigests: ['1:' + DIGEST],
-    historyOut: '/o/history',
+    ...stage,
+    plan: { digest, partDigests: ['1:' + DIGEST] },
   });
   const after = (name: string) => withStage[withStage.indexOf(name) + 1];
   assert.equal(after('--plan-digest'), digest);
@@ -567,7 +573,7 @@ test('V: Q is installed and run in its checkout with no token, after the tool is
   assert.deepEqual(failed.toolRuns('verify queue-run'), []);
 });
 
-test('G: with P digest the stage 1b options and the history folder; without it none, verify stays missing', async () => {
+test('G keeps the history folder even when P supplies no valid digest', async () => {
   const digest = '9'.repeat(64);
   const world = runWorld({ digest });
   await run(world, 'gate');
@@ -583,7 +589,7 @@ test('G: with P digest the stage 1b options and the history folder; without it n
     const [plain] = twin.toolRuns('gate queue-run');
     assert.ok(plain);
     assert.ok(!plain.args.includes('--plan-digest'), String(missing));
-    assert.ok(!plain.args.includes('--history-out'), String(missing));
+    assert.equal(plain.args[plain.args.indexOf('--history-out') + 1], twin.places.history);
   }
 });
 
