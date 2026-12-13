@@ -8,7 +8,7 @@ import {
   type ObservationNamespace,
   type ObservationSettings,
 } from '@temrax/core/observation';
-import type { ObservationStream } from '@temrax/schema/observer-event';
+import { teamAccount, type ObservationStream } from '@temrax/schema/observer-event';
 
 export class ObservationPathError extends Error {
   readonly code: 'not_absolute' | 'not_a_directory' | 'link_in_namespace' | 'missing';
@@ -31,6 +31,7 @@ export interface StreamLayout {
   readonly streamLevels: readonly string[];
   /** The journal ref of the `git-ref` destination. */
   readonly ref: string;
+  readonly privateAccount?: string;
 }
 
 const levels = (fileRoot: string) => fileRoot.split('/').filter((level) => level !== '');
@@ -41,20 +42,26 @@ const same = (left: string, right: string) =>
 /** The stream's places for a repository root; the root must exist. */
 export function streamLayout(
   root: string,
-  settings: Pick<ObservationSettings, 'namespace'>,
+  settings: Pick<ObservationSettings, 'namespace'> & { readonly privateAccount?: string },
   stream: ObservationStream,
 ): StreamLayout {
   if (typeof root !== 'string' || !isAbsolute(root)) throw new ObservationPathError('not_absolute');
   const namespace = observationNamespace(settings);
   const location = namespace.streams[stream];
   if (!location) throw new TypeError('Unknown observation stream');
+  const { privateAccount } = settings;
+  if (privateAccount !== undefined && !teamAccount(privateAccount))
+    throw new TypeError('Invalid team account');
+  const scope =
+    privateAccount === undefined ? [] : ['private', 'person-' + privateAccount.toLowerCase()];
   return {
+    ...(privateAccount === undefined ? {} : { privateAccount }),
     namespace,
     stream,
     root: realpathSync.native(root),
     namespaceLevels: levels(namespace.fileRoot),
-    streamLevels: levels(location.fileRoot),
-    ref: `${location.refPrefix}journal`,
+    streamLevels: [...levels(location.fileRoot), ...scope],
+    ref: location.refPrefix + [...scope, 'journal'].join('/'),
   };
 }
 

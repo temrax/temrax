@@ -5,10 +5,10 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
-  readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
+import { localEntry } from './destination.ts';
 import { sha256 } from './digest.ts';
 
 export interface JournalTip {
@@ -33,12 +33,13 @@ export interface ReadOptions {
    * setting changes, so a change never breaks the chain.
    */
   readonly freeText?: boolean;
+  readonly account?: string;
 }
 
 /** Reads and validates every line of a destination. */
 export async function readJournal(
   destination: Pick<ObservationDestination, 'lines'>,
-  { freeText = true }: ReadOptions = {},
+  { freeText = true, account }: ReadOptions = {},
 ): Promise<JournalRead> {
   const entries: JournalEntry[] = [];
   let tip: JournalTip | null = null;
@@ -47,7 +48,7 @@ export async function readJournal(
   for await (const line of destination.lines()) {
     let entry: JournalEntry;
     try {
-      entry = readJournalEntry(line, { freeText });
+      entry = localEntry(line, freeText, account);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       invalid++;
@@ -74,6 +75,7 @@ export function journalLines(
   events: readonly ObserverEvent[],
   recordedAt: string,
   freeText: boolean,
+  account?: string,
 ): { readonly lines: string[]; readonly refused: number } {
   const lines: string[] = [];
   let refused = 0;
@@ -81,14 +83,17 @@ export function journalLines(
   let previous = tip === null ? null : tip.hash;
   for (const event of events) {
     const line = JSON.stringify({
-      schemaVersion: event.schemaVersion,
+      schemaVersion: account === undefined ? event.schemaVersion : 4,
       sequence,
       recordedAt,
       previous,
-      event,
+      event:
+        account === undefined
+          ? event
+          : { schemaVersion: 4, context: { account }, observation: event },
     });
     try {
-      readJournalEntry(line, { freeText });
+      localEntry(line, freeText, account);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refused++;

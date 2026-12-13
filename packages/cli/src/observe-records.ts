@@ -17,6 +17,7 @@ import {
   recordLimit,
   roleResultSource,
   verdictSource,
+  teamReviewLines,
 } from '@temrax/telemetry';
 import type { LandedPull } from './observe-github.ts';
 import { collectVerificationSteps } from './observe-evidence.ts';
@@ -72,6 +73,7 @@ type Store = keyof typeof stores;
 interface Bindings {
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
+  readonly accounts?: Set<string>;
   readonly greens: Map<string, Set<string>>;
   awaiting: number;
 }
@@ -156,6 +158,13 @@ async function collectStore(
         );
         continue;
       }
+      if (bindings.accounts) {
+        if (!parsed.team) {
+          refuse(collection, adapter, digest, 'invalid_record', delivery);
+          continue;
+        }
+        bindings.accounts.add(parsed.team.account);
+      }
       const { role, round } = parsed.binding.assignment;
       const key = JSON.stringify([binding.pullRequest, role, round]);
       const previous = rounds.get(key);
@@ -164,10 +173,10 @@ async function collectStore(
         continue;
       }
       try {
-        const lines = readTelemetryRecord(source, record, {
-          ...collection.telemetry,
-          context: { delivery, role },
-        });
+        const telemetry = { ...collection.telemetry, context: { delivery, role } };
+        const lines = bindings.accounts
+          ? teamReviewLines(text, parsed.kind, telemetry)
+          : readTelemetryRecord(source, record, telemetry);
         rounds.set(key, { digest, delivery, lines, conflict: false });
       } catch {
         refuse(collection, adapter, digest, 'invalid_record', delivery);
@@ -270,8 +279,9 @@ export async function collectRecords(
   input: RecordInput,
   merges: readonly DeliveryMerge[],
   pull: LandedPull | null,
+  accounts?: Set<string>,
 ) {
-  const bindings: Bindings = { merges, heads: new Map(), greens: new Map(), awaiting: 0 };
+  const bindings: Bindings = { accounts, merges, heads: new Map(), greens: new Map(), awaiting: 0 };
   if (
     pull &&
     pull.repository === input.recordRepository &&

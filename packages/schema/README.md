@@ -135,6 +135,12 @@ Both versions are frozen on merge.
 
 # Observer event contract
 
+[Team observation](../../docs/design/team-observer.md) uses separate readers from
+`@temrax/schema/observer-event`. Use `readObserverEventV4` and `readJournalEntryV4` for the private
+account envelope (`observer-event-v4.schema.json`). Use `readTeamEntry` for the restricted ref
+(`observer-team-ref-v1.schema.json`) and `readTeamReport` for the local cost report
+(`observer-team-report-v1.schema.json`). These readers reject unexpected members and versions.
+
 [Version 3](../../docs/design/client-hooks.md) covers hook time edges with a nullable worktree
 digest. The closed hook record has its own definition in `./observer-event-v3.schema.json`
 and reader `parseHookRecordV2`. The mixed readers accept versions 1, 2 and 3.

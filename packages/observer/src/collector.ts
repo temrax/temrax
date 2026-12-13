@@ -382,13 +382,21 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       torn = (await destination.resume()).torn || torn;
-      const journal = await readJournal(destination);
+      const journal = await readJournal(destination, { account: settings.privateAccount });
       invalidLines = journal.invalid;
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       const now = clock();
       const inbox = await readInbox(inboxFolder, options, journal, now.toISOString());
-      const { lines } = journalLines(journal.tip, inbox.events, now.toISOString(), freeText);
+      const { lines, refused } = journalLines(
+        journal.tip,
+        inbox.events,
+        now.toISOString(),
+        freeText,
+        settings.privateAccount,
+      );
+      if (settings.privateAccount && (refused || journal.invalid))
+        return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       lease.guard();
       try {
         await destination.appendAll(lines);

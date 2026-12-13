@@ -78,7 +78,7 @@ export function fileDestination(layout: StreamLayout): JournalDestination {
       return { torn: false };
     },
     async appendAll(lines) {
-      checkLines(lines, layout.stream);
+      checkLines(lines, layout.stream, layout.privateAccount);
       if (lines.length === 0) return;
       if (expected === undefined) throw new DestinationConflict();
       const path = folder();

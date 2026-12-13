@@ -672,6 +672,12 @@ function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | un
   };
 }
 
+export interface UsageMeasurement {
+  readonly delivery?: string;
+  readonly role?: string;
+  readonly valuation: Valuation | 'superseded';
+}
+
 /**
  * Analyses a journal. Each usage event is valued once: per response for the client adapters, per
  * call for router results and the probe calls of router job records (from the recorded amount, see
@@ -683,7 +689,10 @@ function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | un
  * work conversation. Otherwise a session's window supplies the delivery where available.
  * Every other usage is unattributed and stays beside both cost figures.
  */
-export function analyze(input: AnalysisInput): Analysis {
+export function analyze(
+  input: AnalysisInput,
+  measurements?: Map<string, UsageMeasurement>,
+): Analysis {
   const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
   const history = observedHistory(
@@ -758,7 +767,14 @@ export function analyze(input: AnalysisInput): Analysis {
     let valuation: Valuation;
     let part: SharedPart | null = null;
     if (PER_RESPONSE.has(event.source.adapter)) {
-      if (coveredByWork(event)) continue;
+      if (coveredByWork(event)) {
+        measurements?.set(event.eventId, {
+          delivery: deliveryOf(event),
+          role: units.get(event.eventId)?.role,
+          valuation: 'superseded',
+        });
+        continue;
+      }
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
@@ -766,6 +782,11 @@ export function analyze(input: AnalysisInput): Analysis {
       valuation = work;
     } else if (ROUTER_CALLS.has(event.source.adapter)) {
       if (run !== undefined && runsWithResponses.has(run)) {
+        measurements?.set(event.eventId, {
+          delivery: deliveryOf(event),
+          role: units.get(event.eventId)?.role,
+          valuation: 'superseded',
+        });
         superseded += 1;
         continue;
       }
@@ -782,6 +803,7 @@ export function analyze(input: AnalysisInput): Analysis {
     const cut = cutOf(event);
     if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
     const delivery = deliveryOf(event);
+    measurements?.set(event.eventId, { delivery, role: units.get(event.eventId)?.role, valuation });
     if (delivery === undefined) {
       unattributed.push(valuation);
       continue;

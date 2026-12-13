@@ -2,7 +2,7 @@
 // default asks for a known merge, a last complete green verification before it with a valid gate,
 // and a last valid approval per review assignment; the interim predicate asks only what a project
 // without its own verification and gate records can show locally.
-import type { ObserverEvent } from '@temrax/schema/observer-event';
+import type { ObserverEvent, TeamReview, TeamEvent } from '@temrax/schema/observer-event';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 
 /** What Git says about a delivery: its merges on the main line. */
@@ -59,13 +59,19 @@ const lastMergeAt = (facts: DeliveryFacts) =>
 const ofDelivery = (event: ObserverEvent, delivery: string) => event.context.delivery === delivery;
 
 // The last items by time; `null` when an item has no time, so no order exists.
-function lastByTime<T extends ObserverEvent>(events: readonly T[]): readonly T[] | null {
+function lastByTime<T extends { readonly occurredAt: string | null }>(
+  events: readonly T[],
+): readonly T[] | null {
   if (events.some((event) => event.occurredAt === null)) return null;
   const latest = Math.max(...events.map((event) => instant(event.occurredAt!)));
   return events.filter((event) => instant(event.occurredAt!) === latest);
 }
 
-const green = (run: Of<'verification_outcome'>) =>
+type Verification = Pick<
+  Extract<TeamEvent, { kind: 'verification_outcome' }>,
+  'occurredAt' | 'payload'
+>;
+const green = (run: Verification) =>
   run.payload.status === 'passed' &&
   run.payload.complete === true &&
   run.payload.gateValid === true;
@@ -73,12 +79,7 @@ const green = (run: Of<'verification_outcome'>) =>
 // The last verification before the merge must be green. One without time cannot be placed before
 // the merge, so it never makes a delivery checked; a red one without time could have been the last,
 // so it leaves the order unknown.
-function verificationReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
-  const mergedAt = lastMergeAt(facts);
-  const own = events.filter(
-    (event): event is Of<'verification_outcome'> =>
-      event.kind === 'verification_outcome' && ofDelivery(event, facts.delivery),
-  );
+function verificationReasons(mergedAt: number, own: readonly Verification[]) {
   const runs = own.filter(
     (event) => event.occurredAt !== null && instant(event.occurredAt) <= mergedAt,
   );
@@ -92,24 +93,46 @@ function verificationReasons(facts: DeliveryFacts, events: readonly ObserverEven
   return untimedRed ? (['verification_order_unknown'] as const) : [];
 }
 
-type Review = Of<'review_outcome'>;
+type Review = Pick<Extract<TeamEvent, { kind: 'review_outcome' }>, 'occurredAt' | 'payload'> & {
+  readonly context: { readonly role?: string | null };
+};
+
+export function reviewFact(event: Of<'review_outcome'>): TeamReview {
+  const { status, verdict, findings, result } = event.payload;
+  const store =
+    event.schemaVersion === 2 && event.source.adapter === 'review-verdict' ? event.payload : null;
+  const binding = store?.binding;
+  return {
+    result,
+    origin: store ? 'store' : 'router',
+    assignment: binding
+      ? JSON.stringify([
+          binding.repository,
+          binding.pullRequest,
+          binding.head,
+          event.context.role ?? '',
+        ])
+      : null,
+    round: store?.round ?? null,
+    approved:
+      status === 'finished' &&
+      verdict === 'approve' &&
+      findings.blocker === 0 &&
+      findings.major === 0,
+  };
+}
 
 // A job can have two projections. Keep the router's original role, time and outcome for
 // the predicate, even if its store record arrived in another collection. Never compare a
 // round number across assignments, or use the order in which records reached the journal.
-function reviewAssignments(delivery: string, events: readonly ObserverEvent[]) {
+function reviewAssignments(events: readonly Review[], routed: ReadonlySet<string>) {
   const measured = new Map<string, Review[]>();
-  const routed = new Set<string>();
   const rounds = new Map<string, { round: number; outcomes: Review[] }>();
   for (const event of events) {
-    if (event.kind !== 'review_outcome' || !ofDelivery(event, delivery)) continue;
-    if (event.source.adapter === 'router-result') routed.add(event.payload.result);
-    if (event.payload.operation !== 'review') continue;
     const role = event.context.role ?? '';
-    if (event.schemaVersion === 2 && event.source.adapter === 'review-verdict') {
-      const { binding, round } = event.payload;
-      if (binding === null || round === null) continue;
-      const key = JSON.stringify([binding.repository, binding.pullRequest, binding.head, role]);
+    if (event.payload.origin === 'store') {
+      const { assignment: key, round } = event.payload;
+      if (key === null || round === null) continue;
       const last = rounds.get(key);
       if (!last || last.round < round) rounds.set(key, { round, outcomes: [event] });
       else if (last.round === round) last.outcomes.push(event);
@@ -129,16 +152,11 @@ function reviewAssignments(delivery: string, events: readonly ObserverEvent[]) {
   return assignments;
 }
 
-function reviewReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
-  const assignments = reviewAssignments(facts.delivery, events);
+function reviewReasons(reviews: readonly Review[], routed: ReadonlySet<string>) {
+  const assignments = reviewAssignments(reviews, routed);
   if (assignments.length === 0) return ['review_missing'] as const;
   const reasons = new Set<PredicateReason>();
-  // A valid approval is finished, approves and leaves no blocker or major finding open.
-  const approves = (review: Of<'review_outcome'>) =>
-    review.payload.status === 'finished' &&
-    review.payload.verdict === 'approve' &&
-    review.payload.findings.blocker === 0 &&
-    review.payload.findings.major === 0;
+  const approves = (review: Review) => review.payload.approved;
   for (const outcomes of assignments) {
     const last = lastByTime(outcomes);
     // Without times the last outcome is known only when every outcome agrees.
@@ -159,7 +177,25 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
   id: 'default',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
     if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
-    return judgement([...verificationReasons(facts, events), ...reviewReasons(facts, events)]);
+    const reviews: Review[] = [];
+    const runs: Verification[] = [];
+    const routed = new Set<string>();
+    for (const event of events) {
+      if (!ofDelivery(event, facts.delivery)) continue;
+      if (event.kind === 'verification_outcome') runs.push(event);
+      if (event.kind !== 'review_outcome') continue;
+      if (event.source.adapter === 'router-result') routed.add(event.payload.result);
+      if (event.payload.operation === 'review')
+        reviews.push({
+          occurredAt: event.occurredAt,
+          context: event.context,
+          payload: reviewFact(event),
+        });
+    }
+    return judgement([
+      ...verificationReasons(lastMergeAt(facts), runs),
+      ...reviewReasons(reviews, routed),
+    ]);
   },
 });
 
@@ -188,6 +224,28 @@ export const mergedWithRouterApprovalPredicate: DeliveryPredicate = Object.freez
     return judgement(approved ? [] : ['pinned_approval_missing']);
   },
 });
+
+/** Restricted facts use the same ordering rules without reconstructing private events. */
+export function judgeTeamDelivery(
+  predicate: DeliveryPredicate,
+  facts: DeliveryFacts,
+  events: readonly TeamEvent[],
+): Judgement {
+  if (!checkFacts(facts).merges.length) return judgement(['merge_unknown']);
+  const reviews = events.filter((event) => event.kind === 'review_outcome');
+  const router = reviews.filter((event) => event.payload.origin === 'router');
+  if (predicate.id === mergedWithRouterApprovalPredicate.id)
+    return judgement(
+      router.some((event) => event.payload.approved) ? [] : ['pinned_approval_missing'],
+    );
+  if (predicate.id !== defaultPredicate.id) throw new TypeError('Unknown team predicate');
+  const runs = events.filter((event) => event.kind === 'verification_outcome');
+  const routed = new Set(router.map((event) => event.payload.result));
+  return judgement([
+    ...verificationReasons(lastMergeAt(facts), runs),
+    ...reviewReasons(reviews, routed),
+  ]);
+}
 
 const predicates: ReadonlyMap<string, DeliveryPredicate> = new Map(
   [defaultPredicate, mergedWithRouterApprovalPredicate].map((predicate) => [

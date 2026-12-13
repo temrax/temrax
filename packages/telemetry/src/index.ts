@@ -15,7 +15,12 @@ export { claudeTranscriptSource } from './claude-transcript.ts';
 export { codexRolloutSource, createCodexRolloutReading } from './codex-rollout.ts';
 export { githubPullSource } from './github-pull.ts';
 export { gitMergeSource } from './git-merge.ts';
-export { localGateSource, roleResultSource, verdictSource } from './governance-record.ts';
+export {
+  localGateSource,
+  roleResultSource,
+  verdictSource,
+  teamReviewLines,
+} from './governance-record.ts';
 export { queueBinding, queueGateSourceFor } from './queue-run.ts';
 export { recordGap, recordLimit, repositoryName } from './record-source.ts';
 export { readTelemetryRecord } from './read.ts';

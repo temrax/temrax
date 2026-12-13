@@ -2,6 +2,10 @@
 // blob, one tree and one commit with Git's plumbing and moves the stream's journal ref with a
 // compare-and-swap on its old value. It never touches a branch, `HEAD`, the index or the working
 // tree, never runs a hook-bearing porcelain command and never talks to a remote.
+import { createHash } from 'node:crypto';
+import { observationNamespace } from '@temrax/core/observation';
+import { readTeamEntry, teamAccount } from '@temrax/schema/observer-event';
+import { sha256 } from './digest.ts';
 import { execFile } from 'node:child_process';
 import {
   checkLines,
@@ -156,7 +160,7 @@ async function linearHistory(repository: string, tip: string): Promise<string[]>
 }
 
 // Parses `cat-file --batch` output: per request a header, the content and a line feed.
-function* batchContents(output: Buffer): Generator<Buffer | null> {
+function* batchContents(output: Buffer, type = 'blob'): Generator<Buffer | null> {
   let at = 0;
   while (at < output.length) {
     const headerEnd = output.indexOf(0x0a, at);
@@ -170,14 +174,98 @@ function* batchContents(output: Buffer): Generator<Buffer | null> {
     const size = Number(header[2]);
     if (!Number.isSafeInteger(size) || at + size + 1 > output.length)
       throw new DestinationBroken('batch_output');
-    yield header[1] === 'blob' ? output.subarray(at, at + size) : null;
+    yield header[1] === type ? output.subarray(at, at + size) : null;
     at += size + 1;
   }
 }
 
 export function gitRefDestination(layout: StreamLayout): JournalDestination {
+  const prefix = streamPrefix(layout);
+  const account = layout.privateAccount;
+  if (account !== undefined && !teamAccount(account)) throw new DestinationBroken('account');
+  const ref =
+    prefix +
+    (account === undefined ? '' : 'private/person-' + account.toLowerCase() + '/') +
+    'journal';
+  if (layout.ref !== ref) throw new DestinationBroken('ref');
+  return openGitJournal(layout, ref);
+}
+
+function streamPrefix(layout: StreamLayout) {
+  return observationNamespace({ namespace: layout.namespace.name }).streams[layout.stream]
+    .refPrefix;
+}
+
+export function teamRef(layout: StreamLayout, account: string): string {
+  if (!teamAccount(account)) throw new DestinationBroken('account');
+  return streamPrefix(layout) + 'team/person-' + account.toLowerCase();
+}
+
+export async function teamRefs(layout: StreamLayout): Promise<string[]> {
+  const prefix = streamPrefix(layout) + 'team/';
+  const result = await checked(layout.root, ['for-each-ref', '--format=%(refname)', prefix]);
+  return result.split('\n').filter(Boolean);
+}
+
+export function teamDestination(layout: StreamLayout, account: string): JournalDestination {
+  return openGitJournal(layout, teamRef(layout, account), account);
+}
+
+// Check the actual parent and sole tree entry too. Extending a commit that merely
+// contains a valid journal blob could attach private history to the team ref.
+function checkCommit(
+  commit: Buffer | null | undefined,
+  id: string,
+  parent: string | undefined,
+  blob: Buffer,
+) {
+  const hash = (kind: string, bytes: Buffer) =>
+    createHash(id.length === 40 ? 'sha1' : 'sha256')
+      .update(kind + ' ' + bytes.length + '\0')
+      .update(bytes)
+      .digest();
+  const tree = hash(
+    'tree',
+    Buffer.concat([Buffer.from('100644 entries.jsonl\0'), hash('blob', blob)]),
+  );
+  const who = identity.GIT_AUTHOR_NAME + ' <' + identity.GIT_AUTHOR_EMAIL + '> ';
+  const text = commit?.toString('utf8');
+  const date = text?.match(/\nauthor [^\n]+ (\d+ \+0000)\n/u)?.[1];
+  if (
+    !date ||
+    text !==
+      'tree ' +
+        tree.toString('hex') +
+        '\n' +
+        (parent ? 'parent ' + parent + '\n' : '') +
+        'author ' +
+        who +
+        date +
+        '\ncommitter ' +
+        who +
+        date +
+        '\n\nTemrax observation journal\n'
+  )
+    throw new DestinationBroken('team_history');
+}
+
+function openGitJournal(layout: StreamLayout, ref: string, team?: string): JournalDestination {
   const repository = layout.root;
-  const ref = layout.ref;
+  let next = 0;
+  let previous: string | null = null;
+  function accept(line: string) {
+    if (/[\r\n]/u.test(line)) throw new DestinationBroken('team_line');
+    const entry = readTeamEntry(line);
+    if (
+      entry.event.context.account.toLowerCase() !== team?.toLowerCase() ||
+      entry.event.stream !== layout.stream ||
+      entry.sequence !== next ||
+      entry.previous !== previous
+    )
+      throw new DestinationBroken('team_chain');
+    next++;
+    previous = sha256(line);
+  }
   // The tip the last complete read or append left: `null` for no ref, `undefined` before a read.
   let expected: string | null | undefined;
   const destination: JournalDestination = {
@@ -186,6 +274,8 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
     stream: layout.stream,
     async *lines() {
       expected = undefined;
+      next = 0;
+      previous = null;
       const tip = await readTip(repository, ref);
       if (tip !== null) {
         const commits = await linearHistory(repository, tip);
@@ -195,8 +285,18 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
           commits.map((commit) => `${commit}:${entriesFile}\n`).join(''),
         );
         if (output.code !== 0) throw new GitFailure('cat-file');
+        const metadata = team
+          ? batchContents(
+              (await runGit(repository, ['cat-file', '--batch'], commits.join('\n') + '\n')).stdout,
+              'commit',
+            )
+          : undefined;
         let count = 0;
         for (const content of batchContents(output.stdout)) {
+          if (metadata) {
+            if (!content || !content.length) throw new DestinationBroken('team_blob');
+            checkCommit(metadata.next().value, commits[count]!, commits[count - 1], content);
+          }
           count++;
           let text: string | null = null;
           try {
@@ -205,8 +305,18 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
             text = null;
           }
           // A commit without a readable entries blob stands for one excluded line.
-          if (text === null || !text.endsWith('\n')) yield '';
-          else for (const line of text.slice(0, -1).split('\n')) yield line;
+          if (
+            text === null ||
+            !text.endsWith('\n') ||
+            (team && Buffer.byteLength(text) !== content?.length)
+          ) {
+            if (team) throw new DestinationBroken('team_blob');
+            yield '';
+          } else
+            for (const line of text.slice(0, -1).split('\n')) {
+              if (team) accept(line);
+              yield line;
+            }
         }
         if (count !== commits.length) throw new DestinationBroken('batch_output');
       }
@@ -219,12 +329,15 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
       return { torn: false };
     },
     async appendAll(lines) {
-      checkLines(lines, layout.stream);
-      if (lines.length === 0) return;
+      const batch = [...lines];
+      if (!team) checkLines(batch, layout.stream, layout.privateAccount);
+      if (batch.length === 0) return;
       if (expected === undefined) throw new DestinationConflict();
       const parent = expected;
+      expected = undefined;
+      if (team) for (const line of batch) accept(line);
       const blob = (
-        await checked(repository, ['hash-object', '-w', '--stdin'], `${lines.join('\n')}\n`)
+        await checked(repository, ['hash-object', '-w', '--stdin'], `${batch.join('\n')}\n`)
       ).trim();
       const tree = (
         await checked(repository, ['mktree'], `100644 blob ${blob}\t${entriesFile}\n`)
