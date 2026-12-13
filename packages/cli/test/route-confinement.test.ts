@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
@@ -86,11 +87,7 @@ function setup(
     );
     return {
       exit,
-      record: JSON.parse(readFileSync(record, 'utf8')) as {
-        readConfinement: string;
-        probes: { qualification: string | null; passed: boolean }[];
-        deny: { leftOut: string[]; missing: string[] };
-      },
+      record: parseRouterJobRecord(readFileSync(record, 'utf8')),
     };
   };
   return { world, stub, codexHome, route };

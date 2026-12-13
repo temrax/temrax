@@ -227,6 +227,8 @@ test('a hand-calculated delivery: full cost with the failed round, coverage, int
   // Shares of the upper amount in parts per million: 7,001,000 / 12,501,500 and 1,000,500 /
   // 12,501,500, rounded down.
   assert.deepEqual(first!.costShares, {
+    architect: null,
+    worker: 359956,
     review: 560_012,
     qa: 80_030,
     verification: null,

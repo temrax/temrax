@@ -2,7 +2,7 @@ import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
   readJournalEntry,
-  readJournalEntryV4,
+  readPrivateJournalEntry,
   type JournalEntry,
   type ObservationStream,
 } from '@temrax/schema/observer-event';
@@ -56,7 +56,7 @@ export class JournalLineRefused extends Error {
 /** Validate the stored envelope before exposing the original reading to local analysis. */
 export function localEntry(line: string, freeText: boolean, account?: string): JournalEntry {
   if (account === undefined) return readJournalEntry(line, { freeText });
-  const { sequence, recordedAt, previous, event } = readJournalEntryV4(line, { freeText });
+  const { sequence, recordedAt, previous, event } = readPrivateJournalEntry(line, { freeText });
   if (event.context.account.toLowerCase() !== account.toLowerCase())
     throw new ObserverEventRefusal('invalid_document');
   const observation = event.observation;

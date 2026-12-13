@@ -152,3 +152,54 @@ export function routerResult(
     ]),
   ];
 }
+
+export function reviewRound(
+  round: number,
+  delivery: string,
+  observedAt: string,
+  base: string,
+  head: string,
+): Extract<ObserverEvent, { kind: 'review_outcome' }>[] {
+  const outcome = {
+    operation: 'review' as const,
+    status: 'finished' as const,
+    result: sha256(`result-${round}`),
+    verdict: round === 1 ? ('request_changes' as const) : ('approve' as const),
+    findings: round === 1 ? { blocker: 1, major: 2, minor: 1 } : { blocker: 0, major: 0, minor: 3 },
+  };
+  return [
+    event('review_outcome', outcome, {
+      adapter: 'router-result',
+      context: { delivery, client: 'router' },
+    }),
+    {
+      schemaVersion: 2,
+      kind: 'review_outcome',
+      source: {
+        adapter: 'review-verdict',
+        adapterVersion: 1,
+        formatVersion: '1',
+        clientVersion: null,
+      },
+      stream: 'operational',
+      context: { delivery, role: 'reviewer' },
+      eventId: sha256(`verdict-${round}`),
+      payload: {
+        ...outcome,
+        round,
+        roleState: null,
+        record: sha256(`record-${round}`),
+        binding: { repository: sha256('repo'), pullRequest: 7, base, head },
+        profile: {
+          id: 'toy',
+          family: 'toy',
+          provider: 'example',
+          model: 'toy-reviewer',
+          effort: 'high',
+        },
+      },
+      occurredAt: null,
+      observedAt,
+    },
+  ];
+}

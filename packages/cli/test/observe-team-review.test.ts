@@ -59,9 +59,11 @@ async function accountOracle(read: typeof review) {
     const { people, facts } = await read(account);
     return { people, kinds: facts.map((fact) => fact.kind) };
   }
-  assert.deepEqual(await outcome('builder[bot]'), { people: [], kinds: ['review_outcome'] });
+  // A validated verdict witnesses a finished review even without the job clock.
+  const finished = ['timing', 'review_outcome'];
+  assert.deepEqual(await outcome('builder[bot]'), { people: [], kinds: finished });
   assert.deepEqual(await outcome('builder[Bot]'), { people: [], kinds: ['gap'] });
-  assert.deepEqual(await outcome('builder'), { people: ['builder'], kinds: ['review_outcome'] });
+  assert.deepEqual(await outcome('builder'), { people: ['builder'], kinds: finished });
 }
 
 test('the account oracle catches a spurious person and a normalized bot suffix', async () => {
@@ -126,6 +128,13 @@ test('an app review completes the team figure while a missing personal ref leave
     return readTeamReport(readFileSync(join(root, result.teamReportJson), 'utf8'));
   }
   const complete = await report('builder[bot]', observedAt);
+  assert.equal(complete.schemaVersion, 2);
+  assert.deepEqual(complete.timing.totals.review, {
+    expected: 1,
+    covered: 0,
+    seconds: null,
+    gap: 'missing_time',
+  });
   const amount = { minUsd: '2.000000000', maxUsd: '2.000000000' };
   assert.deepEqual(complete.team, {
     state: 'known',

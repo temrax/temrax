@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledCatalog } from '@temrax/pricing';
-import type { ObserverEvent } from '@temrax/schema/observer-event';
+import { teamReport } from '../src/team-report.ts';
+import type { ObserverEvent, TeamEvent, PhaseTime } from '@temrax/schema/observer-event';
 import {
   analyze,
   buildReport,
@@ -11,10 +12,13 @@ import {
   renderReport,
   reportJson,
   reportVersion2,
+  reportVersion3,
+  teamFacts,
+  type DeliveryView,
   type DeliveryMerge,
   type ProcessRevision,
 } from '../src/index.ts';
-import { event, sha256, tokens } from './support/events.ts';
+import { event, reviewRound, sha256, tokens } from './support/events.ts';
 
 const delivery = 'TOY.1';
 const observedAt = '2030-01-02T00:00:00Z';
@@ -58,45 +62,7 @@ const author: ObserverEvent = {
   observedAt,
 };
 
-function review(round: number): Extract<ObserverEvent, { kind: 'review_outcome' }>[] {
-  const outcome = {
-    operation: 'review' as const,
-    status: 'finished' as const,
-    result: sha256(`result-${round}`),
-    verdict: round === 1 ? ('request_changes' as const) : ('approve' as const),
-    findings: round === 1 ? { blocker: 1, major: 2, minor: 1 } : { blocker: 0, major: 0, minor: 3 },
-  };
-  return [
-    event('review_outcome', outcome, {
-      adapter: 'router-result',
-      context: { delivery, client: 'router' },
-    }),
-    {
-      schemaVersion: 2,
-      kind: 'review_outcome',
-      source: source('review-verdict'),
-      stream: 'operational',
-      context: { delivery, role: 'reviewer' },
-      eventId: sha256(`verdict-${round}`),
-      payload: {
-        ...outcome,
-        round,
-        roleState: null,
-        record: sha256(`record-${round}`),
-        binding: { repository: sha256('repo'), pullRequest: 7, base, head },
-        profile: {
-          id: 'toy',
-          family: 'toy',
-          provider: 'example',
-          model: 'toy-reviewer',
-          effort: 'high',
-        },
-      },
-      occurredAt: null,
-      observedAt,
-    },
-  ];
-}
+const review = (round: number) => reviewRound(round, delivery, observedAt, base, head);
 
 function span(phase: string, start: string, end: string, name = phase) {
   const ready = phase === 'ready_to_merge';
@@ -499,12 +465,154 @@ test('the size input cannot carry a path or text, and a binary change leaves onl
 test('the version 2 projection retains all previous fields and omits the process section', () => {
   const report = replay(linesOf(measured));
   const legacy = reportVersion2(report);
-  const { processComparisons: _comparisons, ...oldSections } = report;
-  const { process: _process, ...previous } = report.deliveries[0]!;
+  const v3 = reportVersion3(report);
+  assert.equal(v3.format, 'temrax-observation-report/3');
+  assert.ok(!('timing' in v3));
+  assert.ok(!('timing' in legacy));
+  assert.ok(!('architect' in v3.deliveries[0]!.costShares));
+  assert.ok(!('worker' in v3.deliveries[0]!.costByPart));
+  assert.match(renderReport(v3), /## .process./u);
+  const { processComparisons: _comparisons, ...oldSections } = v3;
+  const { process: _process, ...previous } = v3.deliveries[0]!;
   assert.deepEqual(JSON.parse(reportJson(legacy)), {
     ...oldSections,
     format: 'temrax-observation-report/2',
     deliveries: [previous],
   });
   assert.doesNotMatch(renderReport(legacy), /## `process`|toy-reviewer/u);
+});
+
+function timed(phase: 'review' | 'gate' | 'group_ci', run: string, start: string, end: string) {
+  const review = phase === 'review';
+  return (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      {
+        span: review ? '1-' + run.slice(0, 60) : run,
+        phase,
+        edge,
+        activity: 'work',
+        waitReason: null,
+      },
+      {
+        adapter: review ? 'review-timing' : 'group-timing',
+        context: { delivery, run },
+        at: time(edge === 'start' ? start : end),
+      },
+    ),
+  );
+}
+
+function companion(events: readonly TeamEvent[]) {
+  const facts = new Map(events.map((item) => [item.eventId, item]));
+  const report = teamReport(
+    { people: new Map([['first', { account: 'First', facts, gaps: [] }]]), gaps: [] },
+    {
+      stream: 'operational',
+      observedAt,
+      deliveries: [{ delivery, merges: [merge] }],
+      predicate: mergedWithRouterApprovalPredicate,
+    },
+  );
+  assert.equal(report.schemaVersion, 2);
+  return report.timing.totals;
+}
+
+// Independent counts and elapsed seconds. The work window is 3600 s. The two
+// review clocks overlap by 300 s and the two gate clocks coincide for 600 s.
+function coverageOracle(result: { ci: PhaseTime; review: PhaseTime; time: DeliveryView['time'] }) {
+  assert.deepEqual(result.ci, { seconds: 120, expected: 2, covered: 1, gap: 'partial' });
+  assert.deepEqual(result.review, { seconds: 600, expected: 1, covered: 1, gap: null });
+  const { secondsByPhase, timeShares } = result.time;
+  assert.deepEqual([secondsByPhase.review, secondsByPhase.gate], [900, 600]);
+  assert.deepEqual([timeShares.review, timeShares.gate], [250000, 166667]);
+}
+
+test('the same review, missing workflow and overlapping clocks in private and team reports', () => {
+  const blocked = event(
+    'review_outcome',
+    {
+      operation: 'review',
+      status: 'blocked',
+      result: sha256('blocked'),
+      verdict: null,
+      findings: null,
+    },
+    { adapter: 'router-result', context: { delivery, client: 'router' } },
+  );
+  const second = sha256('second CI attempt');
+  const gap = event(
+    'gap',
+    { dimension: 'time', reason: 'missing_time', records: 1 },
+    { adapter: 'group-ci-gap', context: { delivery, run: second } },
+  );
+  const jobs = [
+    ...work,
+    ...review(2),
+    blocked,
+    ...timed('review', sha256('result-2'), '08:00:00', '08:10:00'),
+    ...timed('gate', sha256('gate'), '08:20:00', '08:30:00'),
+    ...timed('group_ci', sha256('first CI attempt'), '08:01:00', '08:03:00'),
+    gap,
+    gap,
+  ];
+  const lines = linesOf([
+    ...jobs,
+    ...span('review', '08:05:00', '08:15:00'),
+    ...span('gate', '08:20:00', '08:30:00'),
+  ]);
+  const local = replay(lines);
+  const facts = teamFacts('First', 'operational', lines, new Map());
+  assert.ok(
+    facts.some((e) => e.kind === 'review_outcome' && e.payload.result === blocked.payload.result),
+  );
+  const team = companion(facts);
+  assert.deepEqual(team, local.timing.totals);
+  const result = { ci: team.group_ci, review: team.review, time: local.deliveries[0]!.time };
+  for (const version of [local, reportVersion3(local), reportVersion2(local)])
+    coverageOracle({ ...result, time: version.deliveries[0]!.time });
+  assert.equal(local.deliveries[0]!.process.secondsByPhase?.review, 900);
+  for (const mutate of [
+    (copy: typeof result) => Object.assign(copy.ci, { expected: 1, gap: null }),
+    (copy: typeof result) => Object.assign(copy.review, { expected: 2, gap: 'partial' }),
+    (copy: typeof result) => Object.assign(copy.time.secondsByPhase, { review: 1200, gate: 1200 }),
+  ]) {
+    const copy = structuredClone(result);
+    mutate(copy);
+    assert.throws(() => coverageOracle(copy), assert.AssertionError);
+  }
+
+  const finished = timed('group_ci', second, '08:10:00', '08:12:00');
+  const complete = linesOf([...finished, ...jobs].reverse());
+  const twin = replay(complete);
+  assert.deepEqual(twin.timing.totals.group_ci, {
+    seconds: 240,
+    expected: 2,
+    covered: 2,
+    gap: null,
+  });
+  assert.ok(!twin.gaps.some((g) => g.adapter === 'group-ci-gap'));
+  // The earlier gap stays on the append-only ref. A later reading covers the same attempt.
+  assert.deepEqual(
+    companion([...facts, ...teamFacts('First', 'operational', complete, new Map())]),
+    twin.timing.totals,
+  );
+  const disjoint = replay(
+    linesOf([
+      ...jobs,
+      ...span('review', '08:40:00', '08:50:00'),
+      ...span('gate', '08:40:00', '08:50:00'),
+    ]),
+  );
+  for (const version of [disjoint, reportVersion3(disjoint), reportVersion2(disjoint)]) {
+    const { secondsByPhase, timeShares } = version.deliveries[0]!.time;
+    assert.deepEqual([secondsByPhase.review, secondsByPhase.gate], [1200, 1200]);
+    assert.deepEqual([timeShares.review, timeShares.gate], [333333, 333333]);
+  }
+  const absent = linesOf([...review(2), blocked, gap]);
+  const unknown = companion(teamFacts('First', 'operational', absent, new Map()));
+  assert.deepEqual(unknown, replay(absent).timing.totals);
+  for (const phase of [unknown.review, unknown.group_ci])
+    assert.deepEqual(phase, { seconds: null, expected: 1, covered: 0, gap: 'missing_time' });
+  assert.equal(companion(facts.filter((e) => e.kind === 'review_outcome')).review.expected, null);
 });

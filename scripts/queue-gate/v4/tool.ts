@@ -23,6 +23,8 @@ export const INSTALL_TIMEOUT_MS = 5 * 60_000;
 export const GATE_TIMEOUT_MS = 10 * 60_000;
 /** V runs the obligations, the tests included: the job's own limit is the bound that matters. */
 export const VERIFY_TIMEOUT_MS = 25 * 60_000;
+/** EXIT.domainBlocked in the pinned CLI. The launcher can import only its own folder. */
+export const VERIFY_DOMAIN_BLOCKED = 1;
 
 export type ToolStep = 'fetch' | 'executables' | 'folders' | 'checkout' | 'install';
 
@@ -161,10 +163,9 @@ export interface StageOneB {
   readonly pin: Pin;
 }
 
-/** G's stage 1b options: the digest of P's manifest (P's job output) and the history folder. */
+/** G carries history on every run. Only P's manifest can bind V's outputs. */
 export interface GateStageOneB extends StageOneB {
-  readonly planDigest: string;
-  readonly partDigests: readonly string[];
+  readonly plan: { readonly digest: string; readonly partDigests: readonly string[] } | null;
   readonly historyOut: string;
 }
 
@@ -254,7 +255,7 @@ export function queueRunArguments(
   target: QueueRunTarget,
   enforcing: readonly string[],
   out: string,
-  stage: GateStageOneB | null = null,
+  stage: GateStageOneB,
 ): string[] {
   return [
     posix.join(tool.folder, 'packages/cli/src/main.ts'),
@@ -273,15 +274,15 @@ export function queueRunArguments(
     '--attempt',
     target.attempt,
     ...enforcing.flatMap((prefix) => ['--enforcing', prefix]),
-    ...(stage === null
+    ...stageOneBArguments(stage),
+    '--history-out',
+    stage.historyOut,
+    ...(stage.plan === null
       ? []
       : [
-          ...stageOneBArguments(stage),
           '--plan-digest',
-          stage.planDigest,
-          ...stage.partDigests.flatMap((pair) => ['--part-digest', pair]),
-          '--history-out',
-          stage.historyOut,
+          stage.plan.digest,
+          ...stage.plan.partDigests.flatMap((pair) => ['--part-digest', pair]),
         ]),
     '--out',
     out,
@@ -315,7 +316,7 @@ export function runGate(
   token: string,
   env: (name: string) => string | undefined,
   sources: ToolSources,
-  stage: GateStageOneB | null = null,
+  stage: GateStageOneB,
 ): GateRun {
   const answer = sources.run(
     tool.executables.node,

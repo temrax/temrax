@@ -1,5 +1,6 @@
+import { mergedPull, store } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ import {
   readTelemetryRecord,
   recordGap,
 } from '@temrax/telemetry';
-import { testGit } from '../../supervisor/test/support/real-git.ts';
+
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
@@ -71,18 +72,6 @@ test('M7.6c: the journal reproduces the recorded agreement of pull request 212',
   assert.equal(compare(recorded, queueLines.slice(0, -1)), 'unknown');
   assert.equal(compare(recorded, []), 'unknown');
 });
-
-function store(repository: string, ref: string, records: readonly string[]) {
-  const write = (args: string[], input: string) =>
-    execFileSync(testGit, args, { cwd: repository, input, encoding: 'utf8' }).trim();
-  const entries = records.map(
-    (text) =>
-      '100644 blob ' + write(['hash-object', '-w', '--stdin'], text) + '\t' + sha(text) + '\n',
-  );
-  const tree = write(['mktree'], entries.join(''));
-  const commit = git(repository, '2030-01-02T00:00:00Z', 'commit-tree', tree, '-m', 'toy record');
-  git(repository, null, 'update-ref', 'refs/temrax/' + ref, commit);
-}
 
 function projectWithRecords(
   t: TestContext,
@@ -538,7 +527,9 @@ test('a title alone cannot bind a store, a matching pull timeline can', async (t
       async run(args) {
         const response =
           args[1] === 'graphql'
-            ? answers.timeline
+            ? args.some((arg) => arg.includes('baseRefName'))
+              ? mergedPull(subject.head, subject.base)
+              : answers.timeline
             : args.at(-1)!.includes('event=pull_request')
               ? answers.ci
               : answers.group;

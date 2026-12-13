@@ -95,7 +95,7 @@ test('version 1, the probe record written before the record had a schema, is an 
     deny: { leftOut: ['key-file'], missing: [] },
   };
   assert.equal(refusal(pin11), 'unsupported_version');
-  assert.equal(refusal({ ...RECORD, schemaVersion: 3 }), 'unsupported_version');
+  assert.equal(refusal({ ...RECORD, schemaVersion: 4 }), 'unsupported_version');
   assert.equal(refusal(RECORD), null);
 });
 
@@ -162,4 +162,28 @@ test('the rules the schema cannot state: a pass has no failed check and no class
     }),
     null,
   );
+});
+
+test('the timed review validates its inner record exactly and keeps the probe projection', () => {
+  const record = { ...RECORD, attempts: [] };
+  const timing = {
+    startedAt: '2030-01-02T00:00:03.000Z',
+    endedAt: '2030-01-02T00:00:43.000Z',
+    slot: null,
+  };
+  const job = { schemaVersion: 3, kind: RECORD.kind, record, timing };
+  assert.deepEqual(parseRouterJobRecord(text(job)), record);
+  for (const bad of [
+    { ...job, timing: { ...timing, endedAt: '2030-02-30T00:00:43.000Z' } },
+    { ...job, timing: { ...timing, endedAt: '2030-01-02T00:00:02.999Z' } },
+    {
+      ...job,
+      timing: { ...timing, slot: { startedAt: timing.startedAt, endedAt: timing.endedAt } },
+    },
+    { ...job, timing: { ...timing, title: null } },
+    { ...job, record: { ...record, result: null } },
+    text(job).replace('"schemaVersion":2', '"schemaVersion":2.00000000000000001'),
+    text(job).replace('"schemaVersion":3', '"schemaVersion":3,"schemaVersion":3'),
+  ])
+    assert.equal(refusal(bad), 'invalid_document');
 });

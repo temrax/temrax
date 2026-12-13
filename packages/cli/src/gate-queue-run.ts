@@ -12,6 +12,7 @@ import {
   actionsApi,
   collectPlanArtifacts,
   collectVerifyArtifacts,
+  type ActionsApi,
 } from '@temrax/ci-github-actions';
 import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
@@ -122,14 +123,15 @@ interface Run {
   readonly out: string;
   readonly gh: string;
   readonly git: string;
-  /** What G needs to judge V (stage 1b); `null` when the run planned no V. */
-  readonly verify: {
-    readonly planDigest: string;
-    readonly partDigests: readonly string[];
-    readonly workflow: { readonly ref: string; readonly sha: string };
-    readonly pin: { readonly tag: string; readonly commit: string };
-    readonly historyOut: string;
-  } | null;
+  readonly stage: StageOptions | null;
+}
+
+interface StageOptions {
+  readonly planDigest: string | null;
+  readonly partDigests: readonly string[];
+  readonly workflow: { readonly ref: string; readonly sha: string };
+  readonly pin: { readonly tag: string; readonly commit: string };
+  readonly historyOut: string;
 }
 
 function commitValue(options: ParsedOptions, name: string): string {
@@ -166,21 +168,15 @@ function matchingValue(options: ParsedOptions, name: string, pattern: RegExp, wh
   return value;
 }
 
-/** The options of G's judgement of V: all of them with `--plan-digest`, none without it. */
-function verifyOf(host: Host, options: ParsedOptions): Run['verify'] {
-  const named = [
-    '--workflow-ref',
-    '--workflow-sha',
-    '--pin-tag',
-    '--pin-commit',
-    '--history-out',
-  ].filter((name) => options.value(name) !== undefined);
+/** Stage 1b always carries history. Only a planned run accepts part digests. */
+function stageOptions(host: Host, options: ParsedOptions): StageOptions | null {
+  const planned = options.value('--plan-digest') !== undefined;
   const partDigests = options.values('--part-digest').map((pair, at) => {
     if (
       at >= 8 ||
       !pair.startsWith(String(at + 1) + ':') ||
       !DIGEST.test(pair.slice(2)) ||
-      !options.value('--plan-digest')
+      !planned
     )
       throw new CliRefusal(
         'invalid_option',
@@ -188,14 +184,17 @@ function verifyOf(host: Host, options: ParsedOptions): Run['verify'] {
       );
     return pair.slice(2);
   });
-  if (options.value('--plan-digest') === undefined) {
-    if (named.length > 0)
-      throw new CliRefusal('invalid_option', `option ${named[0]} needs --plan-digest`);
+  if (!planned && options.value('--history-out') === undefined) {
+    for (const name of ['--workflow-ref', '--workflow-sha', '--pin-tag', '--pin-commit'])
+      if (options.value(name) !== undefined)
+        throw new CliRefusal('invalid_option', `option ${name} needs --history-out`);
     return null;
   }
   return {
     partDigests,
-    planDigest: matchingValue(options, '--plan-digest', DIGEST, 'a SHA-256 digest'),
+    planDigest: planned
+      ? matchingValue(options, '--plan-digest', DIGEST, 'a SHA-256 digest')
+      : null,
     workflow: {
       ref: matchingValue(options, '--workflow-ref', WORKFLOW_REF, 'a workflow ref'),
       sha: commitValue(options, '--workflow-sha'),
@@ -228,46 +227,70 @@ function runOf(host: Host, options: ParsedOptions): Run {
     out: outFolder(host, options),
     gh: hostPath(host, requiredValue(options, '--gh'), '--gh'),
     git: gitExecutable(host, options),
-    verify: verifyOf(host, options),
+    stage: stageOptions(host, options),
   };
 }
 
-/**
- * G's judgement of V from the artifacts of its own run: P's plan, bound by the digest of its
- * manifest, and V's artifact of this attempt. A listing or download the platform refuses reads as
- * an unreadable artifact: verify stays missing.
- */
-function serverVerify(
-  host: Host,
+/** Growth, the store check and carry-forward share G's own donor, read once after Q's fetch. */
+interface Stage1b extends StageOptions {
+  readonly api: ActionsApi;
+  readonly history: () => Promise<History | null>;
+  judgement: VerifyRunJudgement | null;
+}
+
+function stageOneB(
   run: Run,
-  verify: NonNullable<Run['verify']>,
-  runner: Parameters<typeof actionsApi>[1],
   git: GitRepository,
-  kept: Stage1b,
-): NonNullable<QueueRunInput['serverVerify']> {
-  return async (subject) => {
-    const api = actionsApi(run.name, runner);
-    // G's own donor, chosen through its own listing, never P's: the growth basis G binds V to.
+  runner: Parameters<typeof actionsApi>[1],
+): Stage1b | null {
+  const { stage } = run;
+  if (!stage) return null;
+  const api = actionsApi(run.name, runner);
+  const { workflow } = stage;
+  async function read() {
     const donor = await historyDonor(
       api,
       run.name,
       git,
       { id: String(run.id), base: run.base, group: run.group },
-      verify.workflow,
+      workflow,
     );
-    if (donor.outcome === 'donor')
-      try {
-        kept.history = readHistory(donor.content.manifest, donor.content.files);
-      } catch (error) {
-        if (!(error instanceof HistoryRefusal)) throw error;
-      }
+    if (donor.outcome !== 'donor') return null;
+    try {
+      return readHistory(donor.content.manifest, donor.content.files);
+    } catch (error) {
+      if (error instanceof HistoryRefusal) return null;
+      throw error;
+    }
+  }
+  let reading: Promise<History | null> | undefined;
+  return { ...stage, api, history: () => (reading ??= read()), judgement: null };
+}
+
+/** G collects P and V only when P planned. Unreadable artifacts leave verify missing. */
+function stageChecks(
+  host: Host,
+  run: Run,
+  git: GitRepository,
+  stage: Stage1b,
+): Pick<QueueRunInput, 'serverVerify' | 'storeTips'> {
+  const storeTips: NonNullable<QueueRunInput['storeTips']> = async (tips) => {
+    const donor = await stage.history();
+    return donor === null
+      ? { outcome: 'grown' }
+      : checkStoreTips(git, donor.index.recordTips, tips);
+  };
+  const { planDigest, api } = stage;
+  if (planDigest === null) return { storeTips };
+  const serverVerify: NonNullable<QueueRunInput['serverVerify']> = async (subject) => {
+    const history = await stage.history();
     const configuration = await baseConfiguration(git, run.base);
     const settings = configuration.settings.verify;
     const target = { id: String(run.id), head: run.group };
     const context: RunContext = {
       repository: run.name,
       run: { id: String(run.id), attempt: run.attempt },
-      workflow: verify.workflow,
+      workflow: stage.workflow,
       subject: {
         base: run.base,
         head: subject.head,
@@ -275,11 +298,11 @@ function serverVerify(
         tree: subject.tree,
         pullRequest: subject.pullRequest,
       },
-      pin: verify.pin,
-      ...(verify.partDigests.length
+      pin: stage.pin,
+      ...(stage.partDigests.length
         ? {
             matrix: {
-              digests: verify.partDigests,
+              digests: stage.partDigests,
               rules: partRules,
               mode: settings.effectLevel,
               now: host.now ?? (() => new Date()),
@@ -290,23 +313,18 @@ function serverVerify(
     try {
       const plans = await collectPlanArtifacts(api, target);
       const artifacts = await collectVerifyArtifacts(api, target);
-      kept.judgement = judgeServerVerify(context, verify.planDigest, plans, artifacts, {
-        history: kept.history,
+      stage.judgement = judgeServerVerify(context, planDigest, plans, artifacts, {
+        history,
         config: configuration.config,
         threshold: settings.growthApproval,
       });
-      return kept.judgement;
+      return stage.judgement;
     } catch (error) {
       if (error instanceof CiRefusal) return { status: 'refused', code: 'artifact_unreadable' };
       throw error;
     }
   };
-}
-
-/** What G's stage 1b part keeps between its seams and the history it writes at the end. */
-interface Stage1b {
-  history: History | null;
-  judgement: VerifyRunJudgement | null;
+  return { storeTips, serverVerify };
 }
 
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -317,13 +335,12 @@ const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
  * verified, and the record tips this run read; with the `ci-history-run` manifest. The folder
  * appears whole or not at all.
  */
-function writeHistory(
+async function writeHistory(
   run: Run,
-  verify: NonNullable<Run['verify']>,
   kept: Stage1b,
   answer: QueueRunAnswer,
   now: string,
-): void {
+): Promise<void> {
   const judged = kept.judgement;
   let own: OwnEntry | null = null;
   if (judged !== null && judged.status === 'verified') {
@@ -346,7 +363,7 @@ function writeHistory(
       run: { id: String(run.id), attempt: run.attempt },
     };
   }
-  const next = nextHistory(kept.history, own, {
+  const next = nextHistory(await kept.history(), own, {
     repository: run.name,
     recordTips: answer.records?.tips ?? [],
     now,
@@ -360,14 +377,14 @@ function writeHistory(
     kind: 'ci-history-run',
     repository: run.name,
     run: { id: String(run.id), attempt: run.attempt },
-    workflow: verify.workflow,
+    workflow: kept.workflow,
     subject: { base: run.base, group: run.group },
     index,
     records: [...texts.keys()].sort(),
   };
   const manifestText = canonicalJson(manifest);
   parseCiRecord(manifestText, 'ci-history-run');
-  const parent = dirname(verify.historyOut);
+  const parent = dirname(kept.historyOut);
   mkdirSync(parent, { recursive: true });
   const stage = mkdtempSync(join(parent, '.history-'));
   try {
@@ -375,7 +392,7 @@ function writeHistory(
     writeFileSync(join(stage, 'manifest.json'), manifestText, { flag: 'wx' });
     for (const [digest, text] of texts)
       writeFileSync(join(stage, 'evidence', digest), text, { flag: 'wx' });
-    renameSync(stage, verify.historyOut);
+    renameSync(stage, kept.historyOut);
   } catch (error) {
     rmSync(stage, { recursive: true, force: true });
     throw error;
@@ -510,6 +527,7 @@ function verifyText(verify: QueueRunAnswer['verify']): string {
   if (verify.status === 'confirmation_stale')
     return `the confirmation does not hold: ${shown(verify.detail)}`;
   if (verify.status === 'growth_blocked') return `growth blocked: ${shown(verify.reason)}`;
+  if (verify.part !== undefined) return `part ${verify.part} failed: no green record`;
   return 'failed: no green record';
 }
 
@@ -621,7 +639,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   try {
     const git = await ownRepository(run.git, folder);
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
-    const kept: Stage1b = { history: null, judgement: null };
+    const stage = stageOneB(run, git, runner);
     const answer = await judgeQueueRun({
       ...queueSubjectSeams({
         git,
@@ -635,18 +653,10 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       enforcing: run.enforcing,
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: pairViews(host, places, git),
-      ...(run.verify === null
-        ? {}
-        : {
-            serverVerify: serverVerify(host, run, run.verify, runner, git, kept),
-            storeTips: async (tips) =>
-              kept.history === null
-                ? { outcome: 'grown' as const }
-                : checkStoreTips(git, kept.history.index.recordTips, tips),
-          }),
+      ...(stage ? stageChecks(host, run, git, stage) : {}),
     });
-    if (run.verify !== null)
-      writeHistory(run, run.verify, kept, answer, (host.now ?? (() => new Date()))().toISOString());
+    if (stage)
+      await writeHistory(run, stage, answer, (host.now ?? (() => new Date()))().toISOString());
     const exit = EXITS[answer.outcome];
     const line = JSON.stringify(outputLine(answer, run, exit));
     publishOutput(run.out, {

@@ -82,15 +82,16 @@ export function journalLines(
   let sequence = tip === null ? 0 : tip.sequence + 1;
   let previous = tip === null ? null : tip.hash;
   for (const event of events) {
+    const wrapper = event.schemaVersion === 5 ? 6 : 4;
     const line = JSON.stringify({
-      schemaVersion: account === undefined ? event.schemaVersion : 4,
+      schemaVersion: account === undefined ? event.schemaVersion : wrapper,
       sequence,
       recordedAt,
       previous,
       event:
         account === undefined
           ? event
-          : { schemaVersion: 4, context: { account }, observation: event },
+          : { schemaVersion: wrapper, context: { account }, observation: event },
     });
     try {
       localEntry(line, freeText, account);

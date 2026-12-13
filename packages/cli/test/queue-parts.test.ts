@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
-import { judgeServerVerify, type RunArtifact, type RunContext } from '@temrax/gate';
+import { judgeServerVerify, verifyInputOf, type RunArtifact, type RunContext } from '@temrax/gate';
 import { nodeTestCommand, nodePartStep, nodeRunner } from '@temrax/runner-node';
 import { parseCiRecord, type CiVerifyPlanV2, type CiVerifyRunV2 } from '@temrax/schema/ci';
 import {
@@ -427,6 +427,42 @@ test('the join requires both jobs once and counts both before green', () => {
   assert.equal(matrix(null).judge().status, 'growth_blocked');
 });
 
+test('G binds every stopped part before deciding growth and never counts a refusal as green', () => {
+  // Remove all receipts from part 2. Recompute the job output so a stale digest cannot
+  // explain the refusal. Only a growth word can cover the absent donor.
+  function stopped(confirmation: Confirmation, change: Partial<CiVerifyRunV2> = {}) {
+    const { judge, artifacts } = matrix(null, { confirmation });
+    const second = artifacts[1]!;
+    const manifest = canonicalJson({
+      ...JSON.parse(second.content.manifest),
+      complete: false,
+      steps: [],
+      records: [],
+      ...change,
+    });
+    const jobs = [artifacts[0]!, { name: second.name, content: { manifest, files: new Map() } }];
+    const result = judge(
+      jobs,
+      jobs.map((job) => sha256(job.content.manifest)),
+    );
+    assert.equal(verifyInputOf(result), null);
+    return result;
+  }
+  assert.deepEqual(stopped(confirmation), {
+    status: 'growth_blocked',
+    reason: 'inventory_missing',
+  });
+  assert.deepEqual(stopped(approved), { status: 'failed', part: 2 });
+  for (const [change, code] of [
+    [{ run: { ...run, id: '4713' } }, 'artifact_foreign_run'],
+    [{ run: { ...run, attempt: 1 } }, 'artifact_foreign_attempt'],
+    [{ subject: { ...subject, group: '9'.repeat(40) } }, 'artifact_subject_mismatch'],
+    [{ manifest: toyProfile }, 'artifact_plan_mismatch'],
+    [{ complete: true }, 'manifest_unreadable'],
+  ] as const)
+    assert.deepEqual(stopped(confirmation, change), { status: 'refused', code });
+});
+
 test('V admits the full selection, checks growth, then dispatches just its part without green', async (t) => {
   const root = temporaryFolder(t, 'part-job');
   const tool = join(root, 'tool');
@@ -466,6 +502,7 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     otherEnvironment?: boolean;
     replan?: boolean;
     omitFormat?: boolean;
+    dirty?: boolean;
   }
   const rows: [JobChange, number, string, string[]][] = [
     [{ plan: 'team', teamBase: true }, 2, 'ran', second],
@@ -476,8 +513,9 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     [{ extraTool: true }, 2, 'plan_unreadable', []],
     [{ otherEnvironment: true }, 2, 'environment_mismatch', []],
     [{ replan: true }, 2, 'plan_mismatch', []],
-    [{ omitFormat: true }, 2, 'verification_blocked', []],
-    [{ plan: 'within' }, 2, 'verification_blocked', []],
+    [{ dirty: true }, 2, 'dirty_tree', []],
+    [{ omitFormat: true }, 2, 'unbound_obligations', []],
+    [{ plan: 'within' }, 2, 'inventory_missing', []],
     [{}, 1, 'ran', first],
     [{}, 2, 'ran', second],
     [{ attempt: 3 }, 2, 'ran', second],
@@ -520,6 +558,7 @@ test('V admits the full selection, checks growth, then dispatches just its part 
       group: subject.group,
       replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
       incomplete: change.omitFormat ?? false,
+      dirty: change.dirty ?? false,
       onDispatch({ admission, obligations }) {
         starts++;
         assert.deepEqual(labels(admission.steps), dispatched, name);
@@ -554,10 +593,10 @@ test('V admits the full selection, checks growth, then dispatches just its part 
       assert.equal(exit, expected === 'ran' ? EXIT.passed : EXIT.domainBlocked, name);
       const line = JSON.parse(lines.at(-1)!);
       assert.equal(line.reason ?? line.outcome, expected, name);
-      const manifest = parseCiRecord(
-        readFileSync(join(out, 'manifest.json'), 'utf8'),
-        'ci-verify-run',
-      );
+      const written = readFileSync(join(out, 'manifest.json'), 'utf8');
+      assert.equal(line.manifest, sha256(written), name);
+      assert.equal(line.part, index, name);
+      const manifest = parseCiRecord(written, 'ci-verify-run');
       assert.equal(manifest.schemaVersion, 2);
       assert.equal(manifest.complete, expected === 'ran', name);
       assert.equal(manifest.green, null, name);
@@ -579,7 +618,9 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     assert.equal(starts, expected === 'ran' ? 1 : 0, name);
     assert.deepEqual(
       labels(job.submitted),
-      expected === 'ran' || expected === 'verification_blocked' ? all : [],
+      ['ran', 'dirty_tree', 'unbound_obligations', 'inventory_missing'].includes(expected)
+        ? all
+        : [],
       name,
     );
     assert.deepEqual(

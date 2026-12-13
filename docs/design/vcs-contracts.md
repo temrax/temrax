@@ -51,9 +51,8 @@ in `@temrax/core/ci` rejects dispatch, collection (including artifacts) and stat
 `ci_unavailable`. No operation returns a synthetic result. The older `disabledCi` status
 belongs to the foundation bench replay. It never answers for `--ci none`.
 
-`observe` also takes `--ci`. Its optional GitHub source reads workflow runs, so selecting
-that source by option or environment with `none` gives `ci_unavailable` before collection.
-Local observation needs no CI. The Actions jobs `gate queue-plan`, `gate queue-run`,
+`observe` also takes `--ci`. With `--ci none` collection records a `ci_unavailable` gap
+and skips workflow reads. The optional GitHub pull timeline remains available. The Actions jobs `gate queue-plan`, `gate queue-run`,
 `verify queue-run` and `verify --ci-shard` stay bound to Actions and reject the option.
 
 The [team preset](operating-presets.md) requires the server workflow. A team base refuses

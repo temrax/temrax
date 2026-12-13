@@ -80,7 +80,11 @@ export function sameContent(a: ObserverEvent, b: ObserverEvent): boolean {
 // Every entry is read with the journal reader; an event repeated with the same content (an emitter
 // that sent it twice, or a source read again under another version) is read once, and an id that
 // names different content apart from the version attributes is left out whole.
-export function readEvents(given: readonly string[], stream?: ObservationStream) {
+export function readEvents(
+  given: readonly string[],
+  stream?: ObservationStream,
+  excludeAdapter?: string,
+) {
   const lines = readList(given, isText, 'journalLines');
   const first: ObserverEvent[] = [];
   const comparisons = new Map<string, ObserverEvent>();
@@ -97,6 +101,7 @@ export function readEvents(given: readonly string[], stream?: ObservationStream)
       continue;
     }
     if (stream !== undefined && event.stream !== stream) continue;
+    if (event.source.adapter === excludeAdapter) continue;
     const earlier = comparisons.get(event.eventId);
     if (earlier === undefined) {
       first.push(event);

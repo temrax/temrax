@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readJournalEntryV4, readTeamReport, readTeamEntry } from '@temrax/schema/observer-event';
+import {
+  readPrivateJournalEntry,
+  readTeamReport,
+  readTeamEntry,
+} from '@temrax/schema/observer-event';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, MAIN, observed, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
@@ -48,12 +52,19 @@ test('observe binds the local account, shares only measurements and leaves singl
   assert.ok(companion.team.total?.maxUsd);
   const journal = (ref: string) => git(repository, null, 'show', prefix + ref + ':entries.jsonl');
   const privateLines = journal('private/person-first/journal');
-  for (const line of privateLines.split('\n'))
-    assert.equal(readJournalEntryV4(line).event.context.account, 'First');
+  const versions = new Set<number>();
+  for (const line of privateLines.split('\n')) {
+    const entry = readPrivateJournalEntry(line);
+    assert.equal(entry.event.context.account, 'First');
+    versions.add(entry.schemaVersion);
+  }
+  assert.deepEqual(versions, new Set([4, 6]));
   const team = journal('team/person-first');
   for (const line of team.split('\n'))
     assert.equal(readTeamEntry(line).event.context.account, 'First');
   for (const canary of [
+    'session_place',
+    'delivery_activity',
     PROMPT_CANARY,
     SESSION_CANARY,
     repository,

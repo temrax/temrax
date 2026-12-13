@@ -1,3 +1,4 @@
+import schemaV3 from '../router-job-record-v3.schema.json' with { type: 'json' };
 import schemaV2 from '../router-job-record-v2.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
@@ -149,12 +150,54 @@ function checkSemantics(record: RouterJobRecord): void {
   }
 }
 
-/** Reads one router job record exactly; version 1 and anything else invalid refuse. */
-export function parseRouterJobRecord(text: string): RouterJobRecord {
+export interface JobInterval {
+  readonly startedAt: string;
+  readonly endedAt: string;
+}
+export interface ReviewTiming extends JobInterval {
+  readonly slot: JobInterval | null;
+}
+export interface TimedJobRecord {
+  readonly schemaVersion: 3;
+  readonly kind: 'router-job-record';
+  readonly record: RouterJobRecord;
+  readonly timing: ReviewTiming;
+}
+
+// Resolve the packaged reference here. Validate the nested numbers before JSON rounding.
+const matchesV3 = compileResultSchema({
+  ...schemaV3,
+  properties: { ...schemaV3.properties, record: { type: 'object' } },
+});
+function checkInterval(interval: JobInterval) {
+  const { startedAt, endedAt } = interval;
+  invalidUnless(
+    isUtcTimestamp(startedAt) &&
+      isUtcTimestamp(endedAt) &&
+      Date.parse(startedAt) <= Date.parse(endedAt),
+  );
+}
+export function readRouterJobRecord(text: string): RouterJobRecord | TimedJobRecord {
   const document = decodeJsonText(text, maximumRecordLength, refuse);
-  readSchemaVersion(document, [2], refuse);
-  if (!matchesV2(document)) throw new RouterJobRecordRefusal('invalid_document');
-  const record: RouterJobRecord = JSON.parse(text);
-  checkSemantics(record);
-  return record;
+  const version = readSchemaVersion(document, [2, 3], refuse);
+  if (version === 2) invalidUnless(matchesV2(document));
+  else invalidUnless(matchesV3(document) && matchesV2((document as { record: unknown }).record));
+  const value: RouterJobRecord | TimedJobRecord = JSON.parse(text);
+  if (value.schemaVersion === 3) {
+    const { timing, record } = value;
+    invalidUnless(record.result !== null && record.attempts !== undefined);
+    checkInterval(timing);
+    if (timing.slot) {
+      checkInterval(timing.slot);
+      invalidUnless(Date.parse(timing.slot.endedAt) <= Date.parse(timing.startedAt));
+    }
+    checkSemantics(record);
+  } else checkSemantics(value);
+  return value;
+}
+
+/** The unchanged probe and billing projection for consumers of version 2. */
+export function parseRouterJobRecord(text: string): RouterJobRecord {
+  const value = readRouterJobRecord(text);
+  return value.schemaVersion === 3 ? value.record : value;
 }

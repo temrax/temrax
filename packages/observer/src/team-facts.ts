@@ -8,7 +8,9 @@ import {
   ObserverEventRefusal,
 } from '@temrax/schema/observer-event';
 import { analysisEvents, type UsageMeasurement } from './analysis.ts';
+import { ARCHITECT_SOURCE } from './architect-events.ts';
 import { sha256 } from './digest.ts';
+import { timingFacts, workflowExpectation } from './timing.ts';
 import { reviewFact } from './predicates.ts';
 
 export const teamDigest = (field: string, value: unknown) =>
@@ -123,6 +125,9 @@ function project(
       };
     }
     case 'gap':
+      // Project a known attempt once, with its identity. A generic team gap
+      // would outlive a later completion because it has no run to match.
+      if (workflowExpectation(event)) return null;
       return { ...base, kind: event.kind, payload: event.payload };
     // These are inputs to local analysis only. An unsupported event cannot be
     // made suitable for a team ref by removing a note.
@@ -140,8 +145,42 @@ export function teamFacts(
   lines: readonly string[],
   measurements: ReadonlyMap<string, UsageMeasurement>,
 ): TeamEvent[] {
-  const { events, refused, conflicting } = analysisEvents(lines);
+  // Exclude private points and their stored gaps before counting conflicts or deriving
+  // further gaps. Only the usage measurements carry their attribution into this ref.
+  const { events, refused, conflicting } = analysisEvents(lines, ARCHITECT_SOURCE);
   const facts: TeamEvent[] = [];
+  const byDelivery = new Map<string, ObserverEvent[]>();
+  for (const event of events) {
+    const delivery = event.context.delivery;
+    if (!delivery || event.stream !== stream) continue;
+    const group = byDelivery.get(delivery) ?? [];
+    group.push(event);
+    byDelivery.set(delivery, group);
+  }
+  for (const [delivery, group] of byDelivery) {
+    for (const payload of timingFacts(group)) {
+      const id =
+        'gap' in payload
+          ? [payload.gap]
+          : 'expected' in payload
+            ? ['expected', payload.expected, payload.id]
+            : [payload.phase, payload.id, payload.estimated];
+      facts.push({
+        kind: 'timing',
+        stream,
+        occurredAt: 'start' in payload ? payload.start : null,
+        eventId: teamDigest('timing', [delivery, ...id]),
+        context: {
+          account,
+          delivery: teamDigest('delivery', delivery),
+          role: null,
+          client: null,
+          session: null,
+        },
+        payload,
+      });
+    }
+  }
   for (const event of events) {
     const fact = project(account, event, measurements.get(event.eventId));
     if (fact === null) continue;
@@ -165,8 +204,11 @@ export function admitFact(
   at: string,
 ): TeamEvent {
   try {
+    if (text.length > 65536) throw new ObserverEventRefusal('invalid_document');
     const { event } = readTeamEntry(
-      '{"schemaVersion":1,"sequence":0,"previous":null,"recordedAt":' +
+      '{"schemaVersion":' +
+        (JSON.parse(text)?.kind === 'timing' ? 2 : 1) +
+        ',"sequence":0,"previous":null,"recordedAt":' +
         JSON.stringify(at) +
         ',"event":' +
         text +

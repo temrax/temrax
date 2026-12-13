@@ -26,12 +26,14 @@ import {
   gateArguments,
   LAUNCHER_FILES,
   LauncherRefusal,
+  preliminaryArguments,
+  preliminaryStop,
   prepare,
   PRELIMINARY_PATH,
   type LauncherInput,
 } from '../pinned-gate.ts';
 import { CONFIG_PATH, KEEPER_RUNTIME_PATH, PIN_PATH } from '../pinned-review.ts';
-import { REQUIRED_PATH } from '../queue-gate/v3/workflow.ts';
+import { REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
 
 const GIT =
   process.platform === 'win32'
@@ -49,13 +51,14 @@ const WRAPPER = [
     'json',
     'main',
     'module',
+    'parts',
     'recovery',
     'subject',
     'tool',
     'tree',
     'workflow',
     'would-run',
-  ].map((name) => `scripts/queue-gate/v3/${name}.ts`),
+  ].map((name) => `scripts/queue-gate/v4/${name}.ts`),
 ];
 
 function git(directory: string, ...args: string[]): string {
@@ -361,13 +364,14 @@ test('launcher: where the state before held no launcher file, an executable one 
   assert.equal(repair.recovery?.tag, 'pin-1');
 });
 
-test('launcher: under a required queue gate the repair is judged by the preceding pin, which must hold the preliminary judgement', (t) => {
+test('launcher: with the v4 workflow the judging pin must hold the preliminary check for each head', (t) => {
   const both = world(
     t,
     { precedingTag: true, baseTag: true },
     { queueGate: 'required', preliminaryFrom: 'pin-1' },
   );
-  const prepared = prepare(both.input({ precedingTool: both.precedingTool }), stateOf(both), OWN);
+  const repairInput = both.input({ precedingTool: both.precedingTool });
+  const prepared = prepare(repairInput, stateOf(both), OWN);
   assert.deepEqual(prepared.pin, { tag: 'pin-1', commit: both.pinned1 });
   assert.equal(prepared.queueGate, 'required');
   // Only the base's pin holds it: the repair's judge does not, so the launcher refuses.
@@ -383,11 +387,35 @@ test('launcher: under a required queue gate the repair is judged by the precedin
     'pin_unsupported',
   );
   // An ordinary head is judged by the base's pin, which holds it.
-  const ordinary = prepare(
-    later.input({ expectedHead: later.heads.ordinary }),
-    stateOf(later),
-    OWN,
-  );
+  const ordinaryInput = later.input({ expectedHead: later.heads.ordinary });
+  const ordinary = prepare(ordinaryInput, stateOf(later), OWN);
   assert.equal(ordinary.pin.tag, 'pin-2');
   assert.equal(ordinary.queueGate, 'required');
+
+  for (const [input, launch, tool] of [
+    [repairInput, prepared, both.precedingTool],
+    [ordinaryInput, ordinary, later.baseTool],
+  ] as const) {
+    assert.deepEqual(preliminaryArguments(input, launch, 'o/r').slice(0, 3), [
+      join(realpathSync(tool), 'packages', 'cli', 'src', 'main.ts'),
+      'gate',
+      '--preliminary',
+    ]);
+    const line = {
+      command: 'gate',
+      mode: 'preliminary',
+      exit: 0,
+      pullRequest: 7,
+      base: launch.base,
+      head: input.expectedHead,
+      queueGate: 'required',
+      state: 'evidence_pending',
+    };
+    assert.equal(preliminaryStop({ exit: 0, line }, input, launch), null);
+    const stale = { ...line, head: launch.base };
+    assert.equal(
+      preliminaryStop({ exit: 0, line: stale }, input, launch)?.code,
+      'answer_unreadable',
+    );
+  }
 });

@@ -138,11 +138,18 @@ Both versions are frozen on merge.
 
 # Observer event contract
 
+[Architect windows](../../docs/design/architect-windows.md) use version 5 for local points
+(`observer-event-v5.schema.json`). The mixed local readers accept versions 1, 2, 3 and 5.
+Version 6 (`observer-event-v6.schema.json`) wraps only version 5. Use `readObserverEventV6`
+and `readJournalEntryV6` for this account envelope, or `readPrivateJournalEntry` for a
+private journal containing both versions 4 and 6.
+
 [Team observation](../../docs/design/team-observer.md) uses separate readers from
 `@temrax/schema/observer-event`. Use `readObserverEventV4` and `readJournalEntryV4` for the private
 account envelope (`observer-event-v4.schema.json`). Use `readTeamEntry` for the restricted ref
-(`observer-team-ref-v1.schema.json`) and `readTeamReport` for the local cost report
-(`observer-team-report-v1.schema.json`). These readers reject unexpected members and versions.
+(versions 1 and 2) and `readTeamReport` for the local team report (versions 1 and 2).
+[Review and queue timing](../../docs/design/review-queue-time.md) uses the version 2 team
+formats and observation report version 4. These readers reject unexpected members and versions.
 
 [Version 3](../../docs/design/client-hooks.md) covers hook time edges with a nullable worktree
 digest. The closed hook record has its own definition in `./observer-event-v3.schema.json`

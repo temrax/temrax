@@ -66,12 +66,6 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * list.
  */
 const PENDING_PATHS: readonly string[] = [
-  'packages/schema/observer-event-v5.schema.json',
-  'packages/schema/observer-event-v6.schema.json',
-  'packages/schema/observer-report-v4.schema.json',
-  'packages/schema/observer-team-ref-v2.schema.json',
-  'packages/schema/observer-team-report-v2.schema.json',
-  'packages/schema/router-job-record-v3.schema.json',
   'packages/schema/stack-request-v2.schema.json',
   'packages/schema/stack-response-v2.schema.json',
   'packages/schema/verify-known-failing-v1.schema.json',
@@ -266,8 +260,8 @@ test('the review rule, the approver and the contract store stay in place for wor
     { role: 'review', policy: 'other-family' },
   ]);
   assert.equal(review.familyMode, 'cross-family');
-  // One review and one narrow round over the fixes; blockers and majors are fixed, minors listed.
-  assert.equal(review.rounds, 2);
+  // The temporary limit leaves the fourth round for a narrow check of the fixes.
+  assert.equal(review.rounds, 4);
   assert.equal(review.shortCheck, true);
   assert.deepEqual(review.fixLevels, ['blocker', 'major']);
   assert.deepEqual(review.second.tags, []);

@@ -197,7 +197,7 @@ test('two journal refs share the predicate and one denominator per delivery, wit
     [exact('6.000000000', 2, '3.000000000'), exact('5.000000000', 1, '5.000000000')],
   );
   assert.deepEqual(readTeamReport(JSON.stringify(report)), report);
-  assert.throws(() => readTeamReport(JSON.stringify({ ...report, schemaVersion: 2 })));
+  assert.throws(() => readTeamReport(JSON.stringify({ ...report, schemaVersion: 3 })));
   const observed = await teamJournal(
     layout,
     at,
