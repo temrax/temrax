@@ -19,16 +19,18 @@ import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import {
   parseVerifyRecord,
   type BasePlan,
+  type ContractHead,
   type Dispatch,
   type PlanBinding,
   type StepBody,
   type StepRecord,
 } from '@temrax/schema/verify';
 import { readStoredRecord, type ApprovalStore } from './approval-store.ts';
-import { canonicalJson } from './canonical.ts';
+import { canonicalJson, recordDigest } from './canonical.ts';
 import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
-import { isAncestor, type GitRepository } from './git.ts';
+import { changedPaths, isAncestor, type GitRepository } from './git.ts';
 import { loadJournal } from './journal.ts';
+import { scopeCovers } from './scope.ts';
 
 /**
  * A tier-3 grant (record 0004 decision 8): the stack adapter and version qualified for evidence
@@ -230,6 +232,8 @@ export async function chooseOriginal(input: {
   readonly index: readonly IndexedDispatch[];
   readonly runDispatches: readonly RunDispatch[];
   readonly resume: string | null;
+  /** Required for a resume across bases. Its digest binds the scope to the admitted plan. */
+  readonly resumeContract?: ContractHead;
   /** The dispatches of originals the resumed run took over (its reuse list). */
   readonly resumed: ReadonlySet<string>;
   readonly current: CurrentDispatch;
@@ -237,6 +241,8 @@ export async function chooseOriginal(input: {
   readonly checkout: GitRepository;
 }): Promise<OriginalChoice> {
   const { step, index, current } = input;
+  if (input.resume !== null && !(await resumeScopeIntact(input)))
+    return { outcome: 'refused', reason: 'binding_changed' };
   const candidates = index
     .filter(
       (entry) =>
@@ -255,6 +261,25 @@ export async function chooseOriginal(input: {
     reason ??= refusal;
   }
   return { outcome: 'refused', reason: reason ?? 'no_original' };
+}
+
+// A merge can leave the candidate tree identical even when main has taken over a scoped
+// change. Restart the entire run in that case, including originals carried by its reuse list.
+async function resumeScopeIntact(input: Parameters<typeof chooseOriginal>[0]): Promise<boolean> {
+  const { binding } = input.current;
+  const bases = new Set<string>();
+  for (const entry of input.index)
+    if (entry.run === input.resume || input.resumed.has(entry.digest))
+      bases.add(entry.dispatch.binding.base);
+  bases.delete(binding.base);
+  if (bases.size === 0) return true;
+  const contract = input.resumeContract;
+  if (!contract || recordDigest(contract) !== binding.contract) return false;
+  for (const base of bases) {
+    const moved = await changedPaths(input.checkout, base, binding.base).catch(() => null);
+    if (moved === null || moved.some((path) => scopeCovers(contract.scope, path))) return false;
+  }
+  return true;
 }
 
 /**

@@ -183,6 +183,7 @@ export {
   type PolicyState,
 } from './execution-record.ts';
 export { localEvidenceStore } from './evidence-store.ts';
+export { runMeasuredEvaluation } from './evaluation.ts';
 export {
   environmentProfileDigest,
   executePlan,
