@@ -51,7 +51,7 @@ function assertPaths(view: ReviewView, expected: readonly string[]) {
     );
 }
 
-test('a package change keeps its tests, governing files and only its own omissions', async () => {
+test('an import in a comment adds package c while only package a contributes tests and omissions', async () => {
   const view = await viewOf({
     'packages/a/src/x.ts': "export const x = 2; // import '@temrax/c';",
   });
@@ -60,6 +60,8 @@ test('a package change keeps its tests, governing files and only its own omissio
     'packages/a/package.json',
     'packages/a/src/x.ts',
     'packages/a/test/x.test.ts',
+    'packages/c/package.json',
+    'packages/c/src/z.ts',
     'pnpm-workspace.yaml',
     'temrax.config.json',
     'tsconfig.build.json',
@@ -118,11 +120,17 @@ test('an excluded changed source selects none of its imports from either side', 
   ]);
 });
 
-for (const expression of ['/`/', '8 / 2']) {
-  test(`a dynamic import after ${expression} selects the imported package`, async () => {
-    const view = await viewOf({
-      'packages/a/src/x.ts': `const x = ${expression}; import('@temrax/b'); const label = \`x\`;`,
-    });
+for (const [description, source] of [
+  [
+    'an import after a regex literal',
+    "const pattern = () => /`/; import('@temrax/b'); const label = `x`;",
+  ],
+  ['a package name in a string', "const label = 'see @temrax/b/src/y';"],
+  ['a double-quoted relative path in a comment', '// "../../b/src/y.ts"'],
+  ['a backtick-quoted relative path', 'const path = `./../../b/src/y.ts`;'],
+] as const) {
+  test(`${description} selects package b`, async () => {
+    const view = await viewOf({ 'packages/a/src/x.ts': source });
     assertPaths(view, [
       'package.json',
       'packages/a/package.json',
