@@ -637,7 +637,7 @@ versions' files under `scripts/queue-gate/` unchanged.
 
 From the next group onward version 4 is the required wrapper. The ruleset still names the same
 path on `refs/heads/main`. The switch kept `pin-18` and the `observing` stage.
-M7.11 raised the queue gate to `required` at `pin-20`.
+M7.11 raised the queue gate to `required` at `pin-21`.
 The local launcher reads the required workflow at B and follows its imports, including
 `v4/parts.ts`. It still imports the recovery and file readers from version 3. M7.6d3 will move
 those imports to version 4 and remove version 3's files. See the
@@ -724,7 +724,7 @@ configuration version. The record means:
 | `required`  | G's decision binds; the local gate is preliminary (below)             |
 
 The owner introduced the record at `observing` with `pin-9` (M7.4) and raised it to `required`
-at `pin-20` in [M7.11](../delivery/self-hosting.md#the-raise-of-the-queue-gate-m711).
+at `pin-21` in [M7.11](../delivery/self-hosting.md#the-raise-of-the-queue-gate-m711).
 The way back is a [rule pull request](../delivery/self-hosting.md#the-way-back-after-m711).
 The local launcher reads the same record at the base. The effect levels of configuration
 version 5 (plan, verdict, gate) keep their meaning.

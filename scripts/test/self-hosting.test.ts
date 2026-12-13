@@ -232,14 +232,14 @@ test('review and gate observe from pin-8: their stage records, the starter takes
   assert.equal(config.router.effectLevel, 'required');
 });
 
-test('admission and the wrapper read the queue gate as required from pin-20', () => {
+test('admission and the wrapper read the queue gate as required from pin-21', () => {
   const text = read('temrax.config.json');
   const record = (resolveConfig({ project: text }).delivery?.stages ?? [])
     .filter((entry) => entry.component === 'queue-gate')
     .at(-1);
   assert.equal(record?.stage, 'required');
   assert.equal(record?.evidence, 'docs/delivery/m7-evidence.md');
-  assert.match(record?.decision ?? '', /at pin-20, pull request 312$/u);
+  assert.match(record?.decision ?? '', /at pin-21, pull request 312$/u);
   assert.equal(queueGateStage(text), 'required');
   assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'required' });
 });

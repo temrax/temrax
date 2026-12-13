@@ -26,10 +26,10 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `router`     | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`   | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`      | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
-| `verify`     | 4           | required  | 2026-12-13 | `pin-20` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
+| `verify`     | 4           | required  | 2026-12-13 | `pin-21` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
 | `review`     | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
 | `gate`       | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
-| `queue-gate` | 5           | required  | 2026-12-13 | `pin-20` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
+| `queue-gate` | 5           | required  | 2026-12-13 | `pin-21` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
 
 <!-- stage-plan:end -->
 
@@ -2011,6 +2011,10 @@ In that case, submit it through the base launcher with `--preceding-tool`
 pointing to the retained `pin-19` clone. Otherwise, `pin-20` judges the head and you
 submit it without `--preceding-tool`.
 
+M7.11 changed the configuration after the move to `pin-20`, so this return must now also
+restore the configuration and its test assertions as described in
+[the way back after M7.11](#the-way-back-after-m711).
+
 Returning to `pin-19` gives up the scoped review view. The gate rebuilds the whole-tree
 view for verdicts built at `pin-20`. They get `view_changed` and need one fresh review.
 
@@ -2031,10 +2035,15 @@ entirely outside `packages/` and `docs/`.
 ## The raise of the queue gate (M7.11)
 
 On 2026-12-13 the owner raised `queue-gate`, `verify` and `evidence.verify.effectLevel` to
-`required` at `pin-20` ([pull request 312](https://github.com/temrax/temrax/pull/312)).
+`required` at `pin-21` ([pull request 312](https://github.com/temrax/temrax/pull/312)).
 In each merge group P plans the confirmed checks, V runs the parts and G judges the joined
 evidence. A passing server verification clears `verify_observing`. A missing or failed
 verification blocks the merge.
+
+If the run whose group commit is the base B is not a valid
+[history donor](../design/queue-gate.md#history-retention-and-evidence-import)
+(it is not the latest successful attempt, its history artifact is missing, or B landed by
+another path), G has no growth basis and blocks the first group until the owner approves growth.
 
 In single-user mode the local `gate` record, `mergeGovernance.gate.effectLevel` and
 `mergeGovernance.verdict.effectLevel` stay `observing` (record 0011, decision 4).
@@ -2046,7 +2055,7 @@ and the group cannot land.
 
 The owner based the decision on the [M7.10 count](m7-evidence.md) of five consecutive pull
 requests and the independent probes at `pin-19`, and on
-[two targeted live proofs at `pin-20`](#raising-the-pin-to-pin-20) for the scoped review view.
+[two targeted live proofs at `pin-21`](#raising-the-pin-to-pin-21) for the scoped review view.
 The time measure compares elapsed time from ready for review to merge for five deliveries
 before the raise and five after it.
 For a documentation change, a product change and a repair, record reruns and runner minutes
@@ -2056,9 +2065,11 @@ alongside that elapsed time.
 
 - **A working gate.** In one rule pull request lower both stage records and
   `evidence.verify.effectLevel` to `observing`. Evidence of a defect suffices.
+  In the same pull request, update the configuration assertions in `scripts/test/self-hosting.test.ts`
+  and `packages/core/test/evidence.test.ts` and the stage tables in `README.md` and this file.
 - **A broken gate under `required`.** Submit one rule pull request through the base launcher
-  with `--preceding-tool` pointing to the `pin-19` clone. Restoring `temrax.pin.json` alone
-  to `pin-19` selects that tool only if the change belongs to the
+  with `--preceding-tool` pointing to the retained `pin-20` clone. The launcher selects that
+  tool only if the change belongs to the
   [recovery class](../../scripts/queue-gate/v4/recovery.ts).
 
   Walk the base's first parents to the most recent commit that changed the pin record.
@@ -2068,9 +2079,12 @@ alongside that elapsed time.
   workflow and its wrapper, including the full import graph. The predicted merge at submit
   and the group commit in the queue must each match both sets byte for byte.
 
-  M7.11 changed the configuration after the move to `pin-20`. Restoring the pin alone now
-  gives `config_not_preceding` and leaves `pin-20` in charge. To qualify, restore the
-  configuration from before that pin change in the same rule pull request as the pin record.
+  M7.11 changed the configuration after the move to `pin-21`. Restoring the pin alone now
+  gives `config_not_preceding` and leaves `pin-21` in charge. To qualify, restore the pin
+  record and configuration together from the parent of the `pin-21` change.
+  In the same rule pull request, update the configuration assertions in
+  `scripts/test/self-hosting.test.ts` and `packages/core/test/evidence.test.ts` and the stage
+  tables in `README.md` and this file.
 
 - **A broken wrapper.** Hold submits until the queue is empty. The owner
   [repoints the ruleset entry](../design/queue-gate.md#the-pin-and-the-way-back) to the
