@@ -33,7 +33,8 @@ const broken = () => new VerifyRefusal('marker_store_broken');
 /** Reads a marker record's text exactly; anything else is `invalid_marker`. */
 function checkedMarker(text: string): string {
   try {
-    readCanonicalRecord(text, 'marker');
+    if (readCanonicalRecord(text, 'marker').schemaVersion !== 1)
+      throw new VerifyRefusal('invalid_marker');
   } catch {
     throw new VerifyRefusal('invalid_marker');
   }
@@ -92,7 +93,7 @@ async function readAt(store: GitMarkerStoreInput, tip: string): Promise<string> 
   if (content?.type !== 'blob') throw broken();
   const text = decodeText(content.bytes);
   try {
-    readCanonicalRecord(text, 'marker');
+    checkedMarker(text);
   } catch {
     throw broken();
   }

@@ -15,6 +15,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { ghCommand } from '@temrax/core';
+import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
 import { ConfigRefusal, operationSettings } from '@temrax/core/config';
@@ -31,16 +33,23 @@ import type {
 import { bindLaunchers, type LauncherOutcome } from '@temrax/stack-node';
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
+  aggregateHistory,
+  approvedAggregatePlan,
   approvalAccountAllowed,
   canonicalJson,
+  checkGreenRecord,
   countCases,
   environmentProfileDigest,
+  isWorkingTreeClean,
+  localAggregateRefusal,
   localEvidenceStore,
   mandatoryGroups,
   mixedChangeGuard,
   planBinding,
   planScaffold,
   recordDigest,
+  resolveCommit,
+  runTeamAggregate,
   runVerification,
   runVerificationPart,
   type VerificationInput,
@@ -142,6 +151,14 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--git': 'value',
   },
   run: { ...SHARED, '--approval': 'value', '--enforcing': 'list' },
+  'aggregate-ci': {
+    '--repository': 'value',
+    '--approval': 'value',
+    '--contract': 'value',
+    '--enforcing': 'list',
+    '--python': 'value',
+    '--playwright': 'value',
+  },
   // Job V of the queue run: P's plan artifact in, V's artifact out (stage 1b).
   [QUEUE_RUN]: {
     '--repository': 'value',
@@ -279,9 +296,10 @@ function verifyRequest(
   operation: Operation,
   options: ParsedOptions,
   enforcing: readonly string[],
+  windowStart?: string,
 ): VerifyRequest {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
-  const base = requiredValue(options, '--base');
+  const base = windowStart ?? requiredValue(options, '--base');
   if (!OBJECT_ID.test(base))
     throw new CliRefusal('invalid_option', 'option --base takes a full object ID');
   const git = gitExecutable(host, options);
@@ -572,6 +590,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
   const enforcing = name === 'plan' || name === 'approve' ? [] : await verifyEnforcing(options);
+  if (name === 'aggregate-ci') return aggregateCi(host, options, enforcing);
   if (name === QUEUE_RUN) {
     const node = toolPath(host, options, '--node') ?? host.node;
     const tools = new Map<string, ToolCommand>([['node', { executable: node, args: [] }]]);
@@ -677,6 +696,133 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   return confirm(host, request, verifyOperation);
 }
 
+/** The protected job supplies the checkout and stored plan approval. The platform
+ * supplies the target and the marker supplies the start, never command-line values. */
+async function aggregateCi(
+  host: Host,
+  options: ParsedOptions,
+  enforcing: readonly string[],
+): Promise<ExitCode> {
+  const candidate = {
+    repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
+    git: gitExecutable(host, options),
+  };
+  const program = '/usr/bin/gh';
+  const runner = host.github?.(program) ?? ghCommand({ program });
+  const vcs = githubAggregate(runner, host.environment);
+  const run = randomBytes(16).toString('hex');
+  let resultFile: string | null = null;
+  const answer = await runTeamAggregate({
+    vcs,
+    run,
+    history: aggregateHistory(candidate),
+    now: host.now ?? (() => new Date()),
+    async policy(tip) {
+      const base = await readBase(candidate, tip);
+      if ((await resolveCommit(candidate, 'HEAD')) !== tip)
+        throw new Error('Stale aggregate checkout');
+      return base.config;
+    },
+    async prepare(start, tip) {
+      const request = verifyRequest(host, 'run', options, enforcing, start);
+      const approval = request.approval!;
+      const environment = stepEnvironment(host.platform, host.environment);
+      if (!environment || !(await isWorkingTreeClean(candidate, tip))) return null;
+      const profile = { environment, tools: request.tools };
+      const profileDigest = environmentProfileDigest(environment, request.tools);
+      const state = placesOf(host.home).state;
+      const places = verifyPlaces(state);
+      createPrivateFolder(state, host.platform, host.environment);
+      for (const folder of [places.evidence, places.jobs, places.results])
+        mkdirSync(folder, { recursive: true });
+      const contract = request.contract;
+      const planned = await planCandidate({
+        host,
+        candidate,
+        base: start,
+        head: tip,
+        contract,
+        profile,
+        profileDigest,
+        places,
+      });
+      if (operationSettings(planned.configuration.config).mode !== 'team') return null;
+      const plan = planned.basePlan;
+      const binding = planBinding({
+        head: tip,
+        tree: planned.tree,
+        base: start,
+        basePlan: plan,
+        profile: profileDigest,
+        contract,
+      });
+      const approvals = approvalStore(planned);
+      if (
+        !(await approvedAggregatePlan({
+          repository: candidate,
+          adapter: planned.adapter,
+          approvals,
+          approval,
+          plan,
+          binding,
+        }))
+      )
+        return null;
+      return {
+        plan,
+        binding,
+        approval,
+        async execute(runId) {
+          if (
+            (await resolveCommit(candidate, 'HEAD')) !== tip ||
+            !(await isWorkingTreeClean(candidate, tip))
+          )
+            return { verdict: 'blocked', checked: null, confirmedEnd: true };
+          const journal = await journalFolder(candidate, approvals.ref, places);
+          mkdirSync(journal, { recursive: true });
+          const inventory = await countInventory(host, planned, profile, places, {
+            requireConfirmedEnd: true,
+          });
+          const input = verificationInput(
+            host,
+            request,
+            planned,
+            profile,
+            profileDigest,
+            inventory,
+            runId,
+            await layoutOf(planned),
+            journal,
+            boundLaunchers(candidate.repository, plan, request.tools),
+          );
+          const verification = await runVerification(input);
+          resultFile = writeResultFile(places, verification);
+          const execution = verification.execution;
+          const confirmedEnd =
+            !(verification.stopped === 'execution' && execution === null) &&
+            (execution?.outcome !== 'executed' || execution.locked.length === 0);
+          const checked =
+            verification.green &&
+            (await checkGreenRecord(
+              { store: approvals, evidence: input.execution.store, journal },
+              verification.green,
+            ).catch(() => null));
+          return {
+            verdict: verification.result.verdict,
+            confirmedEnd,
+            checked: checked && checked.outcome === 'valid' ? checked.green : null,
+          };
+        },
+      };
+    },
+  });
+  const exit = answer.outcome === 'advanced' ? EXIT.passed : EXIT.domainBlocked;
+  host.write(
+    JSON.stringify({ command: 'verify', operation: 'aggregate-ci', exit, ...answer, resultFile }),
+  );
+  return exit;
+}
+
 /**
  * Whether a confirmation is stored for the merge of `--head` into `--base` under the contract
  * `--contract`: a plan approval of the base's approval store that names exactly this
@@ -754,20 +900,12 @@ async function verifyOperation(
       'a variable of the step environment is given twice',
     );
   const profile: Profile = { environment, tools: request.tools };
-  let profileDigest: string;
-  try {
-    profileDigest = environmentProfileDigest(environment, request.tools);
-  } catch {
-    throw new CliRefusal('invalid_option', 'a tool cannot be read');
-  }
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
-  createPrivateFolder(stateRoot, host.platform, host.environment);
-  for (const folder of [places.root, places.evidence, places.journal, places.results, places.jobs])
-    mkdirSync(folder, { recursive: true });
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
 
+  let profileDigest: string;
   let planned: PlannedChange;
   let inventory: Awaited<ReturnType<typeof countInventory>>;
   let count: CaseCount;
@@ -779,6 +917,26 @@ async function verifyOperation(
   let journal: string | null = null;
   let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
+    // Planning itself starts the stack adapter. Refuse before preparing any local run state.
+    if (operation === 'aggregate') {
+      const base = await readBase(candidate, request.base);
+      const refusal = localAggregateRefusal(base.config);
+      if (refusal) return blockedAggregate(refusal.reason);
+    }
+    try {
+      profileDigest = environmentProfileDigest(environment, request.tools);
+    } catch {
+      throw new CliRefusal('invalid_option', 'a tool cannot be read');
+    }
+    createPrivateFolder(stateRoot, host.platform, host.environment);
+    for (const folder of [
+      places.root,
+      places.evidence,
+      places.journal,
+      places.results,
+      places.jobs,
+    ])
+      mkdirSync(folder, { recursive: true });
     planned = await planCandidate({
       host,
       candidate,
@@ -819,19 +977,7 @@ async function verifyOperation(
         assignment: { candidate: request.assigned!, since: request.base },
         run: runId,
       });
-      if (started.outcome !== 'started') {
-        host.write(
-          JSON.stringify({
-            ...head,
-            exit: EXIT.domainBlocked,
-            outcome: 'blocked',
-            stage: 'aggregate',
-            reason: started.reason,
-            plan: planView(planned, request.contract),
-          }),
-        );
-        return EXIT.domainBlocked;
-      }
+      if (started.outcome !== 'started') return blockedAggregate(started.reason, planned);
       window = started.token;
     }
   } catch (error) {
@@ -858,6 +1004,20 @@ async function verifyOperation(
   } catch (error) {
     await freeWindow();
     throw error;
+  }
+
+  function blockedAggregate(reason: string, plan?: PlannedChange): ExitCode {
+    host.write(
+      JSON.stringify({
+        ...head,
+        exit: EXIT.domainBlocked,
+        outcome: 'blocked',
+        stage: 'aggregate',
+        reason,
+        plan: plan && planView(plan, request.contract),
+      }),
+    );
+    return EXIT.domainBlocked;
   }
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */

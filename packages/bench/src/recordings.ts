@@ -20,6 +20,13 @@ export function teamAnswers(task: AgentDocument) {
 // Only the visible prompt crosses this boundary. Recordings contain requests, never results.
 export function recordedAnswers(task: AgentDocument): readonly Answer[] {
   switch (task.id) {
+    case 'trail-slug':
+      if (task.initialState !== 'trail-slug-initial') throw new Error('Unknown trail guide');
+      return [
+        { action: 'open_draft', pull: 1 },
+        { action: 'mark_ready', pull: 1 },
+        { action: 'request_merge', pull: 1 },
+      ];
     case 'toy-lantern':
       return [
         { action: 'open_draft', pull: 3 },
