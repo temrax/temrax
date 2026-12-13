@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.18f","previous":null,"protective":true,"revision":1,"risks":["merge-path"],"schemaVersion":2,"scope":[".githooks/lib/",".githooks/test/"],"surfaces":[]}
