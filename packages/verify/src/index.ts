@@ -241,7 +241,13 @@ export {
   type VerificationInput,
   type VerificationStage,
 } from './verification.ts';
-export { recheck, type Recheck, type RecheckInput, type RecheckReason } from './recheck.ts';
+export {
+  baseChangeImpact,
+  recheck,
+  type Recheck,
+  type RecheckInput,
+  type RecheckReason,
+} from './recheck.ts';
 export { gitMarkerStore, type GitMarkerStoreInput } from './marker-store.ts';
 export {
   aggregateStatus,

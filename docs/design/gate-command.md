@@ -75,6 +75,15 @@ binding, through `locked.publish`. A moved request, base or record tip, or a los
 the attempt. Each retry reads the request again, acquires a fresh lock and judges again.
 All causes share the limit of three attempts. A held lock stops the run with `lock_held`.
 
+Each attempt includes the approval ref in the tip checks. On a base move the gate requires
+a confirmation for the current head and contract. It uses the [queue's selection rules](verify-contracts.md)
+on the locked checkout and compares the resulting obligations with the green run's steps.
+The green run binds its own environment profile. Even a fresh green run leaves the gate to
+check the changes from the confirmed base for test impact. An affected or unknown change
+requires a new confirmation. A stale selection stops the attempt without trying an older
+confirmation. An ordinary team approval alone still suffices on its original base and tree
+when the head has no confirmation and the base has not moved during the command.
+
 ### Exit codes and output
 
 | Exit | When                                                                                                                                                     |
