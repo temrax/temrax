@@ -1308,6 +1308,7 @@ async function reuseOriginal(
     index,
     runDispatches: context.runDispatches,
     resume,
+    resumeContract: context.records!.contract,
     resumed,
     current: {
       binding,

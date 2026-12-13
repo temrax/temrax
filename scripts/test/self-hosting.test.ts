@@ -61,6 +61,7 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Row M7.16p names the version 4 observer event, the team ref and the team report before M7.16 adds them.
  * Row M2.O20p names the router job record v3, the observation report v4 and the team ref and team report v2 before M2.O20 adds them.
  * Row M2.O21p reserves observer events v5 and v6 for M2.O21.
+ * Row M4.P4kp reserves the stack v2 request and response and the known-failing record for M4.P4k.
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
@@ -69,6 +70,9 @@ const PENDING_PATHS: readonly string[] = [
   'packages/schema/observer-team-ref-v2.schema.json',
   'packages/schema/observer-team-report-v2.schema.json',
   'packages/schema/router-job-record-v3.schema.json',
+  'packages/schema/stack-request-v2.schema.json',
+  'packages/schema/stack-response-v2.schema.json',
+  'packages/schema/verify-known-failing-v1.schema.json',
 ];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
