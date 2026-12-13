@@ -2014,6 +2014,15 @@ The return also removes the account check for reused team verdicts in every base
 (M7.10c4). The account check has no effect in single-user mode. The lockfile errors show
 only in repositories with more than one lockfile, which this repository does not have.
 
+## Raising the pin to `pin-21`
+
+`pin-21` adds only M7.21v2 ([pull request 324](https://github.com/temrax/temrax/pull/324)) to `pin-20`.
+It replaces `pin-20` as the last pin before the move to `required`. Both targeted live proofs run at `pin-21`.
+To return to `pin-20`, follow [the way back to `pin-19`](#the-way-back-to-pin-19) above
+and point `--preceding-tool` at the retained `pin-20` clone. Since `pin-20` refuses reviews
+with a scoped view, any review during the return must use `pin-21` again or cover a change
+entirely outside `packages/` and `docs/`.
+
 ## Returning the required workflow to version 3
 
 Row M7.6d2 leaves the ruleset, `pin-18` and the `observing` stage in place. To repair a
