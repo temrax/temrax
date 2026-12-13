@@ -287,11 +287,10 @@ export type ChoiceAnswer =
 
 /**
  * Writes the contract choice for one pull request head into its store, under the base's
- * configuration. The chosen contract must be a revision of the configuration's contract store
- * (`contract_unstored` otherwise), or no run could read it; whether it is its package's latest
- * authorized revision is the gate's judgement. A head has one choice: another contract for a head
- * that has one refuses `choice_conflict`, and the operator pushes a new head. The same choice again
- * changes nothing.
+ * configuration. The writer refuses a missing revision (`contract_unstored`) or an unauthorized
+ * chain for the chosen package (`contract_chain_unauthorized`). The gate judges whether the
+ * revision is the latest. Choosing another contract for the same head refuses `choice_conflict`.
+ * The operator must push a new head to change the choice. Repeating the choice changes nothing.
  */
 export async function writeContractChoice(
   git: GitRepository,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import { governanceRecordDigest, parseRecordTips } from '@temrax/schema/governance';
 import type { RecordTips, RoleResult, Verdict } from '@temrax/schema/governance';
 import { canonicalText, gitGovernanceStore, storeContract } from '@temrax/verify';
@@ -10,7 +10,7 @@ import {
   writeContractChoice,
 } from '../src/index.ts';
 import type { GrowthFinding, PublishedTip } from '../src/index.ts';
-import { gateRepository, plantRecords } from './support/repository.ts';
+import { gateRepository, plantRecords, type GateRepository } from './support/repository.ts';
 import { configOf, contractHead, digestOf, subject } from './support/world.ts';
 import {
   approvers,
@@ -85,6 +85,27 @@ const matrix: readonly State[] = [
     stores: { [refs.contracts]: store(...written('k1', 'k2')) },
   },
   {
+    name: 'an unlisted approver disqualifies the package even for an addendum',
+    stores: { [refs.contracts]: store(hand(['k1', 'k2u'])) },
+  },
+  {
+    name: 'a sound neighbour remains usable beside both revisions of a disqualified package',
+    stores: { [refs.contracts]: store(hand(['k2u', 'k3', 'k1'])) },
+  },
+  {
+    name: 'a broken link after an unlisted approver refuses the store',
+    stores: { [refs.contracts]: store(hand(['k1', 'k2u', 'brokenAfterGuest'])) },
+  },
+  {
+    name: 'an architect narrowing after an unlisted approver refuses the store',
+    stores: { [refs.contracts]: store(hand(['k1', 'k2u', 'narrowerAfterGuest'])) },
+  },
+  {
+    name: 'a removed approver disqualifies a previously authorized narrowing at the later base',
+    stores: { [refs.contracts]: store(...written('k1', 'k2approved')) },
+    laterApprovers: ['Successor'],
+  },
+  {
     name: 'fault: a revision narrows without an approver',
     stores: { [refs.contracts]: store(...written('k1'), hand(['k1', 'k2n'])) },
   },
@@ -144,9 +165,15 @@ const matrix: readonly State[] = [
   },
 ];
 
+let fixture: GateRepository;
+before((context) => {
+  assert.ok('after' in context);
+  fixture = gateRepository(context);
+});
+
 describe('published records: the projection check against the oracle', () => {
   for (const state of matrix) {
-    test(state.name, (context) => checkState(context, state));
+    test(state.name, (context) => checkState(context, state, fixture));
   }
 });
 
