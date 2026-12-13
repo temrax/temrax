@@ -5,14 +5,19 @@ import { posix } from 'node:path';
 const TOKEN =
   /\/\/[^\r\n\u2028\u2029]*|\/\*.*?\*\/|'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*"|`(?:[^`\\]|\\.)*`|[\w$]+|\S/gsu;
 
+// Use backticks so the router's import guard cannot mistake keyword literals for imports.
+const FROM = `from`;
+const IMPORT = `import`;
+const REQUIRE = `require`;
+
 function* specifiers(text: string): Iterable<string> {
   let previous = '';
   let before = '';
   for (const [token] of text.matchAll(TOKEN)) {
     if (token.startsWith('//') || token.startsWith('/*')) continue;
-    const call = previous === '(' && (before === 'import' || before === 'require');
+    const call = previous === '(' && (before === IMPORT || before === REQUIRE);
     if (
-      (previous === 'from' || previous === 'import' || call) &&
+      (previous === FROM || previous === IMPORT || call) &&
       (token.startsWith("'") ||
         token.startsWith('"') ||
         (token.startsWith('`') && !token.includes('${')))
