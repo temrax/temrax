@@ -5,11 +5,13 @@
 // only the run binds the tool to the launcher it installed, after checking that the installed
 // package is the one the plan names.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { findPackageBin } from '@temrax/core/project-files';
-import { readLockfile, type Lockfile, type LockfileRead } from './lockfile.ts';
+import { readWorkspaces } from '@temrax/core/workspaces';
+import { maximumBytes, readLockfile, type Lockfile, type LockfileRead } from './lockfile.ts';
+import { npmInstallation, npmLocation, readNpmLockfile } from './npm-lockfile.ts';
 
 /** The project tools the fixed steps run: the package and its launcher's `bin` name. */
 export const projectTools = Object.freeze({
@@ -87,15 +89,58 @@ export function launcherIdentity(
   return { outcome: 'found', identity, tool: launcherTool(identity) };
 }
 
-/** Reads `pnpm-lock.yaml` of the checkout at `root`; a missing file is `unknown`, never empty. */
-export function projectLockfile(root: string): LockfileRead {
+const npmLock = 'package-lock.json';
+const pnpmLock = 'pnpm-lock.yaml';
+
+function lockBytes(path: string): Uint8Array {
+  const entry = lstatSync(path);
+  if (!entry.isFile() || entry.size > maximumBytes) throw new Error('unreadable lockfile');
+  return readFileSync(path);
+}
+
+/** Read one root lockfile. Check every member, including those without a static step. */
+export function projectLockfile(root: string, folders?: readonly string[]): LockfileRead {
+  let file = pnpmLock;
   let bytes: Uint8Array;
   try {
-    bytes = new Uint8Array(readFileSync(join(root, 'pnpm-lock.yaml')));
+    const present = (path: string) =>
+      lstatSync(join(root, path), { throwIfNoEntry: false }) !== undefined;
+    if (folders === undefined) {
+      const workspace = readWorkspaces(root);
+      if (workspace.outcome === 'unknown' && present('package.json'))
+        return { outcome: 'unknown', gap: 'unreadable', line: null };
+      folders = workspace.outcome === 'found' ? workspace.members : [];
+    }
+    const npm = present(npmLock);
+    const pnpm = present(pnpmLock);
+    if (npm) file = npmLock;
+    const hasNpm = npm || folders.some((folder) => present(posix.join(folder, npmLock)));
+    const hasPnpm = pnpm || folders.some((folder) => present(posix.join(folder, pnpmLock)));
+    if (hasNpm && hasPnpm)
+      return { outcome: 'unknown', gap: 'mixed_lockfiles', line: null, file: npmLock };
+    if (npm && present('npm-shrinkwrap.json'))
+      return {
+        outcome: 'unknown',
+        gap: 'mixed_lockfiles',
+        line: null,
+        file: 'npm-shrinkwrap.json',
+      };
+    bytes = lockBytes(join(root, file));
   } catch {
-    return { outcome: 'unknown', gap: 'unreadable', line: null };
+    return {
+      outcome: 'unknown',
+      gap: 'unreadable',
+      line: null,
+      ...(file === npmLock ? { file } : {}),
+    };
   }
-  return readLockfile(bytes);
+  return file === npmLock
+    ? readNpmLockfile(
+        bytes,
+        folders,
+        Object.values(projectTools).map((tool) => tool.package),
+      )
+    : readLockfile(bytes);
 }
 
 /** How a planned tool bound to an installed launcher, or why it did not. */
@@ -105,7 +150,7 @@ export type LauncherOutcome =
   | 'missing'
   /** The installed package has another version than the plan's identity. */
   | 'version_mismatch'
-  /** pnpm recorded another integrity for the installed package than the plan's identity. */
+  /** The install record disagrees with the planned package. */
   | 'integrity_mismatch'
   /** The installed package has no launcher of the identity's `bin` name. */
   | 'bin_mismatch'
@@ -169,18 +214,27 @@ function namesBin(manifest: Readonly<Record<string, unknown>>, name: string, bin
   );
 }
 
-/**
- * Binds each planned step tool to the launcher installed in the checkout at `root`, after its
- * install: the tool's identity is read again from the checkout's lockfile; the package is resolved
- * from the importer's folder with Node's resolver (manifest and launcher really inside the checkout,
- * the launcher a regular file); the installed manifest's name, version and `bin` entry must equal the
- * identity, and pnpm's record of the install in `node_modules/.pnpm/lock.yaml` must name, for the
- * identity's importer, the same version, and for that package the same integrity. Every other case
- * names its reason and binds nothing.
- */
+/** For a hoisted npm package the importer must resolve to precisely the planned manifest. */
+function npmManifestMatches(root: string, identity: LauncherIdentity, location: string): boolean {
+  try {
+    const from = join(root, identity.importer, 'package.json');
+    const resolved = createRequire(from).resolve(`${identity.package}/package.json`);
+    return resolved === join(realpathSync(root), location, 'package.json');
+  } catch {
+    return false;
+  }
+}
+
+/** Bind only the planned manifest, launcher and install record. Both package managers
+ * record the version and integrity. npm uses paths where pnpm uses importer declarations. */
 export function bindLaunchers(root: string, tools: readonly string[]): LauncherBinding[] {
   const lockfile = projectLockfile(root);
-  const named = lockfile.outcome === 'read' ? identities(lockfile.lockfile) : new Map();
+  const named =
+    lockfile.outcome === 'read'
+      ? identities(lockfile.lockfile)
+      : new Map<string, LauncherIdentity>();
+  const paths = lockfile.outcome === 'read' ? lockfile.lockfile.npmPaths : undefined;
+  let npm: ReturnType<typeof npmInstallation> | undefined;
   let installed: LockfileRead | null = null;
   return [...new Set(tools)].sort().map((tool) => {
     const identity = named.get(tool) ?? null;
@@ -191,12 +245,18 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
       launcher: null,
     });
     if (identity === null) return unbound('unreadable');
-    const folder = identity.importer === '.' ? undefined : identity.importer;
+    const location = paths && npmLocation(paths, identity.importer, identity.package);
+    if (location === null) return unbound('unreadable');
+    const parent =
+      location === undefined ? identity.importer : posix.dirname(posix.dirname(location));
+    const folder = parent === '.' ? undefined : parent;
     const found = findPackageBin(root, identity.package, identity.bin, {
       carried: false,
       ...(folder === undefined ? {} : { folder }),
     });
     if (found.outcome === 'absent') return unbound('missing');
+    if (location !== undefined && !npmManifestMatches(root, identity, location))
+      return unbound('unreadable');
     const manifest = installedManifest(root, folder, identity.package);
     // The launcher must be the one npm names by the identity's `bin` (review round 1): a `bin`
     // string names the command after the package, whatever launcher it points to.
@@ -204,27 +264,28 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
     if (!namesBin(manifest, identity.package, identity.bin)) return unbound('bin_mismatch');
     if (found.outcome !== 'found') return unbound('unreadable');
     if (found.version !== baseVersion(identity.version)) return unbound('version_mismatch');
-    installed ??= (() => {
+    if (location !== undefined) {
       try {
-        return readLockfile(
-          new Uint8Array(readFileSync(join(root, 'node_modules', '.pnpm', 'lock.yaml'))),
-        );
+        npm ??= installedNpmPackages(root);
+        if (!npm(identity, location)) return unbound('integrity_mismatch');
       } catch {
-        return { outcome: 'unknown', gap: 'unreadable', line: null } as const;
+        return unbound('unreadable');
       }
-    })();
-    if (installed.outcome !== 'read') return unbound('unreadable');
-    // pnpm's record of what it installed for this importer (review round 1): the same version, so
-    // the package entry read next is the one this importer installed, and its integrity.
-    if (
-      installed.lockfile.importers.get(identity.importer)?.get(identity.package) !==
-      identity.version
-    )
-      return unbound('integrity_mismatch');
-    const recorded = installed.lockfile.packages.get(
-      `${identity.package}@${baseVersion(identity.version)}`,
-    );
-    if (recorded !== identity.integrity) return unbound('integrity_mismatch');
+    } else {
+      installed ??= installedPnpmLockfile(root);
+      if (installed.outcome !== 'read') return unbound('unreadable');
+      // pnpm's record of what it installed for this importer (review round 1): the same version, so
+      // the package entry read next is the one this importer installed, and its integrity.
+      if (
+        installed.lockfile.importers.get(identity.importer)?.get(identity.package) !==
+        identity.version
+      )
+        return unbound('integrity_mismatch');
+      const recorded = installed.lockfile.packages.get(
+        `${identity.package}@${baseVersion(identity.version)}`,
+      );
+      if (recorded !== identity.integrity) return unbound('integrity_mismatch');
+    }
     const base = folder === undefined ? root : join(root, ...folder.split('/'));
     return {
       tool,
@@ -233,4 +294,18 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
       launcher: join(base, ...found.launcher.split('/')),
     };
   });
+}
+
+function installedNpmPackages(root: string) {
+  const modules = join(root, 'node_modules');
+  if (!lstatSync(modules).isDirectory()) throw new Error('unreadable installation');
+  return npmInstallation(lockBytes(join(modules, '.package-lock.json')));
+}
+
+function installedPnpmLockfile(root: string): LockfileRead {
+  try {
+    return readLockfile(readFileSync(join(root, 'node_modules', '.pnpm', 'lock.yaml')));
+  } catch {
+    return { outcome: 'unknown', gap: 'unreadable', line: null };
+  }
 }
