@@ -10,8 +10,9 @@ to the server and reserves authorization for a repository approver.
 `verify aggregate --assign-candidate` reads the configuration from the exact Git base.
 A team base returns `blocked` at `aggregate` with `team_aggregate_server_only` before
 local setup, adapter planning, listing or marker access. The window checks the planned
-base too. A direct `startAggregate` checks the assignment's start in Git, which must
-match the marker when one exists. A candidate that selects single-user mode cannot
+base too. A direct `startAggregate` returns `unassigned` before reading the marker
+if it has no assignment. Otherwise it checks the assignment's start in Git, which
+must match the marker when one exists. A candidate that selects single-user mode cannot
 override either check. The [single-user window](verify-aggregate.md) still starts on
 an exact owner assignment, even below the recommendation threshold.
 
@@ -82,10 +83,13 @@ Missing proof for an existing assignment returns `assignment_invalid`.
    plan the full tree without graph narrowing. Include fixed steps and all groups.
    Keep the real window diff for admission. Check the union of paths changed by
    each merge against its first parent, including deletions and reverted changes.
-   Also check the plan's members, input scopes and outputs. Use the existing path
-   scope semantics. A file matches exactly, a trailing slash covers descendants,
-   and a repository-wide input requires `repository`. A requested directory must
-   be contained in an approved directory. Unknown breadth blocks.
+   In both that union and the plan's window diff, exempt only the active assignment's
+   exact path, `.github/temrax/aggregate-assignment.json`. The publisher proof covers
+   its publication and renewal. Check every other path in the same commit.
+   Check each step's members, input scopes, outputs and working directory without
+   that exemption. A file matches exactly and a trailing slash covers descendants.
+   A working directory must be an approved directory or lie inside one. The root
+   (`.`) and repository-wide inputs require `repository`. Unknown breadth blocks.
 3. For example, an assignment for `src/` and `test/` covers a change in `src/a.ts`
    and a test reading only those directories with no other outputs. Adding a read
    of `src-extra/a.ts` blocks the entire run before any listing or step. Never

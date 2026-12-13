@@ -53,11 +53,11 @@ test('only a single-user base allows a local aggregate start, even with a single
 
   // Independent of CLI output, observe the first read and write of an empty marker store.
   const calls: string[] = [];
-  const start = (since: string) =>
+  const start = (since: string | null) =>
     startAggregate({
       repository: toy,
       candidate,
-      assignment: { since, candidate },
+      assignment: since === null ? null : { since, candidate },
       run: 'b'.repeat(32),
       host: 'c'.repeat(64),
       holder: { pid: 4242, created: '1' + '0'.repeat(17) },
@@ -74,6 +74,7 @@ test('only a single-user base allows a local aggregate start, even with a single
         },
       },
     });
+  assert.deepEqual(await start(null), { outcome: 'refused', reason: 'unassigned' });
   assert.deepEqual(await start(team), { outcome: 'refused', reason: 'team_aggregate_server_only' });
   assert.deepEqual(calls, []);
   assert.equal((await start(single)).outcome, 'started');

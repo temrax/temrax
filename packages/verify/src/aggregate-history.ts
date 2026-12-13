@@ -12,7 +12,7 @@ import {
   type GitRepository,
 } from './git.ts';
 
-const assignmentPath = '.github/temrax/aggregate-assignment.json';
+export const assignmentPath = '.github/temrax/aggregate-assignment.json';
 
 export interface Publication {
   readonly assignment: AggregateAssignment;

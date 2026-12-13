@@ -148,23 +148,20 @@ export async function startAggregate(input: {
   const now = input.now ?? (() => new Date());
   const refused = (reason: Extract<AggregateStart, { outcome: 'refused' }>['reason']) =>
     ({ outcome: 'refused', reason }) as const;
+  if (input.assignment === null) return refused('unassigned');
   // Direct callers have no CLI preflight. The assigned start must equal the marker's base below.
-  if (input.assignment !== null) {
-    try {
-      const base = await baseConfiguration(input.repository, input.assignment.since);
-      const refusal = localAggregateRefusal(base.config);
-      if (refusal) return refusal;
-    } catch (error) {
-      if (!(error instanceof ConfigRefusal)) throw error;
-      return refused(
-        error.code === 'unsupported_source' ? 'since_not_ancestor' : 'configuration_refused',
-      );
-    }
+  try {
+    const base = await baseConfiguration(input.repository, input.assignment.since);
+    const refusal = localAggregateRefusal(base.config);
+    if (refusal) return refusal;
+  } catch (error) {
+    if (!(error instanceof ConfigRefusal)) throw error;
+    return refused(
+      error.code === 'unsupported_source' ? 'since_not_ancestor' : 'configuration_refused',
+    );
   }
   const stored = await readMarker(input.markers);
   if (stored.marker?.running) return refused('aggregate_running');
-  // The threshold only recommends: without the owner's assignment nothing starts.
-  if (input.assignment === null) return refused('unassigned');
   if ((await resolveCommit(input.repository, input.candidate)) !== input.candidate)
     return refused('unbound_candidate');
   const since = stored.marker?.lastGreen ?? input.assignment.since;

@@ -14,7 +14,7 @@ import type {
   PlanBinding,
   TeamMarker,
 } from '@temrax/schema/verify';
-import type { AggregateHistory, Publication } from './aggregate-history.ts';
+import { assignmentPath, type AggregateHistory, type Publication } from './aggregate-history.ts';
 import { bindingDifferences } from './binding.ts';
 import {
   canonicalJson,
@@ -66,11 +66,14 @@ const blocked = (reason: Reason) => ({ outcome: 'blocked', reason }) as const;
 function covered(scope: PathScope, paths: readonly string[], plan: BasePlan): boolean {
   if (scope === 'repository') return true;
   const covers = (path: string) => scopeCovers(scope, path);
+  // Publisher proof covers the assignment as a change only, never as a step input.
+  const coveredChange = (path: string) => path === assignmentPath || covers(path);
   return (
-    paths.every(covers) &&
-    plan.changed.every(covers) &&
+    paths.every(coveredChange) &&
+    plan.changed.every(coveredChange) &&
     plan.steps.every(
       (step) =>
+        covers(step.command.cwd + '/') &&
         step.members.every(covers) &&
         step.outputs.every(covers) &&
         step.inputs !== 'repository' &&

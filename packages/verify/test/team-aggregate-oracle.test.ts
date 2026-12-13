@@ -7,9 +7,18 @@ import type { MarkerStore } from '@temrax/core/evidence';
 import type { AggregateJob } from '@temrax/core/vcs';
 import type { GreenRecord, TeamMarker } from '@temrax/schema/verify';
 import team from '../../core/test/fixtures/team-project.json' with { type: 'json' };
-import { basePlan, recordDigest, runTeamAggregate, type Publication } from '../src/index.ts';
-import { testStep } from './support/world.ts';
+import {
+  aggregateHistory,
+  basePlan,
+  changedPaths,
+  recordDigest,
+  runTeamAggregate,
+  type GitRepository,
+  type Publication,
+} from '../src/index.ts';
+import { testStep, toyRepository } from './support/world.ts';
 
+const assignmentPath = '.github/temrax/aggregate-assignment.json';
 const start = 'a'.repeat(40);
 const candidate = 'c'.repeat(40);
 const repository = 'example/project';
@@ -44,7 +53,7 @@ const config = (approvers = ['TOY-owner']) =>
     }),
   });
 
-function scenario() {
+function scenario(git?: GitRepository) {
   const events: string[] = [];
   let text: string | null = null;
   let clock = time();
@@ -58,7 +67,9 @@ function scenario() {
       text = next;
       if (state.expireAtLock) clock = new Date(publication.assignment.validUntil);
       const marker: TeamMarker = JSON.parse(next);
-      events.push(marker.running ? 'lock' : marker.lastGreen === candidate ? 'advance' : 'retain');
+      events.push(
+        marker.running ? 'lock' : marker.lastGreen === state.job?.candidate ? 'advance' : 'retain',
+      );
       return true;
     },
   };
@@ -68,7 +79,8 @@ function scenario() {
     publication: publication as Publication | null,
     publisher: 'toy-owner' as string | null,
     commits: [publication.commit, candidate] as string[] | null,
-    changed: ['src/a.ts'],
+    changed: [assignmentPath, 'src/a.ts'],
+    cwd: 'test',
     inputs: ['src/', 'test/'],
     complete: true,
     expireAtLock: false,
@@ -82,30 +94,37 @@ function scenario() {
       now: () => clock,
       policy: async () => state.policy,
       vcs: { currentJob: async () => state.job, publisher: async () => state.publisher, markers },
-      history: {
-        publication: async () => state.publication,
-        commits: async () => state.commits,
-        paths: async () => state.changed,
-      },
-      async prepare() {
+      history: git
+        ? aggregateHistory(git)
+        : {
+            publication: async () => state.publication,
+            commits: async () => state.commits,
+            paths: async () => state.changed,
+          },
+      async prepare(base, head) {
         if (!state.complete) return null;
         const plan = basePlan({
-          base: start,
+          base,
           adapter: { name: 'example', version: 1 },
           configuration: { digest, unknownPolicy: 'broad' },
-          changed: ['src/a.ts'],
+          changed: git ? await changedPaths(git, base, head) : [assignmentPath, 'src/a.ts'],
           unknown: [],
           groups: [
             {
               group: 'all',
-              steps: [testStep('test/a.ts', { inputs: [...state.inputs].sort(), outputs: [] })],
+              steps: [
+                testStep('test/a.ts', {
+                  command: { tool: 'node', args: ['--test', 'a.ts'], cwd: state.cwd },
+                  inputs: [...state.inputs].sort(),
+                }),
+              ],
             },
           ],
         });
         const binding = {
-          head: candidate,
+          head,
           tree: 'e'.repeat(40),
-          base: start,
+          base,
           package: 'example',
           contract: digest,
           profile: digest,
@@ -184,8 +203,36 @@ test('each admission refusal precedes locking and execution, with the exact thre
   s.state.inputs.push('src-extra/a.ts');
   await refuse('assignment_scope_exceeded');
   s.state.inputs.pop();
+  s.state.inputs.push(assignmentPath);
+  await refuse('assignment_scope_exceeded');
+  s.state.inputs.pop();
+  s.state.cwd = 'test-extra';
+  await refuse('assignment_scope_exceeded');
+  s.state.cwd = 'test';
   assert.equal((await s.run()).outcome, 'advanced');
   assert.deepEqual(s.events, ['lock', 'execute', 'advance']);
+});
+
+test('scoped publication and renewal admit only the assignment path outside the grant', async (t) => {
+  const git = toyRepository(t, { 'test/a.ts': '' });
+  const initialBase = git.run('rev-parse', 'HEAD');
+  const s = scenario(git);
+  const publish = async (day: number, extra: Record<string, string> = {}) => {
+    const validUntil = `2026-06-0${day}T00:00:00Z`;
+    const assignment = { ...publication.assignment, initialBase, validUntil };
+    git.commit({ [assignmentPath]: JSON.stringify(assignment), ...extra });
+    const head = git.commit({ 'src/a.ts': `export const value = ${day};\n` });
+    s.state.job = { ...job, candidate: head, job: String(day) };
+    return s.run(String(day).repeat(32));
+  };
+
+  assert.equal((await publish(3)).outcome, 'advanced');
+  assert.equal((await publish(4)).outcome, 'advanced');
+  assert.deepEqual(await publish(5, { 'src-extra/a.ts': '' }), {
+    outcome: 'blocked',
+    reason: 'assignment_scope_exceeded',
+  });
+  assert.deepEqual(s.events, ['lock', 'execute', 'advance', 'lock', 'execute', 'advance']);
 });
 
 test('expiry during acquisition releases the holder before any listing or step', async () => {
