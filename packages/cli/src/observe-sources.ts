@@ -20,6 +20,7 @@ import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 export interface ResultReading {
   readonly candidate: string | null;
   readonly sources: readonly [TelemetrySource, ...TelemetrySource[]];
+  readonly review?: { job: string; base: string; head: string; attempts: number } | undefined;
   readonly work?: ReturnType<typeof workResultBinding>;
 }
 
@@ -91,6 +92,15 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
       const known = input.covered.get(digest);
       return {
         candidate: result.binding?.candidate ?? null,
+        review:
+          result.operation === 'review' && result.status === 'finished' && result.binding
+            ? {
+                job: result.job,
+                base: result.binding.base,
+                head: result.binding.candidate,
+                attempts: result.attempts.length,
+              }
+            : undefined,
         sources:
           known === undefined
             ? [routerResultSource, routerProbeGateSource]

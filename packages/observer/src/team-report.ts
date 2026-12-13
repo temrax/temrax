@@ -11,6 +11,7 @@ import {
 import { namespaceFolder, type StreamLayout } from './layout.ts';
 import { judgeTeamDelivery, type DeliveryFacts, type DeliveryPredicate } from './predicates.ts';
 import { distinctFacts, teamJournal, type TeamJournal } from './team-journal.ts';
+import { teamTime, timingReport, timingMarkdown } from './timing.ts';
 import { gap, teamDigest } from './team-facts.ts';
 
 type Charge = Extract<TeamEvent, { kind: 'usage' }>;
@@ -42,7 +43,7 @@ export interface TeamScope {
   readonly predicate: DeliveryPredicate;
 }
 
-function checkedCharges(journal: TeamJournal, scope: TeamScope): Charge[] {
+function checkedCharges(journal: TeamJournal, scope: TeamScope) {
   const facts = new Map<string, TeamEvent[]>();
   for (const event of distinctFacts(journal.people.values())) {
     const id = event.context.delivery;
@@ -81,7 +82,15 @@ function checkedCharges(journal: TeamJournal, scope: TeamScope): Charge[] {
     }
     if (before === charges.length) journal.gaps.push(gap('cost', 'missing_cost'));
   }
-  return charges;
+  return {
+    charges,
+    timing: timingReport(
+      scope.deliveries.map((item) => {
+        const id = teamDigest('delivery', item.delivery);
+        return teamTime(id, facts.get(id) ?? []);
+      }),
+    ),
+  };
 }
 
 function combine(gaps: readonly GapPayload[]) {
@@ -102,7 +111,7 @@ export function teamReport(input: TeamJournal, scope: TeamScope): TeamReport {
       [...input.people].map(([key, person]) => [key, { ...person, gaps: [...person.gaps] }]),
     ),
   };
-  const charges = checkedCharges(journal, scope);
+  const { charges, timing } = checkedCharges(journal, scope);
   const people = [...journal.people.keys()].sort().map((key) => {
     const { account, gaps } = journal.people.get(key)!;
     const own = charges.filter((charge) => charge.context.account.toLowerCase() === key);
@@ -112,7 +121,8 @@ export function teamReport(input: TeamJournal, scope: TeamScope): TeamReport {
   const incomplete = journal.gaps.length > 0 || people.some((row) => row.gaps.length);
   return readTeamReport(
     JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
+      timing,
       observedAt: scope.observedAt,
       stream: scope.stream,
       team: figure(charges, incomplete),
@@ -153,6 +163,7 @@ function render(report: TeamReport) {
     '--- | --- | ---: | ---: | ---: | ---',
     row('Team', report.team, report.gaps),
     ...report.people.map((person) => row('`' + person.account + '`', person.figure, person.gaps)),
+    ...(report.schemaVersion === 2 ? timingMarkdown(report.timing) : []),
     '',
   ].join('\n');
 }

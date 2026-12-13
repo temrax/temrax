@@ -73,7 +73,11 @@
     "./review-role-result-v3.schema.json": "./review-role-result-v3.schema.json",
     "./gate-acceptance-v1.schema.json": "./gate-acceptance-v1.schema.json",
     "./gate-acceptance-v2.schema.json": "./gate-acceptance-v2.schema.json",
-    "./gate-decision-v1.schema.json": "./gate-decision-v1.schema.json"
+    "./gate-decision-v1.schema.json": "./gate-decision-v1.schema.json",
+    "./observer-report-v4.schema.json": "./observer-report-v4.schema.json",
+    "./observer-team-ref-v2.schema.json": "./observer-team-ref-v2.schema.json",
+    "./observer-team-report-v2.schema.json": "./observer-team-report-v2.schema.json",
+    "./router-job-record-v3.schema.json": "./router-job-record-v3.schema.json"
   },
   "files": [
     "dist"
@@ -184,7 +188,11 @@
       "./review-role-result-v3.schema.json": "./dist/review-role-result-v3.schema.json",
       "./gate-acceptance-v1.schema.json": "./dist/gate-acceptance-v1.schema.json",
       "./gate-acceptance-v2.schema.json": "./dist/gate-acceptance-v2.schema.json",
-      "./gate-decision-v1.schema.json": "./dist/gate-decision-v1.schema.json"
+      "./gate-decision-v1.schema.json": "./dist/gate-decision-v1.schema.json",
+      "./observer-report-v4.schema.json": "./dist/observer-report-v4.schema.json",
+      "./observer-team-ref-v2.schema.json": "./dist/observer-team-ref-v2.schema.json",
+      "./observer-team-report-v2.schema.json": "./dist/observer-team-report-v2.schema.json",
+      "./router-job-record-v3.schema.json": "./dist/router-job-record-v3.schema.json"
     }
   }
 }

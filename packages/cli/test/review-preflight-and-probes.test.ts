@@ -40,28 +40,7 @@ test(
   },
 );
 
-interface ProbeRecord {
-  readonly schemaVersion: number;
-  readonly job: string;
-  readonly result: string | null;
-  readonly readConfinement: string;
-  readonly probes: readonly {
-    channel: string;
-    billing: string;
-    model: string;
-    passed: boolean;
-    failed: string[];
-  }[];
-  readonly probeExceptions: readonly unknown[];
-}
-
-// Each record is read through the record's own schema reader, so a written record that version 2
-// refuses fails here.
-const probeRecordOf = (file: string) => {
-  const text = readFileSync(file, 'utf8');
-  parseRouterJobRecord(text);
-  return JSON.parse(text) as ProbeRecord;
-};
+const probeRecordOf = (file: string) => parseRouterJobRecord(readFileSync(file, 'utf8'));
 const digestOf = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 test(
@@ -76,6 +55,7 @@ test(
     assert.equal(pull.lastLine().status, 'written');
     const beside = join(dirname(resultFile), 'job-record.json');
     assert.equal(pull.lastLine().probeRecord, beside);
+    assert.equal(JSON.parse(readFileSync(beside, 'utf8')).schemaVersion, 3);
     assert.equal(probeRecordOf(beside).result, digestOf(resultFile));
 
     // A probed job: the record names the read confinement and the probe that ran.

@@ -121,6 +121,8 @@ export {
   REPORT_FORMAT,
   reportJson,
   reportVersion2,
+  reportVersion3,
+  type ObservationReportV3,
   selectStream,
   writeReport,
   type AmountState,

@@ -268,7 +268,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     prompt: request.prompt,
   });
   const codexJob = codexJobSettings(config, host.home, places, settings);
-  const { result, text, probes, probeExceptions, deny, job, message } = await runBoundJob(
+  const { result, text, probes, probeExceptions, deny, job, message, timing } = await runBoundJob(
     host,
     places,
     settings,
@@ -296,7 +296,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     request.resultFile,
     resultText,
     request.probeRecordFile,
-    { probes, probeExceptions, deny, job },
+    { probes, probeExceptions, deny, job, timing },
     codexJob.confinement.kind,
   );
   host.write(

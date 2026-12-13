@@ -1,4 +1,4 @@
-// The router job record of one job (`packages/schema/router-job-record-v2.schema.json`): every
+// The router job record of one job (v2 or a timed v3 review): every
 // profile probe of the job with its model call (usage and cost, as an attempt of `result.json`
 // holds them), the probes that threw, the deny paths left out or missing, and the digest of the
 // job's `result.json`. `route`, `review run` and `doctor --probe-profiles` write it for every job
@@ -15,6 +15,7 @@ import type {
   JobRecordCall,
   JobRecordProbe,
   RouterJobRecord,
+  TimedJobRecord,
 } from '@temrax/schema/router-job-record';
 import type { DenyEvidence } from './job-run.ts';
 import { PRICE_CATALOG } from './job-run.ts';
@@ -153,7 +154,7 @@ function switchChain(switches: readonly Switch[] | undefined): Pick<RouterJobRec
   return { switches: chain };
 }
 
-export const jobRecordText = (record: RouterJobRecord): string =>
+export const jobRecordText = (record: RouterJobRecord | TimedJobRecord): string =>
   `${JSON.stringify(record, null, 2)}\n`;
 
 /**
@@ -161,7 +162,7 @@ export const jobRecordText = (record: RouterJobRecord): string =>
  * never replaced, and a record that cannot be written leaves the job's result and exit as they
  * are: observation never decides a job (claim 7).
  */
-export function writeJobRecord(file: string, record: RouterJobRecord): boolean {
+export function writeJobRecord(file: string, record: RouterJobRecord | TimedJobRecord): boolean {
   try {
     writeFileSync(file, jobRecordText(record), { flag: 'wx' });
     return true;

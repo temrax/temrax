@@ -3,7 +3,7 @@ import { posix, win32 } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
 import type { Result } from '@temrax/schema';
-import type { RouterJobRecord } from '@temrax/schema/router-job-record';
+import type { RouterJobRecord, ReviewTiming } from '@temrax/schema/router-job-record';
 import type { Host } from './host.ts';
 import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
 import type { DenyEvidence } from './job-run.ts';
@@ -54,6 +54,7 @@ export function writeJobRecordOf(
   resultText: string,
   named: string | null,
   job: {
+    readonly timing?: ReviewTiming | undefined;
     readonly probes: readonly JobProbeEntry[];
     readonly probeExceptions: readonly ProbeException[];
     readonly deny: DenyEvidence;
@@ -74,5 +75,15 @@ export function writeJobRecordOf(
     switches: job.job?.switches ?? [],
   });
   const file = jobRecordPath(resultFile, named);
-  return { file: writeJobRecord(file, record) ? file : null, record };
+  return {
+    file: writeJobRecord(
+      file,
+      job.timing
+        ? { schemaVersion: 3, kind: 'router-job-record', record, timing: job.timing }
+        : record,
+    )
+      ? file
+      : null,
+    record,
+  };
 }

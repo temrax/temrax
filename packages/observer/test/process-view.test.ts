@@ -499,7 +499,7 @@ test('the size input cannot carry a path or text, and a binary change leaves onl
 test('the version 2 projection retains all previous fields and omits the process section', () => {
   const report = replay(linesOf(measured));
   const legacy = reportVersion2(report);
-  const { processComparisons: _comparisons, ...oldSections } = report;
+  const { timing: _timing, processComparisons: _comparisons, ...oldSections } = report;
   const { process: _process, ...previous } = report.deliveries[0]!;
   assert.deepEqual(JSON.parse(reportJson(legacy)), {
     ...oldSections,

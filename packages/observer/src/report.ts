@@ -16,6 +16,8 @@ import {
 } from '@temrax/pricing';
 import {
   ObserverEventRefusal,
+  type TimingReport,
+  validateTiming,
   readJournalEntry,
   type ObservationStream,
   type ObserverEvent,
@@ -38,8 +40,10 @@ import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
+import { privateTime, timingReport, timingMarkdown } from './timing.ts';
 
-export const REPORT_FORMAT = 'temrax-observation-report/3';
+export const REPORT_FORMAT = 'temrax-observation-report/4';
+const PROCESS_FORMAT = 'temrax-observation-report/3';
 const PREVIOUS_FORMAT = 'temrax-observation-report/2';
 
 /** What the entry layer observed in the run that wrote the report: counts only. */
@@ -199,6 +203,7 @@ export type GapId =
   | 'source_refused';
 
 export interface ObservationReport {
+  readonly timing: TimingReport;
   readonly format: typeof REPORT_FORMAT;
   readonly stream: ObservationStream;
   readonly observedAt: string;
@@ -228,9 +233,16 @@ export interface ObservationReport {
   readonly gaps: readonly GapView[];
 }
 
+export interface ObservationReportV3 extends Omit<ObservationReport, 'format' | 'timing'> {
+  readonly format: typeof PROCESS_FORMAT;
+}
+export function reportVersion3(report: ObservationReport): ObservationReportV3 {
+  const { timing: _timing, ...previous } = report;
+  return { ...previous, format: PROCESS_FORMAT };
+}
 export interface ObservationReportV2 extends Omit<
   ObservationReport,
-  'format' | 'deliveries' | 'processComparisons'
+  'format' | 'deliveries' | 'processComparisons' | 'timing'
 > {
   readonly format: typeof PREVIOUS_FORMAT;
   readonly deliveries: readonly Omit<DeliveryView, 'process'>[];
@@ -238,7 +250,7 @@ export interface ObservationReportV2 extends Omit<
 
 /** Project the same measurements onto the previous wire format for existing readers. */
 export function reportVersion2(report: ObservationReport): ObservationReportV2 {
-  const { processComparisons: _comparisons, ...previous } = report;
+  const { timing: _timing, processComparisons: _comparisons, ...previous } = report;
   return {
     ...previous,
     format: PREVIOUS_FORMAT,
@@ -246,7 +258,7 @@ export function reportVersion2(report: ObservationReport): ObservationReportV2 {
   };
 }
 
-type Report = ObservationReport | ObservationReportV2;
+type Report = ObservationReport | ObservationReportV3 | ObservationReportV2;
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -534,7 +546,12 @@ export function buildReport(given: ReportInput): ObservationReport {
   const gapById = new Map(
     events.flatMap((event) => (event.kind === 'gap' ? [[event.eventId, event] as const] : [])),
   );
+  const timing = timingReport(
+    deliveries.map((item) => privateTime(item.delivery, byDelivery.get(item.delivery) ?? [])),
+  );
+  validateTiming(timing);
   return {
+    timing,
     format: REPORT_FORMAT,
     stream,
     observedAt: input.observedAt,
@@ -677,7 +694,8 @@ export function renderReport(report: Report): string {
       );
     }
   }
-  if (report.format === REPORT_FORMAT) {
+  if (report.format === REPORT_FORMAT) out.push(...timingMarkdown(report.timing));
+  if (report.format !== PREVIOUS_FORMAT) {
     out.push('', '## `process`');
     if (!report.deliveries.length) out.push('', 'none');
     for (const item of report.deliveries) out.push(...processMarkdown(item.delivery, item.process));

@@ -16,6 +16,7 @@ import {
 
 export * from './observer-event-types.ts';
 export * from './observer-team.ts';
+export * from './observation-timing.ts';
 
 function compile(document: typeof version1 | typeof version2 | typeof version3) {
   return {

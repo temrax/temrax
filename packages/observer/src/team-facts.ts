@@ -9,6 +9,7 @@ import {
 } from '@temrax/schema/observer-event';
 import { analysisEvents, type UsageMeasurement } from './analysis.ts';
 import { sha256 } from './digest.ts';
+import { timingFacts } from './timing.ts';
 import { reviewFact } from './predicates.ts';
 
 export const teamDigest = (field: string, value: unknown) =>
@@ -142,6 +143,33 @@ export function teamFacts(
 ): TeamEvent[] {
   const { events, refused, conflicting } = analysisEvents(lines);
   const facts: TeamEvent[] = [];
+  const byDelivery = new Map<string, ObserverEvent[]>();
+  for (const event of events) {
+    const delivery = event.context.delivery;
+    if (!delivery || event.stream !== stream) continue;
+    const group = byDelivery.get(delivery) ?? [];
+    group.push(event);
+    byDelivery.set(delivery, group);
+  }
+  for (const [delivery, group] of byDelivery) {
+    for (const payload of timingFacts(group)) {
+      const id = 'gap' in payload ? [payload.gap] : [payload.phase, payload.id, payload.estimated];
+      facts.push({
+        kind: 'timing',
+        stream,
+        occurredAt: 'gap' in payload ? null : payload.start,
+        eventId: teamDigest('timing', [delivery, ...id]),
+        context: {
+          account,
+          delivery: teamDigest('delivery', delivery),
+          role: null,
+          client: null,
+          session: null,
+        },
+        payload,
+      });
+    }
+  }
   for (const event of events) {
     const fact = project(account, event, measurements.get(event.eventId));
     if (fact === null) continue;
@@ -165,8 +193,11 @@ export function admitFact(
   at: string,
 ): TeamEvent {
   try {
+    if (text.length > 65536) throw new ObserverEventRefusal('invalid_document');
     const { event } = readTeamEntry(
-      '{"schemaVersion":1,"sequence":0,"previous":null,"recordedAt":' +
+      '{"schemaVersion":' +
+        (JSON.parse(text)?.kind === 'timing' ? 2 : 1) +
+        ',"sequence":0,"previous":null,"recordedAt":' +
         JSON.stringify(at) +
         ',"event":' +
         text +

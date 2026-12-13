@@ -36,6 +36,7 @@ import {
   readMainLine,
   readReportHistory,
   reportVersion2,
+  reportVersion3,
   readWorktrees,
   type SessionPlace,
   selectStream,
@@ -60,7 +61,8 @@ import {
   type ObservationStream,
 } from '@temrax/schema/observer-event';
 import {
-  parseRouterJobRecord,
+  readRouterJobRecord,
+  type ReviewTiming,
   RouterJobRecordRefusal,
   type RouterJobRecord,
 } from '@temrax/schema/router-job-record';
@@ -90,7 +92,8 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { checkCi, ciChoice, CI_OPTIONS } from './ci.ts';
+import { reviewTimes, timingGap } from './observe-timing.ts';
+import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { rootState } from './observe-root.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
@@ -154,7 +157,7 @@ const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
-  readonly reportVersion: '2' | '3';
+  readonly reportVersion: '2' | '3' | '4';
   readonly github: GitHubObservation;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
@@ -321,7 +324,7 @@ function observeRequest(
     root: root.path,
     configDir: base.configDir,
     stream: choice(options, '--stream', STREAMS, 'operational'),
-    reportVersion: choice(options, '--report-version', ['2', '3'] as const, '3'),
+    reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
     deliveryPattern,
     claudeProjects: claude.path,
@@ -690,7 +693,10 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 }
 
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
-type ResultPlaces = Map<string, { readonly delivery: string | null } | 'awaiting'>;
+type ResultPlaces = Map<
+  string,
+  { readonly delivery: string | null; review?: ResultReading['review'] } | 'awaiting'
+>;
 
 // A candidate awaiting its delivery is counted and retried later. A work job can
 // already disclose the missing binding under its permanent run identifier.
@@ -748,7 +754,7 @@ async function readResults(
         });
   let awaiting = 0;
   const verify = kind.adapter === verifyResultSource.adapter;
-  for (const { record, digest, sources, candidate, work, path } of records) {
+  for (const { record, digest, sources, candidate, work, review, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     const resolved =
       candidate === null
@@ -762,7 +768,7 @@ async function readResults(
       places.set(digest, 'awaiting');
       if (!work) continue;
     } else {
-      places.set(digest, { delivery });
+      places.set(digest, { delivery, review });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
@@ -787,6 +793,7 @@ interface JobRecordFile {
   readonly path: string;
   // The record as its schema reads it, or null for a record of another version or form.
   readonly job: RouterJobRecord | null;
+  readonly timing: ReviewTiming | null;
 }
 
 // Router job records below the given roots, by exact file name; a link or a file the record reader
@@ -815,15 +822,24 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
         continue;
       }
       counts.read += 1;
+      let timing: ReviewTiming | null = null;
       let job: RouterJobRecord | null;
       try {
-        job = parseRouterJobRecord(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
+        const value = readRouterJobRecord(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(record.bytes),
+        );
+        if (value.schemaVersion === 3) {
+          job = value.record;
+          timing = value.timing;
+          // The v2 adapter sees the exact validated probe projection and retains its event IDs.
+          record = { bytes: new TextEncoder().encode(JSON.stringify(job)) };
+        } else job = value;
       } catch (error) {
         if (!(error instanceof RouterJobRecordRefusal) && !(error instanceof TypeError))
           throw error;
         job = null;
       }
-      files.push({ record, job, path: found.path });
+      files.push({ record, job, timing, path: found.path });
     }
   }
   return files;
@@ -847,11 +863,12 @@ function coveredResults(
 function readJobRecords(
   files: readonly JobRecordFile[],
   places: ResultPlaces,
+  reviews: Awaited<ReturnType<typeof collectRecords>>['reviews'],
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): number {
   let awaiting = 0;
-  for (const { record, job, path } of files) {
+  for (const { record, job, timing, path } of files) {
     let context = {};
     if (job !== null && job.result !== null) {
       const place = places.get(job.result);
@@ -860,7 +877,25 @@ function readJobRecords(
         unstored(collected, path);
         continue;
       }
-      if (place.delivery !== null) context = { delivery: place.delivery };
+      if (place.delivery !== null) {
+        context = { delivery: place.delivery };
+        const witness = reviews.get(job.result);
+        const result = place.review;
+        if (result && witness && witness.delivery === place.delivery) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (
+            result.job !== job.job ||
+            witness.job !== job.job ||
+            witness.base !== result.base ||
+            witness.head !== result.head ||
+            (timing && result.attempts !== job.attempts?.length)
+          )
+            collected.lines.push(timingGap(input, 'review-timing', job.result, 'invalid_record'));
+          else if (timing)
+            collected.lines.push(...reviewTimes(input, job.result, timing, result.attempts));
+          else collected.lines.push(timingGap(input, 'review-timing', job.result, 'missing_time'));
+        }
+      }
     }
     collected.lines.push(
       ...readTelemetryRecord(routerJobRecordSource, record, { ...telemetry, context }),
@@ -984,7 +1019,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const base = observeBase(host, options);
   const ci = ciChoice(options);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(base);
-  checkCi(ci, config);
+
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -994,8 +1029,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     base,
     observationNamespace(settings).variablePrefix,
   );
-  if (request.github !== null && ci === 'none')
-    throw new CliRefusal('ci_unavailable', 'the GitHub observation source needs workflow runs');
   const observedAt = new Date().toISOString();
   const telemetry = { stream: request.stream, observedAt };
   let merges;
@@ -1046,7 +1079,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const github =
     request.github === null
       ? null
-      : await collectGitHub(host, request.github, merges.merges, telemetry);
+      : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
   const team = operationSettings(config).mode === 'team';
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
@@ -1110,13 +1143,24 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
-  const jobRecordsAwaiting = readJobRecords(jobRecordFiles, resultPlaces, collected, telemetry);
+  const jobRecordsAwaiting = readJobRecords(
+    jobRecordFiles,
+    resultPlaces,
+    witnesses.reviews,
+    collected,
+    telemetry,
+  );
   const verifyAwaiting = awaitingBy.get(verifyResultSource.adapter) ?? 0;
   if (github !== null) {
     const counts = tally(collected, github.adapter);
     counts.read += github.read;
     counts.refused += github.refused;
     collected.lines.push(...github.lines);
+  } else if (ci === 'none') {
+    for (const { delivery, commit } of merges.merges)
+      collected.lines.push(
+        timingGap({ ...telemetry, delivery }, 'ci-disabled', commit, 'missing_source'),
+      );
   }
 
   const { history, incomplete } =
@@ -1216,7 +1260,12 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     observedAt,
     run,
   });
-  const report = request.reportVersion === '2' ? reportVersion2(current) : current;
+  const report =
+    request.reportVersion === '2'
+      ? reportVersion2(current)
+      : request.reportVersion === '3'
+        ? reportVersion3(current)
+        : current;
   const written = writeReport(request.root, local, report);
   let companion;
   if (account && measurements && accounts) {

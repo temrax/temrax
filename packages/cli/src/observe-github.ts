@@ -1,7 +1,15 @@
 // A bounded, optional source for one landing. Reads depend only on the chosen repository and
 // landing. Session files, reports, observation roots and journal contents are never inputs.
 import { ghCommand, type GhRunner } from '@temrax/core';
-import { readPullRunTimes, readPullTimeline, type PullTarget } from '@temrax/ci-github-actions';
+import { githubVcs } from '@temrax/vcs-github';
+import { groupTimes, timingGap } from './observe-timing.ts';
+import type { CiChoice } from './ci.ts';
+import {
+  actionsApi,
+  readPullRunTimes,
+  readPullTimeline,
+  type PullTarget,
+} from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import type { TelemetryContext } from '@temrax/core/observation';
 import type { DeliveryMerge } from '@temrax/observer';
@@ -49,9 +57,29 @@ const invalidAnswer = (error: unknown) =>
 
 // Only the two platform identifiers and the expected commit reach the runner side. If the
 // pull request listing is malformed the group listing can still stand on its own.
-async function* readFacts(target: PullTarget, runner: GhRunner) {
+async function* readFacts(
+  target: PullTarget,
+  runner: GhRunner,
+  ci: CiChoice,
+  local: string,
+  merge: DeliveryMerge,
+) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
+  const vcs = githubVcs({
+    repository: target.repository,
+    runner,
+    local: { repository: local, git: 'git' },
+    reports: {
+      async add() {
+        throw new Error('observation is read only');
+      },
+    },
+  });
+  const pull = await vcs.read(target.pullRequest);
+  if (pull.state !== 'merged' || pull.head !== head || (merge.base && pull.base !== merge.base))
+    throw new CiRefusal('invalid_response');
   yield { kind: 'timeline' as const, head, ...timeline };
+  if (ci === 'none') return;
   const subjects = [
     { kind: 'ci', event: 'pull_request', head },
     { kind: 'group', event: 'merge_group' },
@@ -59,7 +87,19 @@ async function* readFacts(target: PullTarget, runner: GhRunner) {
   for (const subject of subjects) {
     if (subject.kind === 'group' && timeline.queue.at(-1)?.removed !== null) continue;
     try {
-      yield { kind: subject.kind, runs: await readPullRunTimes(target, runner, subject) };
+      const runs = await readPullRunTimes(target, runner, subject);
+      yield { kind: subject.kind, runs };
+      const last = timeline.queue.at(-1);
+      if (subject.kind === 'group' && last && last.removed === null && runs.length) {
+        const identities = await actionsApi(target.repository, runner).queueRuns(target.commit);
+        yield {
+          kind: 'timing' as const,
+          identities,
+          runs,
+          entered: last.entered,
+          merged: timeline.merged,
+        };
+      }
     } catch (error) {
       if (!invalidAnswer(error)) throw error;
       yield { kind: 'gap' as const, part: subject.kind, reason: 'invalid_record' };
@@ -73,6 +113,8 @@ export async function collectGitHub(
   source: NonNullable<GitHubObservation>,
   merges: readonly DeliveryMerge[],
   telemetry: Omit<TelemetryContext, 'context'>,
+  ci: CiChoice,
+  local: string,
 ) {
   const merge =
     source.pullRequest === null
@@ -82,7 +124,9 @@ export async function collectGitHub(
   if (!merge) return { adapter, lines: [], read: 0, refused: 1, pull: null };
   const { pullRequest, commit, delivery } = merge;
   const target = { repository: source.repository, pullRequest, commit };
-  const lines: string[] = [];
+  const input = { ...telemetry, delivery };
+  const lines: string[] =
+    ci === 'none' ? [timingGap(input, 'ci-disabled', commit, 'missing_source')] : [];
   let read = 0;
   let refused = 0;
   let pull: LandedPull | null = null;
@@ -91,7 +135,18 @@ export async function collectGitHub(
     const runner =
       host.github?.(source.program) ??
       ghCommand({ program: source.program, timeout: callTimeoutMs });
-    for await (const facts of readFacts(target, runner)) {
+    for await (const facts of readFacts(target, runner, ci, local, merge)) {
+      if (facts.kind === 'timing') {
+        lines.push(
+          ...groupTimes(
+            input,
+            { repository: target.repository, commit, entered: facts.entered, merged: facts.merged },
+            facts.identities,
+            facts.runs,
+          ),
+        );
+        continue;
+      }
       if (facts.kind === 'timeline') {
         // The timeline reader checked repository, pull number and merge commit. Keep H
         // for the store join only. The original platform record and its ID stay identical.

@@ -29,6 +29,7 @@ import {
 } from './predicates.ts';
 import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
+import { privateTime } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
@@ -551,6 +552,15 @@ const shareOf = (part: bigint | null, whole: bigint | null): Share =>
 // Manually reported spans have no session. Two roles or runs can use the same local span name.
 function spanKey(event: Of<'time_span'>): string {
   const { context, payload } = event;
+  if (timedSource(event))
+    return JSON.stringify([
+      event.source.adapter,
+      event.stream,
+      context.delivery,
+      context.run,
+      payload.phase,
+      payload.span,
+    ]);
   if (event.source.adapter !== OPERATION_SOURCE)
     return JSON.stringify([context.session ?? null, payload.span]);
   return JSON.stringify([
@@ -660,10 +670,29 @@ function add(map: Map<string, number>, key: string, by: number): void {
 }
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
-function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | undefined) {
+function timedSource(event: Of<'time_span'>) {
+  return event.source.adapter === 'review-timing' || event.source.adapter === 'group-timing';
+}
+
+function spansOf(
+  delivery: string,
+  own: readonly ObserverEvent[],
+  activity: HookActivity | undefined,
+) {
+  const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
   const secondsByPhase = new Map<string, number>();
-  for (const { start, seconds } of closed) add(secondsByPhase, start.payload.phase, seconds);
+  for (const { start, seconds } of closed) {
+    if (!timedSource(start)) add(secondsByPhase, start.payload.phase, seconds);
+  }
+  if (events.some(timedSource)) {
+    // Shares and process summaries use the same measured union as the detailed report.
+    const { phases } = privateTime(delivery, own);
+    for (const phase of ['review', 'review_wait', 'gate', 'group_ci'] as const) {
+      const { seconds } = phases[phase];
+      if (seconds !== null) add(secondsByPhase, phase, seconds);
+    }
+  }
   if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
   return {
     secondsByPhase,
@@ -848,10 +877,7 @@ export function analyze(
             ),
       ]),
     ) as Record<SharedPart, ValuationTotal | null>;
-    const spans = spansOf(
-      own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
-      hooks.get(id),
-    );
+    const spans = spansOf(id, own, hooks.get(id));
     const total = spans.secondsByPhase.get('delivery');
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',

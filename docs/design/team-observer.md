@@ -8,6 +8,10 @@ accounts ([REQ-OBS-006, REQ-OBS-007 and REQ-OBS-010](../requirements/obs.md),
 [ADR-0009](../architecture/adr/0009-security-and-trust-boundaries.md), decision 9,
 [ADR-0013](../architecture/adr/0013-fail-open-observer.md), decisions 8–12).
 
+[Review and queue time](review-queue-time.md) adds version 2 timing entries to
+the same chain. The version 2 team report adds these intervals and totals to
+the cost report. Both readers still accept version 1.
+
 ## One writer identity per ref
 
 The protected project's `operation.mode` selects team observation. The

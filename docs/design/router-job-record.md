@@ -5,6 +5,10 @@ profile probes included: attempts through `router-result`, probe calls through t
 its adapter `router-job-record`. Tests and fixtures emit nothing: the router never writes to the
 observer, and the path stays a pull.
 
+A review that runs wraps this record in [version 3](review-queue-time.md) with
+the job and native slot intervals. `readRouterJobRecord` reads either version.
+`parseRouterJobRecord` returns the validated version 2 projection for both.
+
 ## The record (`packages/schema/router-job-record-v2.schema.json`)
 
 - `schemaVersion: 2`, `kind: "router-job-record"`, read exactly by `parseRouterJobRecord`.
