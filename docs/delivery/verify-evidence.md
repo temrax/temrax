@@ -381,10 +381,36 @@ the installation row of record 0017. A row that also names PS (the bench) or TM 
 judged on its P4 part, which the row names. "Claim N above" cites that claim's section at the
 evidence commit. The original tests ran on the Windows 11 host, Linux CI and Windows Server CI.
 
-The four M4.P4 additions ran at `2e06dbec` on Linux x64 under WSL with Git 2.53.0 and Node
-26.13.1. The public replay took 0.26 s, the evaluation window 0.11 s, the project Node test
-4.18 s and the merge resume 0.72 s. All four passed. In-memory mutations that ignored a lost
-window transition or allowed a resume over a scoped base change each failed its case.
+Three M4.P4 cases passed at `2e06dbec` on Linux x64 under WSL with Git 2.53.0 and Node
+26.13.1. The public replay took 0.26 s, the evaluation window 0.11 s and the merge resume
+0.72 s. In-memory mutations that ignored a lost window transition or allowed a resume over
+a scoped base change each failed its case.
+
+**REQ-STACK-007, two Node versions in one run.** On Linux x64 under WSL with Git 2.53.0,
+the adapter ran on Node 26.13.1 and the project on 24.12.0. The file passed in 4.79 s
+(one pass, no skips). With `TEMRAX_TEST_NODE_24` unset, each version alone reported zero
+passes and one skip. The ordinary CI matrix therefore gives no evidence of this pairing.
+A copy of the project executable with one byte appended failed the digest check before use.
+
+To reproduce, download the Linux x64 archive into a temporary directory and verify it against
+the [Node 24.12.0 release checksums](https://nodejs.org/en/blog/release/v24.12.0#shasums).
+The second checksum is the SHA-256 of `bin/node` extracted from that verified archive.
+The test checks this fixed value before starting the project.
+
+```sh
+archive=node-v24.12.0-linux-x64.tar.xz
+curl -fsSL "https://nodejs.org/dist/v24.12.0/$archive" -o "$archive"
+echo "bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd  $archive" | sha256sum -c - &&
+  tar -xJf "$archive" node-v24.12.0-linux-x64/bin/node &&
+  echo "16143bdaa79716e871d3d9b2f50ce680bca293eba7f0c3fc1d004ed2258fc839  node-v24.12.0-linux-x64/bin/node" | sha256sum -c -
+```
+
+From the checkout root with workspace dependencies installed, use absolute paths for both executables.
+
+```sh
+TEMRAX_TEST_NODE_24="<temporary directory>/node-v24.12.0-linux-x64/bin/node" \
+  "<Node 26 executable>" --test --test-isolation=none packages/cli/test/stack-project-node.test.ts
+```
 
 | Row                                                                                                                                                | Status      | Evidence                                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -404,7 +430,7 @@ window transition or allowed a resume over a scoped base change each failed its 
 | REQ-STACK-004: JSON only under a versioned contract, no callbacks; build and static steps as command data through the supervisor                   | `passed`    | Claim 8 on adapter responses above. `stack-node/test/checks.test.ts`: build, format and lint steps as data; `verify/test/execution-supervised.test.ts`: a plan runs through the slot API and the supervisor.                                                                                                                                                                                    |
 | REQ-STACK-005: adapter command, interpreter and dependencies from outside the candidate                                                            | `passed`    | Claim 11 above ("a checker inside the candidate is refused; the installation outside it passes"); `cli/test/stack-arguments.test.ts`; `cli/test/stack-adapter.test.ts` (an adapter the installation does not have gives no answer).                                                                                                                                                             |
 | REQ-STACK-006: runner-specific evidence; image evidence only for the image obligation                                                              | `passed`    | Claim 18 above (a spec file with image and functional cases); `runner-playwright/test/runner.test.ts` (a functional step carries no image evidence); `core/test/evidence-seams.test.ts` (qualification per obligation).                                                                                                                                                                         |
-| REQ-STACK-007: project tools run with the project's own Node and compiler                                                                          | `passed`    | `stack-node/test/checks.test.ts` checks compiler resolution and refusal. M4.P4 adds `cli/test/stack-project-node.test.ts` ("the node stack runs the project on its approved Node executable"). With `TEMRAX_TEST_NODE_24` pointing to Node 24.12.0, the adapter runs on 26 and the project asserts its executable and version. Substituting the host Node breaks approval before dispatch.      |
+| REQ-STACK-007: project tools run with the project's own Node and compiler                                                                          | `passed`    | `stack-node/test/checks.test.ts` checks compiler resolution and refusal. M4.P4 adds `cli/test/stack-project-node.test.ts` ("the adapter runs on Node 26 and the project on approved Node 24.12.0"). Substituting the adapter's Node breaks approval before dispatch. The approved project checks its real executable path and version in the WSL run above.                                     |
 | REQ-STACK-008: the core on a Node and a Python project                                                                                             | `passed`    | Claim 14 above (a real second-stack run with a readable report and a plan without Playwright); the Node side: Temrax's own suite through `temrax verify` (real workload above).                                                                                                                                                                                                                 |
 | REQ-STACK-009: adapters in other languages through a stdio protocol (release `Open`; P4 part: the transport decision)                              | `passed`    | Decided by M4.2b ([#63](https://github.com/temrax/temrax/pull/63)): stdio is the first and only transport of protocol version 1 (`docs/design/verify-contracts.md`); claim 8 on a stdio response above. Adapters in other languages wait for a first such user; the row stays `Open`.                                                                                                           |
 | REQ-STACK-010: ship `stack-node` with `runner-vitest` and `runner-playwright`, and the Python adapter; tier evidence per plugin                    | `passed`    | All shipped; `doctor` reports the `node` adapter with the runners `node`, `playwright`, `vitest` (real workload above); `stack-python` with `pytest`: claim 14 above. Tier 1 per plugin: `docs/design/stack-node.md`, `docs/design/stack-python.md`; listing and report reading per runner in each runner's tests.                                                                              |
