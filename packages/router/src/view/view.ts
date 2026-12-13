@@ -9,6 +9,7 @@ import {
   treeEntries,
 } from './git-objects.ts';
 import type { GitObjects, TreeEntry } from './git-objects.ts';
+import { importedPackages } from './imports.ts';
 import { unifiedDiff } from './line-diff.ts';
 import {
   blobText,
@@ -67,7 +68,7 @@ export interface ReviewView {
   readonly format: typeof VIEW_FORMAT;
   readonly base: string;
   readonly candidate: string;
-  // The digest of the exclusion and secret patterns the view was built with (`rulesDigest`).
+  // The digest of the release and selection rules the view was built with (`rulesDigest`).
   readonly rules: string;
   readonly files: Readonly<Record<Side, readonly ReleasedFile[]>>;
   readonly changes: readonly Change[];
@@ -101,15 +102,16 @@ const viewRules = new WeakMap<ReviewView, ReleaseRules>();
 export const sha256 = (text: string | Uint8Array): string =>
   createHash('sha256').update(text).digest('hex');
 
-// Names the configured exclusion and secret patterns, so dispatch can refuse a view built under
-// other release rules than the configuration it runs with.
+// Dispatch refuses a view built under other release rules than the configuration it runs with.
 export function rulesDigest(security: SecurityRules): string {
   const sides = releasedSides(security);
   return sha256(
     JSON.stringify({
+      // Distinguish earlier whole-tree verdicts even when the selected paths happen to coincide.
+      selection: 'changed-packages',
       exclude: [...security.exclude],
       secretPatterns: [...security.secretPatterns],
-      // Named only when narrowed, so a view of both sides keeps the digest it always had.
+      // Naming both sides has the same effect as leaving them implicit.
       ...(sides.length === SIDES.length ? {} : { sides }),
       ...(security.providerExclude === undefined || security.providerExclude.length === 0
         ? {}
@@ -270,6 +272,46 @@ function changeList(base: Map<string, Unit>, candidate: Map<string, Unit>): Chan
   return changes;
 }
 
+function packageFile(path: string) {
+  const match = /^packages\/([^/]+)\/(.*)$/su.exec(path);
+  return match && { name: match[1]!, relative: match[2]! };
+}
+
+// One selection for both sides. Only released, changed production files contribute imports.
+function selectViewPaths(
+  changes: readonly Change[],
+  sides: Readonly<Record<Side, ReadonlyMap<string, Unit>>>,
+): (path: string) => boolean {
+  if (changes.some(({ path }) => !path.startsWith('packages/') && !path.startsWith('docs/')))
+    return () => true;
+
+  const paths = new Set(['temrax.config.json', 'package.json', 'pnpm-workspace.yaml']);
+  const touched = new Set<string>();
+  const imported = new Set<string>();
+  for (const { path } of changes) {
+    paths.add(path);
+    const file = packageFile(path);
+    if (!file) continue;
+    touched.add(file.name);
+    if (!file.relative.startsWith('src/')) continue;
+    for (const side of SIDES) {
+      const unit = sides[side].get(path);
+      if (unit?.state !== 'released') continue;
+      for (const dependency of importedPackages(path, unit.text!)) imported.add(dependency);
+    }
+  }
+  return (path) => {
+    if (paths.has(path) || /^tsconfig[^/]*\.json$/u.test(path)) return true;
+    const file = packageFile(path);
+    if (!file) return false;
+    return (
+      touched.has(file.name) ||
+      (imported.has(file.name) &&
+        (file.relative.startsWith('src/') || file.relative === 'package.json'))
+    );
+  };
+}
+
 function releasedFiles(units: Map<string, Unit>): ReleasedFile[] {
   return [...units.values()]
     .filter((unit) => unit.state === 'released')
@@ -377,6 +419,15 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
         keepWithheldText(withheld, unit.text);
         unit.state = 'excluded';
       }
+  const changes = changeList(sides.base, sides.candidate);
+  const selected = selectViewPaths(changes, sides);
+  // Outside paths leave no omission. Their text stays protected against copying into a request.
+  for (const side of SIDES)
+    for (const [path, unit] of sides[side])
+      if (!selected(path)) {
+        if (unit.state === 'released') keepWithheldText(withheld, unit.text);
+        sides[side].delete(path);
+      }
   const files = { base: releasedFiles(sides.base), candidate: releasedFiles(sides.candidate) };
   const total = [...files.base, ...files.candidate].reduce((sum, file) => sum + file.bytes, 0);
   if (total > MAX_RELEASED_BYTES) throw new ViewRefusal('released content over the size limit');
@@ -392,7 +443,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
     candidate,
     rules: rulesDigest(security),
     files,
-    changes: changeList(sides.base, sides.candidate),
+    changes,
     omissions,
   } as const;
   const manifest = viewManifest(content);

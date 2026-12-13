@@ -98,7 +98,11 @@ test('a delta with no path in the view falls back to every changed item', () => 
     rounds: 2,
     shortCheck: true,
   });
-  assert.equal(plan.status === 'review' && plan.scope.join(','), 'base:old.ts');
+  assert.equal(plan.status, 'review');
+  assert.deepEqual(plan.scope, ['base:old.ts']);
+  const prompt = scopeBlock('review', plan, 2);
+  assert.match(prompt, /- old\.ts\n/u);
+  assert.doesNotMatch(prompt, /gone\.ts/u);
 });
 
 test('a round above the limit is rounds_exhausted without a job; the last round itself still runs', () => {

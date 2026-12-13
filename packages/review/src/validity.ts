@@ -32,7 +32,11 @@ export function verdictValidity(
   const reasons: StaleCause[] = [];
   if (current.head !== binding.head)
     reasons.push({ code: 'head_changed', paths: sortedUnique(current.headChanges) });
-  if (current.view.sha256 !== binding.view.sha256)
+  if (
+    current.view.sha256 !== binding.view.sha256 ||
+    current.view.paths.length !== binding.view.paths.length ||
+    binding.view.paths.some((path, index) => path !== current.view.paths[index])
+  )
     reasons.push({
       code: 'view_changed',
       paths: viewDelta(binding.view.paths, current.view.paths),
