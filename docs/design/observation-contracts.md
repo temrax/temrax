@@ -172,29 +172,16 @@ local block changes agreement to `different`. Losing a reason line leaves it `un
 
 ### Job times available to the observer
 
-Of the three jobs below, only verification records both endpoints (REQ-OBS-003, REQ-OBS-014).
-Measuring review and queue jobs requires changes to the records their producers write.
-
-- **Review.** The [router job record](router-job-record.md) version 2 binds the result
-  digest but carries no timestamps. Neither result version 1 nor the verdict supplies them.
-  A supervisor receipt covers one process launch. It has no end timestamp or binding to
-  the review result, and a review can involve several launches. The [work markers](observing-work.md)
-  belong to author turns. The pinned starter's `runStartedAt` and `endedAt` include planning,
-  reporting and slot release. The command can even return an existing verdict without running
-  a job. Its unversioned `starter.json` carries no result digest.
-  A proposed `router-job-record` version 3 would capture `timing.startedAt` and `timing.endedAt`
-  around `runBoundJob` in both `review run` and `route`. The result digest and reviewed head
-  would identify the same review across sources. Result version 1 could stay unchanged.
+- **Review.** [Review and queue time](review-queue-time.md) joins the version 3 job
+  envelope to the result and stored verdict. Older jobs lack endpoints. The starter's
+  own wait remains unknown.
 - **Verification.** [Verify result version 1](verify-contracts.md) already validates the
   UTC pair `timing.startedAt` and `timing.endedAt`. Its run pseudonym identifies one interval
   for the bound delivery. Adding step durations would count work twice and could include
   steps reused from earlier runs. The older `recorded-1` duration alone supplies no endpoints.
-- **Queue.** The [queue run](queue-gate.md) and its paired decision establish the group,
-  run and attempt but contain no start or end. A versioned `queue-run.json` could carry
-  the same timing pair around `judgeQueueRun`, preserving the existing landing checks.
-  The [pull timeline](#pull-request-facts-from-github) measures a queue stay, which can
-  include multiple attempts. Workflow times cover CI. Neither proves the gate job's duration.
-  Adding job seconds to an overlapping queue stay would double count that time.
+- **Queue.** The [pull timeline](#pull-request-facts-from-github) supplies stays and
+  their outcomes. The Actions adapter identifies the required gate and other group
+  workflows. Their durations overlap the stay. Last updates provide estimates only.
 
 The [version 2 reader](../../packages/schema/src/observer-event-v2.ts) rejects `time_span`
 and `time/missing_time` from `verify-result` and `gate-queue`. The separate `verify-timing`
@@ -701,10 +688,15 @@ receives ordinary events through its inbox and has no network dependency.
 
 ## Delivery process in report version 3
 
-Read the top-level `format` before reading the deliveries. The default version 4 adds
-[architect and worker costs](architect-windows.md). Select `--report-version 3` for the earlier view.
-Compared with version 2,
-`temrax-observation-report/3` adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
+Read the top-level `format` before reading the deliveries. The default
+`temrax-observation-report/4` includes both [architect and worker costs](architect-windows.md)
+and [review and queue timing](review-queue-time.md). The first validated write of a
+review supplies the architect action time. The bound job supplies its duration.
+Neither clock prices usage. Both earlier formats omit the new role fields, the
+unattributed usage count and the timing section.
+
+Select `--report-version 3` for `temrax-observation-report/3`. Compared with
+version 2, it adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
 and Markdown sections for the same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014,
 REQ-OBS-015). For an existing reader use
 `temrax observe --report-version 2`. The `temrax-observation-report/2` output retains the

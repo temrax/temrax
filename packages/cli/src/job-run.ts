@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
+import type { ReviewTiming } from '@temrax/schema/router-job-record';
 import { bundledCatalog } from '@temrax/pricing';
 import {
   bindRequest,
@@ -208,6 +209,7 @@ export interface DenyEvidence {
 }
 
 export interface JobRun {
+  readonly timing?: ReviewTiming | undefined;
   readonly result: Result;
   readonly text: string | null;
   /** The router's job answer; `null` when the job was refused before dispatch. */
@@ -380,6 +382,7 @@ export async function runBoundJob(
   // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
   // earlier native job of the host to end, instead of being refused as `occupied` on its start.
   const native = [...launchers.values()].some((binding) => binding.location === 'native');
+  const slotStart = new Date().toISOString();
   const slot = native
     ? await waitForNativeSlot(
         places.nativeJobDirectory,
@@ -388,6 +391,7 @@ export async function runBoundJob(
         (line) => host.output('stderr', new TextEncoder().encode(`${line}\n`)),
       )
     : null;
+  const slotTime = slot ? { startedAt: slotStart, endedAt: new Date().toISOString() } : null;
   if (slot?.outcome === 'occupied')
     return {
       result: refusedResult(head, bound.binding!, 'native_slot_occupied'),
@@ -448,6 +452,7 @@ export async function runBoundJob(
     const hostDeny = named
       .filter(({ role }) => !(role === 'key-file' && leftOut.includes('key-file')))
       .map(({ path }) => path);
+    const startedAt = new Date().toISOString();
     const job = await runJob(
       {
         job: head.job,
@@ -501,6 +506,10 @@ export async function runBoundJob(
       },
     );
     return {
+      timing:
+        input.operation === 'review'
+          ? { startedAt, endedAt: new Date().toISOString(), slot: slotTime }
+          : undefined,
       result: job.result,
       text: job.text,
       job,

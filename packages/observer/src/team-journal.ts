@@ -95,7 +95,13 @@ async function personJournal(
         event = refusal(account, layout.stream, sha256(candidate), gap('source', 'invalid_record'));
         if (pending.has(event.eventId) || facts.has(event.eventId)) continue;
       }
-      const entry: TeamEntry = { schemaVersion: 1, sequence, recordedAt: at, previous, event };
+      const entry: TeamEntry = {
+        schemaVersion: event.kind === 'timing' ? 2 : 1,
+        sequence,
+        recordedAt: at,
+        previous,
+        event,
+      };
       const line = JSON.stringify(entry);
       lines.push(line);
       pending.set(event.eventId, event);

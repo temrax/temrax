@@ -16,6 +16,8 @@ import {
 } from '@temrax/pricing';
 import {
   ObserverEventRefusal,
+  type TimingReport,
+  validateTiming,
   readJournalEntry,
   type ObservationStream,
   type ObserverEvent,
@@ -32,13 +34,14 @@ import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
-import { comparisonMarkdown, processMarkdown } from './process-markdown.ts';
+import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
 import { compareProcesses, type ProcessComparisons } from './process-comparisons.ts';
 import { processEvents } from './process-events.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { COST_PARTS, readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
+import { privateTime, timingReport } from './timing.ts';
 
 export const REPORT_FORMAT = 'temrax-observation-report/4';
 const PROCESS_FORMAT = 'temrax-observation-report/3';
@@ -202,6 +205,7 @@ export type GapId =
   | 'source_refused';
 
 export interface ObservationReport {
+  readonly timing: TimingReport;
   readonly format: typeof REPORT_FORMAT;
   readonly stream: ObservationStream;
   readonly observedAt: string;
@@ -235,7 +239,10 @@ type PreviousDelivery = Omit<DeliveryView, 'costByPart' | 'costShares'> & {
   readonly costByPart: Pick<DeliveryView['costByPart'], SharedPart>;
   readonly costShares: Pick<DeliveryView['costShares'], SharedPart>;
 };
-export interface ObservationReportV3 extends Omit<ObservationReport, 'format' | 'deliveries'> {
+export interface ObservationReportV3 extends Omit<
+  ObservationReport,
+  'format' | 'deliveries' | 'timing'
+> {
   readonly format: typeof PROCESS_FORMAT;
   readonly deliveries: readonly PreviousDelivery[];
 }
@@ -245,8 +252,9 @@ function previousParts<T>({ review, qa, verification, gate }: Record<SharedPart,
 }
 
 export function reportVersion3(report: ObservationReport): ObservationReportV3 {
+  const { timing: _timing, ...previous } = report;
   return {
-    ...report,
+    ...previous,
     format: PROCESS_FORMAT,
     gaps: report.gaps.filter((gap) => gap.id !== 'unattributed_usage'),
     deliveries: report.deliveries.map((item) => ({
@@ -566,7 +574,12 @@ export function buildReport(given: ReportInput): ObservationReport {
   const gapById = new Map(
     events.flatMap((event) => (event.kind === 'gap' ? [[event.eventId, event] as const] : [])),
   );
+  const timing = timingReport(
+    deliveries.map((item) => privateTime(item.delivery, byDelivery.get(item.delivery) ?? [])),
+  );
+  validateTiming(timing);
   return {
+    timing,
     format: REPORT_FORMAT,
     stream,
     observedAt: input.observedAt,
@@ -730,6 +743,7 @@ export function renderReport(report: Report): string {
       out.push('| ' + [cell(item.delivery), ...parts].join(' | ') + ' |');
     }
   }
+  if (report.format === REPORT_FORMAT) out.push(...timingMarkdown(report.timing));
   if (report.format !== PREVIOUS_FORMAT) {
     out.push('', '## `process`');
     if (!report.deliveries.length) out.push('', 'none');

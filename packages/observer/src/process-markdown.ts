@@ -1,3 +1,4 @@
+import { timingPhases, type PhaseTimes, type TimingReport } from '@temrax/schema/observer-event';
 import type { ProcessView } from './process-view.ts';
 import type { ProcessComparisons } from './process-comparisons.ts';
 import type { ProcessState } from './process-state.ts';
@@ -105,4 +106,50 @@ export function comparisonMarkdown(comparisons: ProcessComparisons): string[] {
       lines.push('', 'Hint · The median from ready to merge after this point exceeds 30 minutes.');
   }
   return lines;
+}
+
+export function timingMarkdown(report: TimingReport) {
+  const row = (label: string, values: PhaseTimes) =>
+    [
+      label,
+      ...timingPhases.map((name) => {
+        const v = values[name];
+        return (
+          (v.seconds === null ? 'unknown' : v.seconds + ' s') +
+          ' (' +
+          v.covered +
+          '/' +
+          (v.expected ?? '?') +
+          (v.gap ? ', ' + v.gap : '') +
+          ')'
+        );
+      }),
+    ].join(' | ');
+  return [
+    '',
+    '## Review and queue time',
+    '',
+    'Delivery | Review | Slot wait | Queue | Queue gate | Group CI',
+    '--- | --- | --- | --- | --- | ---',
+    ...report.deliveries.map((d) => row(d.delivery, d.phases)),
+    row('Total', report.totals),
+    '',
+    'Coverage counts measured intervals over expected intervals. Queue stays include their workflows. Earlier starter wait is unknown.',
+    '',
+    ...report.deliveries.flatMap((item) =>
+      item.intervals.map(
+        (i) =>
+          '- ' +
+          item.delivery +
+          ' · ' +
+          i.phase +
+          (i.round === null ? '' : ' round ' + i.round + ' (' + i.attempts + ' attempts)') +
+          (i.outcome ? ' ' + i.outcome : '') +
+          ' · ' +
+          (Date.parse(i.end) - Date.parse(i.start)) / 1000 +
+          ' s' +
+          (i.estimated ? ' (estimated)' : ''),
+      ),
+    ),
+  ];
 }

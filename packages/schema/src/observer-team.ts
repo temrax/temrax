@@ -1,3 +1,11 @@
+import timedJournal from '../observer-team-ref-v2.schema.json' with { type: 'json' };
+import timedReport from '../observer-team-report-v2.schema.json' with { type: 'json' };
+import {
+  type TimingInterval,
+  type TimingReport,
+  checkTiming,
+  checkInterval,
+} from './observation-timing.ts';
 import journal from '../observer-team-ref-v1.schema.json' with { type: 'json' };
 import report from '../observer-team-report-v1.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
@@ -36,6 +44,10 @@ export interface TeamUsage {
 }
 
 type Payloads = {
+  timing:
+    | TimingInterval
+    | { readonly gap: 'ci_unavailable' }
+    | { readonly expected: 'review' | 'gate' | 'group_ci'; readonly id: string };
   usage: TeamUsage;
   time_span: TimeSpanPayload;
   review_outcome: TeamReview;
@@ -51,7 +63,7 @@ export type TeamEvent = {
 } & { [K in keyof Payloads]: { readonly kind: K; readonly payload: Payloads[K] } }[keyof Payloads];
 
 export interface TeamEntry {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly recordedAt: string;
   readonly sequence: number;
   readonly previous: string | null;
@@ -70,8 +82,9 @@ export interface TeamFigure {
   readonly perDelivery: Bounds | null;
 }
 
-export interface TeamReport {
-  readonly schemaVersion: 1;
+export type TeamReport = (
+  { readonly schemaVersion: 1 } | { readonly schemaVersion: 2; readonly timing: TimingReport }
+) & {
   readonly stream: ObservationStream;
   readonly observedAt: string;
   readonly team: TeamFigure;
@@ -81,8 +94,10 @@ export interface TeamReport {
     readonly gaps: readonly GapPayload[];
   }[];
   readonly gaps: readonly GapPayload[];
-}
+};
 
+const timedEntryMatches = compileResultSchema(timedJournal);
+const timedReportMatches = compileResultSchema(timedReport);
 const entryMatches = compileResultSchema(journal);
 const reportMatches = compileResultSchema(report);
 const accountPattern = new RegExp(journal.$defs.context.properties.account.pattern, 'u');
@@ -112,8 +127,8 @@ function checkUsage({ tokens, method, minNano, maxNano, superseded }: TeamUsage)
 
 export function readTeamEntry(text: string): TeamEntry {
   const decoded = decodeJsonText(text, 65536, refuse);
-  readSchemaVersion(decoded, [1], refuse);
-  requireFact(entryMatches(decoded));
+  const version = readSchemaVersion(decoded, [1, 2], refuse);
+  requireFact(version === 1 ? entryMatches(decoded) : timedEntryMatches(decoded));
   const entry: TeamEntry = JSON.parse(text);
   requireFact(
     isUtcTimestamp(entry.recordedAt) && (entry.sequence === 0) === (entry.previous === null),
@@ -121,6 +136,19 @@ export function readTeamEntry(text: string): TeamEntry {
   const { event } = entry;
   requireFact(event.occurredAt === null || isUtcTimestamp(event.occurredAt));
   switch (event.kind) {
+    case 'timing': {
+      requireFact(
+        event.context.role === null &&
+          event.context.session === null &&
+          event.context.client === null,
+      );
+      if (!('start' in event.payload)) requireFact(event.occurredAt === null);
+      else {
+        checkInterval(event.payload);
+        requireFact(event.occurredAt === event.payload.start);
+      }
+      break;
+    }
     case 'usage':
       checkUsage(event.payload);
       break;
@@ -158,10 +186,11 @@ function checkFigure({ state, deliveries, total, perDelivery }: TeamFigure): voi
 
 export function readTeamReport(text: string): TeamReport {
   const decoded = decodeJsonText(text, 8 * 1024 * 1024, refuse);
-  readSchemaVersion(decoded, [1], refuse);
-  requireFact(reportMatches(decoded));
+  const version = readSchemaVersion(decoded, [1, 2], refuse);
+  requireFact(version === 1 ? reportMatches(decoded) : timedReportMatches(decoded));
   const value: TeamReport = JSON.parse(text);
   requireFact(isUtcTimestamp(value.observedAt));
+  if (value.schemaVersion === 2) checkTiming(value.timing);
   checkFigure(value.team);
   const seen = new Set<string>();
   let max = 0n;

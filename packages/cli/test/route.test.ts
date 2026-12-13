@@ -110,17 +110,9 @@ test(
         world.host,
       );
       assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
-      const record = JSON.parse(readFileSync(file, 'utf8')) as {
-        schemaVersion: number;
-        readConfinement: string;
-        probes: {
-          channel: string;
-          billing: string;
-          model: string;
-          passed: boolean;
-          failed: string[];
-        }[];
-      };
+      const text = readFileSync(file, 'utf8');
+      assert.equal(JSON.parse(text).schemaVersion, 3);
+      const record = parseRouterJobRecord(text);
       assert.equal(record.schemaVersion, 2);
       assert.equal(record.readConfinement, 'strict');
       assert.deepEqual(

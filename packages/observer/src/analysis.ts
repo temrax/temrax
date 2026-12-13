@@ -29,6 +29,7 @@ import {
 } from './predicates.ts';
 import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
+import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
@@ -219,7 +220,6 @@ const JOB_RECORD = 'router-job-record';
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, WORK, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
 const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
-const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
 const PPM = 1_000_000n;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The event ids of a router adapter: SHA-256 of adapter, record digest, kind and place. A job
@@ -396,6 +396,7 @@ function resolvedWorkGaps(
 export function analysisEvents(journalLines: readonly string[], excludeAdapter?: string) {
   const read = readEvents(journalLines, undefined, excludeAdapter);
   const replaced = supersededProbeGates(read.events);
+  const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
   const byStream = new Map(
@@ -418,6 +419,7 @@ export function analysisEvents(journalLines: readonly string[], excludeAdapter?:
       .filter(
         (event) =>
           !replaced.has(event.eventId) &&
+          !completed.has(event.eventId) &&
           !(
             event.kind === 'gap' &&
             event.source.adapter === ARCHITECT_SOURCE &&
@@ -582,6 +584,15 @@ const shareOf = (part: bigint | null, whole: bigint | null): Share =>
 // Manually reported spans have no session. Two roles or runs can use the same local span name.
 function spanKey(event: Of<'time_span'>): string {
   const { context, payload } = event;
+  if (timedSource(event))
+    return JSON.stringify([
+      event.source.adapter,
+      event.stream,
+      context.delivery,
+      context.run,
+      payload.phase,
+      payload.span,
+    ]);
   if (event.source.adapter !== OPERATION_SOURCE)
     return JSON.stringify([context.session ?? null, payload.span]);
   return JSON.stringify([
@@ -598,7 +609,11 @@ function spanKey(event: Of<'time_span'>): string {
 
 export function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
-  const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
+  const closed: {
+    readonly start: Of<'time_span'>;
+    readonly end: string;
+    readonly seconds: number;
+  }[] = [];
   // A start while its span is open and an end without an open start cannot be paired: counted.
   let unpaired = 0;
   const ordered = events
@@ -619,6 +634,7 @@ export function closedSpans(events: readonly Of<'time_span'>[]) {
     starts.delete(key);
     closed.push({
       start,
+      end: event.occurredAt!,
       seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
     });
   }
@@ -691,13 +707,16 @@ function add(map: Map<string, number>, key: string, by: number): void {
 }
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
-function spansOf(events: readonly Of<'time_span'>[], activity: HookActivity | undefined) {
+function spansOf(
+  delivery: string,
+  own: readonly ObserverEvent[],
+  activity: HookActivity | undefined,
+) {
+  const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
-  const secondsByPhase = new Map<string, number>();
-  for (const { start, seconds } of closed) add(secondsByPhase, start.payload.phase, seconds);
-  if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
+  const intervals = events.some(timedSource) ? privateTime(delivery, own).intervals : [];
   return {
-    secondsByPhase,
+    ...phaseTotals(closed, intervals, activity?.work.length ? turnSeconds(activity) : null),
     waitSecondsByReason: waitSeconds(closed, open, activity),
     open: open.length,
   };
@@ -918,11 +937,7 @@ export function analyze(
             ),
       ]),
     ) as Record<CostPart, ValuationTotal | null>;
-    const spans = spansOf(
-      own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
-      hooks.get(id),
-    );
-    const total = spans.secondsByPhase.get('delivery');
+    const spans = spansOf(id, own, hooks.get(id));
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',
     );
@@ -977,23 +992,11 @@ export function analyze(
       costShares: Object.fromEntries(
         COST_PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
       ) as Record<CostPart, Share>,
-      secondsByPhase: recordOf(spans.secondsByPhase),
+      secondsByPhase: spans.secondsByPhase,
       waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
         Record<WaitReason, number>
       >,
-      timeShares: Object.fromEntries(
-        PARTS.map((part) => {
-          const seconds = spans.secondsByPhase.get(part);
-          return [
-            part,
-            // Parallel role spans can exceed the work window. Their seconds still stand,
-            // but there is no fraction of that window to report.
-            seconds === undefined || total === undefined || total === 0 || seconds > total
-              ? null
-              : Math.round((seconds * 1_000_000) / total),
-          ];
-        }),
-      ) as Record<SharedPart, Share>,
+      timeShares: spans.timeShares,
       openSpans: spans.open,
       interventions:
         interventions.length === 0 ||

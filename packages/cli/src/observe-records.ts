@@ -72,6 +72,13 @@ const stores = {
 };
 type Store = keyof typeof stores;
 
+interface ReviewWitness {
+  readonly job: string;
+  readonly base: string;
+  readonly head: string;
+  readonly delivery: string;
+}
+
 export interface BoundActivity {
   readonly digest: string;
   readonly delivery: string | undefined;
@@ -81,6 +88,7 @@ export interface BoundActivity {
 
 interface Bindings {
   readonly activities: BoundActivity[];
+  readonly reviews: Map<string, ReviewWitness | null>;
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
   readonly accounts?: Set<string>;
@@ -111,7 +119,13 @@ async function collectStore(
   const counts = collection.tally(adapter);
   const rounds = new Map<
     string,
-    { digest: string; delivery: string; lines: readonly string[]; conflict: boolean }
+    {
+      digest: string;
+      delivery: string;
+      lines: readonly string[];
+      conflict: boolean;
+      review?: { result: string; witness: ReviewWitness } | undefined;
+    }
   >();
   try {
     const records = collection.storedRecords(input.repository, governanceRefs[kind]);
@@ -202,7 +216,14 @@ async function collectStore(
         const lines = bindings.accounts
           ? teamReviewLines(text, parsed.kind, telemetry)
           : readTelemetryRecord(source, record, telemetry);
-        rounds.set(key, { digest, delivery, lines, conflict: false });
+        const review =
+          parsed.kind === 'verdict'
+            ? {
+                result: parsed.job.result,
+                witness: { job: parsed.job.id, base: binding.base, head: binding.head, delivery },
+              }
+            : undefined;
+        rounds.set(key, { digest, delivery, lines, conflict: false, review });
       } catch {
         refuse(collection, adapter, digest, 'invalid_record', delivery);
       }
@@ -214,6 +235,10 @@ async function collectStore(
     if (round.conflict) refuse(collection, adapter, key, 'invalid_record', round.delivery);
     else {
       collection.lines.push(...round.lines);
+      if (round.review) {
+        const { result, witness } = round.review;
+        bindings.reviews.set(result, bindings.reviews.has(result) ? null : witness);
+      }
       if (
         kind === 'verdict' &&
         round.lines.some((line) => readObserverEvent(line).kind === 'review_outcome')
@@ -321,6 +346,7 @@ export async function collectRecords(
     activities: [],
     accounts,
     merges,
+    reviews: new Map(),
     heads: new Map(),
     greens: new Map(),
     awaiting: 0,
@@ -350,6 +376,7 @@ export async function collectRecords(
       await collectStore(collection, input, bindings, kind);
   }
   return {
+    reviews: bindings.reviews,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
     queueDelivery(record: TelemetryRecord, candidate: string) {

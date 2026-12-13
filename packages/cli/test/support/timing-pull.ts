@@ -1,0 +1,38 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
+import { git } from './observed.ts';
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+export function store(repository: string, ref: string, records: readonly string[]) {
+  const write = (args: string[], input: string) =>
+    execFileSync(testGit, args, { cwd: repository, input, encoding: 'utf8' }).trim();
+  const entries = records.map(
+    (text) =>
+      '100644 blob ' + write(['hash-object', '-w', '--stdin'], text) + '\t' + sha(text) + '\n',
+  );
+  const tree = write(['mktree'], entries.join(''));
+  const commit = git(repository, '2030-01-02T00:00:00Z', 'commit-tree', tree, '-m', 'toy record');
+  git(repository, null, 'update-ref', 'refs/temrax/' + ref, commit);
+}
+
+// The VCS adapter reads a narrower, independent GraphQL answer for the same pull.
+export function mergedPull(headRefOid: string, base: string) {
+  return {
+    data: {
+      repository: {
+        mergeQueue: null,
+        pullRequest: {
+          id: 'PR_example',
+          number: 11,
+          state: 'MERGED',
+          isDraft: false,
+          headRefOid,
+          baseRefName: 'main',
+          baseRef: null,
+          mergeCommit: { parents: { nodes: [{ oid: base }] } },
+          mergeQueueEntry: null,
+        },
+      },
+    },
+  };
+}
