@@ -61,8 +61,8 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   cannot be planned, `describe` is `unavailable`, and the plan blocks. A tool the importer does not
   declare keeps its reason (`compiler_unavailable`, `format_tool_unavailable`,
   `lint_tool_unavailable`).
-  The planner refuses a symlinked `pnpm-lock.yaml` even if its target is inside the checkout
-  because the link could be redirected outside the checkout before the read.
+  The planner refuses symlinked lockfiles, opens each lockfile with `O_NOFOLLOW` where available
+  and uses the same handle to check the file type and size and read the contents.
 - **npm version 3.** The same identity comes from `package-lock.json`. The JSON reader checks
   duplicate keys and the exact numeric `lockfileVersion`. In `packages`, the root (`""`) and each
   workspace folder must have an entry. For each declared tool the first `node_modules/<name>`

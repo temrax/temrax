@@ -5,7 +5,15 @@
 // only the run binds the tool to the launcher it installed, after checking that the installed
 // package is the one the plan names.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import { findPackageBin } from '@temrax/core/project-files';
@@ -93,9 +101,15 @@ const npmLock = 'package-lock.json';
 const pnpmLock = 'pnpm-lock.yaml';
 
 function lockBytes(path: string): Uint8Array {
-  const entry = lstatSync(path);
-  if (!entry.isFile() || entry.size > maximumBytes) throw new Error('unreadable lockfile');
-  return readFileSync(path);
+  if (!lstatSync(path).isFile()) throw new Error('unreadable lockfile');
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const entry = fstatSync(descriptor);
+    if (!entry.isFile() || entry.size > maximumBytes) throw new Error('unreadable lockfile');
+    return readFileSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 /** Read one root lockfile. Check every member, including those without a static step. */
@@ -116,8 +130,6 @@ export function projectLockfile(root: string, folders?: readonly string[]): Lock
     if (npm) file = npmLock;
     const hasNpm = npm || folders.some((folder) => present(posix.join(folder, npmLock)));
     const hasPnpm = pnpm || folders.some((folder) => present(posix.join(folder, pnpmLock)));
-    if ((hasNpm && hasPnpm) || (npm && present('pnpm-workspace.yaml')))
-      return { outcome: 'unknown', gap: 'mixed_lockfiles', line: null, file: npmLock };
     if (npm && present('npm-shrinkwrap.json'))
       return {
         outcome: 'unknown',
@@ -125,6 +137,8 @@ export function projectLockfile(root: string, folders?: readonly string[]): Lock
         line: null,
         file: 'npm-shrinkwrap.json',
       };
+    if ((hasNpm && hasPnpm) || (npm && present('pnpm-workspace.yaml')))
+      return { outcome: 'unknown', gap: 'mixed_lockfiles', line: null, file: npmLock };
     bytes = lockBytes(join(root, file));
   } catch {
     return {

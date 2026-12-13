@@ -214,7 +214,9 @@ test('a pnpm workspace beside an npm lockfile refuses before checking member ent
   );
   assert.equal(planned(root)[0]!.command.tool, rootCompiler);
   write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
-  refused(root, 'mixed_lockfiles');
+  refused(root, 'mixed_lockfiles', 'package-lock.json');
+  write(root, 'npm-shrinkwrap.json', npm(entries));
+  refused(root, 'mixed_lockfiles', 'npm-shrinkwrap.json');
 });
 
 test('npm plans without a shrinkwrap and refuses even an identical shrinkwrap', (t) => {
