@@ -29,7 +29,7 @@ binding, round, family and model from the record itself, never from a digest alo
 The list needs configuration version 5, which names the contract store; a configured ref that
 collides with a governance ref refuses (`ref_collision`), as it does for every writer.
 
-**Never published:** the acceptances (the approver account form is open until stage 1b), the gate
+**Never published:** the acceptances, the gate
 decisions (they stay local, [gate](gate.md), "No older approval over a newer block"), the review reports below
 `refs/temrax/reports/` (they hold finding text), the evidence and marker stores, the journals and
 the observation namespace.
@@ -57,10 +57,17 @@ check runs before the stores are published and after a run fetched them. It refu
 | `store_refused`               | a store's ref, tree, chain or history is not in the store form, or a record its reader refuses |
 | `foreign_record`              | a verdict, role result or choice of another repository                                         |
 | `choice_conflict`             | two choices for one pull request head                                                          |
-| `approver_revision`           | a contract revision an approver authorized                                                     |
-| `contract_chain_unauthorized` | a package's chain the contract store's readers would not take as authorized                    |
+| `contract_chain_unauthorized` | a broken chain, a narrowing without approval or an unlisted approver in the chosen package     |
 | `stores_moved`                | a published ref moved while the stores were read                                               |
 | `git_failed`                  | Git could not be read                                                                          |
+
+Each package's chain is resolved with the base's `mergeGovernance.approvers`. Only a
+[listed person](bot-accounts.md) can authorize a narrowing. The list can change while the
+store only grows. If an approver is unlisted, `unauthorizedContracts` maps every digest of that
+package to `contract_chain_unauthorized`. The choice writer, the publication check and the
+shared queue reader for P and G refuse that package, including its older revisions. Other
+packages remain usable. A broken link or an architect's narrowing still blocks publication,
+even after an unlisted approver. A bot login fails the version-2 schema before chain resolution.
 
 `store_refused` names the ref and the store's own reason in `detail`, `{ reason, digest, refusal }`:
 `store_broken` for the form, the chain or a history that dropped an entry (digest and code `null`),
@@ -74,8 +81,8 @@ commit its tip reaches holds an entry the tip lacks or names with another blob (
 now also for the governance stores); a ref moved back to an older
 commit is caught only against recorded tips (below). The tips are read before the stores and again
 after, and each store's reader must have read the tip that is listed. A commit with an empty tree is
-in the store form: it holds no record. The check reads choices only as records; whether a choice's
-contract is held, and which revision it is, is the writer's refusal and the gate's judgement. With
+in the store form: it holds no record. The writer checks that the chosen contract is stored
+and its chain authorized. The gate checks that the choice is the latest revision. With
 several faults at once the first refusal answers; which one is first is not part of this note.
 
 ## The contract choice

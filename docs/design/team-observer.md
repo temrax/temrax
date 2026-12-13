@@ -16,6 +16,11 @@ The protected project's `operation.mode` selects team observation. The
 Single-user collection keeps its existing destinations, formats and reports and
 does no account lookup.
 
+Only people write team observations in version 1. The private envelope, team
+ref and team report row all name a person. An [app review](bot-accounts.md)
+counts through its bound verdict. The person's journal records the measured
+work, including usage from router results. The app needs no journal of its own.
+
 Use the acting [VCS adapter](team-accounts.md) at collection. Only a successful
 `currentAccount()` can identify the writer. Keep its spelling in `context.account`.
 For comparison and ref construction fold ASCII letters to lowercase. Require a
@@ -112,8 +117,9 @@ Enumerate every local ref under the exact stream's team prefix. Check the name,
 direct commit tip, history, chain and closed records on read. Match stream and
 folded account to the ref. Exclude invalid input and stop at a broken chain.
 Report a gap for each failure and continue with independent refs. Include the
-acting account and accounts known from bound team records even if their refs
-are missing, empty or unreadable. The available accounts cannot establish a
+acting person and people known from bound team records even if their refs
+are missing, empty or unreadable. Exclude only exact app logins from this
+lookup. A malformed login leaves a gap. The available accounts cannot establish a
 complete platform roster. A failed listing leaves team coverage unknown.
 
 Use the last valid revision of each fact in its chain. Count identical shared

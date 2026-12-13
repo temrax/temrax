@@ -3,6 +3,26 @@
 // layer builds the adapter and passes it in. `docs/design/vcs-contracts.md` describes the binding.
 import type { ReviewAttestation } from '@temrax/schema/governance';
 import type { OperationMode } from './config.ts';
+import type { MarkerStore } from './evidence.ts';
+
+export interface AggregateJob {
+  readonly repository: string;
+  readonly target: string;
+  readonly candidate: string;
+  readonly job: string;
+  readonly attempt: number;
+}
+
+/** The job and the publisher are separate platform identities. The marker is remote. */
+export interface AggregateVcs {
+  currentJob(): Promise<AggregateJob | null>;
+  publisher(publication: {
+    readonly commit: string;
+    readonly parent: string;
+    readonly digest: string;
+  }): Promise<string | null>;
+  readonly markers: MarkerStore;
+}
 
 export type RevisionPair = Readonly<{ id: number; base: string; head: string }>;
 /** `queued`: the request waits in a merge queue; `main` has not moved yet. */

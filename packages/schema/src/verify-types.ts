@@ -9,6 +9,7 @@ export type VerifyRecordKind =
   | 'step-record'
   | 'green-record'
   | 'marker'
+  | 'aggregate-assignment'
   | 'history-index';
 /** `repository` stands for the whole tree; otherwise sorted, unique path prefixes. */
 export type PathScope = 'repository' | readonly string[];
@@ -306,6 +307,35 @@ export interface MarkerHolder {
   readonly pid: number;
   readonly created: string;
 }
+export interface AggregateAssignment {
+  readonly schemaVersion: 1;
+  readonly kind: 'aggregate-assignment';
+  readonly repository: string;
+  readonly target: string;
+  readonly approver: { readonly account: string };
+  readonly initialBase: string;
+  readonly scope: PathScope;
+  readonly validFrom: string;
+  readonly validUntil: string;
+}
+export interface TeamMarker {
+  readonly schemaVersion: 2;
+  readonly kind: 'marker';
+  readonly repository: string;
+  readonly revision: number;
+  readonly start: string;
+  readonly lastGreen: string | null;
+  readonly running: {
+    readonly run: string;
+    readonly job: string;
+    readonly attempt: number;
+    readonly candidate: string;
+    readonly since: string;
+    readonly assignment: string;
+    readonly plan: string;
+  } | null;
+  readonly updatedAt: string;
+}
 export interface Marker {
   readonly schemaVersion: 1;
   readonly kind: 'marker';
@@ -384,7 +414,8 @@ export interface VerifyRecords {
   readonly dispatch: Dispatch;
   readonly 'step-record': StepRecord;
   readonly 'green-record': GreenRecord;
-  readonly marker: Marker;
+  readonly marker: Marker | TeamMarker;
+  readonly 'aggregate-assignment': AggregateAssignment;
   readonly 'history-index': HistoryIndex;
 }
 export type VerifyRecordRefusalCode =

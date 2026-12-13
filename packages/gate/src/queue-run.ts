@@ -561,6 +561,8 @@ async function readRecords(
   if (choices.length === 0) stop('contract_unchosen');
   if (choices.length > 1) stop('contract_ambiguous', { choices: choices.sort() });
   state.contract = choices[0]!;
+  const refusal = checked.unauthorizedContracts?.get(state.contract);
+  if (refusal) stop('records_refused', { ...refusal });
   return { fetched, checked };
 }
 

@@ -1885,6 +1885,24 @@ command and `pin-15` read the configuration successfully.
 Keep the previous clone. For an exact recovery with unchanged required wrapper and local
 launchers, use it as `--preceding-tool`. The base pin still reviews the recovery.
 
+## Raising the pin to `pin-17`
+
+`pin-17` names `1e75ee49` ([pull request 286](https://github.com/temrax/temrax/pull/286)).
+The base selects `pin-16` for review of the raise. Configuration version 7, the host mark,
+the stages and both queue workflows carry over.
+
+On copies of the same contract store, `pin-16` refused `gate records` with
+`approver_revision` at revision 2 of M7.15. The base lists that revision's approver.
+`pin-17` accepted the revision and returned all five [record tips](../design/published-records.md).
+The launcher can now publish the choice that P needs to find a confirmed plan. A live
+multipart run still needs a confirmation for the predicted merge.
+
+### The way back to `pin-16`
+
+Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
+Keep configuration version 7 and both workflows. The previous tool supports verification
+in parts, but it will again refuse publication on a store containing an approver revision.
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
