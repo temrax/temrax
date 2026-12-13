@@ -698,17 +698,18 @@ function spansOf(
     group.push({ start, end });
     ranges.set(phase, group);
   };
-  for (const { start, end, seconds } of closed) {
-    if (timedSource(start)) continue;
-    const { phase } = start.payload;
-    if (phase === 'review' || phase === 'gate') include(phase, start.occurredAt!, end);
-    else add(secondsByPhase, phase, seconds);
-  }
   if (events.some(timedSource)) {
     for (const item of privateTime(delivery, own).intervals)
       if (!item.estimated && item.phase !== 'queue') include(item.phase, item.start, item.end);
   }
-  for (const [phase, intervals] of ranges) add(secondsByPhase, phase, intervalSeconds(intervals)!);
+  for (const { start, end, seconds } of closed) {
+    if (timedSource(start)) continue;
+    const { phase } = start.payload;
+    // Without a measured clock for this phase, retain the existing role-time sum.
+    if (ranges.has(phase)) include(phase, start.occurredAt!, end);
+    else add(secondsByPhase, phase, seconds);
+  }
+  for (const [phase, intervals] of ranges) secondsByPhase.set(phase, intervalSeconds(intervals)!);
   if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
   return {
     secondsByPhase,
