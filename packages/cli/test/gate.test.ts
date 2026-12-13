@@ -129,6 +129,8 @@ test('no option of either command skips a check: there is no force switch', asyn
     '--contract',
     '--gh',
     '--git',
+    '--github-app-id',
+    '--github-app-key',
     '--pull-request',
     '--repository',
     '--repository-name',

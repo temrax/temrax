@@ -1,12 +1,12 @@
 // The VCS adapter a command reads its pull request through, shared by `temrax review` and
 // `temrax gate`: the local one (a bare repository that holds the pull requests, objects and every
-// store), or GitHub's, which reaches the platform through `gh` alone and keeps records and reports
+// store), or GitHub's, which reaches the platform through `gh` or an app and keeps records and reports
 // in a local repository of the platform's. `docs/design/vcs-github.md` is the note.
 import { realpathSync } from 'node:fs';
 import { ghCommand } from '@temrax/core';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { AccountReader, PullRequest, PullTarget, Vcs } from '@temrax/core/vcs';
-import { githubAccount, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
+import { githubAccount, githubAppVcs, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
 import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
@@ -19,6 +19,7 @@ import { hostPath } from './settings.ts';
 
 /** The options that choose the adapter. */
 export const VCS_OPTIONS = { '--vcs': 'value', '--gh': 'value', ...CI_OPTIONS } as const;
+export const APP_OPTIONS = { '--github-app-id': 'value', '--github-app-key': 'value' } as const;
 
 /** The VCS adapters the commands compose: `local` unless `--vcs` names `github`. */
 export const VCS_ADAPTERS = ['local', 'github'] as const;
@@ -28,6 +29,34 @@ export type VcsAdapter = (typeof VCS_ADAPTERS)[number];
 export interface VcsChoice {
   readonly vcs: VcsAdapter;
   readonly gh: string | null;
+}
+
+export type PullVcsChoice =
+  | VcsChoice
+  | {
+      readonly vcs: 'github';
+      readonly appId: number;
+      readonly privateKeyPath: string;
+    };
+
+/** App credentials select a single identity. Never fall back to a personal session. */
+export function pullVcsChoice(host: Host, options: ParsedOptions): PullVcsChoice {
+  if (
+    options.value('--github-app-id') === undefined &&
+    options.value('--github-app-key') === undefined
+  )
+    return vcsChoice(host, options);
+  if (options.value('--vcs') !== 'github' || options.value('--gh') !== undefined)
+    throw new CliRefusal('invalid_option', 'a GitHub App needs --vcs github without --gh');
+  const id = requiredValue(options, '--github-app-id');
+  if (!/^[1-9][0-9]*$/u.test(id) || !Number.isSafeInteger(Number(id)))
+    throw new CliRefusal('invalid_option', 'option --github-app-id needs a positive integer');
+  const privateKeyPath = hostPath(
+    host,
+    requiredValue(options, '--github-app-key'),
+    '--github-app-key',
+  );
+  return { vcs: 'github', appId: Number(id), privateKeyPath };
 }
 
 /** `--vcs` and `--gh`: `--gh` is taken with GitHub's adapter only, and required there. */
@@ -58,11 +87,11 @@ export async function commonFolder(target: GitRepository): Promise<string> {
 
 /**
  * The adapter. GitHub's keeps its reports in the records repository's common Git directory and
- * computes merge trees there; it reaches GitHub through `gh` alone.
+ * computes merge trees there.
  */
 export async function openVcs(
   host: Host,
-  chosen: VcsChoice,
+  chosen: PullVcsChoice,
   records: GitRepository,
   name: string,
 ): Promise<Vcs> {
@@ -73,19 +102,23 @@ export async function openVcs(
   } catch {
     throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
   }
+  const options = { repository: name, local: records, reports: localReportStore(common) };
+  if ('appId' in chosen)
+    return githubAppVcs({
+      ...options,
+      appId: chosen.appId,
+      privateKeyPath: chosen.privateKeyPath,
+      transport: host.transport,
+      now: host.now,
+    });
   const gh = chosen.gh!;
-  return githubVcs({
-    repository: name,
-    runner: host.github?.(gh) ?? ghCommand({ program: gh }),
-    local: records,
-    reports: localReportStore(common),
-  });
+  return githubVcs({ ...options, runner: host.github?.(gh) ?? ghCommand({ program: gh }) });
 }
 
 /** The pull request as the adapter holds it now; a refusal or an unreadable platform refuses. */
 export async function readPull(
   host: Host,
-  chosen: VcsChoice,
+  chosen: PullVcsChoice,
   records: GitRepository,
   name: string,
   number: number,
