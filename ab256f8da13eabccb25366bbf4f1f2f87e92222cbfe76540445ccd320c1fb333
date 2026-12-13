@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.6d2","previous":null,"protective":true,"revision":1,"risks":["merge-path"],"schemaVersion":2,"scope":[".github/workflows/queue-gate-shadow.yml",".github/workflows/queue-gate.yml","docs/delivery/","docs/design/","scripts/pinned-gate.ts","scripts/test/"],"surfaces":[]}
