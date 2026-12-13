@@ -260,8 +260,8 @@ test('the review rule, the approver and the contract store stay in place for wor
     { role: 'review', policy: 'other-family' },
   ]);
   assert.equal(review.familyMode, 'cross-family');
-  // One review and one narrow round over the fixes; blockers and majors are fixed, minors listed.
-  assert.equal(review.rounds, 2);
+  // The temporary limit leaves the fourth round for a narrow check of the fixes.
+  assert.equal(review.rounds, 4);
   assert.equal(review.shortCheck, true);
   assert.deepEqual(review.fixLevels, ['blocker', 'major']);
   assert.deepEqual(review.second.tags, []);
