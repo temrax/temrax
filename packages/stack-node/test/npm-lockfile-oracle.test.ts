@@ -23,7 +23,6 @@ const compiler = {
   resolved: 'https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz',
   integrity:
     'sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==',
-  bin: { tsc: 'bin/tsc', tsserver: 'bin/tsserver' },
 };
 const prettier = {
   version: '3.10.1',
@@ -208,19 +207,21 @@ test('opposite lockfiles in the root and a member refuse in either direction', (
   refused(root, 'mixed_lockfiles');
 });
 
+/** A manifest and empty file suffice for resolution. No compiler runs in this test. */
+function installStandIn(root: string, path: string, version: string) {
+  const bin = { tsc: 'stand-in.js' };
+  write(root, path + '/package.json', JSON.stringify({ name: 'typescript', version, bin }));
+  write(root, path + '/' + bin.tsc, '');
+}
+
 test('npm binds the hoisted compiler only with its own hidden install record', (t) => {
   const root = project(t);
-  write(
-    root,
-    'node_modules/typescript/package.json',
-    JSON.stringify({ name: 'typescript', ...compiler }),
-  );
-  write(root, 'node_modules/typescript/bin/tsc', '');
+  installStandIn(root, 'node_modules/typescript', compiler.version);
   const binding = () => bindLaunchers(root, [memberCompiler])[0]!;
   assert.equal(binding().outcome, 'unreadable');
   write(root, 'node_modules/.package-lock.json', npm(installed));
   assert.equal(binding().outcome, 'bound');
-  assert.equal(binding().launcher, join(root, 'node_modules/typescript/bin/tsc'));
+  assert.equal(binding().launcher, join(root, 'node_modules/typescript/stand-in.js'));
   for (const change of [{ integrity: prettier.integrity }, { version: '5.9.2' }]) {
     write(
       root,
@@ -231,6 +232,15 @@ test('npm binds the hoisted compiler only with its own hidden install record', (
   }
   write(root, 'node_modules/.package-lock.json', npm(installed, 2));
   assert.equal(binding().outcome, 'unreadable');
+});
+
+test('an unrecorded member installation cannot shadow the hoisted compiler', (t) => {
+  const root = project(t);
+  installStandIn(root, 'node_modules/typescript', compiler.version);
+  installStandIn(root, 'packages/app/node_modules/typescript', compiler.version);
+  write(root, 'node_modules/.package-lock.json', npm(installed));
+  assert.equal(bindLaunchers(root, [memberCompiler])[0]!.outcome, 'unreadable');
+  assert.equal(bindLaunchers(root, [rootCompiler])[0]!.outcome, 'bound');
 });
 
 test('a member-local package takes precedence and cannot bind to the root record', (t) => {
@@ -255,8 +265,7 @@ test('a member-local package takes precedence and cannot bind to the root record
   const tool = steps[1]!.command.tool;
   assert.equal(steps[0]!.command.tool, rootCompiler);
   assert.notEqual(tool, memberCompiler);
-  write(root, path + '/package.json', JSON.stringify({ name: 'typescript', ...local }));
-  write(root, path + '/bin/tsc', '');
+  installStandIn(root, path, local.version);
   write(root, 'node_modules/.package-lock.json', npm(installed));
   assert.equal(bindLaunchers(root, [tool])[0]!.outcome, 'integrity_mismatch');
   write(root, 'node_modules/.package-lock.json', npm({ ...installed, [path]: local }));
