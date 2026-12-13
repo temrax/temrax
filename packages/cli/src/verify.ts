@@ -671,8 +671,20 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           journal,
           bound,
         );
-        if (plan.parts.length === 1) return runVerification(input);
-        return { green: null, execution: await runVerificationPart(input, plan, index) };
+        if (plan.parts.length === 1) {
+          const { green, execution, admission, result } = await runVerification(input);
+          const reason =
+            admission?.outcome === 'refused'
+              ? admission.reason
+              : (execution?.reason ?? result.reason);
+          return { green, execution, reason };
+        }
+        const part = await runVerificationPart(input, plan, index);
+        return {
+          green: null,
+          execution: part.outcome === 'executed' ? part : null,
+          reason: part.reason,
+        };
       },
     );
   }

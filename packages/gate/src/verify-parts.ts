@@ -141,11 +141,15 @@ export function judgeParts(join: Join): VerifyRunJudgement {
   const references: { step: string; record: string }[] = [];
   const byId = new Map(execution.steps.map((step) => [step.id, step]));
   let total = 0;
+  let failedPart: number | undefined;
   for (const part of parts) {
     const { manifest } = part;
     if (!same(manifest.inventory, inventory) || !same(manifest.plan, expected))
       return refuse('artifact_plan_mismatch');
-    if (!manifest.complete) return { status: 'failed' };
+    if (!manifest.complete) {
+      failedPart ??= manifest.part.index;
+      continue;
+    }
     const named = new Set<string>();
     if (manifest.green) named.add(manifest.green);
     for (const row of manifest.steps) {
@@ -167,8 +171,17 @@ export function judgeParts(join: Join): VerifyRunJudgement {
     if (!same([...named].sort(), manifest.records)) return refuse('evidence_unbound');
     for (const [digest, content] of part.files) files.set(digest, content);
   }
-  const reason = blockedGrowth(growth, basis, approval, scaffold, execution, steps);
+  // Even a refusal before dispatch supplies the bound inventory. Never compare partial receipts.
+  const reason = blockedGrowth(
+    growth,
+    basis,
+    approval,
+    scaffold,
+    execution,
+    failedPart === undefined ? steps : null,
+  );
   if (reason) return { status: 'growth_blocked', reason };
+  if (failedPart !== undefined) return { status: 'failed', part: failedPart };
 
   const fields = {
     schemaVersion: 1 as const,

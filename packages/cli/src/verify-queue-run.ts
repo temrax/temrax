@@ -94,7 +94,7 @@ type RunPart = (
     profile: Profile;
     inventory: Awaited<ReturnType<typeof countInventory>>;
   },
-) => Promise<{ green: string | null; execution: ExecutionRun | null }>;
+) => Promise<{ green: string | null; execution: ExecutionRun | null; reason: string | null }>;
 
 /** Keep the final fresh receipt and the per-file evidence even when the command failed. */
 export function partSteps(run: ExecutionRun | null): CiPartStep[] {
@@ -345,6 +345,15 @@ export async function verifyQueueRun(
       writeFileSync(join(input.out, 'evidence', digest), bytes, { flag: 'wx' });
   };
 
+  const partOutput = () =>
+    part === null
+      ? {}
+      : { part: part.index, manifest: sha256(readFileSync(join(input.out, 'manifest.json'))) };
+  const stopped = (reason: string) => {
+    write(null);
+    return line(EXIT.domainBlocked, { outcome: 'failed', reason, ...partOutput() });
+  };
+
   try {
     // Count the cases in V's checkout: this runs candidate code.
     let planned = await planCandidate({
@@ -356,17 +365,11 @@ export async function verifyQueueRun(
       profileDigest,
       places,
     });
-    if (recordDigest(planned.basePlan) !== plan.binding.basePlan) {
-      write(null);
-      return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'plan_mismatch' });
-    }
+    if (recordDigest(planned.basePlan) !== plan.binding.basePlan) return stopped('plan_mismatch');
     if (plan.schemaVersion === 2) planned = forExecution(planned, basePlan);
     const answer = await countInventory(host, planned, profile, places);
     const count = countCases(planned.basePlan, answer);
-    if (count.outcome !== 'counted') {
-      write(null);
-      return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'inventory_missing' });
-    }
+    if (count.outcome !== 'counted') return stopped('inventory_missing');
     inventory = count.inventory;
     const scaffold = planScaffold({ binding, basePlan, inventory });
     const approval: Confirmation = serverApproval(confirmation, scaffold, {
@@ -417,13 +420,11 @@ export async function verifyQueueRun(
         result.execution.verdict === 'passed' &&
         (plan.parts.length > 1 || result.green !== null);
       write(result.green, steps, complete);
-      const manifest = sha256(readFileSync(join(input.out, 'manifest.json')));
       return line(complete ? EXIT.passed : EXIT.domainBlocked, {
         outcome: complete ? 'ran' : 'failed',
-        part: part!.index,
-        manifest,
+        ...partOutput(),
         green: result.green,
-        reason: result.execution?.reason ?? (complete ? null : 'verification_blocked'),
+        reason: result.reason,
       });
     }
     const ran = await runVerify(host, request);
@@ -464,10 +465,7 @@ export async function verifyQueueRun(
     write(green);
     return line(EXIT.passed, { outcome: 'ran', green, serverApproval: approvalDigest });
   } catch (error) {
-    if (error instanceof PlanStopped) {
-      if (!existsSync(join(input.out, 'manifest.json'))) write(null);
-      return line(EXIT.domainBlocked, { outcome: 'failed', reason: error.stop });
-    }
+    if (error instanceof PlanStopped) return stopped(error.stop);
     throw error;
   }
 }

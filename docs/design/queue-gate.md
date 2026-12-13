@@ -604,6 +604,18 @@ else.
   a version 2 plan. G uploads
   `queue-gate-attempt-<n>` and `temrax-history-<attempt>`.
 
+**Tool changes for pin-18 (M7.6h).** When a part stops before dispatch, V names the reason
+on its answer line and keeps its exit code. The version 2 manifest still has `complete: false`,
+the inventory V counted and no steps. G checks the same bindings and file digests as for a
+passing part, including the server approval derived from G's donor. G checks growth on the
+bound inventory even if no step ran. If growth blocks, G reports `growth_blocked` with the
+reason. Otherwise it reports `failed` with the first incomplete part's index. Both leave
+`verify_missing`. Only a complete join can supply the final case counts and a green record.
+
+The wrapper change follows with pin-18 (M7.6hp). V's job will supply its digest and succeed
+when V wrote the manifest, even on a domain refusal. G will get `--history-out` on every
+merge group run, including those for which P produced no plan.
+
 **The required version 3 checks the shadow.** At every commit under test version 3's would-run
 check reads the shadow file in its one form (both triggers, every job with a runner and steps, every
 action pinned, exactly one launcher step whose `run` is the launcher alone). Version 4 keeps that
@@ -1066,8 +1078,9 @@ architect's growth word once. No other gap needs a new word.
   `approved`. A blocked growth is `growth_blocked`, which leaves `verify_missing`.
 
 **Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
-artifact `temrax-history-<attempt>` of its own run: the donor's entries still within the retention,
-this run's own green run when G judged V verified, and the record tips this run read. Its manifest,
+artifact `temrax-history-<attempt>` of its own run. G carries the donor's entries still within
+retention and the record tips it read, even without a plan or a verified join. With no donor the
+index starts empty. G adds its own entry only when it judged V verified. Its manifest,
 the record `ci-history-run`, names the run ID, the attempt, B and Q, the run's
 `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, the index's digest and every record file, which
 travel as `evidence/<sha256>`. A run whose group does not land leaves an index nobody takes, since a
@@ -1153,8 +1166,9 @@ Once that version uses it, it is frozen.
 ```text
 temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> --group <Q>
   --run <id> --attempt <n> --enforcing <prefix>... --out <folder> --gh <file> [--git <file>]
-  [--plan-digest <sha256> --workflow-ref <ref> --workflow-sha <commit>
-   --pin-tag <pin-n> --pin-commit <commit>]
+  [--history-out <folder> --workflow-ref <ref> --workflow-sha <commit>
+   --pin-tag <pin-n> --pin-commit <commit>
+   [--plan-digest <sha256> [--part-digest <index>:<sha256>...]]]
 ```
 
 - `--remote` is the repository's https URL without credentials (a full path in tests). Q with its
@@ -1164,12 +1178,11 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 - The pull request and H come from the queue entry, never from an option. There is no `--green`
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
-- The stage 1b options come all together or not at all (rows M7.6a and M7.6b). `--plan-digest` is
-  the digest of P's manifest, which P's job output carries; `--workflow-ref`, `--workflow-sha`, the
-  pin's tag and commit are the run's own; `--history-out` is the folder G writes its history
-  artifact into, which must not exist. Without them the run planned no V, as with every wrapper
-  up to version 3, and verify stays missing. None of them answers for a check: a digest that is
-  not P's binds no plan, and verify stays missing too.
+- Stage 1b takes the run's workflow ref, workflow commit, pin tag and pin commit together with
+  `--history-out`, a new folder for the history artifact. Without this set, G runs stage 1a.
+  When P planned, add `--plan-digest` from P's job output and each `--part-digest` in index
+  order for a version 2 plan. Without a plan digest, G refuses part digests, skips collection
+  of P and V and leaves verify missing.
 - `--enforcing` names the [enforcing paths](#the-enforcing-paths-behind-ci-gate), which live with
   the wrapper at the workflow's commit. A prefix that ends in `/` covers its folder and every path
   below it; any other prefix covers exactly one path. Both are compared folded, as the guard
@@ -1178,7 +1191,8 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   it and renames that folder to `<out>`, so the output appears whole or not at all; the line on
   standard output follows it:
   - one JSON line on standard output, and the same line in `<out>/queue-run.json`; in stage 1b
-    its `verify` names G's judgement of V (`verified` with the green record, `failed`,
+    its `verify` names G's judgement of V (`verified` with the green record, `failed` with the
+    part index for a version 2 run, `growth_blocked` with the reason,
     `refused` with the code, or `confirmation_stale` with the condition), `null` without one;
   - the report for the job summary in `<out>/report.md`;
   - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.
