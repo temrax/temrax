@@ -1964,6 +1964,35 @@ The local CLI also loses [known failures by test case](../design/verify-known-fa
 (M4.P4k). It cannot use an approved list bound to the base commit, step, file and case to
 report expected failures or omit a step whose cases are all on the list.
 
+## Raising the pin to `pin-20`
+
+`pin-20` names `95816a4b` ([pull request 319](https://github.com/temrax/temrax/pull/319)).
+The base selects `pin-19` for review of the raise. Configuration version 7 and all stages
+stay unchanged. The review view now covers only what the change touches (M7.21v).
+Verdicts built before `pin-20` get `view_changed` once and need one fresh review.
+
+The pin also carries the app bot noreply check (M7.18f), the `pin-19` count, deterministic
+probes and live team evidence (M7.10p, M7.10q, M7.10e), distinct reasons for V to stop
+before its first step (M7.10c2), the recorded account check for reused team verdicts in
+every base mode (M7.10c5), precise mixed lockfile errors and the shrinkwrap refusal oracle
+(M7.10c4), and recovery instructions for `pin-17` through `pin-19` (M7.10c3).
+
+The decision of 2026-12-13 makes `pin-20` the last pin before the move to `required`.
+V and G are unchanged since the count at `pin-19`, so two targeted live proofs at `pin-20`
+replace a new count of five consecutive pull requests.
+
+- A landing in an imported package makes a pending verdict stale.
+- An unrelated landing leaves it current.
+
+### The way back to `pin-19`
+
+Restore only `temrax.pin.json` from the parent of the `pin-20` change in one rule pull
+request. Submit it through the base launcher with `--preceding-tool` pointing to the
+retained `pin-19` clone.
+
+Returning to `pin-19` gives up the scoped review view. The gate rebuilds the whole-tree
+view for verdicts built at `pin-20`. They get `view_changed` and need one fresh review.
+
 ## Returning the required workflow to version 3
 
 Row M7.6d2 leaves the ruleset, `pin-18` and the `observing` stage in place. To repair a
