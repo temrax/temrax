@@ -421,13 +421,8 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
       }
   const changes = changeList(sides.base, sides.candidate);
   const selected = selectViewPaths(changes, sides);
-  // Outside paths leave no omission. Their text stays protected against copying into a request.
   for (const side of SIDES)
-    for (const [path, unit] of sides[side])
-      if (!selected(path)) {
-        if (unit.state === 'released') keepWithheldText(withheld, unit.text);
-        sides[side].delete(path);
-      }
+    for (const path of sides[side].keys()) if (!selected(path)) sides[side].delete(path);
   const files = { base: releasedFiles(sides.base), candidate: releasedFiles(sides.candidate) };
   const total = [...files.base, ...files.candidate].reduce((sum, file) => sum + file.bytes, 0);
   if (total > MAX_RELEASED_BYTES) throw new ViewRefusal('released content over the size limit');
