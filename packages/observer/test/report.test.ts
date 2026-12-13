@@ -114,7 +114,7 @@ test('the recorded journal is a valid chain of invented events', () => {
 
 test('a report from the recorded journal: figures with coverage and gaps, deliveries by fixed id', () => {
   const report = reportOf(recorded);
-  assert.equal(report.format, 'temrax-observation-report/3');
+  assert.equal(report.format, 'temrax-observation-report/4');
   assert.deepEqual(report.journal, {
     lines: 24,
     refusedLines: 0,

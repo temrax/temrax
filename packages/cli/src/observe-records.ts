@@ -72,7 +72,15 @@ const stores = {
 };
 type Store = keyof typeof stores;
 
+export interface BoundActivity {
+  readonly digest: string;
+  readonly delivery: string | undefined;
+  readonly action: 'review' | 'submit';
+  readonly contract?: string;
+}
+
 interface Bindings {
+  readonly activities: BoundActivity[];
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
   readonly accounts?: Set<string>;
@@ -132,6 +140,12 @@ async function collectStore(
         (!landing || !bindings.heads.has(landing.commit))
       ) {
         bindings.awaiting++;
+        if (parsed.kind === 'verdict' || parsed.kind === 'gate-decision')
+          bindings.activities.push({
+            digest,
+            delivery: undefined,
+            action: parsed.kind === 'verdict' ? 'review' : 'submit',
+          });
         continue;
       }
       if (
@@ -152,6 +166,12 @@ async function collectStore(
       }
       const { delivery } = landing;
       if (parsed.kind === 'gate-decision') {
+        bindings.activities.push({
+          digest,
+          delivery,
+          action: 'submit',
+          contract: parsed.inputs.contract,
+        });
         rememberGreen(bindings, binding.head, parsed.inputs.verify);
         collection.lines.push(
           ...readTelemetryRecord(source, record, {
@@ -192,7 +212,18 @@ async function collectStore(
   }
   for (const [key, round] of rounds) {
     if (round.conflict) refuse(collection, adapter, key, 'invalid_record', round.delivery);
-    else collection.lines.push(...round.lines);
+    else {
+      collection.lines.push(...round.lines);
+      if (
+        kind === 'verdict' &&
+        round.lines.some((line) => readObserverEvent(line).kind === 'review_outcome')
+      )
+        bindings.activities.push({
+          digest: round.digest,
+          delivery: round.delivery,
+          action: 'review',
+        });
+    }
   }
 }
 
@@ -286,7 +317,14 @@ export async function collectRecords(
   pull: LandedPull | null,
   accounts?: Set<string>,
 ) {
-  const bindings: Bindings = { accounts, merges, heads: new Map(), greens: new Map(), awaiting: 0 };
+  const bindings: Bindings = {
+    activities: [],
+    accounts,
+    merges,
+    heads: new Map(),
+    greens: new Map(),
+    awaiting: 0,
+  };
   if (
     pull &&
     pull.repository === input.recordRepository &&
@@ -312,6 +350,7 @@ export async function collectRecords(
       await collectStore(collection, input, bindings, kind);
   }
   return {
+    activities: bindings.activities,
     awaiting: bindings.awaiting,
     queueDelivery(record: TelemetryRecord, candidate: string) {
       const group = groups.get(candidate);

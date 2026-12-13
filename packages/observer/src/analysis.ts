@@ -32,12 +32,15 @@ import { instant, readEvents } from './event-content.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
-import { copyHistory } from './report-input.ts';
+import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
+import { architectWindows } from './architect-windows.ts';
+import { ARCHITECT_SOURCE } from './architect-events.ts';
 import { resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
+  readonly ambiguous?: readonly string[];
   readonly attributed: readonly {
     readonly eventId: string;
     readonly unit: {
@@ -66,15 +69,16 @@ export interface AnalysisInput {
 export type Share = number | null;
 export type SharedPart = 'review' | 'qa' | 'verification' | 'gate';
 
+export type CostPart = SharedPart | 'architect' | 'worker';
 export interface DeliveryAnalysis {
   readonly delivery: string;
   readonly processFacts: ProcessFacts;
   readonly judgement: Judgement;
   /** Every valued usage of the delivery, each once: responses and attempts, failed ones too. */
   readonly cost: ValuationTotal;
-  /** Router attempts by operation; verification and gate have no cost source yet. */
-  readonly costByPart: Readonly<Record<SharedPart, ValuationTotal | null>>;
-  readonly costShares: Readonly<Record<SharedPart, Share>>;
+  /** Measured role amounts. Verification and gate have no cost source yet. */
+  readonly costByPart: Readonly<Record<CostPart, ValuationTotal | null>>;
+  readonly costShares: Readonly<Record<CostPart, Share>>;
   /** Seconds of closed spans by phase; `delivery` is the work windows. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
   readonly waitSecondsByReason: Readonly<Partial<Record<WaitReason, number>>>;
@@ -321,6 +325,7 @@ export function supersededProbeGates(events: readonly ObserverEvent[]): Readonly
 }
 
 interface WorkWindow {
+  readonly delivery: string;
   readonly run: string;
   readonly session: string | undefined;
   readonly start: string;
@@ -340,10 +345,16 @@ function workWindows(events: readonly ObserverEvent[]): Map<string, WorkWindow> 
   for (const [run, first] of starts) {
     const last = ends.get(run);
     const { delivery, session } = first.context;
-    if (!last || last.context.delivery !== delivery || last.context.session !== session) continue;
+    if (
+      !last ||
+      !delivery ||
+      last.context.delivery !== delivery ||
+      last.context.session !== session
+    )
+      continue;
     const start = instant(first.occurredAt!);
     const end = instant(last.occurredAt!);
-    if (start <= end) windows.set(run, { run, session, start, end });
+    if (start <= end) windows.set(run, { run, delivery, session, start, end });
   }
   return windows;
 }
@@ -387,18 +398,38 @@ export function analysisEvents(journalLines: readonly string[]) {
   const replaced = supersededProbeGates(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
+  const byStream = new Map(
+    [...new Set(read.events.map((event) => event.stream))].map((stream) => {
+      const events = read.events.filter((event) => event.stream === stream);
+      return [
+        stream,
+        architectWindows(
+          events,
+          (events.length === read.events.length ? windows : workWindows(events)).values(),
+        ),
+      ];
+    }),
+  );
   return {
     ...read,
     windows,
-    events: read.events.filter(
-      (event) =>
-        !replaced.has(event.eventId) &&
-        !(
-          event.kind === 'gap' &&
-          (event.source.adapter === WORK || event.source.adapter === ROUTER) &&
-          resolved.has(event.eventId)
-        ),
-    ),
+    architect: byStream,
+    events: read.events
+      .filter(
+        (event) =>
+          !replaced.has(event.eventId) &&
+          !(
+            event.kind === 'gap' &&
+            event.source.adapter === ARCHITECT_SOURCE &&
+            byStream.get(event.stream)?.resolved.has(event.eventId)
+          ) &&
+          !(
+            event.kind === 'gap' &&
+            (event.source.adapter === WORK || event.source.adapter === ROUTER) &&
+            resolved.has(event.eventId)
+          ),
+      )
+      .concat([...byStream.values()].flatMap((item) => item.gaps)),
   };
 }
 
@@ -693,8 +724,10 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
 ): Analysis {
-  const { events, windows, refused, duplicates, conflicting } = analysisEvents(input.journalLines);
-  const units = attributedUnits(input.attribution);
+  const { events, windows, architect, refused, duplicates, conflicting } = analysisEvents(
+    input.journalLines,
+  );
+  const units = new Map(attributedUnits(input.attribution));
   const history = observedHistory(
     copyHistory(input.history === undefined ? [] : input.history),
     events,
@@ -723,6 +756,31 @@ export function analyze(
     throw new TypeError('expectedSources must list distinct adapter ids');
   const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
   const workDelivery = workDeliveries(events);
+  const ambiguous = new Set(
+    readList(
+      input.attribution.ambiguous ?? [],
+      (id: unknown): id is string => typeof id === 'string' && EVENT_ID.test(id),
+      'attribution.ambiguous',
+    ),
+  );
+  for (const event of events) {
+    if (event.kind !== 'usage' || !PER_RESPONSE.has(event.source.adapter) || !event.occurredAt)
+      continue;
+    const { session, delivery, run, role, cut } = event.context;
+    if (
+      !session ||
+      delivery ||
+      run ||
+      role ||
+      cut ||
+      units.has(event.eventId) ||
+      ambiguous.has(event.eventId) ||
+      workDelivery(event) !== undefined
+    )
+      continue;
+    const owner = architect.get(event.stream)?.delivery(session, event.occurredAt);
+    if (owner) units.set(event.eventId, { delivery: owner, role: 'architect' });
+  }
   const deliveryOf = (event: ObserverEvent) =>
     event.context.delivery ?? workDelivery(event) ?? units.get(event.eventId)?.delivery;
   const attempts = routerAttempts(events);
@@ -753,7 +811,7 @@ export function analyze(
         : [];
     }),
   );
-  const valuedBy = new Map<string, { valuation: Valuation; part: SharedPart | null }[]>();
+  const valuedBy = new Map<string, { valuation: Valuation; part: CostPart | null }[]>();
   const valuedByCut = new Map<string, Valuation[]>();
   const cutOf = (event: ObserverEvent) => event.context.cut ?? units.get(event.eventId)?.cut;
   const sessionsBy = new Map<string, Set<string>>();
@@ -765,7 +823,7 @@ export function analyze(
     const run = runOf(event);
     const work = run === undefined ? undefined : workValues.get(run);
     let valuation: Valuation;
-    let part: SharedPart | null = null;
+    let part: CostPart | null = null;
     if (PER_RESPONSE.has(event.source.adapter)) {
       if (coveredByWork(event)) {
         measurements?.set(event.eventId, {
@@ -777,9 +835,22 @@ export function analyze(
       }
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
+      const role = event.context.role ?? units.get(event.eventId)?.role;
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
+      if (!part && (!known || (known.size === 1 && known.has('work')))) {
+        if (role === 'architect') part = 'architect';
+        else if (
+          role === 'author' ||
+          role === 'implementer' ||
+          workDelivery(event) ||
+          (role === undefined && units.get(event.eventId)?.delivery)
+        )
+          part = 'worker';
+        else if (role === 'reviewer') part = 'review';
+      }
     } else if (event.source.adapter === WORK && work !== undefined) {
       valuation = work;
+      part = 'worker';
     } else if (ROUTER_CALLS.has(event.source.adapter)) {
       if (run !== undefined && runsWithResponses.has(run)) {
         measurements?.set(event.eventId, {
@@ -839,7 +910,7 @@ export function analyze(
     const valued = valuedBy.get(id) ?? [];
     const cost = sumValuations(valued.map((item) => item.valuation));
     const costByPart = Object.fromEntries(
-      PARTS.map((part) => [
+      COST_PARTS.map((part) => [
         part,
         part === 'verification' || part === 'gate'
           ? null
@@ -847,7 +918,7 @@ export function analyze(
               valued.filter((item) => item.part === part).map((item) => item.valuation),
             ),
       ]),
-    ) as Record<SharedPart, ValuationTotal | null>;
+    ) as Record<CostPart, ValuationTotal | null>;
     const spans = spansOf(
       own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
       hooks.get(id),
@@ -905,8 +976,8 @@ export function analyze(
       cost,
       costByPart,
       costShares: Object.fromEntries(
-        PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
-      ) as Record<SharedPart, Share>,
+        COST_PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
+      ) as Record<CostPart, Share>,
       secondsByPhase: recordOf(spans.secondsByPhase),
       waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
         Record<WaitReason, number>

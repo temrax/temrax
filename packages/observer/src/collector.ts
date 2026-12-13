@@ -40,6 +40,7 @@ import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import { instant, priorClosures, sessionVisits } from './visits.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
+import { activityGap, sessionPlace } from './architect-events.ts';
 import { workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
@@ -82,6 +83,12 @@ export interface CollectOptions {
   /** Git evidence for the session markers of this stream, including earlier collections. */
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
+    readonly primary?: string | undefined;
+    readonly filePlaces?: readonly {
+      observation: string;
+      session: string;
+      worktree: string | null;
+    }[];
     readonly roots: ReadonlyMap<string, string | null>;
   };
   readonly clock?: () => Date;
@@ -293,6 +300,33 @@ async function readInbox(
     const stored = journal.entries
       .map((entry) => entry.event)
       .filter((event) => event.stream === stream);
+    if (placement.primary) {
+      const all = [...stored, ...read.events];
+      const byId = new Map(all.map((event) => [event.eventId, event]));
+      const remember = (event: ObserverEvent, folder: string | null | undefined) => {
+        const place = sessionPlace(event, folder ? folder === placement.primary : null, observedAt);
+        if (!place) return;
+        const prior = known.get(place.eventId)?.[0]?.[0];
+        if (prior) {
+          if (prior.kind === 'session_place' && prior.payload.primary !== place.payload.primary) {
+            const gap = activityGap(place, place.eventId, 'missing_source');
+            if (!known.has(gap.eventId)) add(gap);
+          }
+          return;
+        }
+        const filtered = filterStored(place, settings);
+        if (filtered.status === 'kept') add(filtered.event);
+        else disclose(conflictGap(place), 'invalid_record');
+      };
+      for (const file of placement.filePlaces ?? []) {
+        const event = byId.get(file.observation);
+        if (event && event.context.session === pseudonym('session', file.session))
+          remember(event, file.worktree);
+      }
+      for (const event of all)
+        if (event.schemaVersion === 3)
+          remember(event, event.context.worktree && placement.roots.get(event.context.worktree));
+    }
     const { visits, unplaced, switches } = sessionVisits(
       placement.sessions,
       placement.roots,
