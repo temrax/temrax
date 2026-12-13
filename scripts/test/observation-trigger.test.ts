@@ -157,7 +157,7 @@ test('the starter and the launcher call the trigger after their own result, neve
   assert.match(launcher, /said\.launcher === 'submitted' && said\.gate !== null/u);
   assert.match(
     launcher,
-    /const exit = launch\([\s\S]*?\);[\s\S]*?return afterSubmit\(exit, \{\s*repository: input\.repository,\s*tool: input\.tool,\s*pullRequest: Number\(input\.number\),\s*enqueued,?\s*\}\);/u,
+    /const exit = await launchCommand\([\s\S]*?\);[\s\S]*?return afterSubmit\(exit, \{\s*repository: input\.repository,\s*tool: input\.tool,\s*pullRequest: Number\(input\.number\),\s*enqueued,?\s*\}\);/u,
   );
 });
 

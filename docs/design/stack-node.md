@@ -56,11 +56,22 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   identity is the importer, the package, the version, the integrity and the launcher's `bin` name
   (`tsc`, `prettier`, `eslint`). An alias to another package (a version that names a package,
   `typescript@5.9.3`; an `npm:` alias of the same name installs that very package and reads as it),
-  a `link:`, `file:` or `workspace:` version, another resolution form, a missing or other lockfile
-  (npm, Yarn, another version), or anything outside the subset is `launcher_unknown`, never an empty plan (REQ-VERIFY-003): the required check
+  a `link:`, `file:` or `workspace:` version, another resolution form, a missing or unsupported lockfile
+  (Yarn, another version), or anything outside the subset is `launcher_unknown`, never an empty plan (REQ-VERIFY-003): the required check
   cannot be planned, `describe` is `unavailable`, and the plan blocks. A tool the importer does not
   declare keeps its reason (`compiler_unavailable`, `format_tool_unavailable`,
   `lint_tool_unavailable`).
+- **npm version 3.** The same identity comes from `package-lock.json`. The JSON reader checks
+  duplicate keys and the exact numeric `lockfileVersion`. In `packages`, the root (`""`) and each
+  workspace folder must have an entry. For each declared tool the first `node_modules/<name>`
+  entry from the importer up to the root must give a registry version, an HTTP(S) `resolved`
+  URL and an SRI `integrity`. The importer stays the declaring folder even for a hoisted tool.
+  A broken nearer entry blocks the lookup. Tools cannot be links. Workspace links must name
+  project-relative entries. A mix of npm and pnpm lockfiles anywhere among the root and its
+  members, or a competing root `npm-shrinkwrap.json` beside the npm lockfile, refuses with
+  `mixed_lockfiles`. This and other npm gaps such as `version`, `missing_entry`, `duplicate`,
+  `invalid_link`, `invalid_version`, `invalid_resolution` and `invalid_integrity` accompany
+  `launcher_unknown` in `checkSteps`.
 - **In the step.** The step's `command.tool` is `pkg-` and the first 48 hex digits of the SHA-256
   of the identity; its arguments are the tool's own (`--noEmit …`, `--check .`), never a launcher
   path. The tool is part of the step identity (REQ-VERIFY-007, record 0004 decision 4), so a
@@ -70,8 +81,10 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   (`bindLaunchers`): it reads the identity again from the checkout's lockfile, resolves the
   package from the importer's folder with Node's resolver (manifest and launcher really inside the
   checkout, the launcher a regular file), and requires the installed manifest's name, version and
-  `bin` entry and the integrity pnpm recorded in `node_modules/.pnpm/lock.yaml` to equal the
-  identity. A tool that binds runs as the profile's `node` with the launcher; one that does not is
+  `bin` entry and the recorded integrity to equal the identity. pnpm records the installation in
+  `node_modules/.pnpm/lock.yaml`. npm's `node_modules/.package-lock.json` omits the root importer,
+  so the installed version and integrity must match at the exact package path the project lockfile
+  names and Node resolves from the importer. A tool that binds runs as the profile's `node` with the launcher; one that does not is
   left unbound, so its obligation blocks with `tool_unresolved` (`runner_unqualified`) and the run
   names why: `missing`, `version_mismatch`, `integrity_mismatch`, `bin_mismatch` or `unreadable`.
   The bound launchers are a table of the run apart from the environment profile (the profile is
@@ -82,9 +95,8 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   candidate's installed package, bound to the identity the plan names (REQ-STACK-007: the
   project's compiler; in the queue run's job V, candidate code, residual H-9). The arguments: this
   adapter's code (claim 11, REQ-STACK-005).
-- **Known limits.** Only pnpm's lockfile version 9: a project without it plans no static checks
-  (`launcher_unknown`); npm's `package-lock.json` version 3 follows as a package of its own. The
-  test runners `vitest` and `playwright` still find their launchers in `node_modules` at
+- **Known limits.** Only pnpm lockfile version 9 and npm lockfile version 3 support static checks.
+  The test runners `vitest` and `playwright` still find their launchers in `node_modules` at
   planning, so the queue run's job P cannot plan their test steps; the `node` runner needs no
   launcher.
 
@@ -215,8 +227,9 @@ without `NODE_TEST_CONTEXT`; treat `tool_failed`, `unavailable` and a blocked qu
 blocking.
 
 **Threat model.** External boundary, read exactly: request text (the protocol reader), the JUnit
-report bytes, the project's `package.json` (`JSON.parse`, scripts by grammar), `pnpm-lock.yaml` (the
-fixed subset), and at the run the installed manifests and `node_modules/.pnpm/lock.yaml`. In scope: a run with no cases or an unreadable report counted green; a
+report bytes, the project's `package.json` (`JSON.parse`, scripts by grammar), `pnpm-lock.yaml` or
+`package-lock.json` (the fixed subsets), and at the run the installed manifests and install
+record. In scope: a run with no cases or an unreadable report counted green; a
 runner started outside the supervisor or with Temrax's own Node; an argument passed through to a
 tool or a shell; an adapter that calls back into the core; evidence of one runner used for another
 obligation; image evidence beyond the image obligation. Internal boundary, trusted: values between

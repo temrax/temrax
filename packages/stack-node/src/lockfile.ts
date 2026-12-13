@@ -18,28 +18,41 @@
 // indicator in front) or a single-quoted one.
 
 /** At most this many bytes are read: pnpm's lockfile of a large monorepo stays far below it. */
-const maximumBytes = 64 * 1024 * 1024;
+export const maximumBytes = 64 * 1024 * 1024;
 
 export interface Lockfile {
   /** Per importer (`.` or a workspace folder), the packages it declares and the version written. */
   readonly importers: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Per package key (`name@version`), its integrity, or `null` for another resolution form. */
   readonly packages: ReadonlyMap<string, string | null>;
+  /** npm indexes installations by path. Keep the lookup paths for binding after install. */
+  readonly npmPaths?: ReadonlySet<string>;
 }
 
 export type LockfileGap =
   /** Not UTF-8, larger than the bound, or with a byte order mark. */
   | 'unreadable'
-  /** The first line is not `lockfileVersion: '9.0'`. */
+  /** The lockfile version is not supported. */
   | 'version'
   /** A line outside the subset. */
   | 'syntax'
   /** A key twice where it must be once. */
-  | 'duplicate';
+  | 'duplicate'
+  | 'mixed_lockfiles'
+  | 'missing_entry'
+  | 'invalid_version'
+  | 'invalid_integrity'
+  | 'invalid_resolution'
+  | 'invalid_link';
 
 export type LockfileRead =
   | { readonly outcome: 'read'; readonly lockfile: Lockfile }
-  | { readonly outcome: 'unknown'; readonly gap: LockfileGap; readonly line: number | null };
+  | {
+      readonly outcome: 'unknown';
+      readonly gap: LockfileGap;
+      readonly line: number | null;
+      readonly file?: string;
+    };
 
 class Gap extends Error {
   readonly gap: LockfileGap;
@@ -60,8 +73,8 @@ const quotedKey = /^'((?:[^']|'')+)'$/u;
 // inside and no blank at either end.
 const plainValue = /^(?![-?:,[\]{}#&*!|>'"%@`\s])(?:(?!: | #)[^\t\r\n])+(?<![\s:])$/u;
 const quotedValue = /^'((?:[^'\r\n]|'')*)'$/u;
-const integrity = /^sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}$/u;
-const dependencyKinds = new Set(['dependencies', 'devDependencies', 'optionalDependencies']);
+export const integrity = /^sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}$/u;
+export const dependencyKinds = new Set(['dependencies', 'devDependencies', 'optionalDependencies']);
 
 interface Line {
   readonly number: number;
