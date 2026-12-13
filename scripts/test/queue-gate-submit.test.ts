@@ -1,6 +1,6 @@
 // `pr submit` and the gate launcher wait for the pull request stage run of every workflow the
 // active rules of `main` require (scripts/checked-gh.ts, submitToQueue), and refuse without it.
-// GitHub's answers are invented; nothing runs `gh`.
+// Offline answers, including the job fields recorded for the version 4 switch.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,9 @@ import {
   ADMISSION_WAIT_MS,
   CI_WORKFLOW,
   CommandRefused,
+  readSubmitAnswer,
   requiredRunOf,
+  requiredRuns,
   requiredWorkflowEntries,
   submitToQueue,
   type GhSeams,
@@ -243,6 +245,30 @@ test('a red, running or draft-only run is not green; a newer green run decides',
   assert.equal(newer.submit(), 0);
 });
 
+// Run 49124015214. GitHub left the matrix expressions in the skipped job's name.
+const recordedJobs = [
+  { name: 'queue-gate', status: 'completed', conclusion: 'success' },
+  { name: 'queue-gate P', status: 'completed', conclusion: 'skipped' },
+  {
+    name: 'queue-gate V ${{ matrix.index }} of ${{ needs.plan.outputs.count }}',
+    status: 'completed',
+    conclusion: 'skipped',
+  },
+];
+
+test('the recorded v4 jobs on the required path are green, all skipped stays pending', () => {
+  const runs = requiredRuns(
+    list('workflow_runs', [requiredRun()]),
+    requiredWorkflowEntries(rulesWith(ENTRY))[0]!,
+    { number: '7', expectedHead: HEAD },
+    readSubmitAnswer(SUBMIT_ANSWER),
+    { host: 'github.com', repository: 'o/r' },
+  );
+  const draft = recordedJobs.map((job) => ({ ...job, conclusion: 'skipped' }));
+  assert.equal(requiredRunOf(runs, () => list('jobs', recordedJobs)).kind, 'green');
+  assert.equal(requiredRunOf(runs, () => list('jobs', draft)).kind, 'pending');
+});
+
 test('submit takes the required run even beside a newer shadow with the same name', (t) => {
   const shadow = requiredRun({
     id: 201,
@@ -254,7 +280,7 @@ test('submit takes the required run even beside a newer shadow with the same nam
     runs: [[shadow, requiredRun()]],
     requiredJobs: (id) => {
       assert.equal(id, 200);
-      return list('jobs', [plan('skipped'), verify('skipped'), gate('success')]);
+      return list('jobs', recordedJobs);
     },
   });
   assert.equal(f.submit(), 0);

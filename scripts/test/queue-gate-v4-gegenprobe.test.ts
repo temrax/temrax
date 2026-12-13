@@ -1,4 +1,4 @@
-// Counter-test of the trust split of the queue gate's shadow (row M7.6c): P plans, V runs, G judges.
+// Counter-test of the required queue gate (row M7.6d2): P plans, V runs, G judges.
 // The oracle below is written from the trust rules of the three jobs alone (the design note's
 // sections on wrapper version 4 and on the trust boundaries of G and V), not from the wrapper's code
 // or its own tests. It runs on the real workflow file and on a table of mutated copies, each of which
@@ -14,11 +14,10 @@ import { test } from 'node:test';
 import { execute, type Job, type WrapperSources } from '../queue-gate/v4/main.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v4/tool.ts';
-import { REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v4/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const WORKFLOW_PATH = '.github/workflows/queue-gate-shadow.yml';
+const WORKFLOW_PATH = '.github/workflows/queue-gate.yml';
 const FORM_LINE = '# prettier-ignore\n';
 
 // ---- Reading the workflow exactly -----------------------------------------------------------------
@@ -514,7 +513,7 @@ function trustViolations(workflow: unknown): string[] {
 
 // ---- The oracle on the real file ----------------------------------------------------------------
 
-test('oracle: the real shadow workflow reads exactly and breaks no trust rule', () => {
+test('oracle: the required workflow reads exactly and breaks no trust rule', () => {
   assert.deepEqual(trustViolations(REAL), []);
 });
 
@@ -1018,6 +1017,15 @@ const WRAPPER_DIRECTORY = 'scripts/queue-gate/v4';
 const WRAPPER_FILES = readdirSync(path.join(ROOT, WRAPPER_DIRECTORY))
   .filter((name) => name.endsWith('.ts'))
   .map((name) => `${WRAPPER_DIRECTORY}/${name}`);
+const wrapper = Object.fromEntries(WRAPPER_FILES.map((file) => [file, own(file)]));
+const rules = JSON.stringify([
+  {
+    type: 'workflows',
+    parameters: {
+      workflows: [{ path: WORKFLOW_PATH, repository_id: 4242, ref: 'refs/heads/main' }],
+    },
+  },
+]);
 
 const answer = (stdout: Buffer | string = '', status: number | null = 0): ProcessAnswer => ({
   status,
@@ -1070,16 +1078,14 @@ const holdsToken = (started: Started) =>
   started.args.some(carriesToken);
 
 /**
- * A merge group run of the shadow: B is main's tip, Q the group commit and the workflow's commit.
+ * A required merge group run. B is main's tip and the workflow's commit. Q is the group commit.
  * Both hold the real wrapper and workflow files and the same pin record, so B's pin judges.
  */
 function runWorld(options: WorldOptions = {}) {
   const tags = options.tags ?? [PIN.tag];
-  const wrapper = Object.fromEntries(WRAPPER_FILES.map((file) => [file, own(file)]));
   const state = {
     ...wrapper,
-    [WORKFLOW_PATH]: own(WORKFLOW_PATH),
-    [REQUIRED_PATH]: own(REQUIRED_PATH),
+    [WORKFLOW_PATH]: Buffer.from(REAL_TEXT),
     [PIN_PATH]: Buffer.from(`${JSON.stringify({ schemaVersion: 1, ...PIN })}\n`),
     [CONFIG_PATH]: Buffer.from(
       `${JSON.stringify({ delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] } })}\n`,
@@ -1105,8 +1111,8 @@ function runWorld(options: WorldOptions = {}) {
     GITHUB_EVENT_NAME: 'merge_group',
     GITHUB_REPOSITORY: 'o/r',
     GITHUB_REPOSITORY_ID: '4242',
-    GITHUB_WORKFLOW_REF: `o/r/${WORKFLOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${COMMITS.B}`,
-    GITHUB_WORKFLOW_SHA: COMMITS.Q,
+    GITHUB_WORKFLOW_REF: `o/r/${WORKFLOW_PATH}@refs/heads/main`,
+    GITHUB_WORKFLOW_SHA: COMMITS.B,
     GITHUB_SHA: COMMITS.Q,
     GITHUB_RUN_ID: '77',
     GITHUB_RUN_ATTEMPT: '1',
@@ -1142,7 +1148,7 @@ function runWorld(options: WorldOptions = {}) {
       }
       if (verb === 'rev-parse') {
         const last = rest.at(-1)!;
-        if (last === 'HEAD') return answer(`${COMMITS.Q}\n`);
+        if (last === 'HEAD') return answer(`${COMMITS.B}\n`);
         if (last === `${PIN_REF}^{commit}`)
           return pinFetched ? answer(`${PIN.commit}\n`) : answer('', 1);
         const named = /^([0-9a-f]{40})(?:\^\{commit\})?$/u.exec(last);
@@ -1218,7 +1224,7 @@ function runWorld(options: WorldOptions = {}) {
     node: '/usr/bin/node',
     api: async (apiPath) =>
       apiPath.startsWith('/rules/')
-        ? { status: 200, text: '[{"type":"merge_queue"}]' }
+        ? { status: 200, text: rules }
         : { status: 404, text: '{"message":"Not Found"}' },
   };
   return { sources, started, outputs, files, unknownGit };
@@ -1349,7 +1355,10 @@ async function gateArguments(digest: string | undefined, inputs: Record<string, 
   const world = runWorld({
     environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest, ...inputs },
   });
-  const { trace } = await runJob(world, 'gate');
+  const { run, trace } = await runJob(world, 'gate');
+  assert.equal(run.outcome?.role, 'required', trace);
+  assert.deepEqual(run.outcome.subjectReasons, [], trace);
+  assert.equal(run.exitCode, 0, trace);
   const gate = world.started.filter((started) => commandIs(started.args, 'gate', 'queue-run'));
   assert.equal(gate.length, 1, trace);
   assert.deepEqual(gate[0]!.env, TOOL_ENVIRONMENT, trace);
@@ -1364,11 +1373,9 @@ test('counter-test: G always carries history and binds part outputs only to a va
   };
   const history = (args: readonly string[]) => {
     assert.equal(argumentAfter(args, '--history-out'), TEMP + '/queue-gate-history');
-    assert.equal(
-      argumentAfter(args, '--workflow-ref'),
-      `o/r/${WORKFLOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${COMMITS.B}`,
-    );
-    assert.equal(argumentAfter(args, '--workflow-sha'), COMMITS.Q);
+    assert.equal(argumentAfter(args, '--workflow-ref'), `o/r/${WORKFLOW_PATH}@refs/heads/main`);
+    assert.equal(argumentAfter(args, '--workflow-sha'), COMMITS.B);
+    assert.equal(argumentAfter(args, '--group'), COMMITS.Q);
     assert.equal(argumentAfter(args, '--pin-tag'), PIN.tag);
     assert.equal(argumentAfter(args, '--pin-commit'), PIN.commit);
   };

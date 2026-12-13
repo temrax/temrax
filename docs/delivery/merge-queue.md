@@ -205,18 +205,17 @@ any more: going back to direct merges is a change of `ci.yml` and of the ruleset
 `main-audit.yml` is red on every push while the rules and `ci.yml` disagree.
 
 Since 2026-12-09 the organisation ruleset also requires the workflow
-`.github/workflows/queue-gate.yml` from `main` for this repository, besides `ci-gate`. It runs the
-queue gate's wrapper (`scripts/queue-gate/v3/`), which judges each merge-group commit with the
-pinned gate while the stage is `observing`, so it turns red only when the wrapper itself fails or
-its would-run check names a reason. [`docs/design/queue-gate.md`](../design/queue-gate.md) holds
-the design and the way back for a broken wrapper.
+`.github/workflows/queue-gate.yml` from `main` for this repository, besides `ci-gate`. Version 3
+judges the switch in row M7.6d2. From the next group onward that same path runs
+[version 4](../design/queue-gate.md#the-wrapper-version-4-row-m76c). The shadow is gone.
 
-Since row M7.6c the repository workflow `.github/workflows/queue-gate-shadow.yml` runs version 4
-of the wrapper beside it in every merge group run, as three jobs: P plans the group commit's verify
-obligations with the pinned tool, V runs them in a checkout of the group commit without a token,
-and G judges with V's run. It records only: no rule requires it, and its result does not hold the
-queue. A later switch reads the shadow's green merge group run on the base commit.
+On a ready pull request G (`queue-gate`) runs the static checks. P and V skip. The submit
+selects the required path and workflow URL, then checks
+[the jobs of that run](../design/queue-gate.md#the-pull-request-stage). G must succeed, and
+every other job must succeed or skip. A draft skips all jobs and leaves the submit waiting.
 
-Since row M7.6d1 both workflows display as `queue-gate`. On ready pull requests the shadow runs
-G's static checks and skips P and V. The submit selects the required path and required workflow
-URL, then checks [the jobs of that run](../design/queue-gate.md#the-pull-request-stage).
+In a merge group P plans verification with the pinned tool, V runs the planned parts in
+separate jobs without a repository token and G judges the results. While the queue gate is
+`observing`, G records the gate's decision. A refusal alone does not block the queue.
+A failed job or a reason from the would-run check still turns the required run red. See
+[returning to version 3](self-hosting.md#returning-the-required-workflow-to-version-3).

@@ -240,7 +240,7 @@ This **would-run check** has three parts, and none of them executes Q's code ins
    the pinned gate with rows M7.3b and M7.4 and came through the shadow in two rule pull requests.
 
 3. **Static checks** on Q, also in the pull request stage:
-   - the required file and the shadow: present, in the one accepted form (the line
+   - the required file and any shadow present must use the one accepted form (the line
      `# prettier-ignore`, then the whole workflow as exact JSON: JSON is YAML, so GitHub reads it,
      and the wrapper reads it with JSON alone; the comment keeps the formatter from rewriting it),
      triggered by `merge_group` and `pull_request`, every `needs` target present and the job graph
@@ -375,15 +375,12 @@ with its own rules, so a mixed change is blocked by that judge once the gate is 
   unknown at `origin` ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
   decision 6).
 
-**What is live and what waits.** Row M7.3c1 brought version 3 in as the shadow, together with the
+**Introducing the class.** Row M7.3c1 brought version 3 in as the shadow, together with the
 launcher's class. The shadow's runs on real group commits showed that version 3 runs and reads B's
-history as the required run does. Row M7.3c2 made the required file start version 3, so from the
-next group on the required run judges by the class. Neither of today's pins (`pin-9` and `pin-10`) carries the full
-check of stage 1b. So the class can return only to a pin whose gate observes, and it protects nothing
-yet: what it builds is the mechanics, proved with stand-in pins.
-
-Row M7.3c1 proves the multi-file repair pair, with and without a good preceding pin, and a twin for
-every condition of the class.
+history as the required run does. Row M7.3c2 made the required file start version 3. Since then
+the required run has used the class to select the judging pin. Neither pin at the time (`pin-9`
+and `pin-10`) carried the full check of stage 1b. Row M7.3c1 used stand-in pins to prove the
+multi-file repair pair, with and without a good preceding pin, and a twin for every condition.
 
 ## The pull request stage
 
@@ -461,7 +458,7 @@ the pull request of this note.
 ## The wrapper, version 1 (row M7.1)
 
 Row M7.4e removed `scripts/queue-gate/v1/`. Version 2 had its own copy of the shared modules.
-This section records version 1's checks, which version 3 still runs.
+This section records version 1's checks, which version 4 still runs.
 
 The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
 accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
@@ -567,9 +564,9 @@ place while the switch was judged. M7.W removed them after the switch.
 ## The wrapper, version 4 (row M7.6c)
 
 Version 4 runs stage 1b in one workflow. P plans, V runs the [planned parts](verify-parts.md)
-in separate jobs and G judges the whole plan. It runs first as the shadow
-(`.github/workflows/queue-gate-shadow.yml`) beside the required version 3, records only, and changes
-no rule. All jobs start the same launcher
+in separate jobs and G judges the whole plan. Version 4 first ran as the shadow
+(`.github/workflows/queue-gate-shadow.yml`) beside the required version 3. Only the required
+run counted for admission. All jobs start the same launcher
 `scripts/queue-gate/v4/main.ts`: without an argument it is G, with `plan` P, with `verify` V. Each
 takes the pin the way G takes it, the pin at S or the preceding pin of the recovery class, so the
 plan, the run and the judgement name one pin, and each prepares that pin's tool before anything
@@ -629,18 +626,21 @@ all three jobs. In a merge group G still runs after P and V whatever their resul
 
 The workflow and G both use the required name `queue-gate`. P and V appear as `queue-gate P`
 and `queue-gate V <index> of <count>`. This keeps the check names stable across a byte-for-byte
-switch. Until then the two runs appear under the same name. Only the required run counts for
-admission. The shadow gives early warning.
+switch. P and V pass their job as an argument. G's bare launcher step leads the would-run
+check to the whole version 4 graph.
 
-**The required version 3 checks the shadow.** Its would-run check still sees both triggers,
-a runner and steps for each job, pinned actions and exactly one bare launcher step. P and V
-pass their job as an argument. G's bare launcher leads version 3 to the whole version 4 graph.
+**The switch (row M7.6d2).** Version 3 judges the switch's own group. Part 2 of its
+[would-run check](#the-pin-and-the-way-back) admits the new `.github/workflows/queue-gate.yml`
+when its bytes match B's shadow, the shadow's launcher files are unchanged from B to Q and
+the shadow's `merge_group` run on B succeeded. The switch removes the shadow and leaves both
+versions' files under `scripts/queue-gate/` unchanged.
 
-**Next (row M7.6d2).** After a green shadow `merge_group` run on B, the switch makes
-`.github/workflows/queue-gate.yml` byte-equal to B's shadow and removes the shadow. Version 3
-checks that switch under [add, run, then switch](#the-pin-and-the-way-back). Its files and the
-version 4 launcher files stay unchanged. The [fresh-head rule](#switching-the-required-set)
-still applies when the required set changes.
+From the next group onward version 4 is the required wrapper. The ruleset still names the same
+path on `refs/heads/main`. The pin stays `pin-18` and the queue gate stays `observing`.
+The local launcher reads the required workflow at B and follows its imports, including
+`v4/parts.ts`. It still imports the recovery and file readers from version 3. M7.6d3 will move
+those imports to version 4 and remove version 3's files. See the
+[way back to version 3](../delivery/self-hosting.md#returning-the-required-workflow-to-version-3).
 
 ## Switching the required set
 

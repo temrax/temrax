@@ -1,4 +1,4 @@
-// The queue gate wrapper, version 4 (scripts/queue-gate/v4), row M7.6c: the shadow workflow's form
+// The queue gate wrapper, version 4 (scripts/queue-gate/v4), row M7.6d2: the required workflow's form
 // and trust split (P trusted, V untrusted with no token, G trusted and always run), the command lines
 // of P, V and G, and the three jobs in a whole run. Git, programs and GitHub are replaced by invented
 // answers, except where the tests read the wrapper's own files.
@@ -8,9 +8,6 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { SELF as V3_LAUNCHER } from '../queue-gate/v3/main.ts';
-import { checkWorkflow as checkWorkflowV3 } from '../queue-gate/v3/workflow.ts';
-import { wouldRun as wouldRunV3 } from '../queue-gate/v3/would-run.ts';
 import { launcherGraph } from '../queue-gate/v4/imports.ts';
 import { parseExactJson } from '../queue-gate/v4/json.ts';
 import {
@@ -35,7 +32,7 @@ import {
   type ProcessAnswer,
   type Tool,
 } from '../queue-gate/v4/tool.ts';
-import { REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v4/workflow.ts';
+import { checkWorkflow, REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
 import { PIN_PATH } from '../queue-gate/v4/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -48,27 +45,25 @@ const own = (file: string) => {
 };
 
 type Workflow = Record<string, any>;
-const shadowText = () => own(SHADOW_PATH)!.toString('utf8');
-const shadow = (): Workflow =>
-  parseExactJson(shadowText().slice('# prettier-ignore\n'.length)) as Workflow;
+const required = own(REQUIRED_PATH)!;
+const workflowText = required.toString('utf8');
+const workflow = (): Workflow =>
+  parseExactJson(workflowText.slice('# prettier-ignore\n'.length)) as Workflow;
 const ON_QUEUE = "${{ github.event_name == 'merge_group' }}";
 const PLANNED = "${{ steps.planned.outputs.run == 'true' }}";
 
-// ---- The shadow's form --------------------------------------------------------------------------
+// ---- The required workflow ---------------------------------------------------------------------
 
-test('shadow: the required version 3 takes its form: both triggers, one launcher, the v4 graph whole', () => {
-  // The running v3 checks the shadow at every commit under test (would-run, part 3): a reason here
-  // would turn the required run red.
-  assert.deepEqual(checkWorkflowV3(own(SHADOW_PATH)!), { reasons: [], launcher: SELF });
-  const graph = launcherGraph(SELF, own, readModule, true);
+const graph = launcherGraph(SELF, own, readModule, true);
+
+test('the required workflow starts version 4 and its graph reads whole', () => {
+  assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   assert.deepEqual(graph.reasons, []);
   assert.ok(graph.files.every((file) => file.startsWith('scripts/queue-gate/v4/')));
-  // The required file still starts version 3.
-  assert.match(own(REQUIRED_PATH)!.toString('utf8'), /node scripts\/queue-gate\/v3\/main\.ts/u);
 });
 
-test('version 3 admits the shadow with the required names and G enabled on ready pull requests', () => {
-  const { name, jobs } = shadow();
+test('the required names carry over and G runs on ready pull requests', () => {
+  const { name, jobs } = workflow();
   assert.equal(name, 'queue-gate');
   assert.equal(jobs.gate.name, name);
   assert.equal(jobs.plan.name, 'queue-gate P');
@@ -80,21 +75,10 @@ test('version 3 admits the shadow with the required names and G enabled on ready
     jobs.gate.if,
     "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
   );
-  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8'));
-  const reasons = wouldRunV3(
-    { source: COMMITS.B, subject: COMMITS.Q, launcher: V3_LAUNCHER },
-    {
-      blob: (_, file) => own(file),
-      readModule,
-      tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
-      shadowRunGreen: () => assert.fail('the required file is unchanged'),
-    },
-  );
-  assert.deepEqual(reasons, []);
 });
 
-test('shadow: only merge groups plan and verify, G depends on both jobs', () => {
-  const document = shadow();
+test('only merge groups plan and verify, G depends on both jobs', () => {
+  const document = workflow();
   assert.deepEqual(Object.keys(document.on).sort(), ['merge_group', 'pull_request']);
   assert.deepEqual(document.permissions, {});
   const jobs = document.jobs as Record<string, Workflow>;
@@ -132,11 +116,10 @@ test('shadow: only merge groups plan and verify, G depends on both jobs', () => 
   });
 });
 
-test('shadow: the trust split: P and G read with the token; V gets no token, secret, cache or environment', () => {
-  const text = shadowText();
+test('P and G read with the token, V gets no token, secret, cache or environment', () => {
   for (const forbidden of ['secrets.', 'actions/cache', '"environment"', 'cache:'])
-    assert.ok(!text.includes(forbidden), forbidden);
-  const jobs = shadow().jobs as Record<string, Workflow>;
+    assert.ok(!workflowText.includes(forbidden), forbidden);
+  const jobs = workflow().jobs as Record<string, Workflow>;
   assert.deepEqual(jobs.plan!.permissions, { contents: 'read', actions: 'read' });
   // V holds no permission at all: whatever candidate code reads from a later step is worth nothing.
   assert.deepEqual(jobs.verify!.permissions, {});
@@ -180,8 +163,8 @@ test('shadow: the trust split: P and G read with the token; V gets no token, sec
         assert.equal(step.with['persist-credentials'], false);
 });
 
-test('shadow: V ends at its first step unless P planned; Q is checked out without user or system Git configuration', () => {
-  const steps = (shadow().jobs as Record<string, Workflow>).verify!.steps as Workflow[];
+test('V ends at its first step unless P planned, Q is checked out without user or system Git configuration', () => {
+  const steps = (workflow().jobs as Record<string, Workflow>).verify!.steps as Workflow[];
   const [first, ...rest] = steps;
   assert.equal(first!.id, 'planned');
   assert.deepEqual(first!.env, { PLANNED: '${{ needs.plan.outputs.planned }}' });
@@ -220,8 +203,8 @@ test('shadow: V ends at its first step unless P planned; Q is checked out withou
   assert.equal(places.plan, '/runner/temp/queue-gate-plan');
 });
 
-test('shadow: the artifacts carry the names G collects, under the places the wrapper writes', () => {
-  const jobs = shadow().jobs as Record<string, Workflow>;
+test('the artifacts carry the names G collects, under the places the wrapper writes', () => {
+  const jobs = workflow().jobs as Record<string, Workflow>;
   const uploads = (job: string) =>
     (jobs[job]!.steps as Workflow[])
       .filter((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'))
@@ -270,8 +253,8 @@ const TARGET = {
   attempt: '2',
 };
 const STAGE = {
-  workflowRef: 'o/r/.github/workflows/queue-gate-shadow.yml@refs/heads/main',
-  workflowSha: 'd'.repeat(40),
+  workflowRef: 'o/r/.github/workflows/queue-gate.yml@refs/heads/main',
+  workflowSha: TARGET.base,
   pin: { tag: 'pin-13', commit: 'e'.repeat(40) },
 };
 
@@ -377,11 +360,9 @@ const answer = (stdout: Buffer | string = '', status: number | null = 0): Proces
 });
 const COMMITS = { B: '3'.repeat(40), Q: '4'.repeat(40) };
 const PIN = 'a'.repeat(40);
-const WRAPPERS = Object.fromEntries(
-  [V3_LAUNCHER, SELF]
-    .flatMap((launcher) => launcherGraph(launcher, own, readModule, true).files)
-    .map((file) => [file, own(file)!]),
-);
+const ENTRY = { path: REQUIRED_PATH, repository_id: 4242, ref: 'refs/heads/main' };
+const RULES = JSON.stringify([{ type: 'workflows', parameters: { workflows: [ENTRY] } }]);
+const WRAPPER = Object.fromEntries(graph.files.map((file) => [file, own(file)!]));
 const FILES = 'b'.repeat(64);
 const PART = { index: 1, files: FILES, tools: [] };
 const MANIFEST = Buffer.from(
@@ -402,12 +383,11 @@ interface Options {
   readonly install?: number;
 }
 
-/** A merge group run of the shadow on B, whose own files are the real ones; Q changes one file. */
+/** The required workflow runs from B. Q changes one file. */
 function runWorld(options: Options = {}) {
   const base = {
-    ...WRAPPERS,
-    [REQUIRED_PATH]: own(REQUIRED_PATH)!,
-    [SHADOW_PATH]: own(SHADOW_PATH)!,
+    ...WRAPPER,
+    [REQUIRED_PATH]: required,
     [PIN_PATH]: Buffer.from(
       `${JSON.stringify({ schemaVersion: 1, tag: 'pin-13', commit: PIN })}\n`,
     ),
@@ -435,8 +415,8 @@ function runWorld(options: Options = {}) {
   const environment: Record<string, string> = {
     GITHUB_EVENT_NAME: 'merge_group',
     GITHUB_REPOSITORY: 'o/r',
-    GITHUB_REPOSITORY_ID: '4242',
-    GITHUB_WORKFLOW_REF: `o/r/${SHADOW_PATH}@refs/heads/main`,
+    GITHUB_REPOSITORY_ID: String(ENTRY.repository_id),
+    GITHUB_WORKFLOW_REF: `o/r/${ENTRY.path}@${ENTRY.ref}`,
     GITHUB_WORKFLOW_SHA: COMMITS.B,
     GITHUB_SHA: COMMITS.Q,
     GITHUB_RUN_ID: '77',
@@ -510,7 +490,7 @@ function runWorld(options: Options = {}) {
     node: '/usr/bin/node',
     api: async (apiPath) =>
       apiPath.startsWith('/rules/')
-        ? { status: 200, text: '[{"type":"merge_queue"}]' }
+        ? { status: 200, text: RULES }
         : { status: 404, text: '{"message":"Not Found"}' },
   };
   const toolRuns = (verb: string) =>
@@ -535,6 +515,8 @@ test('G on a pull request checks the pin without starting the tool or writing qu
       'gate',
     );
     assert.equal(result.outcome?.mode, 'pull_request');
+    assert.equal(result.outcome.role, 'required');
+    assert.deepEqual(result.outcome.subjectReasons, []);
     assert.deepEqual(result.outcome.wouldRunReasons, tag ? [] : ['pin_tag_mismatch']);
     assert.equal(result.exitCode, tag ? 0 : 1);
     assert.deepEqual(world.runs, []);
@@ -675,7 +657,7 @@ test('P hands out the ordered parts, with pinned tools only where they are neede
     [{ ...PART, tools: [{ ...suite.tools[0], name: 'other' }] }],
   ])
     assert.throws(() => matrixOf(planBytes(parts)));
-  const changed = shadow();
+  const changed = workflow();
   changed.jobs.verify.steps.find((step: Workflow) => step.id === 'python').uses =
     'actions/setup-python@' + 'f'.repeat(40);
   assert.throws(
@@ -689,7 +671,7 @@ test('P hands out the ordered parts, with pinned tools only where they are neede
 });
 
 test('V installs by the CI identities and leaves the original search path intact', () => {
-  const steps = shadow().jobs.verify.steps as Workflow[];
+  const steps = workflow().jobs.verify.steps as Workflow[];
   const pnpm = steps.find((step) => String(step.uses).startsWith('pnpm/action-setup@'))!;
   assert.equal(
     'pnpm@' + pnpm.with.version,
