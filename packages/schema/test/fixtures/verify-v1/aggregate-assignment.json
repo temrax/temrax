@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "kind": "aggregate-assignment",
+  "repository": "example/project",
+  "target": "refs/heads/main",
+  "approver": {
+    "account": "toy-owner"
+  },
+  "initialBase": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scope": ["src/", "test/"],
+  "validFrom": "2026-01-01T00:00:00Z",
+  "validUntil": "2027-01-01T00:00:00Z"
+}

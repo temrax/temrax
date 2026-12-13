@@ -48,6 +48,8 @@
     "./verify-step-record-v1.schema.json": "./verify-step-record-v1.schema.json",
     "./verify-green-record-v1.schema.json": "./verify-green-record-v1.schema.json",
     "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json",
+    "./verify-marker-v2.schema.json": "./verify-marker-v2.schema.json",
+    "./verify-aggregate-assignment-v1.schema.json": "./verify-aggregate-assignment-v1.schema.json",
     "./verify-history-index-v1.schema.json": "./verify-history-index-v1.schema.json",
     "./stack-protocol": "./src/stack-protocol.ts",
     "./stack-request-v1.schema.json": "./stack-request-v1.schema.json",
@@ -145,6 +147,8 @@
       "./verify-step-record-v1.schema.json": "./dist/verify-step-record-v1.schema.json",
       "./verify-green-record-v1.schema.json": "./dist/verify-green-record-v1.schema.json",
       "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json",
+      "./verify-marker-v2.schema.json": "./dist/verify-marker-v2.schema.json",
+      "./verify-aggregate-assignment-v1.schema.json": "./dist/verify-aggregate-assignment-v1.schema.json",
       "./verify-history-index-v1.schema.json": "./dist/verify-history-index-v1.schema.json",
       "./stack-protocol": {
         "types": "./dist/src/stack-protocol.d.ts",

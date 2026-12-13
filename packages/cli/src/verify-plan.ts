@@ -467,6 +467,7 @@ export async function countInventory(
   planned: PlannedChange,
   profile: Profile,
   places: VerifyPlaces,
+  options?: { readonly requireConfirmedEnd: boolean },
 ): Promise<StackResult<'inventory'>> {
   const checkout = planned.candidate.repository;
   const tests = planned.basePlan.steps.filter((step) => step.class === 'test');
@@ -494,6 +495,10 @@ export async function countInventory(
       env: { ...profile.environment },
       input: '',
     });
+    // A shared aggregate holder must survive an uncertain listing, even if the
+    // adapter could otherwise return a usable inventory.
+    if (options?.requireConfirmedEnd && result.started && !result.confirmedEnd)
+      throw new Error('Unconfirmed listing end');
     if (
       !result.started ||
       !result.confirmedEnd ||
