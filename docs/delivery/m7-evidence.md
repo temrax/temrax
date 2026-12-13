@@ -386,7 +386,7 @@ follows with the repair pair.
 
 **Submission 3 did not count, and G was right.** The strict read profile for the review
 verdict on pull request 316 covered the whole tree at base `691d905`. When pull request 315
-landed, it changed `docs/delivery/self-hosting.md`. Under A-18 a base move inside the view blocks.
+landed, it changed `docs/delivery/self-hosting.md`. A base move inside the view makes the verdict stale.
 G reported `record_stale`, which the expectation omitted. With whole-tree views every
 landing makes every pending verdict stale. Later expectations include `record_stale`
 whenever the base moved after the verdict.
