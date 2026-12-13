@@ -1976,7 +1976,8 @@ The pin also carries the app bot noreply check (M7.18f), the `pin-19` count, det
 probes and live team evidence (M7.10p, M7.10q, M7.10e), the shrinkwrap refusal oracle
 (M7.10c4) and recovery instructions for `pin-17` through `pin-19` (M7.10c3).
 
-What V and G decide has stayed the same since the count at `pin-19`. Two changes affect
+Apart from M7.21v, which changes when a base movement makes a verdict stale, what V and G
+decide has stayed the same since the count at `pin-19`. Two changes affect
 only diagnostics. V now names a distinct reason for each stop before its first step
 (M7.10c2, [pull request 314](https://github.com/temrax/temrax/pull/314)). The node stack
 now names the exact mix of lockfiles in each error without changing the planning outcome
@@ -1998,9 +1999,10 @@ They replace a new count of five consecutive pull requests.
 ### The way back to `pin-19`
 
 Restore only `temrax.pin.json` from the parent of the `pin-20` change in one rule pull
-request. The return stays in the recovery class only if `temrax.config.json`, the three
-local launcher files and the required wrapper have all stayed unchanged since the
-`pin-20` change. In that case, submit it through the base launcher with `--preceding-tool`
+request. The return stays in the recovery class only if `temrax.config.json` and the three
+local launcher files have all stayed unchanged since the `pin-20` change. The rule pull
+request must not touch the required workflow or the wrapper.
+In that case, submit it through the base launcher with `--preceding-tool`
 pointing to the retained `pin-19` clone. Otherwise, `pin-20` judges the head and you
 submit it without `--preceding-tool`.
 
@@ -2009,7 +2011,8 @@ view for verdicts built at `pin-20`. They get `view_changed` and need one fresh 
 
 The return also removes the account check for reused team verdicts in every base mode
 (M7.10c5), V's distinct stop reasons (M7.10c2) and the exact mixed lockfile errors
-(M7.10c4). Of these three changes, only the reason names matter in single-user mode.
+(M7.10c4). The account check has no effect in single-user mode. The lockfile errors show
+only in repositories with more than one lockfile, which this repository does not have.
 
 ## Returning the required workflow to version 3
 
