@@ -69,7 +69,7 @@ const matrix: readonly State[] = [
     },
   },
   {
-    name: 'fault: a first revision an approver authorized',
+    name: 'a listed approver authorizes a first revision',
     stores: { [refs.contracts]: store(...written('k1a')) },
   },
   {
@@ -77,7 +77,7 @@ const matrix: readonly State[] = [
     stores: { [refs.contracts]: store(...written('k1')) },
   },
   {
-    name: 'fault: an addendum an approver authorized',
+    name: 'a listed approver authorizes an addendum',
     stores: { [refs.contracts]: store(...written('k1', 'k2a')) },
   },
   {

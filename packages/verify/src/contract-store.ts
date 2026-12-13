@@ -43,7 +43,7 @@ export type ContractChain =
   | { readonly outcome: 'none' }
   | {
       readonly outcome: 'unauthorized';
-      /** The first revision that breaks the chain or lacks the authorization it needs. */
+      /** The first failing revision under the requested refusal order. */
       readonly revision: number;
       readonly reason: 'chain_broken' | 'approver_unlisted' | 'narrowing_unapproved';
     };
@@ -91,16 +91,19 @@ export function isAddendum(previous: ContractHeadV2, next: ContractHeadV2): bool
 /**
  * The package's chain among `revisions`: one head per revision 1..N, each naming the digest of the
  * one before; an approver authorizer is always listed, and a revision that is no pure addendum of
- * its predecessor needs one. Pure, so the writer and the readers decide alike.
+ * its predecessor needs one. Publication must detect a broken link or an unapproved narrowing
+ * even after an unlisted approver, since only the latter refusal is local to the package.
  */
 export function resolveChain(
   revisions: readonly ContractRevision[],
   contractPackage: string,
   approvers: readonly string[],
+  refusalOrder: 'first' | 'integrity-first' = 'first',
 ): ContractChain {
   const own = revisions.filter((revision) => revision.head.package === contractPackage);
   if (own.length === 0) return { outcome: 'none' };
   const ordered = [...own].sort((left, right) => left.head.revision - right.head.revision);
+  let unlisted: number | undefined;
   for (const [index, current] of ordered.entries()) {
     const { head } = current;
     const previous = index === 0 ? null : ordered[index - 1]!;
@@ -112,8 +115,13 @@ export function resolveChain(
         revision: Math.min(head.revision, index + 1),
         reason: 'chain_broken',
       };
-    if (head.authorizer.role === 'approver' && !isListedPerson(head.authorizer.account, approvers))
-      return { outcome: 'unauthorized', revision: head.revision, reason: 'approver_unlisted' };
+    if (
+      head.authorizer.role === 'approver' &&
+      !isListedPerson(head.authorizer.account, approvers)
+    ) {
+      unlisted ??= head.revision;
+      if (refusalOrder === 'first') break;
+    }
     if (
       previous !== null &&
       head.authorizer.role !== 'approver' &&
@@ -121,6 +129,8 @@ export function resolveChain(
     )
       return { outcome: 'unauthorized', revision: head.revision, reason: 'narrowing_unapproved' };
   }
+  if (unlisted !== undefined)
+    return { outcome: 'unauthorized', revision: unlisted, reason: 'approver_unlisted' };
   return { outcome: 'authorized', latest: ordered.at(-1)!, revisions: ordered };
 }
 

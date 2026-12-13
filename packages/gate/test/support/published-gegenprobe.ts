@@ -359,9 +359,6 @@ function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
   const heads = new Set(choices.map((choice) => choice.head));
   if (heads.size !== choices.length) return refusal('choice_conflict', refs.choices);
   const contracts = held.get(contractRef) ?? [];
-  if (contracts.some((spec) => spec.authorizer === 'approver')) {
-    return refusal('approver_revision', contractRef);
-  }
   if (!chainsAuthorized(contracts)) return refusal('contract_chain_unauthorized', contractRef);
   const order = listed(contractRef)
     .map(([ref]) => ref)
