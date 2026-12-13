@@ -17,6 +17,7 @@ import {
 import type { ObservationSettings, OutsideReading } from '@temrax/core/observation';
 import {
   analyze,
+  ARCHITECT_SOURCE,
   observationInstant,
   buildReport,
   readJournal,
@@ -1162,7 +1163,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings: local });
   const emitted = { written: 0, refused: 0, failed: 0 };
-  for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
+  let privateRefusals = 0;
+  for (const line of collected.lines) {
+    const event = JSON.parse(line);
+    const { status } = inbox.emit(event);
+    emitted[status] += 1;
+    if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
+  }
   const destination = openDestination(layout, settings.destination);
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
@@ -1253,13 +1260,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   let companion;
   if (account && measurements && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);
-    if (emitted.refused)
+    const sharedRefusals = emitted.refused - privateRefusals;
+    if (sharedRefusals)
       facts.push(
         teamRefusal(
           account,
           request.stream,
           'inbox',
-          teamGap('source', 'invalid_record', emitted.refused),
+          teamGap('source', 'invalid_record', sharedRefusals),
         ),
       );
     const pending = readCollectionState(request.root, settings, request.stream).pendingInbox;

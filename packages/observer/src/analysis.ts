@@ -393,8 +393,8 @@ function resolvedWorkGaps(
 
 // Coverage and figures must see the same records. In particular neither a conflicting operation
 // nor a probe gap replaced by its job record can count as evidence in the report.
-export function analysisEvents(journalLines: readonly string[]) {
-  const read = readEvents(journalLines);
+export function analysisEvents(journalLines: readonly string[], excludeAdapter?: string) {
+  const read = readEvents(journalLines, undefined, excludeAdapter);
   const replaced = supersededProbeGates(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
@@ -846,7 +846,6 @@ export function analyze(
           (role === undefined && units.get(event.eventId)?.delivery)
         )
           part = 'worker';
-        else if (role === 'reviewer') part = 'review';
       }
     } else if (event.source.adapter === WORK && work !== undefined) {
       valuation = work;

@@ -40,7 +40,7 @@ import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import { instant, priorClosures, sessionVisits } from './visits.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
-import { activityGap, sessionPlace } from './architect-events.ts';
+import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
 import { workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
@@ -211,8 +211,17 @@ async function readInbox(
   // Each refused record is disclosed once as a gap. A record refused by the reader or the filter
   // takes the gap's identity from its file; one refused because its id names other content takes
   // it from the event id and the compared content, since every run writes its inbox files anew.
-  const disclose = (identity: string, reason: GapReason | 'late_marker'): void => {
+  const disclose = (
+    identity: string,
+    reason: GapReason | 'late_marker',
+    event?: ObserverEvent,
+  ): void => {
     read.refused++;
+    if (event?.source.adapter === ARCHITECT_SOURCE) {
+      const gap = activityGap({ observedAt, stream }, identity, 'invalid_record');
+      if (!known.has(gap.eventId)) add(gap);
+      return;
+    }
     const gap = filterEvent(
       {
         schemaVersion: 2,
@@ -269,7 +278,7 @@ async function readInbox(
         event.kind === 'time_span' &&
         !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
     ) {
-      disclose(fileGap(name, bytes), 'invalid_record');
+      disclose(fileGap(name, bytes), 'invalid_record', event);
       continue;
     }
     // Test only new identities against the journal tip. Replaying an older accepted
@@ -290,7 +299,7 @@ async function readInbox(
       : add(filtered.event);
     if (!accepted) {
       read.olderReadingKept++;
-      disclose(conflictGap(filtered.event), 'invalid_record');
+      disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
     }
   }
   // Only admitted markers participate. Compute the intersections against this exact
@@ -316,7 +325,7 @@ async function readInbox(
         }
         const filtered = filterStored(place, settings);
         if (filtered.status === 'kept') add(filtered.event);
-        else disclose(conflictGap(place), 'invalid_record');
+        else disclose(conflictGap(place), 'invalid_record', place);
       };
       for (const file of placement.filePlaces ?? []) {
         const event = byId.get(file.observation);

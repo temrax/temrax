@@ -9,13 +9,15 @@ import {
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
 import { localEntry } from '../src/destination.ts';
-import { sessionPlace, deliveryActivity } from '../src/architect-events.ts';
+import { activityGap, sessionPlace, deliveryActivity } from '../src/architect-events.ts';
 import {
   analyze,
   buildReport,
   filterStored,
   journalLines,
   renderReport,
+  teamFacts,
+  type UsageMeasurement,
   type ObservationReport,
 } from '../src/index.ts';
 import { event, sha256, tokens } from './support/events.ts';
@@ -66,23 +68,44 @@ const sample = [
   ...responses,
 ];
 
-function report(events: readonly ObserverEvent[], ambiguous: string[] = []) {
-  const { lines, refused } = journalLines(null, events, at(100), false);
+const account = 'toy-owner';
+function replay(events: readonly ObserverEvent[], ambiguous: string[] = [], owner?: string) {
+  const { lines: stored, refused } = journalLines(null, events, at(100), false, owner);
   assert.equal(refused, 0);
-  const analysis = analyze({
+  const lines = owner
+    ? stored.map((line) => JSON.stringify(localEntry(line, false, owner)))
+    : stored;
+  const measurements = new Map<string, UsageMeasurement>();
+  const analysis = analyze(
+    {
+      journalLines: lines,
+      attribution: { attributed: [], ambiguous },
+      deliveries: ['A', 'B'].map((delivery) => ({ delivery, merges: [] })),
+      predicate: {
+        id: 'toy',
+        judge: ({ delivery }) => ({ checked: delivery === 'A', reasons: [] }),
+      },
+      catalog,
+      expectedSources: [],
+    },
+    measurements,
+  );
+  const result = buildReport({
+    analysis,
     journalLines: lines,
-    attribution: { attributed: [], ambiguous },
-    deliveries: ['A', 'B'].map((delivery) => ({ delivery, merges: [] })),
-    predicate: { id: 'toy', judge: ({ delivery }) => ({ checked: delivery === 'A', reasons: [] }) },
-    catalog,
-    expectedSources: [],
+    ...clock,
+    otherStreamEntries: 0,
+    run: null,
   });
-  return buildReport({ analysis, journalLines: lines, ...clock, otherStreamEntries: 0, run: null });
+  return { result, stored, lines, measurements };
+}
+function report(events: readonly ObserverEvent[], ambiguous: string[] = []) {
+  return replay(events, ambiguous).result;
 }
 
 // Hand ledger in whole dollars. No pricing, duration or attribution helper enters this check.
 const canary = 'invented prompt text';
-function ledger(result: ObservationReport, stored: readonly unknown[]) {
+function ledger(result: ObservationReport, stored: readonly string[]) {
   const [a, b] = result.deliveries;
   assert.deepEqual([a?.delivery, b?.delivery], ['A', 'B']);
   const outside = result.figures.unattributed;
@@ -97,13 +120,16 @@ function ledger(result: ObservationReport, stored: readonly unknown[]) {
   assert.deepEqual([a!.costShares.architect, b!.costShares.architect], [1000000, 1000000]);
   assert.equal(Number(result.figures.fullCostPerSuccessfulDelivery.perDelivery!.maxUsd), 15);
   assert.equal(result.gaps.find((gap) => gap.id === 'unattributed_usage')?.records, 2);
-  assert.equal(JSON.stringify([result, stored]).includes(canary), false);
+  assert.equal(JSON.stringify(result).includes(canary), false);
+  for (const line of stored) assert.equal(line.includes(canary), false);
 }
 
 test('half-open split at second six, stable on replay and independent of collection order', () => {
-  const result = report(sample);
-  ledger(result, sample);
-  ledger(report([...sample, ...sample].reverse()), sample);
+  const local = replay(sample);
+  const { result, stored } = local;
+  ledger(result, stored);
+  const repeated = replay([...sample, ...sample].reverse());
+  ledger(repeated.result, repeated.stored);
   assert.match(renderReport(result), /Architect . Worker . Review/u);
   const doubled = structuredClone(result);
   Object.assign(doubled.deliveries[0]!.cost, { maxUsd: '7.000000000' });
@@ -111,11 +137,57 @@ test('half-open split at second six, stable on replay and independent of collect
   Object.assign(spread.figures.unattributed, { maxUsd: '0.000000000' });
   Object.assign(spread.deliveries[1]!.cost, { maxUsd: '28.000000000' });
   for (const mutant of [doubled, spread])
-    assert.throws(() => ledger(mutant, sample), assert.AssertionError);
-  assert.throws(
-    () =>
-      ledger(result, [...sample, { ...anchor, payload: { ...anchor.payload, prompt: canary } }]),
-    assert.AssertionError,
+    assert.throws(() => ledger(mutant, stored), assert.AssertionError);
+  const wrapped = replay(sample, [], account);
+  ledger(wrapped.result, wrapped.stored);
+  for (const original of [local, wrapped]) {
+    const copy = original.stored.slice();
+    const index = copy.findIndex((line) => line.includes(anchor.eventId));
+    const entry = JSON.parse(copy[index]!);
+    const point = entry.event.observation ?? entry.event;
+    point.payload.prompt = canary;
+    copy[index] = JSON.stringify(entry);
+    assert.throws(() => ledger(original.result, copy), assert.AssertionError);
+    ledger(original.result, original.stored);
+  }
+});
+
+test('a private placement conflict and the resulting missing visit disclose no team fact on replay', () => {
+  const ordinary = event('gap', { dimension: 'attribution', reason: 'missing_source', records: 1 });
+  const visible = [first, ...responses, ordinary];
+  const placement = place(first);
+  const conflict = activityGap(placement, placement.eventId, 'missing_source');
+  const confirmation = deliveryActivity(clock, 'confirmation', sha256('confirmed'), 'A', at(4));
+  const privateEvents = [placement, conflict, confirmation, end];
+  const project = (events: readonly ObserverEvent[]) => {
+    const { result, lines, measurements } = replay(events, [], account);
+    return { result, facts: teamFacts(account, clock.stream, lines, measurements) };
+  };
+  const expected = project(visible).facts;
+  assert.equal(expected.filter((fact) => fact.kind === 'usage').length, 6);
+  assert.deepEqual(
+    expected.filter((fact) => fact.kind === 'gap').map((fact) => fact.payload),
+    [ordinary.payload],
+  );
+  const entries = [...visible, ...privateEvents];
+  for (const events of [entries, [...entries, ...entries]]) {
+    const { result, facts } = project(events);
+    assert.equal(
+      result.gaps.find(
+        (gap) => gap.adapter === 'architect-window' && gap.key === 'attribution/missing_source',
+      )?.records,
+      2,
+    );
+    assert.deepEqual(facts, expected);
+  }
+  // A disagreement under the same private ID must not change even the generic refusal count.
+  assert.deepEqual(project([...entries, place(first, false)]).facts, expected);
+  const bound = project([...visible, placement, confirmation, end]).facts;
+  assert.ok(
+    bound.some(
+      (fact) =>
+        fact.kind === 'usage' && fact.context.delivery !== null && fact.context.role !== null,
+    ),
   );
 });
 
