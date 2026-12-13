@@ -2,6 +2,7 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
 // talks to a remote.
+import { isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 
 export class GitReadFailure extends Error {
@@ -30,6 +31,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'tree-files',
   'record-store',
   'record-blob',
+  'record-additions',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -54,10 +56,10 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(folder: string, form: string, args: readonly string[], timeout = 0) {
+function run(folder: string, form: string, args: readonly string[], timeout = 0, git = 'git') {
   return new Promise<string>((resolve, reject) => {
     execFile(
-      'git',
+      git,
       ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
       {
         cwd: folder,
@@ -214,4 +216,46 @@ export function recordStore(repository: string, ref: string): Promise<string> {
 export function recordBlob(repository: string, blob: string): Promise<string> {
   checked(fullId.test(blob));
   return run(repository, 'record-blob', ['cat-file', 'blob', blob]);
+}
+
+// Only called with a tip validated by the store reader. Walk that immutable snapshot,
+// even when the ref has moved since. Digest names cannot contain a line break.
+export async function recordAdditions(repository: string, git: string, tip: string) {
+  checked(isAbsolute(git) && fullId.test(tip));
+  const listing = await run(
+    repository,
+    'record-additions',
+    [
+      'log',
+      '--root',
+      '--reverse',
+      '--first-parent',
+      '--no-renames',
+      '--diff-filter=A',
+      '--no-color',
+      '--no-show-signature',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-notes',
+      '--format=@%ct',
+      '--name-only',
+      tip,
+      '--',
+    ],
+    10000,
+    git,
+  );
+  const times = new Map<string, string>();
+  let at: string | undefined;
+  for (const line of listing.split('\n')) {
+    if (!line) continue;
+    if (line.startsWith('@')) {
+      const date = new Date(Number(line.slice(1)) * 1000);
+      at =
+        /^@[0-9]+$/u.test(line) && Number.isFinite(date.getTime()) && date.getUTCFullYear() <= 9999
+          ? date.toISOString()
+          : undefined;
+    } else if (at && /^[a-f0-9]{64}$/u.test(line) && !times.has(line)) times.set(line, at);
+  }
+  return times;
 }

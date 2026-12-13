@@ -138,6 +138,12 @@ Both versions are frozen on merge.
 
 # Observer event contract
 
+[Architect windows](../../docs/design/architect-windows.md) use version 5 for local points
+(`observer-event-v5.schema.json`). The mixed local readers accept versions 1, 2, 3 and 5.
+Version 6 (`observer-event-v6.schema.json`) wraps only version 5. Use `readObserverEventV6`
+and `readJournalEntryV6` for this account envelope, or `readPrivateJournalEntry` for a
+private journal containing both versions 4 and 6.
+
 [Team observation](../../docs/design/team-observer.md) uses separate readers from
 `@temrax/schema/observer-event`. Use `readObserverEventV4` and `readJournalEntryV4` for the private
 account envelope (`observer-event-v4.schema.json`). Use `readTeamEntry` for the restricted ref

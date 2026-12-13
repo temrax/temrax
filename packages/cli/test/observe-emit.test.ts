@@ -23,9 +23,14 @@ import {
   fileDestination,
   readJournal,
   renderReport,
+  reportVersion2,
+  reportVersion3,
+  journalLines,
   streamLayout,
 } from '@temrax/observer';
-import { bundledCatalog } from '@temrax/pricing';
+import { attributeUsage } from '@temrax/telemetry';
+import { event, routerResult, sha256 } from '../../observer/test/support/events.ts';
+import { bundledCatalog, checkCatalog } from '@temrax/pricing';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
 import { run } from '../src/cli.ts';
 import { processHost, type Host } from '../src/host.ts';
@@ -134,6 +139,94 @@ for (const { kind, args, invalid, context, payload } of examples) {
     });
   });
 }
+
+test('a reviewer span assigns the response once and only router reviews contribute to the review part', () => {
+  const session = sha256('review-session');
+  const delivery = 'TOY.1';
+  const model = 'invented-reviewer';
+  const catalog = checkCatalog({
+    schemaVersion: 1,
+    models: {
+      [model]: {
+        provider: 'openai',
+        inputPerMillion: 1,
+        outputPerMillion: 1,
+        reasoningPerMillion: 1,
+        containerSmallPerSession: 0,
+        source: 'https://example.invalid/prices',
+        retrievedAt: '2026-01-01',
+      },
+    },
+  });
+  const edges = (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      { span: sha256('review'), phase: 'review', activity: 'work', edge, waitReason: null },
+      {
+        adapter: source.adapter,
+        at: edge === 'start' ? recordedAt : later,
+        context: { session, delivery, role: 'reviewer' },
+      },
+    ),
+  );
+  const response = event(
+    'usage',
+    {
+      provider: 'openai',
+      model,
+      billing: 'api',
+      tokens: { input: 0, cachedInput: 0, cacheWrite: 0, output: 1000000, reasoning: 0 },
+    },
+    { adapter: 'codex-rollout', at: '2030-03-02T08:00:30Z', context: { session } },
+  );
+  const routed = routerResult(
+    'routed-review',
+    {
+      operation: 'review',
+      status: 'finished',
+      verdict: 'approve',
+      findings: { blocker: 0, major: 0, minor: 0 },
+    },
+    [{ model, input: 0, output: 3000000, recordedUsd: null }],
+    { delivery, run: 'toy-run' },
+  );
+  for (const withRouter of [false, true]) {
+    const { lines, refused } = journalLines(
+      null,
+      [...edges, response, ...(withRouter ? routed : [])],
+      later,
+      false,
+    );
+    assert.equal(refused, 0);
+    const attribution = attributeUsage(lines);
+    assert.deepEqual(attribution.attributed, [
+      { eventId: response.eventId, unit: { delivery, role: 'reviewer' } },
+    ]);
+    const analysis = analyze({
+      journalLines: lines,
+      attribution,
+      catalog,
+      predicate: defaultPredicate,
+      deliveries: [{ delivery, merges: [] }],
+      expectedSources: [],
+    });
+    const current = buildReport({
+      analysis,
+      journalLines: lines,
+      stream,
+      observedAt: later,
+      otherStreamEntries: 0,
+      run: null,
+    });
+    for (const view of [current, reportVersion3(current), reportVersion2(current)]) {
+      const row = view.deliveries[0]!;
+      assert.equal(row.cost.valued, withRouter ? 2 : 1);
+      assert.equal(row.cost.maxUsd, withRouter ? '4.000000000' : '1.000000000');
+      assert.equal(row.costByPart.review!.maxUsd, withRouter ? '3.000000000' : null);
+      assert.equal(row.costShares.review, withRouter ? 750000 : null);
+    }
+  }
+});
 
 test('a named mark and a declared class survive collection without opening work spans', async (t) => {
   const { emit, drain, stderr, report } = setup(t);

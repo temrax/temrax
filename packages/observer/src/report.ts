@@ -28,6 +28,7 @@ import type {
   CutAnalysis,
   DeliveryAnalysis,
   SharedPart,
+  CostPart,
 } from './analysis.ts';
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
@@ -38,7 +39,7 @@ import { compareProcesses, type ProcessComparisons } from './process-comparisons
 import { processEvents } from './process-events.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
-import { readJournalLines, readReportInput } from './report-input.ts';
+import { COST_PARTS, readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
 import { privateTime, timingReport, timingMarkdown } from './timing.ts';
 
@@ -132,7 +133,7 @@ export interface DeliveryView {
   readonly reasons: readonly string[];
   readonly origin: DeliveryAnalysis['origin'];
   readonly cost: AmountView;
-  readonly costByPart: Readonly<Record<SharedPart, AmountView | null>>;
+  readonly costByPart: Readonly<Record<CostPart, AmountView | null>>;
   /** Shares in parts per million of the upper amount; `null` when unknown. */
   readonly costShares: DeliveryAnalysis['costShares'];
   readonly time: {
@@ -191,6 +192,7 @@ export type GapId =
   | 'probe_gate_cost'
   | 'valuation_gap'
   | 'model_not_in_catalog'
+  | 'unattributed_usage'
   | 'usage_without_basis'
   | 'time_not_recorded'
   | 'cost_not_recorded'
@@ -233,28 +235,50 @@ export interface ObservationReport {
   readonly gaps: readonly GapView[];
 }
 
-export interface ObservationReportV3 extends Omit<ObservationReport, 'format' | 'timing'> {
-  readonly format: typeof PROCESS_FORMAT;
-}
-export function reportVersion3(report: ObservationReport): ObservationReportV3 {
-  const { timing: _timing, ...previous } = report;
-  return { ...previous, format: PROCESS_FORMAT };
-}
-export interface ObservationReportV2 extends Omit<
+type PreviousDelivery = Omit<DeliveryView, 'costByPart' | 'costShares'> & {
+  readonly costByPart: Pick<DeliveryView['costByPart'], SharedPart>;
+  readonly costShares: Pick<DeliveryView['costShares'], SharedPart>;
+};
+export interface ObservationReportV3 extends Omit<
   ObservationReport,
-  'format' | 'deliveries' | 'processComparisons' | 'timing'
+  'format' | 'deliveries' | 'timing'
 > {
-  readonly format: typeof PREVIOUS_FORMAT;
-  readonly deliveries: readonly Omit<DeliveryView, 'process'>[];
+  readonly format: typeof PROCESS_FORMAT;
+  readonly deliveries: readonly PreviousDelivery[];
 }
 
-/** Project the same measurements onto the previous wire format for existing readers. */
+function previousParts<T>({ review, qa, verification, gate }: Record<SharedPart, T>) {
+  return { review, qa, verification, gate };
+}
+
+export function reportVersion3(report: ObservationReport): ObservationReportV3 {
+  const { timing: _timing, ...previous } = report;
+  return {
+    ...previous,
+    format: PROCESS_FORMAT,
+    gaps: report.gaps.filter((gap) => gap.id !== 'unattributed_usage'),
+    deliveries: report.deliveries.map((item) => ({
+      ...item,
+      costByPart: previousParts(item.costByPart),
+      costShares: previousParts(item.costShares),
+    })),
+  };
+}
+
+export interface ObservationReportV2 extends Omit<
+  ObservationReportV3,
+  'format' | 'deliveries' | 'processComparisons'
+> {
+  readonly format: typeof PREVIOUS_FORMAT;
+  readonly deliveries: readonly Omit<PreviousDelivery, 'process'>[];
+}
+
 export function reportVersion2(report: ObservationReport): ObservationReportV2 {
-  const { timing: _timing, processComparisons: _comparisons, ...previous } = report;
+  const { processComparisons: _comparisons, ...previous } = reportVersion3(report);
   return {
     ...previous,
     format: PREVIOUS_FORMAT,
-    deliveries: report.deliveries.map(({ process: _process, ...delivery }) => delivery),
+    deliveries: previous.deliveries.map(({ process: _process, ...delivery }) => delivery),
   };
 }
 
@@ -392,11 +416,11 @@ function deliveryOf(
     origin: item.origin,
     cost: amountOf(item.cost),
     costByPart: Object.fromEntries(
-      PARTS.map((part) => {
+      COST_PARTS.map((part) => {
         const total = item.costByPart[part];
         return [part, total === null ? null : amountOf(total)];
       }),
-    ) as Record<SharedPart, AmountView | null>,
+    ) as Record<CostPart, AmountView | null>,
     costShares: item.costShares,
     time: {
       secondsByPhase: item.secondsByPhase,
@@ -535,6 +559,10 @@ export function buildReport(given: ReportInput): ObservationReport {
       add('source_refused', source.refused, { adapter: source.adapter });
   }
   const unattributed = amountOf(analysis.unattributed);
+  add(
+    'unattributed_usage',
+    unattributed.valued + Object.values(unattributed.gaps).reduce((sum, n) => sum + n, 0),
+  );
   const unbound = new Map<string, number>();
   for (const event of events)
     if (event.kind === 'gap' && event.context.delivery === undefined)
@@ -692,6 +720,27 @@ export function renderReport(report: Report): string {
       out.push(
         `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
       );
+    }
+  }
+  if (report.format === REPORT_FORMAT && report.deliveries.length) {
+    out.push(
+      '',
+      '### Cost and share by role',
+      '',
+      '| Delivery | Architect | Worker | Review |',
+      '| --- | --- | --- | --- |',
+    );
+    for (const item of report.deliveries) {
+      const parts = (['architect', 'worker', 'review'] as const).map((part) => {
+        const amount = item.costByPart[part];
+        return (
+          (amount ? money(amount, amount.method) : 'unknown') +
+          ' (' +
+          share(item.costShares[part]) +
+          ')'
+        );
+      });
+      out.push('| ' + [cell(item.delivery), ...parts].join(' | ') + ' |');
     }
   }
   if (report.format === REPORT_FORMAT) out.push(...timingMarkdown(report.timing));

@@ -689,8 +689,14 @@ receives ordinary events through its inbox and has no network dependency.
 ## Delivery process in report version 3
 
 Read the top-level `format` before reading the deliveries. The default
-`temrax-observation-report/4` adds [review and queue timing](review-queue-time.md).
-Use `--report-version 3` for `temrax-observation-report/3`, which adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
+`temrax-observation-report/4` includes both [architect and worker costs](architect-windows.md)
+and [review and queue timing](review-queue-time.md). The first validated write of a
+review supplies the architect action time. The bound job supplies its duration.
+Neither clock prices usage. Both earlier formats omit the new role fields, the
+unattributed usage count and the timing section.
+
+Select `--report-version 3` for `temrax-observation-report/3`. Compared with
+version 2, it adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
 and Markdown sections for the same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014,
 REQ-OBS-015). For an existing reader use
 `temrax observe --report-version 2`. The `temrax-observation-report/2` output retains the

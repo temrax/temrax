@@ -78,7 +78,16 @@ interface ReviewWitness {
   readonly head: string;
   readonly delivery: string;
 }
+
+export interface BoundActivity {
+  readonly digest: string;
+  readonly delivery: string | undefined;
+  readonly action: 'review' | 'submit';
+  readonly contract?: string;
+}
+
 interface Bindings {
+  readonly activities: BoundActivity[];
   readonly reviews: Map<string, ReviewWitness | null>;
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
@@ -145,6 +154,12 @@ async function collectStore(
         (!landing || !bindings.heads.has(landing.commit))
       ) {
         bindings.awaiting++;
+        if (parsed.kind === 'verdict' || parsed.kind === 'gate-decision')
+          bindings.activities.push({
+            digest,
+            delivery: undefined,
+            action: parsed.kind === 'verdict' ? 'review' : 'submit',
+          });
         continue;
       }
       if (
@@ -165,6 +180,12 @@ async function collectStore(
       }
       const { delivery } = landing;
       if (parsed.kind === 'gate-decision') {
+        bindings.activities.push({
+          digest,
+          delivery,
+          action: 'submit',
+          contract: parsed.inputs.contract,
+        });
         rememberGreen(bindings, binding.head, parsed.inputs.verify);
         collection.lines.push(
           ...readTelemetryRecord(source, record, {
@@ -218,6 +239,15 @@ async function collectStore(
         const { result, witness } = round.review;
         bindings.reviews.set(result, bindings.reviews.has(result) ? null : witness);
       }
+      if (
+        kind === 'verdict' &&
+        round.lines.some((line) => readObserverEvent(line).kind === 'review_outcome')
+      )
+        bindings.activities.push({
+          digest: round.digest,
+          delivery: round.delivery,
+          action: 'review',
+        });
     }
   }
 }
@@ -313,6 +343,7 @@ export async function collectRecords(
   accounts?: Set<string>,
 ) {
   const bindings: Bindings = {
+    activities: [],
     accounts,
     merges,
     reviews: new Map(),
@@ -346,6 +377,7 @@ export async function collectRecords(
   }
   return {
     reviews: bindings.reviews,
+    activities: bindings.activities,
     awaiting: bindings.awaiting,
     queueDelivery(record: TelemetryRecord, candidate: string) {
       const group = groups.get(candidate);

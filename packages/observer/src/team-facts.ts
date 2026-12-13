@@ -8,6 +8,7 @@ import {
   ObserverEventRefusal,
 } from '@temrax/schema/observer-event';
 import { analysisEvents, type UsageMeasurement } from './analysis.ts';
+import { ARCHITECT_SOURCE } from './architect-events.ts';
 import { sha256 } from './digest.ts';
 import { timingFacts, workflowExpectation } from './timing.ts';
 import { reviewFact } from './predicates.ts';
@@ -144,7 +145,9 @@ export function teamFacts(
   lines: readonly string[],
   measurements: ReadonlyMap<string, UsageMeasurement>,
 ): TeamEvent[] {
-  const { events, refused, conflicting } = analysisEvents(lines);
+  // Exclude private points and their stored gaps before counting conflicts or deriving
+  // further gaps. Only the usage measurements carry their attribution into this ref.
+  const { events, refused, conflicting } = analysisEvents(lines, ARCHITECT_SOURCE);
   const facts: TeamEvent[] = [];
   const byDelivery = new Map<string, ObserverEvent[]>();
   for (const event of events) {

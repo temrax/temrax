@@ -17,6 +17,8 @@ import {
 import type { ObservationSettings, OutsideReading } from '@temrax/core/observation';
 import {
   analyze,
+  ARCHITECT_SOURCE,
+  observationInstant,
   buildReport,
   readJournal,
   teamFacts,
@@ -96,6 +98,7 @@ import { reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { rootState } from './observe-root.ts';
+import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords } from './observe-records.ts';
 import {
@@ -444,6 +447,7 @@ interface Collected {
   /** Original file digest to job pseudonym for results the work reader accepted. */
   readonly workResults: Map<string, string>;
   readonly sessions: SessionPlace[];
+  readonly filePlaces: { observation: string; session: string; worktree: string | null }[];
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -487,17 +491,23 @@ function readClientRecord(
     counts.outside += 1;
     for (const name of members) counts.outsideMembers.add(name);
   };
-  const starts = new Map<string, SessionPlace>();
+  const starts = new Map<string, { since: string; observation: string }>();
   for (const line of read(outside)) {
     collected.lines.push(line);
     const event = readObserverEvent(line);
     const session = event.context.session;
-    if (worktree === null || session === undefined || event.occurredAt === null) continue;
+    if (session === undefined || event.occurredAt === null) continue;
     const known = starts.get(session);
-    if (known === undefined || Date.parse(event.occurredAt) < Date.parse(known.since))
-      starts.set(session, { session, worktree, since: event.occurredAt });
+    if (
+      known === undefined ||
+      observationInstant(event.occurredAt) < observationInstant(known.since)
+    )
+      starts.set(session, { since: event.occurredAt, observation: event.eventId });
   }
-  collected.sessions.push(...starts.values());
+  for (const [session, { observation, since }] of starts) {
+    if (worktree !== null) collected.sessions.push({ session, worktree, since });
+    collected.filePlaces.push({ session, worktree, observation });
+  }
 }
 
 const plainObject = (value: unknown): value is Record<string, unknown> =>
@@ -1066,6 +1076,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     lines: [],
     workResults: new Map(),
     sessions: [],
+    filePlaces: [],
     tallies: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
@@ -1117,6 +1128,20 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       }),
     );
     return EXIT.domainBlocked;
+  }
+  if ('evidence' in config && config.evidence.git.contractRef) {
+    const activities = await collectActivities(
+      config,
+      request.repository,
+      () => gitExecutable(host, options),
+      telemetry,
+      witnesses.activities,
+      account,
+    );
+    for (const event of activities) {
+      tally(collected, event.source.adapter).read++;
+      collected.lines.push(JSON.stringify(event));
+    }
   }
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
@@ -1181,7 +1206,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings: local });
   const emitted = { written: 0, refused: 0, failed: 0 };
-  for (const line of collected.lines) emitted[inbox.emit(JSON.parse(line)).status] += 1;
+  let privateRefusals = 0;
+  for (const line of collected.lines) {
+    const event = JSON.parse(line);
+    const { status } = inbox.emit(event);
+    emitted[status] += 1;
+    if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
+  }
   const destination = openDestination(layout, settings.destination);
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
@@ -1203,6 +1234,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       merges: merges.merges,
       decided,
       sessions: collected.sessions,
+      filePlaces: collected.filePlaces,
+      primary: 'evidence' in config && config.evidence.git.contractRef ? worktrees[0] : undefined,
       roots,
     },
     workResults: collected.workResults,
@@ -1270,13 +1303,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   let companion;
   if (account && measurements && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);
-    if (emitted.refused)
+    const sharedRefusals = emitted.refused - privateRefusals;
+    if (sharedRefusals)
       facts.push(
         teamRefusal(
           account,
           request.stream,
           'inbox',
-          teamGap('source', 'invalid_record', emitted.refused),
+          teamGap('source', 'invalid_record', sharedRefusals),
         ),
       );
     const pending = readCollectionState(request.root, settings, request.stream).pendingInbox;

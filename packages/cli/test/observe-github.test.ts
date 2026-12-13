@@ -20,14 +20,14 @@ const repository = 'toy-owner/toy-repo';
 const options = ['--github-repository', repository];
 const adapter = 'github-pull';
 
-function project(t: TestContext) {
+function project(t: TestContext, schemaVersion = 2) {
   const world = makeWorld(t);
   const {
     repository: root,
     runs,
     merged,
   } = observed(world, {
-    schemaVersion: 2,
+    schemaVersion,
     observation: { predicate: 'merged-router-approval' },
   });
   const commit = git(root, null, 'rev-parse', MAIN);
@@ -105,7 +105,7 @@ test('a slow process history leaves gaps while collection and the platform repor
 });
 
 test('the registered source measures 24 ready minutes and the wait for CI only once', async (t) => {
-  const { world, root, commit, calls, observe } = project(t);
+  const { world, root, commit, calls, observe } = project(t, 5);
 
   const local = await observe(['--ci', 'none']);
   assert.equal(calls.length, 0);
@@ -168,6 +168,9 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
     )
     .join('');
   assert.ok(journal.includes(commit));
+  assert.match(journal, /"kind":"session_place"/u);
+  assert.match(journal, /"primary":false/u);
+  assert.doesNotMatch(journal, /"primary":true/u);
   assert.equal(journal.match(/"phase":"ci_estimated"/gu)?.length, 4);
   assert.doesNotMatch(journal, /"phase":"ci"/u);
   assert.doesNotMatch(
@@ -182,11 +185,15 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   const v3 = await observe([...options, '--report-version', '3']);
   assert.equal(v3.report.format, 'temrax-observation-report/3');
   assert.ok(!('timing' in v3.report));
-  assert.deepEqual(v3.delivery, current.delivery);
   const legacy = await observe([...options, '--report-version', '2']);
   assert.equal(legacy.report.format, 'temrax-observation-report/2');
-  const { process: _process, ...previous } = current.delivery;
-  assert.deepEqual(legacy.delivery, previous);
+  const { process: _process, costByPart, costShares, ...previous } = current.delivery;
+  const { architect: _architect, worker: _worker, ...amounts } = costByPart;
+  const { architect: _architectShare, worker: _workerShare, ...shares } = costShares;
+  const earlier = { ...previous, costByPart: amounts, costShares: shares };
+  assert.deepEqual(v3.delivery, { ...earlier, process: _process });
+  assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
+  assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
   const text = (path: string) => readFileSync(join(root, path), 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);

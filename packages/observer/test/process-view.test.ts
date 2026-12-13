@@ -503,8 +503,15 @@ test('the size input cannot carry a path or text, and a binary change leaves onl
 test('the version 2 projection retains all previous fields and omits the process section', () => {
   const report = replay(linesOf(measured));
   const legacy = reportVersion2(report);
-  const { timing: _timing, processComparisons: _comparisons, ...oldSections } = report;
-  const { process: _process, ...previous } = report.deliveries[0]!;
+  const v3 = reportVersion3(report);
+  assert.equal(v3.format, 'temrax-observation-report/3');
+  assert.ok(!('timing' in v3));
+  assert.ok(!('timing' in legacy));
+  assert.ok(!('architect' in v3.deliveries[0]!.costShares));
+  assert.ok(!('worker' in v3.deliveries[0]!.costByPart));
+  assert.match(renderReport(v3), /## .process./u);
+  const { processComparisons: _comparisons, ...oldSections } = v3;
+  const { process: _process, ...previous } = v3.deliveries[0]!;
   assert.deepEqual(JSON.parse(reportJson(legacy)), {
     ...oldSections,
     format: 'temrax-observation-report/2',
