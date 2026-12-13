@@ -485,6 +485,18 @@ test('team review requires CI, the attesting login at report and reuse, and an a
     assert.equal(p.last().status, 'current');
     assert.deepEqual(p.last().report, { status: 'repeated' });
   });
+
+  await t.test('a single-user base refuses to plan reuse for another account', async () => {
+    login = 'Someone-Else';
+    assert.equal(await run(p.args('status', ['--ci', 'none']), host), EXIT.refused);
+    assert.equal(p.last().refusal, 'account_mismatch');
+  });
+
+  await t.test('a single-user base plans reuse for the attesting account', async () => {
+    login = 'Example-Developer';
+    assert.equal(await run(p.args('status', ['--ci', 'none']), host), EXIT.passed);
+    assert.equal(p.last().plan.status, 'current');
+  });
 });
 
 test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {

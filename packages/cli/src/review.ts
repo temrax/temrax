@@ -292,6 +292,10 @@ interface Planned {
   readonly cause: string | null;
 }
 
+function reviewMode(record: Recorded, config: EffectiveConfig) {
+  return record.team === null ? operationSettings(config).mode : 'team';
+}
+
 // Everything both subcommands read before any job: the pull request, the base configuration, the
 // role's records, the pair and its view now, and the round plan.
 async function planReview(
@@ -342,8 +346,8 @@ async function planReview(
       plan: null,
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
-  if (validity?.status === 'effective' && operationSettings(config).mode === 'team') {
-    if (!newest || !(await matchesReviewAccount(vcs, newest.record)))
+  if (validity?.status === 'effective' && newest && reviewMode(newest.record, config) === 'team') {
+    if (!(await matchesReviewAccount(vcs, newest.record)))
       throw new CliRefusal(
         'account_mismatch',
         'the current review must belong to the acting VCS account',
@@ -407,7 +411,7 @@ async function report(
   body: string,
 ): Promise<{ readonly status: 'reported' | 'repeated' } | { status: 'failed'; reason: string }> {
   try {
-    const mode = stored.record.team === null ? operationSettings(config).mode : 'team';
+    const mode = reviewMode(stored.record, config);
     const receipt = await reportReview(vcs, mode, pull, stored, body);
     return { status: receipt.repeated ? 'repeated' : 'reported' };
   } catch (error) {
