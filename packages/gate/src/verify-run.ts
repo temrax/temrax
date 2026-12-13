@@ -216,7 +216,7 @@ export type VerifyRunJudgement =
       /** The record files of the admitted artifact, the one of this attempt, by digest. */
       readonly files: ReadonlyMap<string, Uint8Array>;
     }
-  | { readonly status: 'failed' }
+  | { readonly status: 'failed'; readonly part?: number }
   | {
       readonly status: 'refused';
       readonly code: VerifyRunRefusalCode | 'plan_missing' | 'plan_unreadable' | 'plan_foreign';
