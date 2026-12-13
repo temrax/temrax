@@ -148,18 +148,19 @@ test('a contract the contract store does not hold is not chosen; nothing is writ
 test('another contract for a chosen head refuses; another head takes its own choice', async (t) => {
   const world = await gateWorld(t);
   assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
-  const addendum = {
-    ...contractHead({ risks: ['data-release', 'security'], surfaces: [screens] }),
+  const narrowing = {
+    ...contractHead({ risks: [], surfaces: [screens] }),
     revision: 2,
     previous: world.contract,
+    authorizer: { role: 'approver' as const, account: APPROVER },
   };
   await storeContract(
     { repository: world.bare, git: gitPath(), ref: 'refs/temrax/contracts' },
-    addendum,
+    narrowing,
     [APPROVER],
   );
   const file = join(world.world.root, 'revision-2.json');
-  writeFileSync(file, canonicalText(addendum));
+  writeFileSync(file, canonicalText(narrowing));
   const tip = world.tip(CHOICES);
   assert.equal(await world.run(recordsArgs(world, { '--contract': file })), EXIT.domainBlocked);
   assert.equal(world.last().reason.code, 'choice_conflict');

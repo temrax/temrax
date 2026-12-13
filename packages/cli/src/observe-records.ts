@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
-import { storedRecords, type DeliveryMerge } from '@temrax/observer';
+import { vcsAccountKind } from '@temrax/core/vcs';
+import type { DeliveryMerge, storedRecords } from '@temrax/observer';
 import { governanceRefs, parseGovernanceRecord } from '@temrax/schema/governance';
 import { readObserverEvent } from '@temrax/schema/observer-event';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
@@ -31,6 +32,7 @@ interface RecordInput {
 }
 interface Collection {
   readonly lines: string[];
+  readonly storedRecords: typeof storedRecords;
   tally(adapter: string): { read: number; refused: number };
   pending(path: string): void;
   entries(
@@ -104,7 +106,8 @@ async function collectStore(
     { digest: string; delivery: string; lines: readonly string[]; conflict: boolean }
   >();
   try {
-    for await (const { digest, text } of storedRecords(input.repository, governanceRefs[kind])) {
+    const records = collection.storedRecords(input.repository, governanceRefs[kind]);
+    for await (const { digest, text } of records) {
       if (text === null) {
         refuse(collection, adapter, digest, 'invalid_record');
         continue;
@@ -163,7 +166,9 @@ async function collectStore(
           refuse(collection, adapter, digest, 'invalid_record', delivery);
           continue;
         }
-        bindings.accounts.add(parsed.team.account);
+        // An app can attest to the review, but only people write observation journals.
+        if (vcsAccountKind(parsed.team.account) !== 'bot')
+          bindings.accounts.add(parsed.team.account);
       }
       const { role, round } = parsed.binding.assignment;
       const key = JSON.stringify([binding.pullRequest, role, round]);

@@ -369,29 +369,48 @@ test('one choice per head: another contract for a chosen head refuses; the same 
   refusedWith(await check(repository), 'choice_conflict', governanceRefs['contract-choice']);
 });
 
-test('a revision an approver authorized is not published; an architect revision is', async (t) => {
-  const { repository, contract } = await world(t);
-  const tip = repository.run('rev-parse', contracts);
-  const addendum = {
-    ...contractHead({ risks: ['data-release', 'security'] }),
+test('a listed person can authorize a narrowing, a bot cannot enter the v2 store', async (t) => {
+  const repository = gateRepository(t);
+  const store = { ...repository.git, ref: contracts };
+  const contract = await storeContract(store, contractHead(), []);
+  const narrowing = {
+    ...contractHead({ risks: [] }),
     revision: 2,
     previous: contract,
+    authorizer: { role: 'approver' as const, account: 'owner-one' },
   };
-  await storeContract(
-    { ...repository.git, ref: contracts },
-    { ...addendum, authorizer: { role: 'approver', account: 'Owner-One' } },
-    ['Owner-One'],
-  );
+  const bot = {
+    ...narrowing,
+    authorizer: { role: 'approver' as const, account: 'owner-one[bot]' },
+  };
+  await assert.rejects(storeContract(store, bot, ['owner-one[bot]']), { code: 'invalid_contract' });
+  const tip = repository.run('rev-parse', contracts);
+  plantInStoreForm(repository, contracts, contractStoreMessage, [canonicalText(bot)]);
   const answer = await check(repository);
-  refusedWith(answer, 'approver_revision', contracts);
+  refusedWith(answer, 'store_refused', contracts);
   assert.deepEqual(answer.status === 'refused' && answer.reason.detail, {
-    package: 'demo',
-    revision: 2,
+    reason: 'record_unreadable',
+    digest: recordDigest(bot),
+    refusal: 'invalid_document',
   });
-  // Twin: the same addendum by the architect.
   repository.run('update-ref', contracts, tip);
-  await storeContract({ ...repository.git, ref: contracts }, addendum, ['Owner-One']);
+  const approved = await storeContract(store, narrowing, ['Owner-One']);
   assert.equal((await check(repository)).status, 'checked');
+
+  // Removing the approver from the base must not hide a later narrowing by the architect.
+  const third = { ...contractHead({ risks: [], surfaces: [] }), revision: 3, previous: approved };
+  plantInStoreForm(repository, contracts, contractStoreMessage, [canonicalText(third)]);
+  const broken = await checkPublishedRecords(
+    repository.git,
+    configOf({ approvers: [] }),
+    repositoryName,
+  );
+  refusedWith(broken, 'contract_chain_unauthorized', contracts);
+  assert.deepEqual(broken.status === 'refused' && broken.reason.detail, {
+    package: 'demo',
+    revision: 3,
+    reason: 'narrowing_unapproved',
+  });
 });
 
 test('a chain the readers would not authorize is not published', async (t) => {

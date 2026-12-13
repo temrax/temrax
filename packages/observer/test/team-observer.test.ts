@@ -72,7 +72,7 @@ test('the private envelope binds the exact older reading and never substitutes a
     assert.throws(() => readJournalEntryV4(bad, { freeText: true }));
 });
 
-test('only a whole platform account can select the per-person ref', (t) => {
+test('only a personal account can select a team ref', (t) => {
   const layout = streamLayout(world(t, { repository: false }), settings(), stream);
   assert.equal(
     teamRef(layout, 'First.2'),
@@ -86,19 +86,12 @@ test('only a whole platform account can select the per-person ref', (t) => {
     'a.',
     'a/b',
     'a[b]',
+    'example-app[bot]',
     'a[bot]x',
     'a\n',
     'A'.repeat(101),
   ])
     assert.throws(() => teamRef(layout, value));
-});
-
-test.skip('M7.18a permits the exact app login as a team writer', (t) => {
-  const layout = streamLayout(world(t, { repository: false }), settings(), stream);
-  assert.equal(
-    teamRef(layout, 'example-app[bot]'),
-    'refs/temrax/observation/operational/team/bot-example-app',
-  );
 });
 
 // The oracle compares written fields to hand-built objects. It uses neither a
