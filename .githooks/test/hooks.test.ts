@@ -276,6 +276,30 @@ test('commit-msg: the squash suffix on line 1 passes, the same suffix in the bod
   assert.match(body.stderr, /\[Z10\] in commit message line 3/);
 });
 
+test('scan-history: an app bot needs an ID as author and as committer', (t) => {
+  const sandbox = hookedSandbox(t);
+  const tree = sandbox.git(['mktree'], { input: '' });
+  assert.equal(tree.status, 0, tree.stderr);
+  const scan = (author: string, committer: string) => {
+    const commit = sandbox.git(['commit-tree', tree.stdout.trim(), '-m', 'Queue merge'], {
+      env: { ...sandbox.env, GIT_AUTHOR_EMAIL: author, GIT_COMMITTER_EMAIL: committer },
+    });
+    assert.equal(commit.status, 0, commit.stderr);
+    return runHook(sandbox, ['scan-history', commit.stdout.trim()]);
+  };
+  const service = 'noreply@github.com';
+  const withoutId = 'example-app[bot]@users.noreply.github.com';
+  const bot = `12345678+${withoutId}`;
+
+  for (const result of [scan(bot, service), scan(service, bot)]) {
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const result of [scan(withoutId, service), scan(service, withoutId)]) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /identity rule noreply-address \[S0\] in author or committer/);
+  }
+});
+
 test('scan-history: a squash subject is clean, extra text after the suffix is a hit', (t) => {
   const sandbox = hookedSandbox(t);
   commitWithoutHooks(sandbox, 'a.md', 'one\n', `Fix the scan${squashSuffix('100')}`);
