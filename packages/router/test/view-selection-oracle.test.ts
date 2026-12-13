@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
-import { buildView, openCheckout, readFunctions } from '../src/index.ts';
+import { buildView, openCheckout, readFunctions, type ReviewView } from '../src/index.ts';
 import { memoryObjects } from './support/objects.ts';
 import { checkoutRoot } from './support/view.ts';
 
@@ -29,14 +29,26 @@ const files = {
   'tsconfig.json': '{}',
 };
 
-function viewOf(change: Record<string, string>, before: Record<string, string> = {}) {
+function viewOf(
+  change: Record<string, string>,
+  before: Record<string, string> = {},
+  exclude = ['private.txt'],
+) {
   const objects = memoryObjects();
   return buildView({
     objects,
     base: objects.commit({ ...files, ...before }),
     candidate: objects.commit({ ...files, ...change }),
-    security: { exclude: ['private.txt'], secretPatterns: [] },
+    security: { exclude, secretPatterns: [] },
   });
+}
+
+function assertPaths(view: ReviewView, expected: readonly string[]) {
+  for (const side of ['base', 'candidate'] as const)
+    assert.deepEqual(
+      view.files[side].map((file) => file.path),
+      expected,
+    );
 }
 
 test('a package change keeps its tests, governing files and only its own omissions', async () => {
@@ -53,11 +65,7 @@ test('a package change keeps its tests, governing files and only its own omissio
     'tsconfig.build.json',
     'tsconfig.json',
   ];
-  for (const side of ['base', 'candidate'] as const)
-    assert.deepEqual(
-      view.files[side].map((file) => file.path),
-      expected,
-    );
+  assertPaths(view, expected);
   assert.deepEqual(view.omissions, [
     { item: 'base:packages/a/private.txt', reason: 'excluded' },
     { item: 'candidate:packages/a/private.txt', reason: 'excluded' },
@@ -90,12 +98,45 @@ test('a changed source includes direct imports from either side without their te
     'tsconfig.build.json',
     'tsconfig.json',
   ];
-  for (const side of ['base', 'candidate'] as const)
-    assert.deepEqual(
-      view.files[side].map((file) => file.path),
-      expected,
-    );
+  assertPaths(view, expected);
 });
+
+test('an excluded changed source selects none of its imports from either side', async () => {
+  const view = await viewOf(
+    { 'packages/a/src/x.ts': "import '@temrax/b';" },
+    { 'packages/a/src/x.ts': "import '@temrax/d';" },
+    ['private.txt', 'packages/a/src/x.ts'],
+  );
+  assertPaths(view, [
+    'package.json',
+    'packages/a/package.json',
+    'packages/a/test/x.test.ts',
+    'pnpm-workspace.yaml',
+    'temrax.config.json',
+    'tsconfig.build.json',
+    'tsconfig.json',
+  ]);
+});
+
+for (const expression of ['/`/', '8 / 2']) {
+  test(`a dynamic import after ${expression} selects the imported package`, async () => {
+    const view = await viewOf({
+      'packages/a/src/x.ts': `const x = ${expression}; import('@temrax/b'); const label = \`x\`;`,
+    });
+    assertPaths(view, [
+      'package.json',
+      'packages/a/package.json',
+      'packages/a/src/x.ts',
+      'packages/a/test/x.test.ts',
+      'packages/b/package.json',
+      'packages/b/src/y.ts',
+      'pnpm-workspace.yaml',
+      'temrax.config.json',
+      'tsconfig.build.json',
+      'tsconfig.json',
+    ]);
+  });
+}
 
 test('the API and checkout release the same files on each side', async (t) => {
   const view = await withImports();
@@ -111,6 +152,18 @@ test('the API and checkout release the same files on each side', async (t) => {
       .sort();
     assert.deepEqual(checkedOut, listed);
   }
+});
+
+test('a docs-only change keeps just the changed document and governing files', async () => {
+  const view = await viewOf({ 'docs/other.md': 'changed' });
+  assertPaths(view, [
+    'docs/other.md',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'temrax.config.json',
+    'tsconfig.build.json',
+    'tsconfig.json',
+  ]);
 });
 
 test('a tooling change keeps the whole released tree', async () => {
@@ -134,9 +187,5 @@ test('a tooling change keeps the whole released tree', async () => {
     'tsconfig.build.json',
     'tsconfig.json',
   ];
-  for (const side of ['base', 'candidate'] as const)
-    assert.deepEqual(
-      view.files[side].map((file) => file.path),
-      expected,
-    );
+  assertPaths(view, expected);
 });
