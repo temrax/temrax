@@ -161,6 +161,106 @@
       },
       "required": ["deliveries", "totals"],
       "additionalProperties": false
+    },
+    "amount": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": ["known", "partial", "unknown"]
+        },
+        "method": {
+          "anyOf": [
+            {
+              "enum": ["exact", "interval", "upper"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "minUsd": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)[.][0-9]{9}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxUsd": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)[.][0-9]{9}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valued": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "gaps": {
+          "type": "object",
+          "properties": {
+            "model_not_in_catalog": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "provider_mismatch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "missing_usage": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "invalid_usage": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "missing_rate": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "invalid_amount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        },
+        "longContextPossible": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["state", "method", "minUsd", "maxUsd", "valued", "gaps", "longContextPossible"],
+      "additionalProperties": false
+    },
+    "share": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "type": "object",
@@ -277,13 +377,71 @@
             "type": "object"
           },
           "cost": {
-            "type": "object"
+            "$ref": "#/$defs/amount"
           },
           "costByPart": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "review": {
+                "$ref": "#/$defs/amount"
+              },
+              "qa": {
+                "$ref": "#/$defs/amount"
+              },
+              "verification": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/amount"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "gate": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/amount"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "architect": {
+                "$ref": "#/$defs/amount"
+              },
+              "worker": {
+                "$ref": "#/$defs/amount"
+              }
+            },
+            "required": ["review", "qa", "verification", "gate", "architect", "worker"],
+            "additionalProperties": false
           },
           "costShares": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "review": {
+                "$ref": "#/$defs/share"
+              },
+              "qa": {
+                "$ref": "#/$defs/share"
+              },
+              "verification": {
+                "$ref": "#/$defs/share"
+              },
+              "gate": {
+                "$ref": "#/$defs/share"
+              },
+              "architect": {
+                "$ref": "#/$defs/share"
+              },
+              "worker": {
+                "$ref": "#/$defs/share"
+              }
+            },
+            "required": ["review", "qa", "verification", "gate", "architect", "worker"],
+            "additionalProperties": false
           },
           "time": {
             "type": "object",
@@ -300,7 +458,23 @@
                 "maximum": 9007199254740991
               },
               "timeShares": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "review": {
+                    "$ref": "#/$defs/share"
+                  },
+                  "qa": {
+                    "$ref": "#/$defs/share"
+                  },
+                  "verification": {
+                    "$ref": "#/$defs/share"
+                  },
+                  "gate": {
+                    "$ref": "#/$defs/share"
+                  }
+                },
+                "required": ["review", "qa", "verification", "gate"],
+                "additionalProperties": false
               }
             },
             "required": ["secondsByPhase", "waitSecondsByReason", "openSpans", "timeShares"],
@@ -377,7 +551,44 @@
     "gaps": {
       "type": "array",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "id": {
+            "enum": [
+              "journal_lines_refused",
+              "conflicting_event_ids",
+              "other_stream_entries",
+              "source_gap",
+              "probe_gate_cost",
+              "valuation_gap",
+              "model_not_in_catalog",
+              "unattributed_usage",
+              "usage_without_basis",
+              "time_not_recorded",
+              "cost_not_recorded",
+              "interventions_not_recorded",
+              "origin_unknown",
+              "missing_cut",
+              "router_results_awaiting_binding",
+              "sessions_unplaced",
+              "merges_unregistered",
+              "source_refused"
+            ]
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "records"],
+        "additionalProperties": false
       }
     },
     "timing": {

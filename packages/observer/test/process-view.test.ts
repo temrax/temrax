@@ -18,7 +18,7 @@ import {
   type DeliveryMerge,
   type ProcessRevision,
 } from '../src/index.ts';
-import { event, sha256, tokens } from './support/events.ts';
+import { event, reviewRound, sha256, tokens } from './support/events.ts';
 
 const delivery = 'TOY.1';
 const observedAt = '2030-01-02T00:00:00Z';
@@ -62,45 +62,7 @@ const author: ObserverEvent = {
   observedAt,
 };
 
-function review(round: number): Extract<ObserverEvent, { kind: 'review_outcome' }>[] {
-  const outcome = {
-    operation: 'review' as const,
-    status: 'finished' as const,
-    result: sha256(`result-${round}`),
-    verdict: round === 1 ? ('request_changes' as const) : ('approve' as const),
-    findings: round === 1 ? { blocker: 1, major: 2, minor: 1 } : { blocker: 0, major: 0, minor: 3 },
-  };
-  return [
-    event('review_outcome', outcome, {
-      adapter: 'router-result',
-      context: { delivery, client: 'router' },
-    }),
-    {
-      schemaVersion: 2,
-      kind: 'review_outcome',
-      source: source('review-verdict'),
-      stream: 'operational',
-      context: { delivery, role: 'reviewer' },
-      eventId: sha256(`verdict-${round}`),
-      payload: {
-        ...outcome,
-        round,
-        roleState: null,
-        record: sha256(`record-${round}`),
-        binding: { repository: sha256('repo'), pullRequest: 7, base, head },
-        profile: {
-          id: 'toy',
-          family: 'toy',
-          provider: 'example',
-          model: 'toy-reviewer',
-          effort: 'high',
-        },
-      },
-      occurredAt: null,
-      observedAt,
-    },
-  ];
-}
+const review = (round: number) => reviewRound(round, delivery, observedAt, base, head);
 
 function span(phase: string, start: string, end: string, name = phase) {
   const ready = phase === 'ready_to_merge';

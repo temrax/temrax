@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import schema from '@temrax/schema/observer-report-v4.schema.json' with { type: 'json' };
+import { decodeJsonText } from '@temrax/schema/json-text';
+import { compileResultSchema } from '../../schema/src/schema.ts';
 import { checkCatalog } from '@temrax/pricing';
 import {
   readObserverEvent,
@@ -16,37 +19,45 @@ import {
   filterStored,
   journalLines,
   renderReport,
+  reportJson,
+  reportVersion2,
+  reportVersion3,
   teamFacts,
   type UsageMeasurement,
   type ObservationReport,
 } from '../src/index.ts';
-import { event, sha256, tokens } from './support/events.ts';
+import { event, reviewRound, sha256, tokens } from './support/events.ts';
 
-const catalog = checkCatalog({
-  schemaVersion: 1,
-  models: {
-    'invented-author': {
-      provider: 'anthropic',
-      inputPerMillion: 1,
-      outputPerMillion: 1,
-      reasoningPerMillion: 1,
-      cachedInputPerMillion: 0.1,
-      cacheWrite5mPerMillion: 1.25,
-      cacheWrite1hPerMillion: 2,
-      source: 'https://example.invalid/prices',
-      retrievedAt: '2026-01-03',
+const rates = {
+  provider: 'anthropic',
+  inputPerMillion: 1,
+  outputPerMillion: 1,
+  reasoningPerMillion: 1,
+  cachedInputPerMillion: 0.1,
+  cacheWrite5mPerMillion: 1.25,
+  cacheWrite1hPerMillion: 2,
+  source: 'https://example.invalid/prices',
+  retrievedAt: '2026-01-03',
+};
+// Only the response at second two uses this independently adjustable price.
+const pricesAt = (inputPerMillion: number) =>
+  checkCatalog({
+    schemaVersion: 1,
+    models: {
+      'invented-author': rates,
+      'invented-alternate': { ...rates, inputPerMillion },
     },
-  },
-});
+  });
+const catalog = pricesAt(1);
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
-const clock = { observedAt: at(90), stream: 'operational' } as const;
+const clock = { observedAt: at(900), stream: 'operational' } as const;
 const session = sha256('toy-session');
-const usage = (second: number, usd: number, id = session) =>
+const usage = (second: number, usd: number, id = session, model = 'invented-author') =>
   event(
     'usage',
     {
       provider: 'anthropic',
-      model: 'invented-author',
+      model,
       billing: null,
       tokens: tokens(usd * 1000000, 0),
     },
@@ -56,8 +67,14 @@ const place = (item: ObserverEvent, primary: boolean | null = true) =>
   sessionPlace(item, primary, clock.observedAt)!;
 const first = usage(-1, 0);
 const anchor = deliveryActivity(clock, 'contract', sha256('first'), 'A', at(0));
-const end = deliveryActivity(clock, 'review', sha256('review'), 'A', at(8));
-const responses = [usage(2, 1), usage(5, 2), usage(6, 4), usage(10, 8), usage(12, 16)];
+const end = deliveryActivity(clock, 'review', sha256('record-2'), 'A', at(8));
+const responses = [
+  usage(2, 1, session, 'invented-alternate'),
+  usage(5, 2),
+  usage(6, 4),
+  usage(10, 8),
+  usage(12, 16),
+];
 const sample = [
   first,
   place(first),
@@ -69,8 +86,13 @@ const sample = [
 ];
 
 const account = 'toy-owner';
-function replay(events: readonly ObserverEvent[], ambiguous: string[] = [], owner?: string) {
-  const { lines: stored, refused } = journalLines(null, events, at(100), false, owner);
+function replay(
+  events: readonly ObserverEvent[],
+  ambiguous: string[] = [],
+  owner?: string,
+  prices = catalog,
+) {
+  const { lines: stored, refused } = journalLines(null, events, at(1000), false, owner);
   assert.equal(refused, 0);
   const lines = owner
     ? stored.map((line) => JSON.stringify(localEntry(line, false, owner)))
@@ -85,7 +107,7 @@ function replay(events: readonly ObserverEvent[], ambiguous: string[] = [], owne
         id: 'toy',
         judge: ({ delivery }) => ({ checked: delivery === 'A', reasons: [] }),
       },
-      catalog,
+      catalog: prices,
       expectedSources: [],
     },
     measurements,
@@ -193,7 +215,7 @@ test('a private placement conflict and the resulting missing visit disclose no t
 
 test('a matching write resolves only its own provisional gap, never an unrelated one', () => {
   const base = [first, place(first), anchor, ...responses];
-  const untimed = deliveryActivity(clock, 'review', sha256('review'), 'A', undefined);
+  const untimed = deliveryActivity(clock, 'review', sha256('record-2'), 'A', undefined);
   const unbound = deliveryActivity(clock, 'submit', sha256('submit'), undefined, at(12));
   for (const [missing, key] of [
     [untimed, 'time/missing_time'],
@@ -325,4 +347,154 @@ test('closed point and private schemas preserve the mixed hash chain and reject 
       'refused',
     );
   }
+});
+
+// A single private stream carries the first-write points and the independent
+// review, slot, queue and workflow clocks. Only the responses carry charges.
+function clocks() {
+  function pair(
+    adapter: string,
+    phase: string,
+    span: string,
+    from: number,
+    until: number,
+    run?: string,
+  ) {
+    const reason =
+      phase === 'review_wait' ? 'slot' : phase === 'queue' || phase === 'ci' ? 'ci' : null;
+    return (['start', 'end'] as const).map((edge) =>
+      event(
+        'time_span',
+        {
+          span,
+          phase,
+          edge,
+          ...(reason
+            ? { activity: 'wait' as const, waitReason: reason }
+            : { activity: 'work' as const, waitReason: null }),
+        },
+        {
+          adapter,
+          context: { delivery: 'A', ...(run ? { run } : {}) },
+          at: at(edge === 'start' ? from : until),
+        },
+      ),
+    );
+  }
+  const rounds = [
+    [-72, -69, -29],
+    [-19, -17, 8],
+  ] as const;
+  return [
+    ...rounds.flatMap(([slot, start, finish], i) => {
+      const run = sha256('result-' + (i + 1));
+      return [
+        ...reviewRound(i + 1, 'A', clock.observedAt, 'a'.repeat(40), 'b'.repeat(40)),
+        ...pair(
+          'review-timing',
+          'review_wait',
+          '1-' + sha256('slot' + i).slice(0, 60),
+          slot,
+          start,
+          run,
+        ),
+        ...pair(
+          'review-timing',
+          'review',
+          '1-' + sha256('job' + i).slice(0, 60),
+          start,
+          finish,
+          run,
+        ),
+      ];
+    }),
+    ...pair('github-pull', 'queue', 'pr-7-queue-1-drop', 20, 140),
+    ...pair('github-pull', 'queue', 'pr-7-queue-2-merge', 160, 760),
+    ...pair('github-pull', 'ci', 'required', 160, 460),
+    ...pair('github-pull', 'ci', 'other', 220, 640),
+    ...pair('group-timing', 'gate', sha256('required'), 160, 460, sha256('required')),
+    ...pair('group-timing', 'group_ci', sha256('other'), 220, 640, sha256('other')),
+  ];
+}
+
+test('one report keeps role prices and measured clocks independent across replay and projection', () => {
+  const events = [...sample, ...clocks()];
+  const matches = compileResultSchema(schema);
+  const valid = (value: unknown) =>
+    matches(decodeJsonText(JSON.stringify(value), 1000000, (code) => new Error(code)));
+  const { result, stored } = replay(events);
+  ledger(result, stored);
+  const repeated = replay([...events, ...events].reverse());
+  ledger(repeated.result, repeated.stored);
+  assert.deepEqual(repeated.result.timing, result.timing);
+  const amounts = (report: ObservationReport) =>
+    report.deliveries.map(({ costByPart, costShares }) => ({ costByPart, costShares }));
+  assert.deepEqual(amounts(repeated.result), amounts(result));
+  const json = JSON.parse(reportJson(result));
+  assert.ok(valid(json));
+  assert.equal(json.format, 'temrax-observation-report/4');
+  const a = result.deliveries[0]!;
+  assert.equal(a.process.ciSeconds, 480);
+  assert.equal(a.time.waitSecondsByReason.ci, 720);
+  assert.deepEqual(
+    [
+      a.costByPart.worker?.maxUsd,
+      a.costByPart.review?.maxUsd,
+      a.costShares.worker,
+      a.costShares.review,
+    ],
+    [null, null, null, null],
+  );
+  const row = result.timing.deliveries[0]!;
+  assert.equal(row.delivery, 'A');
+  for (const { review, review_wait, queue, gate, group_ci } of [row.phases, result.timing.totals])
+    assert.deepEqual(
+      [review.seconds, review_wait.seconds, queue.seconds, gate.seconds, group_ci.seconds],
+      [65, 5, 720, 300, 420],
+    );
+  assert.deepEqual(
+    row.intervals.filter((i) => i.phase === 'queue').map((i) => i.outcome),
+    ['drop', 'merge'],
+  );
+  const markdown = renderReport(result);
+  assert.match(markdown, /Architect . Worker . Review/u);
+  assert.match(markdown, /3\.00 USD .*100\.0 %/u);
+  assert.match(markdown, /Review and queue time/u);
+  assert.match(markdown, /65 s .*5 s .*720 s .*300 s .*420 s/u);
+  for (const legacy of [reportVersion3(result), reportVersion2(result)]) {
+    assert.ok(!('timing' in legacy));
+    assert.ok(!legacy.gaps.some((g) => g.id === 'unattributed_usage'));
+    assert.equal(
+      'process' in legacy.deliveries[0]!,
+      legacy.format === 'temrax-observation-report/3',
+    );
+    for (const part of [legacy.deliveries[0]!.costByPart, legacy.deliveries[0]!.costShares])
+      assert.deepEqual(Object.keys(part).sort(), ['gate', 'qa', 'review', 'verification']);
+    assert.doesNotMatch(renderReport(legacy), /Cost and share by role|Review and queue time/u);
+  }
+  delete json.deliveries[0].costShares.worker;
+  assert.ok(!valid(json));
+  const longer = report(
+    events.map((item) =>
+      item.kind === 'time_span' &&
+      item.payload.phase === 'review' &&
+      item.context.run === sha256('result-2') &&
+      item.payload.edge === 'end'
+        ? { ...item, occurredAt: at(9) }
+        : item,
+    ),
+  );
+  assert.equal(longer.timing.totals.review.seconds, 66);
+  assert.deepEqual(amounts(longer), amounts(result));
+  assert.deepEqual(longer.figures, result.figures);
+  const changedPrice = pricesAt(2);
+  const repriced = replay(events, [], undefined, changedPrice).result;
+  assert.equal(repriced.deliveries[0]!.costByPart.architect?.maxUsd, '4.000000000');
+  assert.deepEqual(repriced.deliveries[1]!.cost, result.deliveries[1]!.cost);
+  assert.deepEqual(repriced.figures.unattributed, result.figures.unattributed);
+  assert.deepEqual(repriced.timing, result.timing);
+  assert.deepEqual(
+    repriced.deliveries.map((d) => [d.time, d.coverage]),
+    result.deliveries.map((d) => [d.time, d.coverage]),
+  );
 });
