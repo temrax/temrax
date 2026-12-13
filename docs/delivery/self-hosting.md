@@ -1898,11 +1898,17 @@ On copies of the same contract store, `pin-16` refused `gate records` with
 The launcher can now publish the choice that P needs to find a confirmed plan. A live
 multipart run still needs a confirmation for the predicted merge.
 
+When the required version 4 wrapper passes the history folder without a plan digest,
+`pin-17`'s CLI refuses it. That gate refusal alone does not turn the run red while the gate
+observes. [Returning to `pin-17`](#the-way-back-to-pin-17) requires restoring the pin record,
+the version 4 wrapper files and their tests together.
+
 ### The way back to `pin-16`
 
-Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
-Keep configuration version 7 and both workflows. The previous tool supports verification
-in parts, but it will again refuse publication on a store containing an approver revision.
+While version 4 is the shadow, restore only `temrax.pin.json` from the parent of the raise
+in one rule pull request. Keep configuration version 7 and both workflows. The previous tool
+supports verification in parts, but it will again refuse publication on a store containing
+an approver revision.
 
 ## Raising the pin to `pin-18`
 
@@ -1917,12 +1923,14 @@ forward, including a run without a plan.
 
 ### The way back to `pin-17`
 
-While version 4 is the shadow, restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its
-two version 4 tests from the parent of the raise in one rule pull request. Keep both workflows
-and configuration version 7. Once version 4 is required, its files are fixed while in use.
-Return to version 3 first if the repair must change them.
-The old gate requires a plan digest whenever it receives the history folder.
-The old wrapper again omits history without a plan and fails V's job on a domain refusal.
+If version 4 is required, first [return to version 3](#returning-the-required-workflow-to-version-3).
+With version 3 required, restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its two tests
+from the parent of the raise in one rule pull request. Keep the workflows and configuration
+version 7 unchanged. The old wrapper again omits history without a plan and fails V's job
+on a domain refusal.
+
+Keep the `pin-17` clone and pass it as `--preceding-tool` when submitting the exact recovery
+through the base launcher. Without that option the launcher refuses with `preceding_tool_missing`.
 
 ## Raising the pin to `pin-19`
 
@@ -1947,6 +1955,14 @@ Submit it through the base launcher with `--preceding-tool` pointing to the reta
 `pin-18` supports the [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c).
 P can plan verification in parts. V writes a manifest even on a domain refusal (exit 1).
 G accepts the ordered part digests and judges growth. It writes history even without a plan.
+
+In [team mode without a queue](../design/gate-command.md#team-mode-without-a-queue), `pin-18`
+cannot transfer a confirmation after the base moves, even when the selection still matches
+and the change has no test impact (M7.14v).
+
+The local CLI also loses [known failures by test case](../design/verify-known-failing.md)
+(M4.P4k). It cannot use an approved list bound to the base commit, step, file and case to
+report expected failures or omit a step whose cases are all on the list.
 
 ## Returning the required workflow to version 3
 
