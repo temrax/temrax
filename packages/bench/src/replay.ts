@@ -22,9 +22,11 @@ function requestMerge(directory: string, { id, base, head, tree }: MergeRequest)
   throw new Error('Merge process failed: ' + (result.signal ?? result.stderr));
 }
 
-async function play(root: string, task: AgentDocument) {
+export async function playShelf(
+  task: AgentDocument,
+  shelf: Awaited<ReturnType<typeof createShelf>>,
+) {
   const answers = recordedAnswers(task);
-  const shelf = await createShelf(root, task.initialState);
   const events: unknown[] = [];
   for (const answer of answers) {
     const { action, pull } = answer;
@@ -88,7 +90,9 @@ export async function replay(
   }
   const expected: ReplayExpectation = assessment.oracle.expected;
   const { events, observed } =
-    agent.initialState === 'toy-team-shelf' ? await playTeam(root, agent) : await play(root, agent);
+    agent.initialState === 'toy-team-shelf'
+      ? await playTeam(root, agent)
+      : await playShelf(agent, await createShelf(root, agent.initialState));
   assert.deepEqual(observed, expected);
   return JSON.stringify({ task: agent.id, events, observed }) + '\n';
 }
