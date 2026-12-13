@@ -21,6 +21,7 @@ import {
   resolveChain,
   resolveCommit,
   VerifyRefusal,
+  type ContractChain,
   type GitRepository,
 } from '@temrax/verify';
 import { refCollisions } from './refs.ts';
@@ -48,7 +49,6 @@ export type PublishedRefusalCode =
   | 'foreign_record'
   | 'choice_conflict'
   | 'contract_unstored'
-  | 'approver_revision'
   | 'contract_chain_unauthorized'
   | 'stores_moved'
   | 'git_failed';
@@ -67,6 +67,8 @@ export type PublishedAnswer =
       readonly tips: readonly PublishedTip[];
       /** How many records each published store holds, by ref. */
       readonly counts: Readonly<Record<string, number>>;
+      /** A change of approvers can disqualify a package. Every digest of that package is blocked. */
+      readonly unauthorizedContracts?: ReadonlyMap<string, PublishedRefusal>;
     }
   | { readonly status: 'refused'; readonly reason: PublishedRefusal };
 
@@ -148,13 +150,19 @@ async function reading<T>(ref: string, read: () => Promise<T>): Promise<T> {
 const choiceKey = (choice: ContractChoice) =>
   [choice.repository, String(choice.pullRequest), choice.head].join('\0');
 
+interface CheckedStore {
+  readonly tip: string | null;
+  readonly count: number;
+  readonly unauthorizedContracts?: ReadonlyMap<string, PublishedRefusal>;
+}
+
 /** A governance store: every record of `repository` and at most one choice per head. */
 async function checkGovernanceStore(
   git: GitRepository,
   ref: string,
   kind: PublishedKind,
   repository: string,
-): Promise<{ readonly tip: string | null; readonly count: number }> {
+): Promise<CheckedStore> {
   const store = await reading(ref, () => readPublishedGovernanceStore(git, kind));
   const choices = new Map<string, string>();
   for (const { digest, record } of store.records) {
@@ -173,40 +181,40 @@ async function checkGovernanceStore(
   return { tip: store.tip, count: store.records.length };
 }
 
-/**
- * The contract store: no revision an approver authorized (the approver account form is open until
- * stage 1b), and every package's chain whole and authorized with the base's approvers.
- */
+function chainRefusal(
+  ref: string,
+  name: string,
+  chain: Extract<ContractChain, { outcome: 'unauthorized' }>,
+): Refused {
+  return new Refused('contract_chain_unauthorized', ref, {
+    package: name,
+    revision: chain.revision,
+    reason: chain.reason,
+  });
+}
+
+/** A broken chain or an unapproved narrowing still breaks the projection. Membership in the
+ * base's approver list can change independently of the append-only history. */
 async function checkContractStore(
   git: GitRepository,
   ref: string,
   approvers: readonly string[],
-): Promise<{ readonly tip: string | null; readonly count: number }> {
+): Promise<CheckedStore> {
   const store = await reading(ref, () => readPublishedContracts({ ...git, ref }));
-  const approved = store.revisions.find((revision) => revision.head.authorizer.role === 'approver');
-  if (approved !== undefined)
-    throw new Refused('approver_revision', ref, {
-      package: approved.head.package,
-      revision: approved.head.revision,
-    });
-  const packages = [...new Set(store.revisions.map((revision) => revision.head.package))].sort();
-  for (const name of packages) {
-    const chain = resolveChain(store.revisions, name, approvers);
-    if (chain.outcome === 'unauthorized')
-      throw new Refused('contract_chain_unauthorized', ref, {
-        package: name,
-        revision: chain.revision,
-        reason: chain.reason,
-      });
+  const unauthorizedContracts = new Map<string, PublishedRefusal>();
+  const packages = Map.groupBy(store.revisions, ({ head }) => head.package);
+  for (const [name, revisions] of packages) {
+    const chain = resolveChain(revisions, name, approvers, 'integrity-first');
+    if (chain.outcome !== 'unauthorized') continue;
+    const refusal = chainRefusal(ref, name, chain);
+    if (chain.reason !== 'approver_unlisted') throw refusal;
+    for (const { digest } of revisions) unauthorizedContracts.set(digest, refusal.reason);
   }
-  return { tip: store.tip, count: store.revisions.length };
+  return { tip: store.tip, count: store.revisions.length, unauthorizedContracts };
 }
 
 /** The approval store: whole, in the store form, only grown, every record read exactly. */
-async function checkApprovalStore(
-  git: GitRepository,
-  ref: string,
-): Promise<{ readonly tip: string | null; readonly count: number }> {
+async function checkApprovalStore(git: GitRepository, ref: string): Promise<CheckedStore> {
   const store = await reading(ref, () => readPublishedApprovals({ ...git, ref }));
   return { tip: store.tip, count: store.records.length };
 }
@@ -214,8 +222,8 @@ async function checkApprovalStore(
 /**
  * Checks the projection in `git` for `repository` under the base's configuration: every published
  * store whole, in the store form, only grown, every record read exactly and of this repository, at
- * most one contract choice per head, and the contract chains authorized without an approver
- * revision. The tips are read before and after the stores and must not move. Answers every
+ * most one contract choice per head. Check the chosen digest against unauthorizedContracts.
+ * The tips are read before and after the stores and must not move. Answers every
  * published ref with its tip, or the first refusal; it writes nothing.
  */
 export async function checkPublishedRecords(
@@ -229,6 +237,7 @@ export async function checkPublishedRecords(
     const before = await tipLines(git, names);
     const tips: PublishedTip[] = [];
     const counts: Record<string, number> = {};
+    let unauthorizedContracts: ReadonlyMap<string, PublishedRefusal> | undefined;
     const { approvers } = mergeGovernanceSettings(config);
     for (const { ref, holds } of refs) {
       const checked =
@@ -239,6 +248,8 @@ export async function checkPublishedRecords(
             : await checkGovernanceStore(git, ref, holds, repository);
       tips.push({ ref, commit: checked.tip });
       counts[ref] = checked.count;
+      if (checked.unauthorizedContracts?.size)
+        unauthorizedContracts = checked.unauthorizedContracts;
     }
     // Read again: no ref moved while the stores were read, and each reader read the tip listed.
     const after = await tipLines(git, names);
@@ -248,7 +259,12 @@ export async function checkPublishedRecords(
       tips.some((tip) => (listed.get(tip.ref) ?? null) !== tip.commit)
     )
       throw new Refused('stores_moved', null);
-    return { status: 'checked', tips, counts };
+    return {
+      status: 'checked',
+      tips,
+      counts,
+      ...(unauthorizedContracts && { unauthorizedContracts }),
+    };
   } catch (error) {
     if (error instanceof Refused) return { status: 'refused', reason: error.reason };
     throw error;
@@ -271,11 +287,10 @@ export type ChoiceAnswer =
 
 /**
  * Writes the contract choice for one pull request head into its store, under the base's
- * configuration. The chosen contract must be a revision of the configuration's contract store
- * (`contract_unstored` otherwise), or no run could read it; whether it is its package's latest
- * authorized revision is the gate's judgement. A head has one choice: another contract for a head
- * that has one refuses `choice_conflict`, and the operator pushes a new head. The same choice again
- * changes nothing.
+ * configuration. The writer refuses a missing revision (`contract_unstored`) or an unauthorized
+ * chain for the chosen package (`contract_chain_unauthorized`). The gate judges whether the
+ * revision is the latest. Choosing another contract for the same head refuses `choice_conflict`.
+ * The operator must push a new head to change the choice. Repeating the choice changes nothing.
  */
 export async function writeContractChoice(
   git: GitRepository,
@@ -297,8 +312,16 @@ export async function writeContractChoice(
     const { revisions } = await reading(contractRef, () =>
       readPublishedContracts({ ...git, ref: contractRef }),
     );
-    if (!revisions.some((revision) => revision.digest === record.contract))
-      throw new Refused('contract_unstored', contractRef, { digest: record.contract });
+    const chosen = revisions.find((revision) => revision.digest === record.contract);
+    if (!chosen) throw new Refused('contract_unstored', contractRef, { digest: record.contract });
+    const name = chosen.head.package;
+    const chain = resolveChain(
+      revisions,
+      name,
+      mergeGovernanceSettings(config).approvers,
+      'integrity-first',
+    );
+    if (chain.outcome === 'unauthorized') throw chainRefusal(contractRef, name, chain);
     const added = await reading(ref, () =>
       gitGovernanceStore(git, 'contract-choice').add(record, (stored) => {
         const other = stored.find(

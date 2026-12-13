@@ -87,6 +87,8 @@ export async function gateRecords(argv: readonly string[], host: Host): Promise<
   if (chosen.status === 'refused') return refused(chosen.reason);
   const checked = await checkPublishedRecords(git, config, name);
   if (checked.status === 'refused') return refused(checked.reason);
+  const unauthorized = checked.unauthorizedContracts?.get(digest);
+  if (unauthorized) return refused(unauthorized);
   return out(EXIT.passed, {
     outcome: 'checked',
     choice: { digest: chosen.digest, repeated: chosen.repeated },
