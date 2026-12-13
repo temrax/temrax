@@ -62,13 +62,7 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = [
-  'packages/schema/observer-event-v4.schema.json',
-  'packages/schema/observer-team-ref-v1.schema.json',
-  'packages/schema/observer-team-report-v1.schema.json',
-  'packages/schema/review-role-result-v3.schema.json',
-  'packages/schema/review-verdict-v3.schema.json',
-];
+const PENDING_PATHS: readonly string[] = [];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));

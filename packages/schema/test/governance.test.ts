@@ -78,7 +78,13 @@ test('claim 8: each kind reads its example and refuses an unknown version beside
   for (const kind of governanceRecordKinds) {
     const record = example(kind);
     assert.deepEqual(parseGovernanceRecord(json(record), kind), record, kind);
-    const next = kind === 'gate-decision' || kind === 'contract-choice' ? 2 : 3;
+    const next = {
+      verdict: 4,
+      'role-result': 4,
+      acceptance: 3,
+      'gate-decision': 2,
+      'contract-choice': 2,
+    }[kind];
     assert.equal(outcome({ ...record, schemaVersion: next }, kind), 'unsupported_version', kind);
     assert.equal(outcome({ ...record, schemaVersion: 0 }, kind), 'invalid_document', kind);
     assert.equal(outcome({ ...record, schemaVersion: '1' }, kind), 'invalid_document', kind);

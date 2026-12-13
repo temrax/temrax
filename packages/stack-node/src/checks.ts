@@ -13,7 +13,7 @@ import type { CheckKind } from '@temrax/schema/config';
 import { stepDraftIsCanonical } from '@temrax/schema/verify';
 import { readBuildConfiguration, type BuildConfigurationGap } from './build-configuration.ts';
 import { launcherIdentity, projectLockfile, projectTools } from './launchers.ts';
-import type { Lockfile } from './lockfile.ts';
+import type { Lockfile, LockfileGap } from './lockfile.ts';
 
 /** The check kinds a trusted configuration may require (`evidence.stack.checks`), sorted. */
 export const checkKinds: readonly CheckKind[] = Object.freeze([
@@ -51,7 +51,7 @@ export type CheckRefusalReason =
   | 'build_missing'
   | 'format_tool_unavailable'
   | 'lint_tool_unavailable'
-  /** A tool's identity is not read exactly: no pnpm lockfile of version 9, or outside its form. */
+  /** A tool's identity cannot be read exactly from a single supported lockfile. */
   | 'launcher_unknown'
   | 'target_not_carried';
 
@@ -62,8 +62,8 @@ export type CheckSteps =
       readonly reason: CheckRefusalReason;
       /** The target folder or configuration file the reason is about, `null` for the project. */
       readonly target: string | null;
-      /** The build configuration's gap, for `build_configuration_unread`. */
-      readonly gap: BuildConfigurationGap | null;
+      /** Detail for a build configuration or an npm lockfile refusal. */
+      readonly gap: BuildConfigurationGap | LockfileGap | null;
     };
 
 export interface CheckInput {
@@ -90,12 +90,12 @@ const pathPattern =
 class Refused extends Error {
   readonly reason: CheckRefusalReason;
   readonly target: string | null;
-  readonly gap: BuildConfigurationGap | null;
+  readonly gap: BuildConfigurationGap | LockfileGap | null;
 
   constructor(
     reason: CheckRefusalReason,
     target: string | null,
-    gap: BuildConfigurationGap | null = null,
+    gap: BuildConfigurationGap | LockfileGap | null = null,
   ) {
     super(reason);
     this.reason = reason;
@@ -192,12 +192,15 @@ function outputFolder(folder: string, file: string, kept: readonly string[]): st
 /** The lockfile, read once when a step first needs a tool; `launcher_unknown` when it is not read. */
 type Tools = () => Lockfile;
 
-function toolsOf(root: string): Tools {
+function toolsOf(root: string, folders: readonly string[]): Tools {
   let read: Lockfile | null = null;
   return () => {
     if (read === null) {
-      const found = projectLockfile(root);
-      if (found.outcome !== 'read') throw new Refused('launcher_unknown', 'pnpm-lock.yaml');
+      const found = projectLockfile(root, folders);
+      if (found.outcome !== 'read') {
+        if (found.file === undefined) throw new Refused('launcher_unknown', 'pnpm-lock.yaml');
+        throw new Refused('launcher_unknown', found.file, found.gap);
+      }
       read = found.lockfile;
     }
     return read;
@@ -360,7 +363,7 @@ export function checkSteps(input: CheckInput): CheckSteps {
     if (input.workspaces.outcome !== 'found') throw new Refused('workspaces_unknown', null);
     const folders = input.workspaces.folders;
     const taken = new Set<string>();
-    const tools = toolsOf(root);
+    const tools = toolsOf(root, folders);
     const typecheck = typecheckSteps(root, tools, ['.', ...folders], taken);
     if (required.has('typecheck')) {
       if (typecheck.length === 0) throw new Refused('typecheck_missing', null);

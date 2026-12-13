@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,15 @@ import {
   CommandRefused,
   hostSeams,
   readSubmitAnswer,
-  submitToQueue,
+  appClient,
+  appCredentials,
+  appResult,
+  personalResult,
+  submitSteps,
+  type Steps,
+  type AppCredentials,
+  type AppClient,
+  type Target,
   type GhSeams,
   type SubmitState,
 } from './checked-gh.ts';
@@ -67,7 +76,7 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 //
 //   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
 //        --contract <file> --green <digest> --tool <dir> [--preceding-tool <dir>] [--git <file>]
-//        [--gh <file>]
+//        [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 //
 // The confirmation (stage 1b, REQ-VERIFY-024): the architect confirms the merge predicted for the
 // head with `temrax verify confirm` in the architect's own session; the launcher only asks the pinned
@@ -109,6 +118,8 @@ const OPTIONS = {
   '--preceding-tool': 'value',
   '--git': 'value',
   '--gh': 'value',
+  '--github-app-id': 'value',
+  '--github-app-key': 'value',
 } as const;
 type OptionName = keyof typeof OPTIONS;
 
@@ -138,6 +149,7 @@ export interface LauncherInput {
   readonly precedingTool: string | null;
   readonly git: string;
   readonly gh: string;
+  readonly app?: AppCredentials;
 }
 
 export function parseOptions(
@@ -173,8 +185,20 @@ export function parseOptions(
       throw new LauncherRefusal('invalid_option', `option ${name} takes an absolute path`);
     return resolve(value);
   };
+  let app: AppCredentials | undefined;
+  try {
+    app = appCredentials(values.get('--github-app-id'), values.get('--github-app-key'));
+  } catch {
+    throw new LauncherRefusal(
+      'invalid_option',
+      'expected a GitHub App ID and an absolute key file',
+    );
+  }
+  if (app && values.has('--gh'))
+    throw new LauncherRefusal('invalid_option', 'the GitHub App cannot be combined with --gh');
   const windows = platform === 'win32';
   return {
+    ...(app ? { app } : {}),
     number: required('--pull-request', NUMBER),
     expectedHead: required('--expected-head', COMMIT),
     repository: path('--repository'),
@@ -299,10 +323,29 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * The stage of the gate in the base's configuration: the stage plan's last `gate` record must be
- * `observing`, and the configuration's own effect level of the gate must say `observing` too.
+ * A team base must pass the project reader with the required server gate. Its gate
+ * effect is required even when omitted. Single-user bases still need explicit observation.
  */
 export function checkGateStage(config: unknown): void {
+  if (isRecord(config) && isRecord(config.operation) && config.operation.mode === 'team') {
+    try {
+      const { resolveConfig }: typeof import('../packages/core/src/config.ts') = createRequire(
+        import.meta.url,
+      )('../packages/core/src/config.ts');
+      resolveConfig({ project: JSON.stringify(config) });
+    } catch {
+      throw new LauncherRefusal(
+        'config_unreadable',
+        'the base does not define a valid team project',
+      );
+    }
+    if (queueGateStageOf(config) !== 'required')
+      throw new LauncherRefusal(
+        'queue_gate_stage_refused',
+        'team submission needs a required queue gate',
+      );
+    return;
+  }
   const records =
     isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : undefined;
   const gate = Array.isArray(records)
@@ -360,6 +403,10 @@ export function queueGateStageOf(config: unknown): QueueGateStage {
  * at the commit in the tool checkout, or nothing. A failure of Git refuses as an unknown pin.
  */
 export function pinHoldsPreliminary(git: string, tool: string, pin: Pin): boolean {
+  return pinHoldsFile(git, tool, pin, PRELIMINARY_PATH);
+}
+
+function pinHoldsFile(git: string, tool: string, pin: Pin, file: string): boolean {
   const answer = gitAnswer(git, tool, [
     '--no-replace-objects',
     '--literal-pathspecs',
@@ -367,7 +414,7 @@ export function pinHoldsPreliminary(git: string, tool: string, pin: Pin): boolea
     '-z',
     pin.commit,
     '--',
-    PRELIMINARY_PATH,
+    file,
   ]);
   if (answer === null)
     throw new LauncherRefusal(
@@ -375,7 +422,7 @@ export function pinHoldsPreliminary(git: string, tool: string, pin: Pin): boolea
       `the tree of ${pin.tag} could not be read`,
       'git_failed',
     );
-  return regularFileOf(answer.toString('utf8'), PRELIMINARY_PATH) !== null;
+  return regularFileOf(answer.toString('utf8'), file) !== null;
 }
 
 /**
@@ -464,12 +511,26 @@ export function prepare(
   checkGateStage(config);
   // The path comes from the base's stage plan, for a head of the recovery class too (record 0016,
   // decision 4: the stage plan is read from the base, never from the head).
-  const queueGate = queueGateStageOf(recovery === null ? config : configAt(base));
+  const baseConfig = recovery === null ? config : configAt(base);
+  const queueGate = queueGateStageOf(baseConfig);
+  if (
+    recovery &&
+    [config, baseConfig].some(
+      (value) => isRecord(value) && isRecord(value.operation) && value.operation.mode === 'team',
+    ) &&
+    queueGate !== 'required'
+  )
+    throw new LauncherRefusal(
+      'queue_gate_stage_refused',
+      'team recovery needs a required queue gate',
+    );
   if (queueGate === 'required' && !pinHoldsPreliminary(git, tool, pin))
     throw new LauncherRefusal(
       'pin_unsupported',
       `the queue gate is required at the base and ${pin.tag} has no preliminary judgement`,
     );
+  if (input.app && !pinHoldsFile(git, tool, pin, 'packages/vcs-github/src/installation.ts'))
+    throw new LauncherRefusal('pin_unsupported', 'the judging pin lacks GitHub App support');
   return { base, pin, tool, recovery, queueGate };
 }
 
@@ -479,6 +540,8 @@ export function gateArguments(
   prepared: Prepared,
   repositoryName: string,
 ): string[] {
+  if (input.app)
+    throw new LauncherRefusal('pin_unsupported', 'the plain gate does not support GitHub Apps');
   return [
     join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
     'gate',
@@ -1067,8 +1130,9 @@ export function preliminaryArguments(
     input.contract,
     '--git',
     input.git,
-    '--gh',
-    input.gh,
+    ...(input.app
+      ? ['--github-app-id', String(input.app.appId), '--github-app-key', input.app.privateKeyPath]
+      : ['--gh', input.gh]),
   ];
 }
 
@@ -1082,7 +1146,7 @@ export function runPinnedPreliminary(
     cwd: tool,
     env: environment,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', argv.includes('--github-app-key') ? 'ignore' : 'inherit'],
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -1188,11 +1252,44 @@ export function launch(
   self: ReadonlyMap<string, Buffer>,
   platform: NodeJS.Platform = process.platform,
 ): number {
+  if (input.app) throw new CommandRefused('an installation needs the app launcher');
+  return personalResult(launchSteps(input, searchList, seams, self, platform, seams.readTarget()));
+}
+
+export async function launchCommand(
+  input: LauncherInput,
+  searchList: SearchList,
+  seams: LauncherSeams,
+  self: ReadonlyMap<string, Buffer>,
+): Promise<number> {
+  if (!input.app) return launch(input, searchList, seams, self);
   const target = seams.readTarget();
+  const app = await appClient(target, input.app, seams.transport);
+  return appResult(launchSteps(input, searchList, seams, self, process.platform, target, app));
+}
+
+function* launchSteps(
+  input: LauncherInput,
+  searchList: SearchList,
+  seams: LauncherSeams,
+  self: ReadonlyMap<string, Buffer>,
+  platform: NodeJS.Platform,
+  target: Target,
+  app?: AppClient,
+): Steps<number> {
   let prepared: PreparedLaunch;
   try {
-    const state = readSubmitAnswer(seams.readSubmitState(input.number, target));
+    const state = readSubmitAnswer(
+      app ? yield app.readSubmitState(input.number) : seams.readSubmitState(input.number, target),
+    );
     prepared = prepare(input, state, self, platform);
+    // Only the preliminary gate understands installation credentials. A plain observing
+    // gate could reject its arguments without stopping an enqueue.
+    if (app && prepared.queueGate !== 'required')
+      throw new LauncherRefusal(
+        'queue_gate_stage_refused',
+        'app submission needs a required queue gate',
+      );
   } catch (error) {
     if (!(error instanceof LauncherRefusal)) throw error;
     seams.line({
@@ -1221,7 +1318,7 @@ export function launch(
     temporary = null;
   }
   try {
-    return submitOnPath(
+    return yield* submitOnPath(
       input,
       searchList,
       seams,
@@ -1229,6 +1326,7 @@ export function launch(
       prepared,
       temporary === null ? process.env : childEnvironment(temporary),
       temporary === null,
+      app,
     );
   } finally {
     if (temporary !== null)
@@ -1240,7 +1338,7 @@ export function launch(
   }
 }
 
-function submitOnPath(
+function* submitOnPath(
   input: LauncherInput,
   searchList: SearchList,
   seams: LauncherSeams,
@@ -1248,7 +1346,8 @@ function submitOnPath(
   prepared: PreparedLaunch,
   environment: NodeJS.ProcessEnv,
   sessionTemporary: boolean,
-): number {
+  app?: AppClient,
+): Steps<number> {
   const required = prepared.queueGate === 'required';
   let gate: GateRun | null = null;
   let preliminary: GateRun | null = null;
@@ -1264,7 +1363,20 @@ function submitOnPath(
   // today's line.
   const answered = () =>
     required
-      ? { queueGate: prepared.queueGate, ...record, preliminary, confirmation, records, attempts }
+      ? {
+          queueGate: prepared.queueGate,
+          ...record,
+          preliminary:
+            app && preliminary
+              ? {
+                  exit: preliminary.exit,
+                  pending: preliminaryStop(preliminary, input, prepared) === null,
+                }
+              : preliminary,
+          confirmation,
+          records,
+          attempts,
+        }
       : {
           ...record,
           gate,
@@ -1293,11 +1405,12 @@ function submitOnPath(
     ));
   let submit: number;
   try {
-    submit = submitToQueue(
+    submit = yield* submitSteps(
       { number: input.number, expectedHead: input.expectedHead },
       target,
       searchList,
       seams,
+      app,
       {
         base: prepared.base,
         run: () => {
@@ -1336,14 +1449,15 @@ function submitOnPath(
     );
   } catch (error) {
     if (error instanceof LauncherStop) {
-      seams.line({ launcher: 'stopped', ...answered(), stop: error.stop });
+      const stop = app && error.stop.step === 'preliminary' ? { step: 'preliminary' } : error.stop;
+      seams.line({ launcher: 'stopped', ...answered(), stop });
       return 2;
     }
     if (!(error instanceof CommandRefused) && !(error instanceof HookBlocked)) throw error;
     seams.line({
       launcher: 'submit_refused',
       ...answered(),
-      message: printable(error.message),
+      message: app ? 'GitHub App submission refused' : printable(error.message),
     });
     return 2;
   }
@@ -1357,7 +1471,7 @@ function ownFiles(): Map<string, Buffer> {
   return new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(root, path))]));
 }
 
-function main(args: readonly string[]): number {
+async function main(args: readonly string[]): Promise<number> {
   let input: LauncherInput;
   try {
     input = parseOptions(args);
@@ -1373,7 +1487,7 @@ function main(args: readonly string[]): number {
   // The launcher's one output line also says whether this run enqueued: only then the gate ran, or
   // under a required queue gate the preliminary judgement (its line has no gate field).
   let written: Record<string, unknown> | null = null;
-  const exit = launch(
+  const exit = await launchCommand(
     input,
     searchList,
     {
@@ -1404,7 +1518,7 @@ function main(args: readonly string[]): number {
 
 if (import.meta.main) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     const say = (text: string) => process.stderr.write(`pinned-gate: ${text}\n`);
     if (error instanceof CommandRefused) say(`refused: ${error.message}`);

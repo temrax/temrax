@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
-import { resolveConfig } from '@temrax/core/config';
+import { fromVersion5, resolveConfig } from '@temrax/core/config';
 import type { PlanApprovalV3 } from '@temrax/schema/verify';
 import {
   admitPlan,
+  approvalAccountAllowed,
   checkApproval,
   isConfirmation,
   serverApproval,
@@ -30,6 +31,19 @@ test('team admission and confirmation lookup require an account, including in a 
     subject: null,
     growth: { initial: old.scaffold, previous: null, decision: 'within', approver: null },
   };
+  assert.ok(fromVersion5(config));
+  const bot = { ...actor, account: 'toy-owner[bot]' };
+  const injected = {
+    ...config,
+    mergeGovernance: { ...config.mergeGovernance, approvers: ['Toy-Owner', bot.account] },
+  };
+  const growth = { ...approval.growth, decision: 'approved', approver: actor } as const;
+  assert.ok(approvalAccountAllowed({ ...approval, growth }, injected));
+  assert.equal(approvalAccountAllowed({ ...approval, approver: bot }, injected), false);
+  assert.equal(
+    approvalAccountAllowed({ ...approval, growth: { ...growth, approver: bot } }, injected),
+    false,
+  );
   const bundle = { contract, basePlan: plan, scaffold };
   const lookup = () => storedConfirmations(store, subject, old.binding.contract, config);
   const legacy = await storeApproval(store, {

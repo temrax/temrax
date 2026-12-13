@@ -60,9 +60,15 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import {
+  APP_OPTIONS,
+  commonFolder,
+  readPull as readAdapterPull,
+  VCS_OPTIONS,
+  pullVcsChoice,
+} from './pull-vcs.ts';
+import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
-import { commonFolder, readPull as readAdapterPull, VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
-import type { VcsChoice } from './pull-vcs.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -95,10 +101,18 @@ export const GATE_OPTIONS = { ...PULL_OPTIONS, '--green': 'value', '--checkout':
  * The options of `temrax gate --preliminary` (row M7.7a): the pull request's, without a green record
  * or a checkout, so `--green` and `--checkout` are refused as unknown options.
  */
-export const GATE_PRELIMINARY_OPTIONS = { ...PULL_OPTIONS, '--preliminary': 'flag' } as const;
+export const GATE_PRELIMINARY_OPTIONS = {
+  ...PULL_OPTIONS,
+  ...APP_OPTIONS,
+  '--preliminary': 'flag',
+} as const;
 
 /** The options of `temrax gate accept`: no account, no answer; the approver types at a terminal. */
-export const GATE_ACCEPT_OPTIONS = { ...PULL_OPTIONS, '--surface': 'list' } as const;
+export const GATE_ACCEPT_OPTIONS = {
+  ...PULL_OPTIONS,
+  ...APP_OPTIONS,
+  '--surface': 'list',
+} as const;
 
 const DIGEST = /^[0-9a-f]{64}$/u;
 const SURFACE = /^[a-z][a-z0-9_-]{0,63}$/u;
@@ -120,8 +134,7 @@ interface Delivery {
   readonly contract: ContractHead;
   /** The record digest of the contract head: the delivery's contract. */
   readonly digest: string;
-  /** The adapter and, with GitHub's, its `gh` executable. */
-  readonly adapter: VcsChoice;
+  readonly adapter: PullVcsChoice;
   readonly ci: CiChoice;
 }
 
@@ -129,7 +142,7 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const name = repositoryName(requiredValue(options, '--repository-name'));
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
-  const adapter = vcsChoice(host, options);
+  const adapter = pullVcsChoice(host, options);
   const ci = ciChoice(options);
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
@@ -749,6 +762,8 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
     return exit;
   };
   const team = operationSettings(configuration.config).mode === 'team';
+  if (!team && 'appId' in delivery.adapter)
+    throw new CliRefusal('invalid_option', 'a GitHub App cannot supply a typed acceptance');
   terminal.show(
     acceptanceText(
       delivery,

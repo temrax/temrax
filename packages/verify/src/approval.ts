@@ -4,7 +4,7 @@ import {
   operationSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
-import { isVcsAccount } from '@temrax/core/vcs';
+import { isListedPerson, isVcsAccount, sameVcsAccount } from '@temrax/core/vcs';
 import type {
   BasePlan,
   Confirmation,
@@ -25,9 +25,8 @@ export function approvalAccountAllowed(approval: PlanApproval, config: Effective
   const growth = approval.growth.approver;
   return (
     growth === null ||
-    mergeGovernanceSettings(config).approvers.some(
-      (account) => account.toLowerCase() === growth.account.toLowerCase(),
-    )
+    (sameVcsAccount(growth.account, approval.approver.account) &&
+      isListedPerson(growth.account, mergeGovernanceSettings(config).approvers))
   );
 }
 

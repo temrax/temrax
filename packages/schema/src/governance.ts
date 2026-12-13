@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import verdictV3 from '../review-verdict-v3.schema.json' with { type: 'json' };
 import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
 import verdictV1 from '../review-verdict-v1.schema.json' with { type: 'json' };
+import roleResultV3 from '../review-role-result-v3.schema.json' with { type: 'json' };
 import roleResultV2 from '../review-role-result-v2.schema.json' with { type: 'json' };
 import roleResultV1 from '../review-role-result-v1.schema.json' with { type: 'json' };
 import acceptanceV2 from '../gate-acceptance-v2.schema.json' with { type: 'json' };
@@ -35,6 +37,7 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
     new Map([
       [1, compileResultSchema(verdictV1)],
       [2, compileResultSchema(verdictV2)],
+      [3, compileResultSchema(verdictV3)],
     ]),
   ],
   [
@@ -42,6 +45,7 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
     new Map([
       [1, compileResultSchema(roleResultV1)],
       [2, compileResultSchema(roleResultV2)],
+      [3, compileResultSchema(roleResultV3)],
     ]),
   ],
   [

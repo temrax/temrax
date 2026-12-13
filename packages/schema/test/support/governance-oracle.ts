@@ -206,8 +206,8 @@ function integerWithin(token: string, minimum: bigint, maximum: bigint): boolean
   return signed >= minimum && signed <= maximum;
 }
 
-/** Team accounts open version 2 for the three human records. */
-function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 {
+/** Only the developer records have a third version. */
+function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 | 3 {
   if (root.type !== 'object') return 'invalid_document';
   const version = root.members.get('schemaVersion');
   if (version === undefined || version.type !== 'number') return 'invalid_document';
@@ -215,7 +215,9 @@ function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome |
   if (!value.integer) return 'invalid_document';
   if (value.magnitude === 0n || value.negative) return 'invalid_document';
   if (value.magnitude === 1n) return 1;
-  return value.magnitude === 2n && kind !== 'gate-decision' ? 2 : 'unsupported_version';
+  const review = kind === 'verdict' || kind === 'role-result';
+  if (value.magnitude === 2n && (review || kind === 'acceptance')) return 2;
+  return value.magnitude === 3n && review ? 3 : 'unsupported_version';
 }
 
 // Forms of the note's table.
@@ -386,8 +388,16 @@ const reviewParts: Readonly<Record<string, Shape>> = {
   readProfile: oneOf('strict', 'non-strict'),
 };
 
-function shapesFor(version: 1 | 2): ReadonlyMap<string, Shape> {
-  const team = version === 1 ? nullValue : recordOf({ account: matching(accountForm) });
+function shapesFor(version: 1 | 2 | 3): ReadonlyMap<string, Shape> {
+  const account = textIn((login) => {
+    if (accountForm.test(login)) return true;
+    if (version !== 3 || !login.endsWith('[bot]')) return false;
+    const slug = login.slice(0, -5);
+    return (
+      slug.length >= 1 && slug.length <= 95 && !slug.startsWith('-') && !/[^a-z0-9-]/.test(slug)
+    );
+  });
+  const team = version === 1 ? nullValue : recordOf({ account });
   return new Map([
     [
       'verdict',
@@ -479,7 +489,7 @@ function shapesFor(version: 1 | 2): ReadonlyMap<string, Shape> {
     ],
   ]);
 }
-const shapes = { 1: shapesFor(1), 2: shapesFor(2) };
+const shapes = { 1: shapesFor(1), 2: shapesFor(2), 3: shapesFor(3) };
 
 // Rules, read on a plain copy once the shape holds.
 type Plain = null | boolean | string | readonly Plain[] | { readonly [key: string]: Plain };

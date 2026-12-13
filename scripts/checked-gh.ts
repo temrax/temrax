@@ -15,6 +15,9 @@
 //   node scripts/checked-gh.ts pr update-branch <number>
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 //
+// Append --github-app-id <id> --github-app-key <absolute-file> for pr create --draft
+// --head <branch>, pr ready or pr submit on github.com. Without them only gh is used.
+//
 // `pr merge` is refused: a direct merge passes neither the merge queue nor the gate. `pr submit`
 // queues; once the stage plan at the tip of the base branch names the gate, it is refused as well
 // and `scripts/pinned-gate.ts` is the entrance, which runs the pinned gate inside the same submit.
@@ -42,6 +45,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import type { GitHubAppOptions } from '../packages/vcs-github/src/installation.ts';
 import { checkText } from '../.githooks/lib/checks.ts';
 import { requireGitleaks } from '../.githooks/lib/gitleaks.ts';
 import { HookBlocked } from '../.githooks/lib/process.ts';
@@ -103,7 +107,183 @@ export interface MergingAccount {
   readonly login: string;
 }
 
+export interface AppCredentials {
+  readonly appId: number;
+  readonly privateKeyPath: string;
+}
+
+export function appCredentials(id?: string, key?: string): AppCredentials | undefined {
+  if (id === undefined && key === undefined) return undefined;
+  if (
+    !id ||
+    !/^[1-9][0-9]*$/u.test(id) ||
+    !Number.isSafeInteger(Number(id)) ||
+    !key ||
+    !path.isAbsolute(key) ||
+    key.includes('\0')
+  )
+    throw new CommandRefused('a GitHub App needs a positive ID and an absolute key file');
+  return { appId: Number(id), privateKeyPath: key };
+}
+
+type Transport = NonNullable<GitHubAppOptions['transport']>;
+const API = 'https://api.github.com';
+const READY =
+  'mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }';
+
+function appFailure(): CommandRefused {
+  return new CommandRefused('GitHub App request failed or returned an invalid answer');
+}
+
+/** Keep installation headers inside one client. Only the adapter authenticates and checks
+ * the viewer. REST requests to the same origin share the headers of that verified session. */
+export async function appClient(
+  target: Target,
+  credentials: AppCredentials,
+  transport: Transport = fetch,
+) {
+  const [owner = '', name = ''] = target.repository.split('/');
+  if (
+    target.host !== 'github.com' ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/u.test(target.repository) ||
+    [owner, name].some((part) => part === '.' || part === '..')
+  )
+    throw new CommandRefused('invalid GitHub App target');
+  let defaults: Headers | undefined;
+  const { openInstallation } = await import('../packages/vcs-github/src/installation.ts');
+  const session = await openInstallation(
+    { ...target, owner, name, target: QUEUE_BRANCH },
+    {
+      ...credentials,
+      transport(url, init) {
+        if (url === API + '/graphql') defaults = new Headers(init.headers);
+        return transport(url, init);
+      },
+    },
+  ).catch(() => {
+    throw appFailure();
+  });
+  const repository = '/repos/' + target.repository;
+  async function rest(endpoint: string, body?: object, html = false) {
+    try {
+      if (!defaults) throw appFailure();
+      const headers = new Headers(defaults);
+      if (html) headers.set('Accept', 'text/html');
+      const response = await transport(API + endpoint, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      if (response.status !== (body && !html ? 201 : 200) || !response.body) throw appFailure();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > GH_OUTPUT_BYTES) throw appFailure();
+        chunks.push(chunk);
+      }
+      const text = checkedFileText(Buffer.concat(chunks));
+      return html
+        ? renderBody(
+            `HTTP/1.1 200\nContent-Type: ${response.headers.get('content-type')}\n\n${text}`,
+          )
+        : text;
+    } catch {
+      throw appFailure();
+    }
+  }
+  async function graphql(query: string, variables: Record<string, string | number>) {
+    const { document } = await session.graphql(query, variables).catch(() => {
+      throw appFailure();
+    });
+    if (!document) throw appFailure();
+    return document;
+  }
+  const runs = (head: string) => `?event=pull_request&head_sha=${head}&per_page=${PAGE}`;
+  return {
+    currentAccount: () =>
+      session.currentAccount().catch(() => {
+        throw appFailure();
+      }),
+    render: (text: string) =>
+      rest('/markdown', { text, mode: 'gfm', context: target.repository }, true),
+    async draft(plan: PlannedCall, body: string) {
+      const fields = Object.fromEntries(plan.renderArguments.map(({ name, text }) => [name, text]));
+      const response = await rest(repository + '/pulls', {
+        base: QUEUE_BRANCH,
+        ...fields,
+        body,
+        draft: true,
+      });
+      const pull = parsed(response, 'draft');
+      const number = field(pull, 'number');
+      if (!Number.isSafeInteger(number) || Number(number) < 1 || field(pull, 'draft') !== true)
+        throw appFailure();
+      return String(number);
+    },
+    async ready(id: string) {
+      const result = await graphql(READY, { id });
+      const pull = field(field(result.data, 'markPullRequestReadyForReview'), 'pullRequest');
+      if (
+        result.errors !== undefined ||
+        field(pull, 'id') !== id ||
+        field(pull, 'isDraft') !== false
+      )
+        throw appFailure();
+      return id;
+    },
+    async readSubmitState(number: string) {
+      return JSON.stringify(await graphql(SUBMIT_QUERY, { owner, name, number: Number(number) }));
+    },
+    async enqueue(id: string, head: string) {
+      return JSON.stringify(await graphql(ENQUEUE_MUTATION, { id, head }));
+    },
+    readAdmissionRuns: (head: string) =>
+      rest(
+        repository +
+          '/actions/workflows/' +
+          path.posix.basename(CI_WORKFLOW) +
+          '/runs' +
+          runs(head),
+      ),
+    readRunJobs: (id: number) =>
+      rest(repository + `/actions/runs/${id}/jobs?filter=latest&per_page=${PAGE}`),
+    readActiveRules: () => rest(repository + `/rules/branches/${QUEUE_BRANCH}?per_page=${PAGE}`),
+    readRepository: () => rest(repository),
+    readPullRequestRuns: (head: string) => rest(repository + '/actions/runs' + runs(head)),
+  };
+}
+
+export type AppClient = Awaited<ReturnType<typeof appClient>>;
+
+// The personal command stays synchronous. Only the installation yields network reads.
+// Feed failures back into the same checks and the launcher's cleanup and reporting blocks.
+export type Steps<T> = Generator<Promise<string>, T, string>;
+export function personalResult<T>(steps: Steps<T>): T {
+  const result = steps.next();
+  if (!result.done) throw new HookBlocked('unexpected installation request');
+  return result.value;
+}
+
+export async function appResult(steps: Steps<number>): Promise<number> {
+  let step = steps.next();
+  while (!step.done) {
+    let answer: string;
+    try {
+      answer = await step.value;
+    } catch (error) {
+      step = steps.throw(error);
+      continue;
+    }
+    step = steps.next(answer);
+  }
+  return step.value;
+}
+
 export interface GhSeams {
+  readonly transport?: Transport;
   /** Runs `gh` with these arguments in the working folder and returns its exit code. */
   runGh(args: readonly string[]): number;
   /**
@@ -272,6 +452,7 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
 
 /** The call to send: `gh` arguments with placeholders for the checked files. */
 export interface PlannedCall {
+  readonly app?: AppCredentials;
   readonly verb: string;
   /** Every value given as text (title, branch, number …), checked before sending. */
   readonly texts: readonly string[];
@@ -308,7 +489,12 @@ function readOptions(
     const word = words[index] ?? '';
     const separator = word.startsWith('--') ? word.indexOf('=') : -1;
     const name = separator > 0 ? word.slice(0, separator) : word;
-    const option = spec.options[name];
+    const option =
+      name === '--github-app-id' || name === '--github-app-key'
+        ? text(name)
+        : Object.hasOwn(spec.options, name)
+          ? spec.options[name]
+          : undefined;
     if (!option) {
       // The argument itself is not printed: it may be a text.
       throw new CommandRefused(`${verb}: option word ${index + 1} is not one of its options`);
@@ -320,7 +506,14 @@ function readOptions(
       continue;
     }
     const value = separator > 0 ? word.slice(separator + 1) : words[(index += 1)];
-    if (value === undefined || value === '') throw new CommandRefused(`${name} needs a value`);
+    if (
+      value === undefined ||
+      value === '' ||
+      (separator < 0 && /^--github-app-(?:id|key)(?:=|$)/u.test(value))
+    )
+      throw new CommandRefused(`${name} needs a value`);
+    if (separator < 0 && (value === '--admin' || value === '--auto' || value === '--gh'))
+      throw new CommandRefused('unexpected option instead of a value');
     if (option.kind === 'file' && value === '-') {
       throw new CommandRefused(`${name} from standard input is not checked`);
     }
@@ -353,6 +546,19 @@ export function planCall(args: readonly string[]): PlannedCall {
   for (const name of spec.required) {
     if (!given.has(name)) throw new CommandRefused(`${verb} needs ${name}`);
   }
+  const app = appCredentials(
+    given.get('--github-app-id') as string | undefined,
+    given.get('--github-app-key') as string | undefined,
+  );
+  given.delete('--github-app-id');
+  given.delete('--github-app-key');
+  if (
+    app &&
+    verb !== 'pr ready' &&
+    verb !== 'pr submit' &&
+    !(verb === 'pr create' && given.has('--draft') && given.has('--head'))
+  )
+    throw new CommandRefused('app mode supports pr create --draft --head, pr ready and pr submit');
   spec.validate?.(given);
   const texts = [...positionals];
   const files: { option: string; path: string }[] = [];
@@ -373,6 +579,7 @@ export function planCall(args: readonly string[]): PlannedCall {
 
   return {
     verb,
+    ...(app ? { app } : {}),
     texts,
     files,
     ghArgs,
@@ -455,36 +662,93 @@ export function runCheckedGh(
   seams: GhSeams,
 ): number {
   const plan = planCall(args);
+  if (plan.app) throw new CommandRefused('an installation needs the app client');
+  return runPersonal(plan, searchList, seams);
+}
+
+function runPersonal(plan: PlannedCall, searchList: SearchList, seams: GhSeams): number {
   const target = seams.readTarget();
+  const checked = checkInputs(plan, searchList, seams);
+  return typeof checked === 'number'
+    ? checked
+    : personalResult(checkedSteps(checked, searchList, seams, target));
+}
+
+export async function checkedCommand(
+  args: readonly string[],
+  searchList: SearchList,
+  seams: GhSeams,
+): Promise<number> {
+  const plan = planCall(args);
+  if (!plan.app) return runPersonal(plan, searchList, seams);
+  const target = seams.readTarget();
+  const checked = checkInputs(plan, searchList, seams);
+  if (typeof checked === 'number') return checked;
+  const app = await appClient(target, plan.app, seams.transport);
+  return appResult(checkedSteps(checked, searchList, seams, target, app));
+}
+
+function checkInputs(plan: PlannedCall, searchList: SearchList, seams: GhSeams) {
+  const key = plan.app?.privateKeyPath;
+  if (key && plan.files.some((file) => path.resolve(file.path) === path.resolve(key)))
+    throw new CommandRefused('a signing file cannot supply public text');
   const contents = plan.files.map((file) => readTextFile(file.path));
   const fields = plan.files.map((file, index) => ({
     text: checkedFileText(contents[index]!),
     name: path.basename(file.path),
   }));
   const argumentText = [plan.verb, ...plan.texts].join('\n');
+  for (const text of [argumentText, ...fields.map((field) => field.text)]) {
+    if (key && text.includes(key))
+      throw new CommandRefused('a key path cannot appear in public text');
+    if (/\[skip ci\]/iu.test(text))
+      throw new CommandRefused('a CI skip directive is not permitted');
+  }
   const findings = checkText(searchList, argumentText, 'arguments');
   for (const field of fields) findings.push(...checkText(searchList, field.text, field.name));
   if (findings.length) return reportFindings(findings, searchList, seams, false);
 
   fields.unshift(...plan.renderArguments);
+  return { plan, fields, contents };
+}
+
+function* checkedSteps(
+  { plan, fields, contents }: Exclude<ReturnType<typeof checkInputs>, number>,
+  searchList: SearchList,
+  seams: GhSeams,
+  target: Target,
+  app?: AppClient,
+): Steps<number> {
   for (const field of fields) {
-    const html = seams.renderMarkdown(field.text, target);
+    const html = app ? yield app.render(field.text) : seams.renderMarkdown(field.text, target);
     const extracted = renderedText(html, field.text);
     const hits = checkText(searchList, extracted, `${field.name} (rendered)`);
     if (hits.length) return reportFindings(hits, searchList, seams, false);
   }
 
-  if (plan.submit) return submitToQueue(plan.submit, target, searchList, seams);
+  if (plan.submit) return yield* submitSteps(plan.submit, target, searchList, seams, app);
+  if (app) {
+    if (plan.verb === 'pr ready') {
+      const state = readSubmitAnswer(yield app.readSubmitState(plan.texts[0]!));
+      if (state.state !== 'OPEN' || !state.isDraft)
+        throw new CommandRefused('expected an open draft');
+      yield app.ready(state.id);
+      seams.say('pull request ready');
+    } else {
+      const number = yield app.draft(plan, checkedFileText(contents[0]!));
+      seams.say(`draft pull request ${number} created`);
+    }
+    return 0;
+  }
   return sendCheckedCopies(plan, target, contents, seams);
 }
 
 /** The exit code of a refusal when the merging account's name hits a list, else undefined. */
 function checkMergingAccount(
-  target: Target,
+  account: string,
   searchList: SearchList,
   seams: GhSeams,
 ): number | undefined {
-  const account = mergingAuthorName(seams.readMergingAccount(target.host));
   const hits = scanText(searchList, account, 'merging account display name');
   return hits.length ? reportFindings(hits, searchList, seams, true) : undefined;
 }
@@ -509,7 +773,7 @@ export const SUBMIT_QUERY =
 // that lands, not the pull request's head: the pull request is queued at the expected head when it
 // has an entry and its own head is the expected head, which `expectedHeadOid` binds and a head
 // move ends. The enqueue selects the entry, which `enqueuedEntryOf` reads. It is the text of
-// `@temrax/vcs-github`'s mutation; this script loads no workspace package, so a test holds the two
+// `@temrax/vcs-github`'s mutation; the personal path loads no workspace package, so a test holds the two
 // equal and ties each query's selection to its reader.
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
@@ -767,10 +1031,17 @@ export function admissionOf(
   runs: readonly AdmissionRun[],
   readJobs: (runId: number) => string,
 ): AdmissionResult {
+  return personalResult(admissionOfSteps(runs, readJobs));
+}
+
+function* admissionOfSteps(
+  runs: readonly AdmissionRun[],
+  readJobs: (runId: number) => string | Promise<string>,
+): Steps<AdmissionResult> {
   const newest = [...runs].sort((a, b) => b.runNumber - a.runNumber)[0];
   if (newest === undefined)
     return { kind: 'pending', reason: 'no CI run for the expected head yet', url: undefined };
-  const jobs = completeList(readJobs(newest.id), 'jobs', 'workflow job');
+  const jobs = completeList(yield* readAnswer(readJobs(newest.id)), 'jobs', 'workflow job');
   // Every job is read before the gate job is chosen: a malformed one blocks, never set aside.
   for (const job of jobs) {
     const conclusion = field(job, 'conclusion');
@@ -807,11 +1078,21 @@ export function admissionOf(
  * Waits, at most ADMISSION_WAIT_MS, until the admission `ci-gate` of the expected head is green.
  * A red one, or none green in time, refuses the submit and names the run.
  */
-function awaitAdmission(submit: Submit, state: SubmitState, target: Target, seams: GhSeams): void {
+function* awaitAdmission(
+  submit: Submit,
+  state: SubmitState,
+  target: Target,
+  seams: GhSeams,
+  client: GhSeams | AppClient,
+): Steps<void> {
   const deadline = seams.now() + ADMISSION_WAIT_MS;
   for (let first = true; ; first = false) {
-    const runs = admissionRuns(seams.readAdmissionRuns(submit.expectedHead, target), submit, state);
-    const admission = admissionOf(runs, (runId) => seams.readRunJobs(runId, target));
+    const runs = admissionRuns(
+      yield* readAnswer(client.readAdmissionRuns(submit.expectedHead, target)),
+      submit,
+      state,
+    );
+    const admission = yield* admissionOfSteps(runs, (runId) => client.readRunJobs(runId, target));
     if (admission.kind === 'green') {
       seams.say(`admission ${GATE_JOB} green at the expected head: ${admission.url}`);
       return;
@@ -973,10 +1254,17 @@ export function requiredRunOf(
   runs: readonly RequiredRun[],
   readJobs: (runId: number) => string,
 ): AdmissionResult {
+  return personalResult(requiredRunOfSteps(runs, readJobs));
+}
+
+function* requiredRunOfSteps(
+  runs: readonly RequiredRun[],
+  readJobs: (runId: number) => string | Promise<string>,
+): Steps<AdmissionResult> {
   const newest = [...runs].sort((a, b) => b.id - a.id)[0];
   if (newest === undefined)
     return { kind: 'pending', reason: 'no run of it for the expected head yet', url: undefined };
-  const jobs = completeList(readJobs(newest.id), 'jobs', 'workflow job');
+  const jobs = completeList(yield* readAnswer(readJobs(newest.id)), 'jobs', 'workflow job');
   for (const job of jobs) {
     const conclusion = field(job, 'conclusion');
     if (
@@ -1016,15 +1304,16 @@ export function requiredRunOf(
  * rules of `main` require is green at the expected head. Without such a workflow it reads nothing
  * more. An entry of another repository, a red run, or none green in time refuses the submit.
  */
-function awaitRequiredWorkflows(
+function* awaitRequiredWorkflows(
   submit: Submit,
   state: SubmitState,
   target: Target,
   seams: GhSeams,
-): void {
-  const entries = requiredWorkflowEntries(seams.readActiveRules(target));
+  client: GhSeams | AppClient,
+): Steps<void> {
+  const entries = requiredWorkflowEntries(yield* readAnswer(client.readActiveRules(target)));
   if (entries.length === 0) return;
-  const repositoryId = repositoryIdOf(seams.readRepository(target));
+  const repositoryId = repositoryIdOf(yield* readAnswer(client.readRepository(target)));
   const foreign = entries.find((entry) => entry.repositoryId !== repositoryId);
   if (foreign !== undefined)
     throw new CommandRefused(
@@ -1032,13 +1321,15 @@ function awaitRequiredWorkflows(
     );
   const deadline = seams.now() + ADMISSION_WAIT_MS;
   for (let first = true; ; first = false) {
-    const answer = seams.readPullRequestRuns(submit.expectedHead, target);
-    const results = entries.map((entry) => ({
-      entry,
-      result: requiredRunOf(requiredRuns(answer, entry, submit, state, target), (runId) =>
-        seams.readRunJobs(runId, target),
-      ),
-    }));
+    const answer = yield* readAnswer(client.readPullRequestRuns(submit.expectedHead, target));
+    const results = [];
+    for (const entry of entries) {
+      const result = yield* requiredRunOfSteps(
+        requiredRuns(answer, entry, submit, state, target),
+        (runId) => client.readRunJobs(runId, target),
+      );
+      results.push({ entry, result });
+    }
     const red = results.find(({ result }) => result.kind === 'red');
     if (red !== undefined && red.result.kind === 'red')
       throw new CommandRefused(
@@ -1081,6 +1372,9 @@ export function gateStageOf(configuration: string | null): string | null {
   }
   if (typeof document !== 'object' || document === null || Array.isArray(document))
     throw new HookBlocked('the base configuration is no JSON object');
+  // A team project can omit the local gate record. Its required server gate still
+  // needs the launcher's preliminary judgement and publication before enqueue.
+  if (field(field(document, 'operation'), 'mode') === 'team') return 'required';
   const delivery = field(document, 'delivery');
   if (delivery === undefined) return null;
   const stages = field(delivery, 'stages');
@@ -1121,7 +1415,23 @@ export function submitToQueue(
   seams: GhSeams,
   gated?: GatedSubmit,
 ): number {
-  const state = readSubmitAnswer(seams.readSubmitState(submit.number, target));
+  return personalResult(submitSteps(submit, target, searchList, seams, undefined, gated));
+}
+
+function* readAnswer(answer: string | Promise<string>): Steps<string> {
+  return typeof answer === 'string' ? answer : yield answer;
+}
+
+export function* submitSteps(
+  submit: Submit,
+  target: Target,
+  searchList: SearchList,
+  seams: GhSeams,
+  app?: AppClient,
+  gated?: GatedSubmit,
+): Steps<number> {
+  const client = app ?? seams;
+  const state = readSubmitAnswer(yield* readAnswer(client.readSubmitState(submit.number, target)));
   if (state.state === 'MERGED') {
     seams.say('pull request already merged');
     return 0;
@@ -1144,27 +1454,43 @@ export function submitToQueue(
     seams.say('already in the merge queue at the expected head; nothing changed');
     return 0;
   }
-  const refused = checkMergingAccount(target, searchList, seams);
+  const account = app
+    ? yield app.currentAccount()
+    : mergingAuthorName(seams.readMergingAccount(target.host));
+  const refused = checkMergingAccount(account, searchList, seams);
   if (refused !== undefined) return refused;
   const repository = `--repo=${target.host}/${target.repository}`;
   if (state.isDraft) {
-    const status = seams.runGh(['pr', 'ready', submit.number, repository]);
-    if (status !== 0) return status;
+    if (app) yield app.ready(state.id);
+    else {
+      const status = seams.runGh(['pr', 'ready', submit.number, repository]);
+      if (status !== 0) return status;
+    }
   }
-  awaitAdmission(submit, state, target, seams);
-  awaitRequiredWorkflows(submit, state, target, seams);
+  // Admission responses can include arbitrary URLs, job names and reasons. Never echo
+  // remote text on the installation path, even when an otherwise valid answer quotes a header.
+  const progress = app ? { ...seams, say: () => {} } : seams;
+  try {
+    yield* awaitAdmission(submit, state, target, progress, client);
+    yield* awaitRequiredWorkflows(submit, state, target, progress, client);
+  } catch (error) {
+    if (!app) throw error;
+    throw new CommandRefused('GitHub App could not confirm green admission at the expected head');
+  }
   gated?.run(state);
-  const answer = seams.runGhForAnswer([
-    'api',
-    'graphql',
-    `--hostname=${target.host}`,
-    '-f',
-    `query=${ENQUEUE_MUTATION}`,
-    '-f',
-    `id=${state.id}`,
-    '-f',
-    `head=${submit.expectedHead}`,
-  ]);
+  const answer = app
+    ? { status: 0, stdout: yield app.enqueue(state.id, submit.expectedHead) }
+    : seams.runGhForAnswer([
+        'api',
+        'graphql',
+        `--hostname=${target.host}`,
+        '-f',
+        `query=${ENQUEUE_MUTATION}`,
+        '-f',
+        `id=${state.id}`,
+        '-f',
+        `head=${submit.expectedHead}`,
+      ]);
   if (answer.status !== 0) return answer.status;
   // `expectedHeadOid` binds the enqueue to the expected head: an entry in the answer is its entry.
   if (!enqueuedEntryOf(answer.stdout))
@@ -1431,15 +1757,15 @@ export function hostSeams(searchList: SearchList): GhSeams {
   };
 }
 
-function main(args: readonly string[]): number {
+async function main(args: readonly string[]): Promise<number> {
   requireGitleaks();
   const searchList = loadSearchListFromGit();
-  return runCheckedGh(args, searchList, hostSeams(searchList));
+  return checkedCommand(args, searchList, hostSeams(searchList));
 }
 
 if (import.meta.main) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     if (error instanceof CommandRefused) say(`refused: ${error.message}`);
     else if (error instanceof HookBlocked)

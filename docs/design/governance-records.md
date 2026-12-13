@@ -9,7 +9,8 @@ everything its decision rests on.
 
 **Versions.** This note describes the frozen version 1 of each kind.
 [Team accounts](team-accounts.md) describes version 2 of the verdict, role result and
-acceptance. The gate decision stays at version 1.
+acceptance. [Bot accounts](bot-accounts.md) describes version 3 of both developer
+records. The gate decision stays at version 1.
 
 ## Reader
 
@@ -99,8 +100,9 @@ and goes from `api` to `subscription`; a `model` switch goes to another profile.
 
 `job` is `{ id, result }`: the router job (job form) and the digest of its `result.json` bytes.
 `readProfile` is `strict` or `non-strict`, the read confinement the job ran under. `team` is `null`
-in version 1. Version 2 requires `{ account }` for the person attesting to the result
-(REQ-GATE-013, REQ-TEAM-004).
+in version 1. Version 2 requires `{ account }` for the person attesting to the result.
+Version 3 accepts a personal login or an exact [app login](bot-accounts.md) in the same
+field (REQ-GATE-013, REQ-TEAM-004).
 
 Rule: `binding.base` and `binding.head` have one length.
 
@@ -203,7 +205,7 @@ family, come with the assignment of the review package.
 
 ## Evidence
 
-Claim 8 per kind: the valid example reads, version 2 is `unsupported_version`, an invalid twin is
+Claim 8 per kind: the valid example reads, the first unknown version is `unsupported_version`, an invalid twin is
 refused; every structural mutation, every bound one past its limit and every rule above has a case.
 A counter-test with an oracle written only from this note, by a separate author, decides a matrix
 of records of the first four kinds independently; the contract choice has its claim 8 cases beside

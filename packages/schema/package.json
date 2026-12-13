@@ -28,6 +28,9 @@
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
     "./observer-event-v2.schema.json": "./observer-event-v2.schema.json",
     "./observer-event-v3.schema.json": "./observer-event-v3.schema.json",
+    "./observer-event-v4.schema.json": "./observer-event-v4.schema.json",
+    "./observer-team-ref-v1.schema.json": "./observer-team-ref-v1.schema.json",
+    "./observer-team-report-v1.schema.json": "./observer-team-report-v1.schema.json",
     "./router-job-record": "./src/router-job-record.ts",
     "./router-job-record-v2.schema.json": "./router-job-record-v2.schema.json",
     "./slot-state": "./src/slot-state.ts",
@@ -66,8 +69,10 @@
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
     "./review-verdict-v2.schema.json": "./review-verdict-v2.schema.json",
+    "./review-verdict-v3.schema.json": "./review-verdict-v3.schema.json",
     "./review-role-result-v1.schema.json": "./review-role-result-v1.schema.json",
     "./review-role-result-v2.schema.json": "./review-role-result-v2.schema.json",
+    "./review-role-result-v3.schema.json": "./review-role-result-v3.schema.json",
     "./gate-acceptance-v1.schema.json": "./gate-acceptance-v1.schema.json",
     "./gate-acceptance-v2.schema.json": "./gate-acceptance-v2.schema.json",
     "./gate-decision-v1.schema.json": "./gate-decision-v1.schema.json"
@@ -109,6 +114,9 @@
       "./observer-event-v1.schema.json": "./dist/observer-event-v1.schema.json",
       "./observer-event-v2.schema.json": "./dist/observer-event-v2.schema.json",
       "./observer-event-v3.schema.json": "./dist/observer-event-v3.schema.json",
+      "./observer-event-v4.schema.json": "./dist/observer-event-v4.schema.json",
+      "./observer-team-ref-v1.schema.json": "./dist/observer-team-ref-v1.schema.json",
+      "./observer-team-report-v1.schema.json": "./dist/observer-team-report-v1.schema.json",
       "./router-job-record": {
         "types": "./dist/src/router-job-record.d.ts",
         "default": "./dist/src/router-job-record.js"
@@ -174,8 +182,10 @@
       },
       "./review-verdict-v1.schema.json": "./dist/review-verdict-v1.schema.json",
       "./review-verdict-v2.schema.json": "./dist/review-verdict-v2.schema.json",
+      "./review-verdict-v3.schema.json": "./dist/review-verdict-v3.schema.json",
       "./review-role-result-v1.schema.json": "./dist/review-role-result-v1.schema.json",
       "./review-role-result-v2.schema.json": "./dist/review-role-result-v2.schema.json",
+      "./review-role-result-v3.schema.json": "./dist/review-role-result-v3.schema.json",
       "./gate-acceptance-v1.schema.json": "./dist/gate-acceptance-v1.schema.json",
       "./gate-acceptance-v2.schema.json": "./dist/gate-acceptance-v2.schema.json",
       "./gate-decision-v1.schema.json": "./dist/gate-decision-v1.schema.json"

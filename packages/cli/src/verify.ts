@@ -17,7 +17,7 @@ import {
 import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubAggregate } from './aggregate-github.ts';
-import { actingAccount } from '@temrax/core/vcs';
+import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
 import { ConfigRefusal, operationSettings } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
@@ -457,7 +457,8 @@ async function approvalOf(
     const account = await actingAccount(
       approvalAccount(host, approving.adapter, planned.candidate),
     );
-    if (!account) throw new CliRefusal('account_unavailable', 'the VCS account could not be read');
+    if (!isVcsAccount(account))
+      throw new CliRefusal('account_unavailable', 'a personal VCS account is required');
     const actor = { ...approver, account };
     const approval: PlanApproval = {
       ...common,

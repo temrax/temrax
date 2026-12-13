@@ -1,4 +1,4 @@
-# Design note: `vcs-github` for single-user mode and the launcher of Temrax's own gate
+# The GitHub VCS adapter and the launcher of Temrax's own gate
 
 Scope: REQ-VCS-002 in part (the GitHub VCS adapter of single-user mode), REQ-GATE-007 (every merge
 entrance goes through the gate or is refused; the third recovery case of
@@ -6,8 +6,8 @@ entrance goes through the gate or is refused; the third recovery case of
 part (the merge goes through the platform's queue). For the gate in the merge queue run it reads
 [the queue entry of a group commit](#the-queue-entry-of-a-group-commit): REQ-VCS-002 and
 REQ-VERIFY-019 in part, the subject's check 5 of [the gate in the merge queue run](queue-gate.md).
-Team mode, check runs and the switch of Temrax's own daily submissions to the launcher are later
-work.
+For team mode see [team accounts](team-accounts.md) and the
+[two-developer queue case](../delivery/github-team.md).
 
 ## Placement
 
@@ -17,13 +17,36 @@ on `@temrax/core` only. It is not part of the CLI, because other users compose t
 part of `@temrax/ci-github-actions`, which implements the CI contract. It joins the release set at
 the workspace version and is first published with the new-names path.
 
-The VCS and Actions adapters share the `GhRunner` port in `@temrax/core`
-(`run(args, input, limit)` → exit code and standard output). The CLI passes the core's
-`ghCommand` with the `gh` executable it was given: `gh` authenticates itself, Temrax never reads or
-holds a token, `GH_REPO` and `GH_HOST` are dropped and prompts are off. Every call targets the
-configured host and repository by name. The package sends three fixed GraphQL texts, built from
-checked values only: the read query, the enqueue mutation, the queue read of the group commit, and
-nothing else. Every answer is read exactly. Tests use recorded answers through the port; no test reaches the network or calls a write.
+For a personal account, `githubVcs` uses the `GhRunner` port in `@temrax/core`, shared with the Actions adapter.
+The CLI passes `ghCommand` with the chosen executable. The executable authenticates itself
+and GraphQL's `viewer.login` names the developer. The runner drops `GH_REPO` and `GH_HOST`
+and disables prompts.
+
+## GitHub App as a developer
+
+`githubAppVcs` takes an app ID and an absolute private key path. It signs a short-lived
+[app JWT](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)
+before any request. The authenticated [repository installation](https://docs.github.com/en/rest/apps/apps#get-a-repository-installation-for-the-authenticated-app)
+supplies the installation ID and `app_slug`. Its `app_id` must match and the installation
+must be active. The installation's `account.login` names the owner of the installation.
+Using that field as the actor would attribute the app's work to the owner.
+
+The adapter requests an [installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+for this repository alone. With that grant it reads [`viewer.login`](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
+before reading a pull request and again for each account check. The shared account reader
+requires the exact bot form for the installation's slug. The adapter returns the complete
+login as received. A personal login, even one equal to the slug, fails this check.
+The approver configuration stays unchanged. The same installation handles
+the pull read and the head-bound enqueue. Requests go directly to `api.github.com` with
+redirects disabled. The adapter keeps the token in memory and uses fixed diagnostics
+because transport errors can contain request headers.
+
+The CLI accepts `--vcs github --github-app-id <id> --github-app-key <absolute-file>`
+on `review run`, `review status`, `gate --preliminary` and `gate accept`. Combining these options with
+`--gh` is an error. A failed app lookup cannot select a personal session.
+New team verdicts and role results use [version 3](bot-accounts.md). Reuse and reporting
+require the acting account to match the stored attestation. The app cannot approve a plan
+or accept a surface.
 
 ## `read(id)`
 
@@ -180,8 +203,9 @@ part. The first row that matches decides, where an entry "names Q" when its grou
 `--vcs local|github` chooses the adapter, `local` by default. With `github`:
 
 - `--repository` is the local records repository (any Git repository; its common Git directory
-  holds the records and the journal), `--repository-name` the platform repository, and `--gh <file>`
-  the `gh` executable, a fully qualified path;
+  holds the records and the journal). `--repository-name` names the platform repository.
+  Personal access takes the fully qualified path `--gh <file>`. The preliminary and acceptance
+  commands also support the [app options](#github-app-as-a-developer).
 - `gate` takes no `--checkout`: it makes the worktree of the merge commit itself, after the base
   configuration was read from the repository and passed its checks;
 - `gate accept` reads the head through the adapter and is otherwise unchanged.
@@ -196,15 +220,29 @@ The merge step stays the only call of `Vcs.merge`.
   record in `observing` or `required`, the submit is today's path. With one, it is refused and names
   the launcher. The switch of daily use is therefore a configuration change.
 
+Team projects always use the launcher, including those with only a required
+`queue-gate` record. Both actors follow the [same procedure](../delivery/github-team.md).
+The app path uses the installation adapter for signing, repository selection, viewer
+checks and GraphQL. Its HTTP transport retains the same installation headers in memory
+for GitHub's Markdown renderer, draft creation and admission reads. Only the checked
+body goes to the draft endpoint. The ready mutation uses the pull request node read
+from the origin repository. Before submission the checked client reads the viewer
+again and checks the full bot login against the search list. Both paths bind the
+enqueue to the expected head.
+
 ## The launcher of the own gate
 
 ```text
 node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <records>
-     --contract <file> --green <digest> --tool <pinned clone> [--git <file>] [--gh <file>]
+     --contract <file> --green <digest> --tool <pinned clone> [--git <file>]
+     [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 ```
 
-It runs from the main checkout and builds the gate's argument list itself; nothing the caller gives
-is passed through.
+It runs from the main checkout and builds the gate's argument list itself.
+Only the preliminary gate accepts the app pair. An app submission therefore requires
+a required queue gate and a judging pin with the installation adapter. The launcher
+reports the preliminary exit and whether the bound answer permits publication.
+Confirmation, record publication through Git and observation receive no app options.
 
 1. The base is the tip of the pull request's base branch as the platform names it (none:
    `base_unknown`), and must be a commit of the records repository (`base_missing`). The launcher,
@@ -218,7 +256,9 @@ is passed through.
    base names the unknown pin the launcher refuses that change too, so it lands through the
    repository's own merge path on the owner's word, recorded with it. A tool checkout inside the
    records repository, or the records repository inside it, exits 3 with `tool_inside_repository`.
-3. The stage, from the configuration at the base (unreadable: `config_unreadable`): the stage plan's
+3. The [team preset](operating-presets.md) must resolve with its required server gate.
+   For single-user mode the configuration at the base must be readable (`config_unreadable`).
+   The stage plan's
    last `gate` record must be `observing`, and `mergeGovernance.gate.effectLevel` must be `observing`
    explicitly. The stage record is checked first: a last `gate` record in `required` exits 3 with
    `gate_required_unsupported` (a required gate needs the queue-run binding of team mode), and no
