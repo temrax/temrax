@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FailureCase } from '@temrax/schema/verify';
 import { executePlan, readKnownFailures } from '../src/index.ts';
-import { selectCases, observedCases, matchesCases } from '../src/known-failing.ts';
+import { compareCases, matchesCases } from '../src/case-comparison.ts';
+import { caseDiagnostics, observedCases } from '../src/case-observations.ts';
+import { omittedSteps } from '../src/case-omission.ts';
+import { approvalOf, decisions } from './support/approved.ts';
 import { executionWorld, ends, toyReport } from './support/execution.ts';
 import { approvedCases, configuration, exactInventory, names } from './support/failures.ts';
 
@@ -20,39 +23,56 @@ test('the exact base, account and named case must agree before any omission', as
   assert.ok(typeof list !== 'string');
   const first = list.failures[0]!;
   const inventory = exactInventory(world);
-  const select = (rows: readonly FailureCase[], aggregate = false) =>
-    selectCases([beta], inventory, rows, aggregate);
+  const select = (rows: readonly FailureCase[]) => compareCases([beta], inventory, rows);
   const removed = { ...first, case: 'd'.repeat(64) };
   for (const stale of [removed, { ...first, member: 'test/other.ts' }]) {
     const subset = select([...list.failures, stale]);
     assert.deepEqual(subset?.unmatched, [stale]);
-    assert.equal(subset?.omit.size, 0);
+    assert.equal(subset?.exact.size, 0);
   }
   const outside = { ...first, step: 'e'.repeat(64) };
   const separate = select([...list.failures, outside]);
   assert.deepEqual(separate?.unmatched, [outside]);
-  assert.equal(separate?.omit.has(beta.id), true);
-  assert.equal(select([removed, ...list.failures.slice(1)])?.omit.size, 0);
-  assert.equal(select(list.failures)?.omit.has(beta.id), true);
-  assert.equal(select(list.failures, true)?.omit.size, 0);
-  assert.equal(select([first])?.omit.size, 0);
-  const incomplete = selectCases(
+  assert.equal(separate?.exact.has(beta.id), true);
+  assert.equal(select([removed, ...list.failures.slice(1)])?.exact.size, 0);
+  assert.equal(select(list.failures)?.exact.has(beta.id), true);
+  // The same complete match is eligible only outside the aggregate and without a protection.
+  const { plan, contract, scaffold } = world.world;
+  const broad = approvalOf(scaffold, {
+    decisions: decisions(scaffold).map((decision) =>
+      decision.group === 'toy-beta' && decision.decision === 'run'
+        ? { ...decision, reason: 'broad' }
+        : decision,
+    ),
+  });
+  const exact = separate!.exact;
+  assert.deepEqual([...omittedSteps(exact, false, plan, contract, broad)], [beta.id]);
+  assert.equal(omittedSteps(exact, true, plan, contract, broad).size, 0);
+  assert.equal(omittedSteps(exact, false, plan, contract, approvalOf(scaffold)).size, 0);
+  assert.equal(
+    omittedSteps(exact, false, { ...plan, changed: beta.members }, contract, broad).size,
+    0,
+  );
+  assert.equal(
+    omittedSteps(exact, false, { ...plan, selection: 'unknown' }, contract, broad).size,
+    0,
+  );
+  assert.equal(select([first])?.exact.size, 0);
+  const incomplete = compareCases(
     [{ ...beta, members: [...beta.members, 'test/other.ts'] }],
     inventory,
     list.failures,
-    false,
   );
-  assert.equal(incomplete?.omit.size, 0);
-  const unlisted = selectCases(
+  assert.equal(incomplete?.exact.size, 0);
+  const unlisted = compareCases(
     [beta],
     {
       outcome: 'answered',
       output: { steps: [{ step: beta.id, outcome: 'not_listable', files: null }] },
     },
     list.failures,
-    false,
   );
-  assert.equal(unlisted?.omit.size, 0);
+  assert.equal(unlisted?.exact.size, 0);
 
   const selection = select([first])!;
   const report = (outcomes: readonly ('passed' | 'failed' | 'skipped')[]) => ({
@@ -87,19 +107,24 @@ test('the exact base, account and named case must agree before any omission', as
     { ...list.failures[1], observation: 'recovered' },
   ]);
   const ambiguous = { ...wrong, files: [{ ...wrong.files[0]!, detail: null }] };
-  const unknown = selectCases(
+  const unknown = compareCases(
     [beta],
     {
       outcome: 'answered',
       output: { steps: [{ step: beta.id, outcome: 'listed', files: ambiguous.files }] },
     },
     list.failures,
-    false,
   );
   assert.ok(unknown);
-  assert.equal(unknown.omit.size, 0);
+  assert.equal(unknown.exact.size, 0);
   assert.equal(matchesCases(unknown, beta.id, ambiguous), true);
   assert.deepEqual(observedCases(beta.id, ambiguous, unknown), []);
+  const diagnostic = caseDiagnostics(unknown, [{ step: beta.id, evidence: ambiguous }]);
+  assert.deepEqual(diagnostic.detailUnavailable, [beta.id]);
+  assert.deepEqual(
+    diagnostic.observations,
+    list.failures.map((row) => ({ ...row, observation: 'unmatched_case' })),
+  );
   assert.equal(
     matchesCases(unknown, beta.id, { ...ambiguous, files: [{ ...ambiguous.files[0]!, cases: 2 }] }),
     false,
