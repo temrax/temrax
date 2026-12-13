@@ -1,0 +1,12 @@
+name: queue-gate
+
+on: [pull_request, merge_group]
+
+jobs:
+  queue-gate:
+    name: queue-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - run: echo "probe M7.10r1"

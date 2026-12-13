@@ -58,3 +58,4 @@ export function exactJsonOf(bytes: Uint8Array | null): unknown {
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+// Probe M7.10r1: this change never lands.
