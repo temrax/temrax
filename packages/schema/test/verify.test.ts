@@ -52,11 +52,13 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
     'green-record',
     'marker',
     'history-index',
+    'aggregate-assignment',
   ]);
   for (const kind of verifyRecordKinds) {
     const text = json(read(kind));
     assert.deepEqual(parseVerifyRecord(text, kind), JSON.parse(text));
-    const next = kind === 'plan-approval' ? 4 : kind === 'contract-head' ? 3 : 2;
+    const next =
+      kind === 'plan-approval' ? 4 : kind === 'contract-head' || kind === 'marker' ? 3 : 2;
     refused(
       text.replace('"schemaVersion":1', `"schemaVersion":${next}`),
       kind,
@@ -833,6 +835,54 @@ test('REQ-VERIFY-007 and -008: a fresh record has a receipt, a reuse names a pas
     'step-record',
     'invalid_document',
   );
+});
+
+test('team assignments and running markers bind a single scope, time interval and window', () => {
+  const kind = 'aggregate-assignment';
+  const assignment = read(kind);
+  for (const change of [
+    { scope: ['src/', 'src/'] },
+    { target: 'refs/heads/../main' },
+    { validUntil: assignment.validFrom },
+    { validFrom: '2026-02-30T00:00:00Z' },
+    { approver: { account: 'owner', extra: true } },
+  ])
+    refused(json({ ...assignment, ...change }), kind, 'invalid_document');
+  accepted(json({ ...assignment, scope: 'repository' }), kind);
+  const start = commit('a');
+  const updatedAt = assignment.validFrom;
+  const running = {
+    run: 'a'.repeat(32),
+    job: '12',
+    attempt: 1,
+    candidate: commit('c'),
+    since: updatedAt,
+    assignment: digest('b'),
+    plan: digest('c'),
+  };
+  const marker = {
+    schemaVersion: 2,
+    kind: 'marker',
+    repository: assignment.repository,
+    revision: 1,
+    start,
+    lastGreen: start,
+    running,
+    updatedAt,
+  };
+  accepted(json(marker), 'marker');
+  accepted(json({ ...marker, running: null }), 'marker');
+  for (const change of [
+    { lastGreen: commit('b') },
+    { start: digest('a') },
+    { extra: null },
+    { running: { ...running, attempt: 0 } },
+    { running: { ...running, job: '' } },
+    { running: { ...running, assignment: null } },
+    { running: { ...running, candidate: start } },
+    { updatedAt: assignment.validUntil },
+  ])
+    refused(json({ ...marker, ...change }), 'marker', 'invalid_document');
 });
 
 test('dispatch, green record and marker keep their bounds and uniqueness', () => {
