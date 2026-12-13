@@ -247,6 +247,8 @@ type PartRefusal = {
   readonly outcome: 'refused';
   readonly reason:
     | 'plan_mismatch'
+    | 'history_missing'
+    | 'case_count_failed'
     | 'unbound_obligations'
     | 'unbound_records'
     | Exclude<Admission, { outcome: 'admitted' }>['reason']
@@ -265,9 +267,11 @@ export async function runVerificationPart(
   const part = plan.parts[index - 1];
   if (!part || plan.parts.length < 2 || recordDigest(admit.basePlan) !== plan.executionPlan)
     return { outcome: 'refused', reason: 'plan_mismatch' };
+  if (!history) return { outcome: 'refused', reason: 'history_missing' };
   const count = countCases(admit.basePlan, input.inventory);
-  if (!history || count.outcome !== 'counted' || count.notListable.length !== plan.parts.length)
-    return { outcome: 'refused', reason: 'inventory_missing' };
+  if (count.outcome !== 'counted') return { outcome: 'refused', reason: 'case_count_failed' };
+  if (count.notListable.length !== plan.parts.length)
+    return { outcome: 'refused', reason: 'plan_mismatch' };
   try {
     const admission = await admitPlan({ ...admit, inventory: count.inventory });
     if (admission.outcome !== 'admitted') return { outcome: 'refused', reason: admission.reason };

@@ -39,7 +39,7 @@ import {
   toyProfile,
   temporaryFolder,
 } from '../../verify/test/support/world.ts';
-import { checkout, partCommand } from './support/queue-part-job.ts';
+import { checkout, partCommand, type PartChange } from './support/queue-part-job.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { partSteps } from '../src/verify-queue-run.ts';
@@ -501,6 +501,8 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     extraTool?: boolean;
     otherEnvironment?: boolean;
     replan?: boolean;
+    failedListing?: boolean;
+    partChange?: PartChange;
     omitFormat?: boolean;
     dirty?: boolean;
   }
@@ -513,6 +515,10 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     [{ extraTool: true }, 2, 'plan_unreadable', []],
     [{ otherEnvironment: true }, 2, 'environment_mismatch', []],
     [{ replan: true }, 2, 'plan_mismatch', []],
+    [{ failedListing: true }, 2, 'case_count_failed', []],
+    [{ partChange: 'noHistory' }, 2, 'history_missing', []],
+    [{ partChange: 'refusedInventory' }, 2, 'case_count_failed', []],
+    [{ partChange: 'listed' }, 2, 'plan_mismatch', []],
     [{ dirty: true }, 2, 'dirty_tree', []],
     [{ omitFormat: true }, 2, 'unbound_obligations', []],
     [{ plan: 'within' }, 2, 'inventory_missing', []],
@@ -557,6 +563,8 @@ test('V admits the full selection, checks growth, then dispatches just its part 
       config: change.teamBase ? team : singleUser,
       group: subject.group,
       replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
+      failedListing: change.failedListing,
+      partChange: change.partChange,
       incomplete: change.omitFormat ?? false,
       dirty: change.dirty ?? false,
       onDispatch({ admission, obligations }) {

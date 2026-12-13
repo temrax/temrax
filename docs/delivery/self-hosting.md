@@ -1899,11 +1899,17 @@ On copies of the same contract store, `pin-16` refused `gate records` with
 The launcher can now publish the choice that P needs to find a confirmed plan. A live
 multipart run still needs a confirmation for the predicted merge.
 
+When the required version 4 wrapper passes the history folder without a plan digest,
+`pin-17`'s CLI refuses it. That gate refusal alone does not turn the run red while the gate
+observes. [Returning to `pin-17`](#the-way-back-to-pin-17) requires restoring the pin record,
+the version 4 wrapper files and their tests together.
+
 ### The way back to `pin-16`
 
-Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
-Keep configuration version 7 and both workflows. The previous tool supports verification
-in parts, but it will again refuse publication on a store containing an approver revision.
+While version 4 is the shadow, restore only `temrax.pin.json` from the parent of the raise
+in one rule pull request. Keep configuration version 7 and both workflows. The previous tool
+supports verification in parts, but it will again refuse publication on a store containing
+an approver revision.
 
 ## Raising the pin to `pin-18`
 
@@ -1918,12 +1924,14 @@ forward, including a run without a plan.
 
 ### The way back to `pin-17`
 
-While version 4 is the shadow, restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its
-two version 4 tests from the parent of the raise in one rule pull request. Keep both workflows
-and configuration version 7. Once version 4 is required, its files are fixed while in use.
-Return to version 3 first if the repair must change them.
-The old gate requires a plan digest whenever it receives the history folder.
-The old wrapper again omits history without a plan and fails V's job on a domain refusal.
+If version 4 is required, first [return to version 3](#returning-the-required-workflow-to-version-3).
+With version 3 required, restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its two tests
+from the parent of the raise in one rule pull request. Keep the workflows and configuration
+version 7 unchanged. The old wrapper again omits history without a plan and fails V's job
+on a domain refusal.
+
+Keep the `pin-17` clone and pass it as `--preceding-tool` when submitting the exact recovery
+through the base launcher. Without that option the launcher refuses with `preceding_tool_missing`.
 
 ## Raising the pin to `pin-19`
 
@@ -1952,6 +1960,64 @@ Submit it through the base launcher with `--preceding-tool` pointing to the reta
 `pin-18` supports the [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c).
 P can plan verification in parts. V writes a manifest even on a domain refusal (exit 1).
 G accepts the ordered part digests and judges growth. It writes history even without a plan.
+
+In [team mode without a queue](../design/gate-command.md#team-mode-without-a-queue), `pin-18`
+cannot transfer a confirmation after the base moves, even when the selection still matches
+and the change has no test impact (M7.14v).
+
+The local CLI also loses [known failures by test case](../design/verify-known-failing.md)
+(M4.P4k). It cannot use an approved list bound to the base commit, step, file and case to
+report expected failures or omit a step whose cases are all on the list.
+
+## Raising the pin to `pin-20`
+
+`pin-20` names `95816a4b` ([pull request 319](https://github.com/temrax/temrax/pull/319)).
+The base selects `pin-19` for review of the raise. Configuration version 7 and all stages
+stay unchanged. G rebuilds the review view and checks base movement against it. That view
+now covers only what the change touches (M7.21v).
+Verdicts built before `pin-20` get `view_changed` once and need one fresh review.
+
+The pin also carries the app bot noreply check (M7.18f), the `pin-19` count, deterministic
+probes and live team evidence (M7.10p, M7.10q, M7.10e), the shrinkwrap refusal oracle
+(M7.10c4) and recovery instructions for `pin-17` through `pin-19` (M7.10c3).
+
+Apart from M7.21v, which changes when a base movement makes a verdict stale, what V and G
+decide has stayed the same since the count at `pin-19`. Two changes affect
+only diagnostics. V now names a distinct reason for each stop before its first step
+(M7.10c2, [pull request 314](https://github.com/temrax/temrax/pull/314)). The node stack
+now names the exact mix of lockfiles in each error without changing the planning outcome
+(M7.10c4, [pull request 316](https://github.com/temrax/temrax/pull/316)).
+
+Review reporting changed outside G. In every base mode, only the account named in the
+verdict record can report a reused team verdict
+(M7.10c5, [pull request 317](https://github.com/temrax/temrax/pull/317)). This check has
+no effect in single-user mode.
+
+The decision of 2026-12-13 makes `pin-20` the last pin before the move to `required`.
+Two targeted live proofs at `pin-20` test how G checks base movement against the scoped
+review view (M7.21v, [pull request 319](https://github.com/temrax/temrax/pull/319)).
+They replace a new count of five consecutive pull requests.
+
+- A landing in an imported package makes a pending verdict stale.
+- An unrelated landing leaves it current.
+
+### The way back to `pin-19`
+
+Restore only `temrax.pin.json` from the parent of the `pin-20` change in one rule pull
+request. The return stays in the recovery class only if `temrax.config.json` and the three
+local launcher files have all stayed unchanged since the `pin-20` change. The rule pull
+request must not touch the required workflow or the wrapper.
+In that case, submit it through the base launcher with `--preceding-tool`
+pointing to the retained `pin-19` clone. Otherwise, `pin-20` judges the head and you
+submit it without `--preceding-tool`.
+
+Returning to `pin-19` gives up the scoped review view. The gate rebuilds the whole-tree
+view for verdicts built at `pin-20`. They get `view_changed` and need one fresh review.
+
+The return also removes the account check for reused team verdicts in every base mode
+(M7.10c5), V's distinct stop reasons (M7.10c2) and the exact mixed lockfile errors
+(M7.10c4). The account check has no effect in single-user mode. The lockfile errors show
+only in repositories with more than one lockfile, which this repository does not have.
 
 ## The raise of the queue gate (M7.11)
 

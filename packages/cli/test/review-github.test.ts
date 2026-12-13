@@ -108,6 +108,7 @@ interface Platform {
   readonly host: Host;
   /** The tip of the base branch the platform answers with. */
   tip: string;
+  head: string;
   /** How many requests reached the Responses API. */
   readonly api: { requests: number };
   /** A commit on `parent` changing `files`, in the records repository. */
@@ -122,10 +123,9 @@ interface Platform {
 function onPlatform(t: TestContext, config = CONFIG): Platform {
   const world = makeWorld(t, { config });
   const api = { requests: 0 };
-  const state: { tip: string } = { tip: world.base };
+  const state = { tip: world.base, head: world.candidate };
   const github = platform({
-    read: () =>
-      ok(pullAnswer({ headRefOid: world.candidate, baseRef: { target: { oid: state.tip } } })),
+    read: () => ok(pullAnswer({ headRefOid: state.head, baseRef: { target: { oid: state.tip } } })),
   });
   const host: Host = {
     ...world.host,
@@ -181,6 +181,12 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
     set tip(value: string) {
       state.tip = value;
     },
+    get head() {
+      return state.head;
+    },
+    set head(value: string) {
+      state.head = value;
+    },
     api,
     commitOn(parent, files) {
       count += 1;
@@ -233,7 +239,7 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
         world.file(
           `authors-${round}.json`,
           JSON.stringify({
-            candidate: world.candidate,
+            candidate: state.head,
             entries: [{ kind: 'author', family: 'claude', model: MODEL }],
           }),
         ),
@@ -258,11 +264,11 @@ function onPlatform(t: TestContext, config = CONFIG): Platform {
       const { binding } = record;
       const view = await viewOf(binding.base, binding.head, record.profile.used.provider);
       return verdictValidity(record, {
-        head: world.candidate,
+        head: state.head,
         base: state.tip,
         view: { sha256: view.sha256, paths: releasedPaths(view) },
         baseChanges: await changedPaths(records, binding.base, state.tip),
-        headChanges: await changedPaths(records, binding.head, world.candidate),
+        headChanges: await changedPaths(records, binding.head, state.head),
       });
     },
   };
@@ -351,6 +357,12 @@ test('the gate counts the stored app verdict and a change of viewer stops its re
   for (const forbidden of [token, key.split('\n')[1]!, 'disposable-review-material'])
     assert.ok(!output.includes(forbidden));
 
+  const judgement = await gateJudgement(p, host);
+  assert.deepEqual(judgement.counted.verdicts, [digest], JSON.stringify(judgement.reasons));
+});
+
+async function gateJudgement(p: Platform, host: Host) {
+  const records = { repository: p.world.repository, git: gitPath() };
   const contract = await storeContract(
     { ...records, ref: 'refs/temrax/contracts' },
     contractHead({ risks: [], surfaces: [] }),
@@ -362,26 +374,64 @@ test('the gate counts the stored app verdict and a change of viewer stops its re
       repository: NAME,
       pullRequest: PULL,
       base: p.tip,
-      head: world.candidate,
-      merge: world.candidate,
+      head: p.head,
+      merge: p.head,
     },
     contract,
     green: null,
     verification: null,
-    viewOf: pairViews(host, placesOf(world.home), records),
+    viewOf: pairViews(host, placesOf(p.world.home), records),
   });
   assert.equal(gate.status, 'judged');
-  assert.deepEqual(
-    gate.judgement.counted.verdicts,
-    [digest],
-    JSON.stringify(gate.judgement.reasons),
+  return gate.judgement;
+}
+
+test('a verdict survives unrelated base edits and goes stale when a direct dependency changes', async (t) => {
+  const config = {
+    ...CONFIG,
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: 'repository' }] },
+  };
+  const p = onPlatform(t, config);
+  const base = p.commitOn(p.world.base, {
+    'packages/a/src/x.ts': 'export const x = 1;\n',
+    'packages/b/src/y.ts': 'export const y = 2;\n',
+    'packages/c/src/z.ts': 'export const z = 3;\n',
+  });
+  p.tip = base;
+  p.head = p.commitOn(base, {
+    'packages/a/src/x.ts': "import { y } from '@temrax/b';\nexport const x = y;\n",
+  });
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().status, 'written');
+  const { digest } = p.last().record;
+
+  p.tip = p.commitOn(base, { 'packages/c/src/z.ts': 'export const z = 4;\n' });
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+  assert.equal(p.last().record.digest, digest);
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [digest]);
+
+  p.tip = p.commitOn(base, { 'packages/b/src/y.ts': 'export const y = 4;\n' });
+  const validity = await p.validity(p.verdicts()[0]!);
+  assert.equal(validity.status, 'stale');
+  assert.deepEqual(validity.reasons, [
+    { code: 'base_moved_in_view', paths: ['packages/b/src/y.ts'] },
+  ]);
+  assert.equal(await run(p.args('status'), p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'base_moved_in_view');
+  const stale = await gateJudgement(p, p.host);
+  assert.ok(
+    stale.reasons.some((reason) => reason.code === 'record_stale' && reason.record === digest),
   );
+  assert.equal(p.api.requests, 1);
 });
 
 test('team review requires CI, the attesting login at report and reuse, and an attested first role', async (t) => {
+  const file = 'temrax.config.json';
   const config = {
     ...CONFIG,
     ...teamProject,
+    security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [file] })) },
     router: {
       ...CONFIG.router,
       assignments: [...CONFIG.router.assignments, { role: 'second', profiles: ['sol'] }],
@@ -470,6 +520,19 @@ test('team review requires CI, the attesting login at report and reuse, and an a
   assert.equal(p.api.requests, 1);
   assert.equal(await review(PULL, 'second'), EXIT.passed, JSON.stringify(p.last()));
   assert.equal(p.last().status, 'written');
+
+  await t.test('a single-user base still requires the attesting account to report', async () => {
+    p.tip = p.commitOn(p.world.base, {
+      [file]: JSON.stringify({ ...CONFIG, security: config.security }),
+    });
+    login = 'Someone-Else';
+    assert.equal(await review(PULL, 'code-review'), EXIT.refused);
+    assert.equal(p.last().refusal, 'account_mismatch');
+    login = 'Example-Developer';
+    assert.equal(await review(PULL, 'code-review'), EXIT.passed);
+    assert.equal(p.last().status, 'current');
+    assert.deepEqual(p.last().report, { status: 'repeated' });
+  });
 });
 
 test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {

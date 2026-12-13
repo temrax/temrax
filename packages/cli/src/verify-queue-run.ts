@@ -369,7 +369,7 @@ export async function verifyQueueRun(
     if (plan.schemaVersion === 2) planned = forExecution(planned, basePlan);
     const answer = await countInventory(host, planned, profile, places);
     const count = countCases(planned.basePlan, answer);
-    if (count.outcome !== 'counted') return stopped('inventory_missing');
+    if (count.outcome !== 'counted') return stopped('case_count_failed');
     inventory = count.inventory;
     const scaffold = planScaffold({ binding, basePlan, inventory });
     const approval: Confirmation = serverApproval(confirmation, scaffold, {

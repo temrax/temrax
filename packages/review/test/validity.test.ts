@@ -103,10 +103,14 @@ test('a view change is stale with the paths only one view holds, or the whole vi
       delta: { role, paths: [alpha, beta, alphaTest] },
     },
   );
-  // The twin: the same hash is the same view.
+  // Even with the same hash the rebuilt path list must match the record.
   assert.deepEqual(
     verdictValidity(verdict, now({ view: { sha256: binding.view.sha256, paths: [alpha] } })),
-    { status: 'effective' },
+    {
+      status: 'stale',
+      reasons: [{ code: 'view_changed', paths: [beta, alphaTest] }],
+      delta: { role, paths: [beta, alphaTest] },
+    },
   );
 });
 
