@@ -220,15 +220,29 @@ The merge step stays the only call of `Vcs.merge`.
   record in `observing` or `required`, the submit is today's path. With one, it is refused and names
   the launcher. The switch of daily use is therefore a configuration change.
 
+Team projects always use the launcher, including those with only a required
+`queue-gate` record. Both actors follow the [same procedure](../delivery/github-team.md).
+The app path uses the installation adapter for signing, repository selection, viewer
+checks and GraphQL. Its HTTP transport retains the same installation headers in memory
+for GitHub's Markdown renderer, draft creation and admission reads. Only the checked
+body goes to the draft endpoint. The ready mutation uses the pull request node read
+from the origin repository. Before submission the checked client reads the viewer
+again and checks the full bot login against the search list. Both paths bind the
+enqueue to the expected head.
+
 ## The launcher of the own gate
 
 ```text
 node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <records>
-     --contract <file> --green <digest> --tool <pinned clone> [--git <file>] [--gh <file>]
+     --contract <file> --green <digest> --tool <pinned clone> [--git <file>]
+     [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 ```
 
-It runs from the main checkout and builds the gate's argument list itself; nothing the caller gives
-is passed through.
+It runs from the main checkout and builds the gate's argument list itself.
+Only the preliminary gate accepts the app pair. An app submission therefore requires
+a required queue gate and a judging pin with the installation adapter. The launcher
+reports the preliminary exit and whether the bound answer permits publication.
+Confirmation, record publication through Git and observation receive no app options.
 
 1. The base is the tip of the pull request's base branch as the platform names it (none:
    `base_unknown`), and must be a commit of the records repository (`base_missing`). The launcher,
@@ -242,7 +256,9 @@ is passed through.
    base names the unknown pin the launcher refuses that change too, so it lands through the
    repository's own merge path on the owner's word, recorded with it. A tool checkout inside the
    records repository, or the records repository inside it, exits 3 with `tool_inside_repository`.
-3. The stage, from the configuration at the base (unreadable: `config_unreadable`): the stage plan's
+3. The [team preset](operating-presets.md) must resolve with its required server gate.
+   For single-user mode the configuration at the base must be readable (`config_unreadable`).
+   The stage plan's
    last `gate` record must be `observing`, and `mergeGovernance.gate.effectLevel` must be `observing`
    explicitly. The stage record is checked first: a last `gate` record in `required` exits 3 with
    `gate_required_unsupported` (a required gate needs the queue-run binding of team mode), and no
