@@ -7,6 +7,7 @@
 // so the plan is the whole suite; the adapter offers no reuse. Unmapped changed paths are named.
 // The build and static steps are fixed steps: the type check wherever the project has a TypeScript
 // configuration, and the build, format check and lint the trusted configuration requires.
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InventoryFile, StepDraft } from '@temrax/core/evidence';
@@ -281,6 +282,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   }
 
   function inventory(
+    exact: boolean,
     requested: readonly StepBody[],
     reports: readonly { readonly step: string; readonly report: string }[],
   ): NodeStackAnswer<'inventory'> {
@@ -306,7 +308,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
       const bytes = readReport(path);
       let files: readonly InventoryFile[] | null = null;
       try {
-        files = bytes === null ? null : runner.inventory(bytes, step);
+        files = bytes === null ? null : runner.inventory(bytes, step, exact);
       } catch {
         // The runner's reader refused the listing: no inventory, the start blocks.
       }
@@ -320,6 +322,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   }
 
   function evidence(
+    reportDigest: string | undefined,
     step: StepBody,
     report: string,
     exit: number | null,
@@ -340,10 +343,23 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
     // where the step's report path puts it.
     const listing =
       runner.listing(obligationOf(step), listingFile) === null ? null : readReport(listingFile);
+    if (
+      reportDigest !== undefined &&
+      createHash('sha256').update(bytes).digest('hex') !== reportDigest
+    )
+      return refused('invalid_request');
     try {
       return answered<'evidence'>({
+        ...(reportDigest === undefined ? {} : { reportDigest }),
         step: step.id,
-        ...runner.read({ report: bytes, outputs, listing, step, exit }),
+        ...runner.read({
+          exact: reportDigest !== undefined,
+          report: bytes,
+          outputs,
+          listing,
+          step,
+          exit,
+        }),
       });
     } catch {
       // The runner's reader refused the report: no usable result (claim 18).
@@ -366,9 +382,18 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
         case 'steps':
           return steps(any.input.groups) as NodeStackAnswer<K>;
         case 'inventory':
-          return inventory(any.input.steps, any.input.reports) as NodeStackAnswer<K>;
+          return inventory(
+            any.version === 2,
+            any.input.steps,
+            any.input.reports,
+          ) as NodeStackAnswer<K>;
         case 'evidence':
-          return evidence(any.input.step, any.input.report, any.input.exit) as NodeStackAnswer<K>;
+          return evidence(
+            any.input.reportDigest,
+            any.input.step,
+            any.input.report,
+            any.input.exit,
+          ) as NodeStackAnswer<K>;
       }
     },
     diagnose(): readonly RunnerDiagnosis[] {
@@ -405,7 +430,7 @@ export function serveStackRequest(text: string, stack: NodeStack): string {
   const answer = stack.answer(request);
   return JSON.stringify({
     protocol: 'temrax-stack',
-    version: 1,
+    version: request.version,
     operation: request.operation,
     request: digest,
     ...answer,

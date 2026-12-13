@@ -9,6 +9,7 @@ export type VerifyRecordKind =
   | 'step-record'
   | 'green-record'
   | 'marker'
+  | 'known-failing'
   | 'aggregate-assignment'
   | 'history-index';
 /** `repository` stands for the whole tree; otherwise sorted, unique path prefixes. */
@@ -415,6 +416,7 @@ export interface VerifyRecords {
   readonly 'step-record': StepRecord;
   readonly 'green-record': GreenRecord;
   readonly marker: Marker | TeamMarker;
+  readonly 'known-failing': KnownFailing;
   readonly 'aggregate-assignment': AggregateAssignment;
   readonly 'history-index': HistoryIndex;
 }
@@ -429,4 +431,19 @@ export class VerifyRecordRefusal extends Error {
     this.name = 'VerifyRecordRefusal';
     this.code = code;
   }
+}
+
+export interface FailureCase {
+  readonly step: string;
+  readonly member: string;
+  readonly case: string;
+}
+
+export interface KnownFailing {
+  readonly schemaVersion: 1;
+  readonly kind: 'known-failing';
+  readonly base: string;
+  readonly approver: { readonly account: string };
+  readonly evidence: string;
+  readonly failures: readonly FailureCase[];
 }

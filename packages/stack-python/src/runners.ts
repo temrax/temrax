@@ -13,6 +13,7 @@ export type RunnerTests =
 
 /** A finished step's report with the listing the core ran for it. */
 export interface RunnerReport {
+  readonly exact?: boolean;
   readonly report: Uint8Array;
   readonly listing: Uint8Array | null;
   readonly step: StepBody;
@@ -30,7 +31,7 @@ export interface PythonRunner extends RunnerPlugin {
   /** The command that lists the whole suite's cases, or `null` for a report path it cannot pair. */
   listing(report: string): Listing | null;
   /** Reads a listing report into files with their executable cases; throws when it cannot. */
-  inventory(listing: Uint8Array, step: StepBody): readonly InventoryFile[];
+  inventory(listing: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[];
   /** Reads a finished step's report against its listing; throws when it cannot. */
   read(input: RunnerReport): RunnerEvidence;
 }

@@ -46,8 +46,12 @@ export interface MarkerWorld extends World {
   activity(): string[];
 }
 
-export function markerWorld(t: TestContext, body = passing): MarkerWorld {
-  const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: project(body) });
+export function markerWorld(
+  t: TestContext,
+  body = passing,
+  config: Record<string, unknown> = { schemaVersion: 4 },
+): MarkerWorld {
+  const world = makeWorld(t, { config, candidateFiles: project(body) });
   const contract = world.file('contract.json', JSON.stringify(CONTRACT));
   const state = join(world.home, '.temrax', 'state', 'verify');
   const git = (args: string[]) =>

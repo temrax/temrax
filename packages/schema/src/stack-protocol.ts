@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import requestV2 from '../stack-request-v2.schema.json' with { type: 'json' };
+import responseV2 from '../stack-response-v2.schema.json' with { type: 'json' };
 import requestV1 from '../stack-request-v1.schema.json' with { type: 'json' };
 import responseV1 from '../stack-response-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
@@ -16,6 +18,8 @@ import type { StepBody } from './verify-types.ts';
 
 export * from './stack-protocol-types.ts';
 
+const matchesExactRequest = compileResultSchema(requestV2);
+const matchesExactResponse = compileResultSchema(responseV2);
 const matchesRequest = compileResultSchema(requestV1);
 const matchesResponse = compileResultSchema(responseV1);
 /** At most 16 MiB of UTF-8 per message, checked on the encoded bytes before decoding. */
@@ -112,8 +116,10 @@ function strings(value: unknown): string[] {
  */
 export function parseStackRequest(text: string): StackRequest {
   const document = decodeMessage(text);
-  readVersionToken(document, 'version', [1], refuse);
-  invalidUnless(matchesRequest(document));
+  const supportsDetail =
+    isRecord(document) && (document.operation === 'inventory' || document.operation === 'evidence');
+  const version = readVersionToken(document, 'version', supportsDetail ? [1, 2] : [1], refuse);
+  invalidUnless(version === 2 ? matchesExactRequest(document) : matchesRequest(document));
   const request: StackRequest = JSON.parse(text);
   checkRequest(request);
   return request;
@@ -124,10 +130,15 @@ export function stackRequestText<K extends StackOperation>(
   operation: K,
   tree: string,
   input: Extract<StackRequest, { operation: K }>['input'],
+  version: 1 | 2 = 1,
 ): string {
-  const text = JSON.stringify({ protocol: 'temrax-stack', version: 1, operation, tree, input });
+  const text = JSON.stringify({ protocol: 'temrax-stack', version, operation, tree, input });
   parseStackRequest(text);
   return text;
+}
+
+function checkDetail(file: import('./stack-protocol-types.ts').InventoryFile) {
+  invalidUnless(file.detail?.length === file.cases && unique(file.detail.map((row) => row.id)));
 }
 
 const checks: {
@@ -205,11 +216,24 @@ const checks: {
       invalidUnless(reported.has(entry.step));
       invalidUnless(sortedUnique(entry.files.map((file) => file.path)));
       invalidUnless(filesOfStep(entry.files, request.input.steps[index]!));
+      if (request.version === 2) for (const file of entry.files) checkDetail(file);
     }
   },
   evidence(output, request) {
     const { cases, files, images } = output;
     invalidUnless(output.step === request.input.step.id);
+    if (request.version === 2) {
+      invalidUnless(output.reportDigest === request.input.reportDigest);
+      let passed = 0;
+      for (const file of files) {
+        checkDetail(file);
+        invalidUnless(
+          file.detail!.filter((row) => row.outcome === 'failed').length === file.failed,
+        );
+        passed += file.detail!.filter((row) => row.outcome === 'passed').length;
+      }
+      invalidUnless(passed === cases.passed);
+    }
     invalidUnless(sum([cases.passed, cases.failed, cases.skipped]) === BigInt(cases.total));
     invalidUnless(sortedUnique(files.map((file) => file.path)));
     invalidUnless(filesOfStep(files, request.input.step));
@@ -235,14 +259,14 @@ export function parseStackResponse<K extends StackOperation>(
 ): StackAnswer<K> {
   const sent = parseStackRequest(request) as Extract<StackRequest, { operation: K }>;
   const document = decodeMessage(response);
-  readVersionToken(document, 'version', [1], refuse);
+  readVersionToken(document, 'version', [sent.version], refuse);
   if (
     !isRecord(document) ||
     document.operation !== sent.operation ||
     document.request !== stackRequestDigest(request)
   )
     throw new StackProtocolRefusal('mismatched_answer');
-  invalidUnless(matchesResponse(document));
+  invalidUnless(sent.version === 2 ? matchesExactResponse(document) : matchesResponse(document));
   const answer: StackAnswer<K> = JSON.parse(response);
   invalidUnless(strings(answer).every((value) => value.isWellFormed()));
   if (answer.outcome === 'answered') checks[sent.operation](answer.output as never, sent as never);

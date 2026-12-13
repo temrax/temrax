@@ -249,3 +249,27 @@ test('inventory and read take the runner\u2019s own step and refuse what they ca
     }),
   );
 });
+
+test('exact evidence preserves the listed parameter IDs and folds a failed teardown into one case', (t) => {
+  const runner = pytestRunner({ root: project(t, {}) });
+  const own = identifyStep(step(kettleMembers));
+  const listing = bytes(kettleListing);
+  const inventory = runner.inventory(listing, own, true);
+  const evidence = runner.read({
+    step: own,
+    listing,
+    report: bytes(kettleReport),
+    exit: 1,
+    exact: true,
+  });
+  const ids = inventory.flatMap((file) => file.detail!.map((row) => row.id));
+  assert.equal(new Set(ids).size, 15);
+  assert.deepEqual(
+    evidence.files.flatMap((file) => file.detail!.map((row) => row.id)),
+    ids,
+  );
+  assert.equal(
+    evidence.files.flatMap((file) => file.detail!).filter((row) => row.outcome === 'failed').length,
+    5,
+  );
+});

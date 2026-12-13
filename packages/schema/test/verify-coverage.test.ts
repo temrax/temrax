@@ -166,6 +166,20 @@ const exactlyOnce = 'the inventory names each scaffold group exactly once';
 const bounds: Bound[] = [
   ...stepBounds(),
   {
+    kind: 'known-failing',
+    path: 'failures',
+    min: 0,
+    max: 16384,
+    at: edit(
+      'known-failing',
+      (r, n) =>
+        (r.failures = Array.from({ length: n }, (_, i) => ({
+          ...r.failures[0],
+          case: i.toString(16).padStart(64, '0'),
+        }))),
+    ),
+  },
+  {
     kind: 'aggregate-assignment',
     path: 'scope',
     min: 1,

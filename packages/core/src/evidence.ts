@@ -28,6 +28,7 @@ import type { EvidenceDestination } from '@temrax/schema/config';
 export { evidenceDefaults } from '@temrax/schema/config';
 export type { EvidenceDestination, EvidenceSettings, UnknownPolicy } from '@temrax/schema/config';
 export type {
+  CaseDetail,
   EvidenceFile,
   InventoryFile,
   Qualification,
@@ -97,9 +98,15 @@ export interface StackAdapter {
   inventory(
     steps: readonly StepBody[],
     reports?: readonly { readonly step: string; readonly report: string }[],
+    exact?: boolean,
   ): Promise<StackResult<'inventory'>>;
   /** Case evidence and capture fingerprint of a finished step's report. */
-  evidence(step: StepBody, report: string, exit: number | null): Promise<StackResult<'evidence'>>;
+  evidence(
+    step: StepBody,
+    report: string,
+    exit: number | null,
+    reportDigest?: string,
+  ): Promise<StackResult<'evidence'>>;
 }
 
 /** The stack adapter behind `transport`, bound to the tree `tree` (a full Git object ID). */
@@ -107,8 +114,9 @@ export function stackAdapter(transport: StackTransport, tree: string): StackAdap
   async function call<K extends StackOperation>(
     operation: K,
     input: Parameters<typeof stackRequestText<K>>[2],
+    version: 1 | 2 = 1,
   ): Promise<StackResult<K>> {
-    const request = stackRequestText(operation, tree, input);
+    const request = stackRequestText(operation, tree, input, version);
     let response: string;
     try {
       response = await transport.exchange(request);
@@ -130,8 +138,12 @@ export function stackAdapter(transport: StackTransport, tree: string): StackAdap
     layout: (paths) => call('layout', { paths }),
     affected: (changed) => call('affected', { changed }),
     steps: (groups) => call('steps', { groups }),
-    inventory: (steps, reports = []) => call('inventory', { steps, reports }),
-    evidence: (step, report, exit) => call('evidence', { step, report, exit }),
+    inventory: (steps, reports = [], exact = false) =>
+      call('inventory', { steps, reports }, exact ? 2 : 1),
+    evidence: (step, report, exit, reportDigest) =>
+      reportDigest === undefined
+        ? call('evidence', { step, report, exit })
+        : call('evidence', { step, report, exit, reportDigest }, 2),
   });
 }
 
@@ -219,4 +231,11 @@ export async function readEvidence(
   if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest)
     throw new EvidenceRefusal('digest_mismatch');
   return bytes;
+}
+
+/** Hash structured runner identity parts without delimiter collisions or exposing test titles. */
+export function caseIdentity(runner: string, parts: readonly string[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([runner, ...parts]))
+    .digest('hex');
 }

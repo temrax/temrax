@@ -98,7 +98,9 @@ test('a file whose process fails after passing cases fails the step', (t) => {
     failed: 1,
     skipped: 0,
   });
-  const broken = readNodeEvidence(run(root, ['broken.test.mjs']));
+  const report = run(root, ['broken.test.mjs']);
+  assert.equal(readNodeEvidence({ ...report, exact: true }).outcome, 'refused');
+  const broken = readNodeEvidence(report);
   assert.equal(broken.outcome === 'read' && broken.files[0]!.fileFailed, true);
 });
 

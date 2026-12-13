@@ -12,6 +12,7 @@ import stepRecordV1 from '../verify-step-record-v1.schema.json' with { type: 'js
 import greenRecordV1 from '../verify-green-record-v1.schema.json' with { type: 'json' };
 import markerV1 from '../verify-marker-v1.schema.json' with { type: 'json' };
 import markerV2 from '../verify-marker-v2.schema.json' with { type: 'json' };
+import knownV1 from '../verify-known-failing-v1.schema.json' with { type: 'json' };
 import assignmentV1 from '../verify-aggregate-assignment-v1.schema.json' with { type: 'json' };
 import historyIndexV1 from '../verify-history-index-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
@@ -67,6 +68,7 @@ const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
     ]),
   ],
   ['history-index', new Map([[1, compileResultSchema(historyIndexV1)]])],
+  ['known-failing', new Map([[1, compileResultSchema(knownV1)]])],
   ['aggregate-assignment', new Map([[1, compileResultSchema(assignmentV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
@@ -356,6 +358,13 @@ const semantics: { readonly [K in VerifyRecordKind]?: (record: VerifyRecords[K])
   'plan-approval': checkApproval,
   'step-record': checkStepRecord,
   'green-record': checkGreenRecord,
+  'known-failing': (record) => {
+    invalidUnless(
+      sortedUnique(
+        record.failures.map(({ step, member, case: id }) => [step, member, id].join('\0')),
+      ),
+    );
+  },
   'aggregate-assignment': (record) => {
     invalidUnless(scopeIsCanonical(record.scope));
     invalidUnless(Date.parse(record.validFrom) < Date.parse(record.validUntil));

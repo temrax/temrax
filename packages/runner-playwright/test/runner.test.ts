@@ -762,3 +762,32 @@ test('a member that may run Playwright without declaring it is unknown, also bes
     reason: 'configuration_without_declaration',
   });
 });
+
+test('case IDs follow projects across reordering and refuse indistinguishable repetitions', (t) => {
+  const { root, runner } = world(t);
+  const own = step('functional');
+  const first: Entry = ['a.spec.ts', 'toy', 'same'];
+  const second: Entry = ['a.spec.ts', 'toy', 'same', 'unexpected', 1, 'other'];
+  const projects = (doc: Record<string, unknown>) => {
+    const list = config(doc).projects;
+    list.push({ ...list[0], name: 'other' });
+  };
+  const listed = listing(root, [first, second], projects);
+  const ids = runner.inventory(listed, own, true)[0]!.detail!.map((row) => row.id);
+  assert.notEqual(ids[0], ids[1]);
+  const evidence = runner.read({
+    exact: true,
+    step: own,
+    listing: listed,
+    report: report(root, [second, first], projects),
+    outputs: [],
+    exit: 1,
+  });
+  assert.deepEqual(evidence.files[0]!.detail, [
+    { id: ids[1], outcome: 'failed' },
+    { id: ids[0], outcome: 'passed' },
+  ]);
+  assert.throws(() => runner.inventory(listing(root, [first, first]), own, true), {
+    name: 'PlaywrightReportRefusal',
+  });
+});

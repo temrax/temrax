@@ -146,7 +146,7 @@ export function toyAdapter(
     affected: unused,
     steps: unused,
     inventory: unused,
-    async evidence(step, report, _exit) {
+    async evidence(step, report, _exit, reportDigest) {
       const scripted = answer?.(step);
       if (scripted) return scripted;
       const file = join(checkout, ...report.split('/'));
@@ -163,12 +163,21 @@ export function toyAdapter(
         output: {
           step: step.id,
           cases: { total, ...cases },
+          ...(reportDigest ? { reportDigest } : {}),
           files: [
             {
               path: step.members[0]!,
               testKind: step.testKind!,
               cases: total,
               failed: cases.failed,
+              ...(reportDigest
+                ? {
+                    detail: ['a', 'b', 'c'].map((name, i) => ({
+                      id: name.repeat(64),
+                      outcome: i < cases.failed ? ('failed' as const) : ('passed' as const),
+                    })),
+                  }
+                : {}),
             },
           ],
           fingerprint: step.needs.capture ? 'c'.repeat(64) : null,

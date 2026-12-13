@@ -5,11 +5,13 @@
 // account for exactly the listed cases. A file pytest could not collect is an entry with an empty
 // `classname` named after the file: never a case. Members whose dotted names pytest could write
 // alike are refused before any case is attributed.
+import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import { sep } from 'node:path';
 import { JUnitRefusal, readJUnit, type JUnitCase, type JUnitReport } from '@temrax/schema/junit';
 import { readPytestListing } from './listing.ts';
 
 export interface PytestFileEvidence {
+  readonly detail?: readonly CaseDetail[];
   readonly path: string;
   readonly cases: number;
   readonly passed: number;
@@ -43,6 +45,7 @@ export type PytestEvidence =
   | { readonly outcome: 'refused'; readonly reason: PytestEvidenceRefusal };
 
 export interface PytestReport {
+  readonly exact?: boolean;
   /** The step's members: repository-relative POSIX paths of its candidate test files. */
   readonly members: readonly string[];
   /** The exact bytes of the JUnit report. */
@@ -90,6 +93,18 @@ export function membersCollide(members: readonly string[]): boolean {
 }
 
 const keyOf = (classname: string, name: string) => JSON.stringify([classname, name]);
+
+/** Each listed ID must resolve to a distinct JUnit entry, even before an omission. */
+export function listedPairs(cases: readonly string[]) {
+  const listed = new Map<string, string>();
+  for (const nodeId of cases) {
+    const { classname, name } = junitIdentity(nodeId);
+    const key = keyOf(classname, name);
+    if (listed.has(key)) return null;
+    listed.set(key, nodeId);
+  }
+  return listed;
+}
 
 type Count = 'passed' | 'failed' | 'skipped';
 
@@ -168,13 +183,8 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     testcase.file === member ||
     testcase.file === member.split('/').join(separator);
   // Each listed case's expected pair, and each member's file entry, must name one thing.
-  const listed = new Map<string, string>();
-  for (const nodeId of listing.cases) {
-    const { classname, name } = junitIdentity(nodeId);
-    const key = keyOf(classname, name);
-    if (listed.has(key)) return refused('ambiguous_case');
-    listed.set(key, nodeId);
-  }
+  const listed = listedPairs(listing.cases);
+  if (!listed) return refused('ambiguous_case');
   const entries = new Map(
     input.members.map((member) => [keyOf('', junitIdentity(member).name), member] as const),
   );
@@ -202,13 +212,15 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
   }
   const files: PytestFileEvidence[] = [];
   for (const [path, nodeIds] of listing.files) {
+    const detail: CaseDetail[] = [];
     const tally = { passed: 0, failed: 0, skipped: 0 };
     for (const nodeId of nodeIds) {
       const count = caseCount(reported.get(nodeId)!);
       if (count !== 'passed' && count !== 'failed' && count !== 'skipped') return refused(count);
       tally[count] += 1;
+      if (input.exact) detail.push({ id: caseIdentity('pytest', [nodeId]), outcome: count });
     }
-    files.push({ path, cases: nodeIds.length, ...tally });
+    files.push({ path, cases: nodeIds.length, ...tally, ...(input.exact ? { detail } : {}) });
   }
   const sum = (key: Count) => files.reduce((total, file) => total + file[key], 0);
   const passed = sum('passed');

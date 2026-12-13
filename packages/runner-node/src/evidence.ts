@@ -3,6 +3,7 @@
 // after the file, and a file whose process failed as that entry with a failure: such a file entry
 // is never a case. A report that does not account for every member, or names a file outside them,
 // is no result.
+import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import { sep } from 'node:path';
 import { JUnitRefusal, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 
@@ -12,6 +13,7 @@ export interface NodeFileEvidence {
   readonly passed: number;
   readonly failed: number;
   readonly skipped: number;
+  readonly detail?: readonly CaseDetail[];
   /** The file's process failed (load error or non-zero exit); counted as one failed case. */
   readonly fileFailed: boolean;
 }
@@ -44,6 +46,7 @@ export interface NodeReport {
   readonly exit: number | null;
   /** The absolute path of the checkout the step ran in, with the platform's separators. */
   readonly root: string;
+  readonly exact?: boolean;
   /** The platform separator Node used in names; the adapter's own platform. */
   readonly separator?: string;
 }
@@ -66,6 +69,7 @@ function isFileEntry(testcase: JUnitCase, member: string, separator: string): bo
 }
 
 interface Tally {
+  detail: CaseDetail[];
   passed: number;
   failed: number;
   skipped: number;
@@ -97,7 +101,7 @@ function tallyCases(
   const tallies = new Map<string, Tally>(
     input.members.map((member) => [
       member,
-      { passed: 0, failed: 0, skipped: 0, entries: 0, entryFailed: false },
+      { detail: [], passed: 0, failed: 0, skipped: 0, entries: 0, entryFailed: false },
     ]),
   );
   for (const testcase of cases) {
@@ -114,7 +118,16 @@ function tallyCases(
         tally.entryFailed = true;
         tally.failed += 1;
       }
-    } else tally[count] += 1;
+    } else {
+      tally[count] += 1;
+      if (input.exact) {
+        if (!testcase.name.trim()) return 'unreadable_report';
+        tally.detail.push({
+          id: caseIdentity('node', [...testcase.suites, testcase.name]),
+          outcome: count,
+        });
+      }
+    }
   }
   return tallies;
 }
@@ -134,6 +147,11 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
   for (const [path, tally] of tallies) {
     const total = tally.passed + tally.failed + tally.skipped;
     if (total === 0 && tally.entries === 0) return { outcome: 'refused', reason: 'missing_member' };
+    if (
+      input.exact &&
+      (tally.entryFailed || new Set(tally.detail.map((row) => row.id)).size !== total)
+    )
+      return { outcome: 'refused', reason: 'unreadable_report' };
     files.push({
       path,
       cases: total,
@@ -141,6 +159,7 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
       failed: tally.failed,
       skipped: tally.skipped,
       fileFailed: tally.entryFailed,
+      ...(input.exact ? { detail: tally.detail } : {}),
     });
   }
   const sum = (key: 'passed' | 'failed' | 'skipped') =>

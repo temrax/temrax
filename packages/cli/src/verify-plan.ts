@@ -467,7 +467,7 @@ export async function countInventory(
   planned: PlannedChange,
   profile: Profile,
   places: VerifyPlaces,
-  options?: { readonly requireConfirmedEnd: boolean },
+  options?: { readonly requireConfirmedEnd?: boolean; readonly exact?: boolean },
 ): Promise<StackResult<'inventory'>> {
   const checkout = planned.candidate.repository;
   const tests = planned.basePlan.steps.filter((step) => step.class === 'test');
@@ -515,5 +515,8 @@ export async function countInventory(
     reports.push({ step: step.id, report: listing.report });
     unlisted.delete(step.id);
   }
-  return withFailedListings(await planned.adapter.inventory(tests, reports), unlisted);
+  return withFailedListings(
+    await planned.adapter.inventory(tests, reports, options?.exact),
+    unlisted,
+  );
 }

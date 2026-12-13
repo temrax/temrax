@@ -51,7 +51,7 @@ test('claim 8 on an adapter response: every operation answers, unknown versions 
     const text = response(operation);
     assert.deepEqual(answer(operation, text), JSON.parse(text), operation);
     refused(
-      () => answer(operation, text.replace('"version":1', '"version":2')),
+      () => answer(operation, text.replace('"version":1', '"version":3')),
       'unsupported_version',
       operation,
     );
@@ -470,7 +470,7 @@ test('claim 8 on a request, as an adapter reads its stdin', () => {
     const text = request(operation);
     assert.equal(parseStackRequest(text).operation, operation);
     refused(
-      () => parseStackRequest(text.replace('"version":1', '"version":2')),
+      () => parseStackRequest(text.replace('"version":1', '"version":3')),
       'unsupported_version',
       operation,
     );
@@ -512,4 +512,86 @@ test('claim 8 on a request, as an adapter reads its stdin', () => {
   );
   assert.equal(requestSchema.$defs.stepDraft.additionalProperties, false);
   assert.equal(responseSchema.oneOf.length, operations.length + 1);
+});
+
+test('v2 matches request, report, members, identities and outcomes independently of totals', () => {
+  const reportDigest = 'a'.repeat(64);
+  const text = stackRequestText(
+    'evidence',
+    tree,
+    { step: body, report: 'reports/toy-unit.xml', exit: 1, reportDigest },
+    2,
+  );
+  const first = { id: 'b'.repeat(64), outcome: 'passed' };
+  const second = { id: 'c'.repeat(64), outcome: 'failed' };
+  const output = {
+    step: body.id,
+    reportDigest,
+    cases: { total: 2, passed: 1, failed: 1, skipped: 0 },
+    files: [
+      {
+        path: body.members[0],
+        testKind: body.testKind,
+        cases: 2,
+        failed: 1,
+        detail: [first, second],
+      },
+    ],
+    fingerprint: null,
+    images: [],
+  };
+  const message = {
+    protocol: 'temrax-stack',
+    version: 2,
+    operation: 'evidence',
+    request: stackRequestDigest(text),
+    outcome: 'answered',
+    output,
+  };
+  const read = (row: Json) => parseStackResponse(json(row), text);
+  assert.doesNotThrow(() => read(message));
+  for (const change of [
+    (m: Json) => (m.version = 1),
+    (m: Json) => (m.request = reportDigest),
+    (m: Json) => (m.output.reportDigest = first.id),
+    (m: Json) => (m.output.files[0].detail[1].id = first.id),
+    (m: Json) => (m.output.files[0].path = 'other.ts'),
+    (m: Json) => m.output.files[0].detail.pop(),
+    (m: Json) => (m.output.files[0].detail[0].outcome = 'skipped'),
+    (m: Json) => (m.output.files[0].detail[1].outcome = 'passed'),
+  ]) {
+    const row = structuredClone(message);
+    change(row);
+    assert.throws(() => read(row), StackProtocolRefusal);
+  }
+  const listing = stackRequestText(
+    'inventory',
+    tree,
+    { steps: [body], reports: [{ step: body.id, report: 'reports/list.json' }] },
+    2,
+  );
+  const listed = {
+    ...message,
+    operation: 'inventory',
+    request: stackRequestDigest(listing),
+    output: {
+      steps: [
+        {
+          step: body.id,
+          outcome: 'listed',
+          files: [
+            {
+              path: body.members[0],
+              testKind: body.testKind,
+              cases: 1,
+              detail: [{ id: first.id, outcome: null }],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  assert.doesNotThrow(() => parseStackResponse(json(listed), listing));
+  listed.output.steps[0]!.files[0]!.cases = 2;
+  assert.throws(() => parseStackResponse(json(listed), listing), StackProtocolRefusal);
 });

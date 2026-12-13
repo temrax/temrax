@@ -430,6 +430,9 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   try {
     run = await executePlan({
       ...execution,
+      ...(execution.knownFailing
+        ? { knownFailing: { ...execution.knownFailing, inventory: input.inventory } }
+        : {}),
       admission,
       obligations: execution.obligations.filter((entry) => admitted.has(entry.step.id)),
     });

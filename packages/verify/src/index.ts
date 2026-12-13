@@ -300,3 +300,10 @@ export {
   type ServerBasis,
   type StoreTips,
 } from './history.ts';
+export {
+  approveFailures,
+  readKnownFailures,
+  proposeFailures,
+  type FailureCheck,
+  type FailureProposal,
+} from './known-failing.ts';

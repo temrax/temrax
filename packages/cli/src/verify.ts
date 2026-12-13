@@ -14,12 +14,12 @@ import {
   readSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
-import { ConfigRefusal, operationSettings } from '@temrax/core/config';
+import { ConfigRefusal, mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
@@ -34,6 +34,9 @@ import { bindLaunchers, type LauncherOutcome } from '@temrax/stack-node';
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
   aggregateHistory,
+  approveFailures,
+  proposeFailures,
+  type FailureCheck,
   approvedAggregatePlan,
   approvalAccountAllowed,
   canonicalJson,
@@ -150,7 +153,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--contract': 'value',
     '--git': 'value',
   },
-  run: { ...SHARED, '--approval': 'value', '--enforcing': 'list' },
+  run: { ...SHARED, '--known-failing': 'value', '--approval': 'value', '--enforcing': 'list' },
   'aggregate-ci': {
     '--repository': 'value',
     '--approval': 'value',
@@ -176,6 +179,10 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
   aggregate: {
     ...SHARED,
+    '--known-failing': 'value',
+    '--refresh-known-failing': 'flag',
+    '--vcs': 'value',
+    '--gh': 'value',
     '--approval': 'value',
     '--assign-candidate': 'value',
     '--enforcing': 'list',
@@ -205,6 +212,8 @@ interface Approving {
 }
 interface VerifyRequest {
   readonly operation: Operation;
+  readonly known: string | null;
+  readonly refresh: VcsChoice | null;
   readonly enforcing: readonly string[];
   readonly repository: string;
   readonly git: string;
@@ -349,6 +358,11 @@ function verifyRequest(
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     operation,
+    known: matching(options, '--known-failing', DIGEST, 'an approved list digest'),
+    refresh:
+      operation === 'aggregate' && options.flag('--refresh-known-failing')
+        ? vcsChoice(host, options)
+        : null,
     enforcing,
     repository,
     git,
@@ -541,6 +555,8 @@ function runView(verification: Verification, planned: PlannedChange) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
   return {
+    ...(run?.outcome === 'executed' && run.observations ? { observations: run.observations } : {}),
+    ...(run?.outcome === 'refused' ? { executionRefusal: run.reason } : {}),
     verdict: verification.result.verdict,
     reason: verification.result.reason,
     mode: verification.result.mode,
@@ -559,7 +575,7 @@ function runView(verification: Verification, planned: PlannedChange) {
             step: entry.step,
             label: labels.get(entry.step) ?? null,
             outcome: entry.outcome,
-            reason: entry.outcome === 'blocked' ? entry.reason : null,
+            reason: 'reason' in entry ? entry.reason : null,
             cases: 'cases' in entry ? entry.cases : null,
           }))
         : [],
@@ -629,6 +645,8 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           capturing,
           {
             operation: 'run',
+            known: null,
+            refresh: null,
             enforcing,
             repository: request.repository,
             git: request.git,
@@ -1023,7 +1041,9 @@ async function verifyOperation(
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
     try {
-      inventory = await countInventory(host, planned, profile, places);
+      inventory = await countInventory(host, planned, profile, places, {
+        exact: request.known !== null || request.refresh !== null,
+      });
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
@@ -1106,25 +1126,42 @@ async function verifyOperation(
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
     bound = boundLaunchers(candidate.repository, planned.basePlan, request.tools);
+    const check: FailureCheck | null =
+      request.known === null && request.refresh === null
+        ? null
+        : {
+            aggregate: window !== null,
+            digest: request.known,
+            inventory,
+            store: localEvidenceStore(join(places.root, 'known-failing', basename(journal!))),
+          };
+    const input = verificationInput(
+      host,
+      request,
+      planned,
+      profile,
+      profileDigest,
+      inventory,
+      runId,
+      layout,
+      journal!,
+      bound,
+    );
     const verification = await runVerification(
-      verificationInput(
-        host,
-        request,
-        planned,
-        profile,
-        profileDigest,
-        inventory,
-        runId,
-        layout,
-        journal!,
-        bound,
-      ),
+      check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
     const end =
       window === null
         ? null
         : await finishWindow(planned, places, journal!, window, verification.green);
     const file = writeResultFile(places, verification);
+    const refresh =
+      window &&
+      check &&
+      request.refresh &&
+      (end?.outcome === 'advanced' || (end?.outcome === 'kept' && end.reason === 'not_green'))
+        ? await refreshFailures(host, planned, window, verification, check, request.refresh)
+        : null;
     // The aggregate run's answer allows only when the marker moved to its candidate.
     const exit =
       verification.blocks || (end !== null && end.outcome !== 'advanced')
@@ -1137,6 +1174,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
+        ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
           ? {}
@@ -1216,4 +1254,37 @@ function verificationInput(
 async function layoutOf(planned: PlannedChange) {
   const layout = await planned.adapter.layout(planned.basePlan.changed);
   return layout.outcome === 'answered' ? layout.output.classes : [];
+}
+
+/** The only writer of the private list store. A proposal alone never activates an exception. */
+async function refreshFailures(
+  host: Host,
+  planned: PlannedChange,
+  window: AggregateToken,
+  verification: Verification,
+  check: FailureCheck,
+  choice: VcsChoice,
+) {
+  const terminal = host.terminal?.();
+  if (!terminal)
+    return { proposal: proposeFailures(window, verification), reason: 'terminal_required' };
+  try {
+    return await approveFailures({
+      window,
+      verification,
+      store: check.store,
+      account: approvalAccount(host, choice, planned.candidate),
+      approvers: mergeGovernanceSettings(planned.configuration.config).approvers,
+      consent: async (text) => {
+        terminal.show(text);
+        return (
+          (await terminal.ask(
+            'Type yes to approve exactly these observed failures at the tested commit: ',
+          )) === 'yes'
+        );
+      },
+    });
+  } catch {
+    return { reason: 'approval_refused' };
+  }
 }

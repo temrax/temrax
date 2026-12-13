@@ -79,8 +79,9 @@ export interface NodeRunner extends RunnerPlugin {
   readonly reportsOnStdout: boolean;
   /** `node --test` has no list mode: its inventory is taken from the run's own report. */
   listing(obligation: RunnerObligation, report: string): Listing | null;
-  inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
+  inventory(report: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[];
   read(input: {
+    readonly exact?: boolean;
     readonly report: Uint8Array;
     readonly outputs: readonly Uint8Array[];
     readonly listing: Uint8Array | null;
@@ -170,12 +171,12 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
         ? { outcome: 'qualified', reason: null }
         : { outcome: 'blocked', reason: 'runner_unqualified' };
     },
-    read({ report, step, exit }): RunnerEvidence {
-      return this.evidence(report, step, exit);
-    },
     evidence(report: Uint8Array, step: StepBody, exit: number | null): RunnerEvidence {
+      return this.read({ report, step, exit, outputs: [], listing: null });
+    },
+    read({ report, step, exit, exact = false }): RunnerEvidence {
       if (!isNodeTestStep(step)) throw new NodeReportRefusal('foreign_step');
-      const read = readNodeEvidence({ members: step.members, report, exit, root });
+      const read = readNodeEvidence({ members: step.members, report, exit, root, exact });
       if (read.outcome === 'refused') throw new NodeReportRefusal(read.reason);
       return {
         cases: read.cases,
@@ -184,6 +185,7 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
           testKind: nodeTestKind,
           cases: file.cases,
           failed: file.failed,
+          ...(file.detail ? { detail: file.detail } : {}),
         })),
         fingerprint: null,
         images: [],

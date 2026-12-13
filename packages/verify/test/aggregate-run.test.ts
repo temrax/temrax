@@ -1,6 +1,7 @@
 // An aggregate run end to end (REQ-VERIFY-014): started on the owner's assignment, one verification
 // of the whole window from the marker to the candidate, and the marker moved only by a green run
 // that ran every group. Fixtures are invented.
+import { configuration, approvedCases, exactInventory } from './support/failures.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { StackAdapter, StackResult } from '@temrax/core/evidence';
@@ -90,8 +91,8 @@ function planningAdapter(
 const holder = { pid: 4343, created: '1' + '0'.repeat(17) };
 const host = '3'.repeat(64);
 
-async function aggregateWorld(context: Parameters<typeof verificationWorld>[0]) {
-  const world = await verificationWorld(context);
+async function aggregateWorld(context: Parameters<typeof verificationWorld>[0], exact = false) {
+  const world = await verificationWorld(context, exact ? { configuration } : {});
   const { toy, base, head } = world.world;
   const repository = { repository: toy.repository, git: toy.git };
   const markers = gitMarkerStore({ ...repository, ref: 'refs/temrax/marker' });
@@ -205,8 +206,8 @@ test('a green run whose plan misses part of the breadth of the whole tree leaves
 });
 
 test('a green run that left a known-failing obligation out leaves the marker', async (t) => {
-  const { world, markers, start } = await aggregateWorld(t);
-  const answer = inventoryAnswer(world.world.plan);
+  const { world, markers, start } = await aggregateWorld(t, true);
+  const answer = exactInventory(world);
   const { scaffold } = await world.approveCounted(answer);
   // Every group runs, the beta group only for breadth: nothing protects a known-failing step there.
   const broadly = await world.world.approve(
@@ -231,7 +232,7 @@ test('a green run that left a known-failing obligation out leaves the marker', a
     approvals: world.world.store,
   };
   const verification = await world.verify(answer, broadly, passing(), undefined, run, {
-    knownFailing: [beta.id],
+    knownFailing: approvedCases(world, beta),
     records,
   });
   assert.equal(verification.result.verdict, 'passed');

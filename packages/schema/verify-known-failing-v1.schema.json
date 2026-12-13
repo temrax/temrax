@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Approved known failures, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "known-failing"
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "approver": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+        }
+      },
+      "required": ["account"],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "$ref": "#/$defs/digest"
+    },
+    "failures": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16384,
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "$ref": "#/$defs/digest"
+          },
+          "member": {
+            "type": "string",
+            "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+          },
+          "case": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "required": ["step", "member", "case"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schemaVersion", "kind", "base", "approver", "evidence", "failures"],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

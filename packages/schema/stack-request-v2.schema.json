@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stack-adapter request, version 2",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "temrax-stack"
+        },
+        "version": {
+          "const": 2
+        },
+        "operation": {
+          "const": "inventory"
+        },
+        "tree": {
+          "$ref": "#/$defs/objectId"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/step"
+              },
+              "minItems": 1,
+              "maxItems": 4096
+            },
+            "reports": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "step": {
+                    "$ref": "#/$defs/digest"
+                  },
+                  "report": {
+                    "$ref": "#/$defs/path"
+                  }
+                },
+                "required": ["step", "report"],
+                "additionalProperties": false
+              },
+              "minItems": 0,
+              "maxItems": 4096
+            }
+          },
+          "required": ["steps", "reports"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["protocol", "version", "operation", "tree", "input"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "temrax-stack"
+        },
+        "version": {
+          "const": 2
+        },
+        "operation": {
+          "const": "evidence"
+        },
+        "tree": {
+          "$ref": "#/$defs/objectId"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "$ref": "#/$defs/step"
+            },
+            "report": {
+              "$ref": "#/$defs/path"
+            },
+            "exit": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              ]
+            },
+            "reportDigest": {
+              "$ref": "#/$defs/digest"
+            }
+          },
+          "required": ["step", "report", "exit", "reportDigest"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["protocol", "version", "operation", "tree", "input"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "objectId": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+    },
+    "pathPrefix": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "argumentToken": {
+      "type": "string",
+      "pattern": "^(?=.{1,512}$)(?:--?|-[A-Za-z0-9][A-Za-z0-9_-]*|--[A-Za-z0-9][A-Za-z0-9._-]*|--[A-Za-z0-9][A-Za-z0-9._-]*=(?:(?!\\.\\.?(?:,|$))(?!.*,\\.\\.?(?:,|$))[A-Za-z0-9._+][A-Za-z0-9._,+@-]*|(?:\\.|(?:\\./)?(?![-+])(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/)*(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/?))|(?!\\.\\.?(?:,|$))(?!.*,\\.\\.?(?:,|$))[A-Za-z0-9._+][A-Za-z0-9._,+@-]*|(?:\\.|(?:\\./)?(?![-+])(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/)*(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/?))$"
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/digest"
+        },
+        "label": {
+          "$ref": "#/$defs/identifier"
+        },
+        "class": {
+          "enum": ["build", "static", "test"]
+        },
+        "testKind": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identifier"
+            }
+          ]
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identifier"
+            }
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        },
+        "command": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "$ref": "#/$defs/identifier"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/argumentToken"
+                  },
+                  {
+                    "$ref": "#/$defs/pathPrefix"
+                  }
+                ]
+              },
+              "minItems": 0,
+              "maxItems": 1024
+            },
+            "cwd": {
+              "anyOf": [
+                {
+                  "const": "."
+                },
+                {
+                  "$ref": "#/$defs/path"
+                }
+              ]
+            }
+          },
+          "required": ["tool", "args", "cwd"],
+          "additionalProperties": false
+        },
+        "inputs": {
+          "anyOf": [
+            {
+              "const": "repository"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/pathPrefix"
+              },
+              "minItems": 0,
+              "maxItems": 1024
+            }
+          ]
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pathPrefix"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "needs": {
+          "type": "object",
+          "properties": {
+            "window": {
+              "type": "boolean"
+            },
+            "capture": {
+              "type": "boolean"
+            }
+          },
+          "required": ["window", "capture"],
+          "additionalProperties": false
+        },
+        "fixed": {
+          "type": "boolean"
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "class",
+        "testKind",
+        "runner",
+        "members",
+        "command",
+        "inputs",
+        "outputs",
+        "resources",
+        "needs",
+        "fixed",
+        "risks",
+        "criteria"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -421,3 +421,62 @@ test('a file that fails to load is a failing case outside the listing: red, neve
   });
   assert.deepEqual(evidence.cases, { total: 2, passed: 1, failed: 1, skipped: 0 });
 });
+
+test('exact titles distinguish suites and refuse repeated names or missing JSON evidence', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  const file = 'src/a.test.ts';
+  const own = step([file, 'src/b.spec.mts']);
+  const listed = listing(root, [
+    [file, 'one > same'],
+    [file, 'two > same'],
+  ]);
+  const ids = runner.inventory(listed, own, true)[0]!.detail!.map((row) => row.id);
+  assert.notEqual(ids[0], ids[1]);
+  const input = {
+    listing: listed,
+    exact: true,
+    report: junit({
+      [file]: [
+        ['two &gt; same', 'failed'],
+        ['one &gt; same', 'passed'],
+      ],
+    }),
+    exit: 1,
+  };
+  const output = read(root, {
+    ...input,
+    outputs: [
+      jsonResults(root, {
+        [file]: [
+          ['one > same', 'passed'],
+          ['two > same', 'failed'],
+        ],
+      }),
+    ],
+  });
+  assert.deepEqual(output.files[0]!.detail, [
+    { id: ids[1], outcome: 'failed' },
+    { id: ids[0], outcome: 'passed' },
+  ]);
+  assert.throws(
+    () =>
+      runner.inventory(
+        listing(root, [
+          [file, 'same'],
+          [file, 'same'],
+        ]),
+        own,
+        true,
+      ),
+    { name: 'VitestReportRefusal' },
+  );
+  assert.throws(
+    () =>
+      read(root, {
+        ...input,
+        outputs: [jsonResults(root, { [file]: [['one > same', 'passed']] })],
+      }),
+    { name: 'VitestReportRefusal' },
+  );
+});

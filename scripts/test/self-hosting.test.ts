@@ -72,9 +72,6 @@ const PENDING_PATHS: readonly string[] = [
   'packages/schema/observer-team-ref-v2.schema.json',
   'packages/schema/observer-team-report-v2.schema.json',
   'packages/schema/router-job-record-v3.schema.json',
-  'packages/schema/stack-request-v2.schema.json',
-  'packages/schema/stack-response-v2.schema.json',
-  'packages/schema/verify-known-failing-v1.schema.json',
 ];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {

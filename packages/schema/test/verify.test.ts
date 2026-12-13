@@ -52,6 +52,7 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
     'green-record',
     'marker',
     'history-index',
+    'known-failing',
     'aggregate-assignment',
   ]);
   for (const kind of verifyRecordKinds) {
@@ -1057,6 +1058,22 @@ test('stage 1b, row M7.6b: history index fields keep their forms', () => {
   }
 });
 
+test('known failures are unique sorted triples approved by a person', () => {
+  const kind = 'known-failing';
+  const pair = (order: string[]) =>
+    variant(kind, (r) => (r.failures = order.map((d) => ({ ...r.failures[0], case: digest(d) }))));
+  accepted(pair(['a', 'b']), kind);
+  for (const order of [
+    ['b', 'a'],
+    ['a', 'a'],
+  ])
+    refused(pair(order), kind, 'invalid_document');
+  refused(
+    variant(kind, (r) => (r.approver.account = 'toy[bot]')),
+    kind,
+    'invalid_document',
+  );
+});
 test('every verify schema declares version 1 and its own kind and is published', async () => {
   for (const kind of verifyRecordKinds) {
     const { default: schema } = await import(`@temrax/schema/verify-${kind}-v1.schema.json`, {

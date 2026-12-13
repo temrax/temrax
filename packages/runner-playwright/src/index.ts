@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import { globSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import type {
   InventoryFile,
   Qualification,
@@ -123,8 +124,9 @@ export interface PlaywrightRunner extends RunnerPlugin {
   outputs(report: string): readonly string[];
   readonly reportsOnStdout: boolean;
   listing(obligation: RunnerObligation, report: string): Listing | null;
-  inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
+  inventory(report: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[];
   read(input: {
+    readonly exact?: boolean;
     readonly report: Uint8Array;
     readonly outputs: readonly Uint8Array[];
     readonly listing: Uint8Array | null;
@@ -211,6 +213,7 @@ const attemptStatuses: ReadonlySet<string> = new Set([
   'interrupted',
 ]);
 interface Case {
+  readonly titles: readonly string[];
   readonly file: string;
   readonly name: string;
   readonly project: string;
@@ -367,7 +370,13 @@ function readTree(
         const key = identity(own.path, name, test['projectName']);
         cases.set(key, (cases.get(key) ?? 0) + 1);
         files.set(own.path, (files.get(own.path) ?? 0) + 1);
-        entries.push({ file: own.path, name, project: test['projectName'], outcome });
+        entries.push({
+          titles: [...names, spec['title']],
+          file: own.path,
+          name,
+          project: test['projectName'],
+          outcome,
+        });
       }
     }
     for (const child of list(suite['suites'])) visit(child, own, names);
@@ -387,6 +396,22 @@ function readTree(
   )
     throw unreadable();
   return { cases, files, entries };
+}
+
+function caseDetails(tree: Tree) {
+  const byFile = new Map<string, CaseDetail[]>();
+  const ids = new Set<string>();
+  for (const entry of tree.entries) {
+    if (!entry.titles.at(-1)?.trim() || entry.outcome === 'retried')
+      throw new PlaywrightReportRefusal('unreadable_report');
+    const id = caseIdentity('playwright', [entry.file, entry.project, ...entry.titles]);
+    if (ids.has(id)) throw new PlaywrightReportRefusal('listing_mismatch');
+    ids.add(id);
+    const rows = byFile.get(entry.file) ?? [];
+    rows.push({ id, outcome: entry.outcome });
+    byFile.set(entry.file, rows);
+  }
+  return byFile;
 }
 
 interface FileTally {
@@ -493,12 +518,18 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
     outputs: (report) => [report],
     reportsOnStdout: true,
     listing: (obligation, report) => playwrightListing(obligation, report),
-    inventory(report, step) {
+    inventory(report, step, exact) {
       const listed = readTree(report, root, testDirOf(), 'listing');
       ownFiles(listed.files.keys(), step);
+      const details = exact ? caseDetails(listed) : null;
       return [...listed.files]
         .sort(([left], [right]) => (left < right ? -1 : 1))
-        .map(([path, cases]) => ({ path, testKind: playwrightTestKind, cases }));
+        .map(([path, cases]) => ({
+          path,
+          testKind: playwrightTestKind,
+          cases,
+          ...(details ? { detail: details.get(path)! } : {}),
+        }));
     },
     qualify(step): Qualification {
       if (!ownStep(step)) return { outcome: 'blocked', reason: 'runner_unqualified' };
@@ -522,6 +553,14 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       // A case that passed only on a later attempt is no first-attempt pass.
       if (run.entries.some((entry) => entry.outcome === 'retried'))
         throw new PlaywrightReportRefusal('retried_case');
+      const details = input.exact ? caseDetails(run) : null;
+      if (details) {
+        for (const [path, rows] of caseDetails(listed)) {
+          const ids = new Set(details.get(path)?.map((row) => row.id));
+          if (rows.some((row) => !ids.has(row.id)))
+            throw new PlaywrightReportRefusal('listing_mismatch');
+        }
+      }
       const tallies = new Map<string, FileTally>();
       for (const entry of run.entries) {
         const tally = tallies.get(entry.file) ?? { cases: 0, failed: 0, skipped: 0 };
@@ -537,6 +576,7 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
           testKind: playwrightTestKind,
           cases: tally.cases,
           failed: tally.failed,
+          ...(details ? { detail: details.get(path)! } : {}),
         }));
       const total = files.reduce((sum, file) => sum + file.cases, 0);
       const failed = files.reduce((sum, file) => sum + file.failed, 0);

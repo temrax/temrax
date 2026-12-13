@@ -7,6 +7,7 @@
 // so the plan is the whole suite; each runner runs its suite as the project's configuration selects
 // it, and its listing decides which files run. The adapter offers no reuse. Unmapped changed paths
 // are named.
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InventoryFile, StepDraft } from '@temrax/core/evidence';
@@ -167,6 +168,7 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
   }
 
   function inventory(
+    exact: boolean,
     requested: readonly StepBody[],
     reports: readonly { readonly step: string; readonly report: string }[],
   ): PythonStackAnswer<'inventory'> {
@@ -186,7 +188,7 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
       const bytes = path === undefined ? null : readReport(path);
       let files: readonly InventoryFile[] | null = null;
       try {
-        files = bytes === null ? null : own.runner.inventory(bytes, step);
+        files = bytes === null ? null : own.runner.inventory(bytes, step, exact);
       } catch {
         // The runner's reader refused the listing: no inventory, the start blocks.
       }
@@ -200,6 +202,7 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
   }
 
   function evidence(
+    reportDigest: string | undefined,
     step: StepBody,
     report: string,
     exit: number | null,
@@ -210,10 +213,22 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
     const bytes = readReport(report);
     const listing = readReport(own.path);
     if (bytes === null || listing === null) return refused('tool_failed');
+    if (
+      reportDigest !== undefined &&
+      createHash('sha256').update(bytes).digest('hex') !== reportDigest
+    )
+      return refused('invalid_request');
     try {
       return answered<'evidence'>({
+        ...(reportDigest === undefined ? {} : { reportDigest }),
         step: step.id,
-        ...own.runner.read({ report: bytes, listing, step, exit }),
+        ...own.runner.read({
+          exact: reportDigest !== undefined,
+          report: bytes,
+          listing,
+          step,
+          exit,
+        }),
       });
     } catch {
       // The runner's reader refused the report or its listing: no usable result (claim 18).
@@ -236,9 +251,18 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
         case 'steps':
           return steps(any.input.groups) as PythonStackAnswer<K>;
         case 'inventory':
-          return inventory(any.input.steps, any.input.reports) as PythonStackAnswer<K>;
+          return inventory(
+            any.version === 2,
+            any.input.steps,
+            any.input.reports,
+          ) as PythonStackAnswer<K>;
         case 'evidence':
-          return evidence(any.input.step, any.input.report, any.input.exit) as PythonStackAnswer<K>;
+          return evidence(
+            any.input.reportDigest,
+            any.input.step,
+            any.input.report,
+            any.input.exit,
+          ) as PythonStackAnswer<K>;
       }
     },
   });
@@ -267,7 +291,7 @@ export function servePythonRequest(text: string, stack: PythonStack): string {
   const answer = stack.answer(request);
   return JSON.stringify({
     protocol: 'temrax-stack',
-    version: 1,
+    version: request.version,
     operation: request.operation,
     request: digest,
     ...answer,

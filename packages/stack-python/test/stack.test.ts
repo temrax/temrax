@@ -316,6 +316,24 @@ test('evidence reads the report against the listing; a missing or refused one is
   const step = identifyStep(toyStep());
   const evidence = (at: string, runners = [toyRunner(toyTests)], body = step) =>
     ask(at, runners, 'evidence', { step: body, report: '.temrax/reports/toy.xml', exit: 0 });
+  const request = stackRequestText(
+    'evidence',
+    tree,
+    {
+      step,
+      report: '.temrax/reports/toy.xml',
+      exit: 0,
+      reportDigest: 'a'.repeat(64),
+    },
+    2,
+  );
+  const response = servePythonRequest(
+    request,
+    pythonStack({ root, runners: [toyRunner(toyTests)] }),
+  );
+  const mismatch = parseStackResponse(response, request);
+  assert.equal(mismatch.outcome, 'refused');
+  assert.equal(mismatch.reason, 'invalid_request');
   assert.deepEqual(evidence(root), {
     outcome: 'answered',
     output: {

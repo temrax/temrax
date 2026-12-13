@@ -31,6 +31,7 @@ export interface RunnerObligation {
 
 export interface RunnerReport {
   /** The bytes of the step's report. */
+  readonly exact?: boolean;
   readonly report: Uint8Array;
   /** The bytes of the step's other outputs, in the order of `outputs` (sorted), report left out. */
   readonly outputs: readonly Uint8Array[];
@@ -65,7 +66,7 @@ export interface StackRunner extends RunnerPlugin {
   /** The command that lists an obligation's cases, or `null` when the runner has no list mode. */
   listing(obligation: RunnerObligation, report: string): Listing | null;
   /** Reads a listing report into files with their executable cases; throws when it cannot. */
-  inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
+  inventory(report: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[];
   /** Reads a finished step's report, with its listing where the runner has one; throws when it cannot. */
   read(input: RunnerReport): RunnerEvidence;
 }

@@ -50,10 +50,13 @@
     "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json",
     "./verify-marker-v2.schema.json": "./verify-marker-v2.schema.json",
     "./verify-aggregate-assignment-v1.schema.json": "./verify-aggregate-assignment-v1.schema.json",
+    "./verify-known-failing-v1.schema.json": "./verify-known-failing-v1.schema.json",
     "./verify-history-index-v1.schema.json": "./verify-history-index-v1.schema.json",
     "./stack-protocol": "./src/stack-protocol.ts",
     "./stack-request-v1.schema.json": "./stack-request-v1.schema.json",
+    "./stack-request-v2.schema.json": "./stack-request-v2.schema.json",
     "./stack-response-v1.schema.json": "./stack-response-v1.schema.json",
+    "./stack-response-v2.schema.json": "./stack-response-v2.schema.json",
     "./verify-result": "./src/verify-result.ts",
     "./verify-result-v1.schema.json": "./verify-result-v1.schema.json",
     "./junit": "./src/junit.ts",
@@ -145,13 +148,16 @@
       "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json",
       "./verify-marker-v2.schema.json": "./dist/verify-marker-v2.schema.json",
       "./verify-aggregate-assignment-v1.schema.json": "./dist/verify-aggregate-assignment-v1.schema.json",
+      "./verify-known-failing-v1.schema.json": "./dist/verify-known-failing-v1.schema.json",
       "./verify-history-index-v1.schema.json": "./dist/verify-history-index-v1.schema.json",
       "./stack-protocol": {
         "types": "./dist/src/stack-protocol.d.ts",
         "default": "./dist/src/stack-protocol.js"
       },
       "./stack-request-v1.schema.json": "./dist/stack-request-v1.schema.json",
+      "./stack-request-v2.schema.json": "./dist/stack-request-v2.schema.json",
       "./stack-response-v1.schema.json": "./dist/stack-response-v1.schema.json",
+      "./stack-response-v2.schema.json": "./dist/stack-response-v2.schema.json",
       "./verify-result": {
         "types": "./dist/src/verify-result.d.ts",
         "default": "./dist/src/verify-result.js"

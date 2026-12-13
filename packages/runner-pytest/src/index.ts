@@ -2,6 +2,7 @@
 // suite with pytest's own JUnit report, and pytest's list mode as the case inventory. It runs inside
 // the `python` stack adapter's process; the adapter composes it, and its answers reach the core only
 // through the stack protocol.
+import { caseIdentity } from '@temrax/core/evidence';
 import type {
   InventoryFile,
   Qualification,
@@ -19,7 +20,12 @@ import {
   pytestRunnerVersion,
   pytestTestKind,
 } from './command.ts';
-import { readPytestEvidence, type PytestEvidenceRefusal } from './evidence.ts';
+import {
+  listedPairs,
+  membersCollide,
+  readPytestEvidence,
+  type PytestEvidenceRefusal,
+} from './evidence.ts';
 import { readPytestListing, type PytestListingRefusal } from './listing.ts';
 import { findPytestFiles } from './tests.ts';
 
@@ -61,6 +67,7 @@ export type RunnerTests =
 
 /** A finished step's report with the listing the core ran for it. */
 export interface RunnerReport {
+  readonly exact?: boolean;
   readonly report: Uint8Array;
   readonly listing: Uint8Array | null;
   readonly step: StepBody;
@@ -75,7 +82,7 @@ export interface PytestRunner extends RunnerPlugin {
   /** pytest's list mode for the same suite, or `null` for a report path it cannot pair. */
   listing(report: string): Listing | null;
   /** Reads a listing report into the step's files with their listed cases; throws when it cannot. */
-  inventory(listing: Uint8Array, step: StepBody): readonly InventoryFile[];
+  inventory(listing: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[];
   /** Reads a finished step's report against its listing; throws when it cannot. */
   read(input: RunnerReport): RunnerEvidence;
 }
@@ -94,14 +101,24 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
     tests: () => findPytestFiles(root),
     command: pytestCommand,
     listing: pytestListing,
-    inventory(listing: Uint8Array, step: StepBody): readonly InventoryFile[] {
+    inventory(listing: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[] {
       if (!isPytestStep(step)) throw new PytestRefusal('foreign_step');
       const read = readPytestListing(listing, step.members);
       if (read.outcome === 'refused') throw new PytestRefusal(read.reason);
+      if (exact && (membersCollide(step.members) || !listedPairs(read.cases)))
+        throw new PytestRefusal('ambiguous_case');
       return [...read.files].map(([path, cases]) => ({
         path,
         testKind: pytestTestKind,
         cases: cases.length,
+        ...(exact
+          ? {
+              detail: cases.map((nodeId) => ({
+                id: caseIdentity('pytest', [nodeId]),
+                outcome: null,
+              })),
+            }
+          : {}),
       }));
     },
     qualify(step: StepDraft): Qualification {
@@ -114,6 +131,7 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
     read(input: RunnerReport): RunnerEvidence {
       if (!isPytestStep(input.step)) throw new PytestRefusal('foreign_step');
       const read = readPytestEvidence({
+        exact: input.exact ?? false,
         members: input.step.members,
         report: input.report,
         listing: input.listing,
@@ -127,6 +145,7 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
           testKind: pytestTestKind,
           cases: file.cases,
           failed: file.failed,
+          ...(file.detail ? { detail: file.detail } : {}),
         })),
         fingerprint: null,
         images: [],

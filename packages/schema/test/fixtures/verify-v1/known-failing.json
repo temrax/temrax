@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "kind": "known-failing",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "approver": {
+    "account": "maintainer"
+  },
+  "evidence": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "failures": [
+    {
+      "step": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "member": "test/unit.ts",
+      "case": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ]
+}
