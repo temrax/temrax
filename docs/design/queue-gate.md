@@ -413,9 +413,16 @@ is still going (fact 5). After the admission they read the active rules of `main
 `workflows` entry (one of another repository refuses) they find, in the repository's list of
 `pull_request` runs at the expected head, the newest run with the entry's path and exactly the
 workflow URL of its own ID below `actions/required_workflows/` of this repository on the host's
-API, and judge it by its jobs: every job succeeded is green, a run whose every job was skipped is a
-draft run and pending, any other ending (a skipped job beside others included) is red. No green run within the wait refuses with nothing enqueued; a head pushed before the rules
-changed needs a new push. Without an entry nothing more is read.
+API. The shadow has a different path and a repository workflow URL. A shared display name cannot
+make its result count.
+
+The latest attempt stays pending while it has no jobs or any job is still running. A run that
+skipped every job counts as a draft and stays pending too. Otherwise a green run needs exactly
+one launcher job named `queue-gate` and it must succeed (row M7.6d1). Every other job must
+succeed or be skipped. This admits version 3's single success and version 4's successful G with
+P and V skipped. Any other completed result is red. Without a green run in time the submit
+enqueues nothing. A head pushed before the rules changed needs a new push. Without an entry
+nothing more is read.
 
 **Assumption with a proposed probe.** A required file that lists only `merge_group` might not be
 demanded on the pull request at all; then the pull request mode could go. It was not tried. The
@@ -615,12 +622,25 @@ bound inventory even if no step ran. If growth blocks, G reports `growth_blocked
 reason. Otherwise it reports `failed` with the first incomplete part's index. Both leave
 `verify_missing`. Only a complete join can supply the final case counts and a green record.
 
-**The required version 3 checks the shadow.** At every commit under test version 3's would-run
-check reads the shadow file in its one form (both triggers, every job with a runner and steps, every
-action pinned, exactly one launcher step whose `run` is the launcher alone). Version 4 keeps that
-form: `on` names `pull_request` and `merge_group`, and each job's `if` runs it only in a merge
-group run; only G's step is the bare launcher, P's and V's name their job. Version 3's wholeness
-check of the launcher's import graph therefore covers every file of version 4.
+**Preparing the switch (row M7.6d1).** On a ready pull request P and V skip. G uses `always()`
+so those skips do not suppress the [pull request checks](#the-pull-request-stage). It runs the
+static checks without starting the pinned gate or uploading queue output or history. Drafts skip
+all three jobs. In a merge group G still runs after P and V whatever their results.
+
+The workflow and G both use the required name `queue-gate`. P and V appear as `queue-gate P`
+and `queue-gate V <index> of <count>`. This keeps the check names stable across a byte-for-byte
+switch. Until then the two runs appear under the same name. Only the required run counts for
+admission. The shadow gives early warning.
+
+**The required version 3 checks the shadow.** Its would-run check still sees both triggers,
+a runner and steps for each job, pinned actions and exactly one bare launcher step. P and V
+pass their job as an argument. G's bare launcher leads version 3 to the whole version 4 graph.
+
+**Next (row M7.6d2).** After a green shadow `merge_group` run on B, the switch makes
+`.github/workflows/queue-gate.yml` byte-equal to B's shadow and removes the shadow. Version 3
+checks that switch under [add, run, then switch](#the-pin-and-the-way-back). Its files and the
+version 4 launcher files stay unchanged. The [fresh-head rule](#switching-the-required-set)
+still applies when the required set changes.
 
 ## Switching the required set
 

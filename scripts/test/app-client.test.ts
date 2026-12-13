@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
@@ -18,6 +17,7 @@ import {
   type LauncherSeams,
 } from '../pinned-gate.ts';
 import { LISTED_WORD, testSearchList } from './support/search-list.ts';
+import { variant } from './support/script-variant.ts';
 
 const team = {
   schemaVersion: 5,
@@ -452,27 +452,6 @@ test('installation, rendering, admission and write failures never echo credentia
   assert.equal(await f.check([...submit, ...app.slice(0, 3), signing + '-absent']), -1);
   assert.deepEqual([f.calls, f.writes, f.faults], [[], [], []]);
 });
-
-// Each load has a unique URL. Only the in-memory TypeScript source of that module changes.
-async function variant(file: string, label: string, edits: readonly [string, string][]) {
-  const url = new URL('../' + file + '.ts?' + label, import.meta.url);
-  let source = readFileSync(url, 'utf8');
-  for (const [from, to] of edits) {
-    assert.equal(source.split(from).length, 2, from);
-    source = source.replace(from, () => to);
-  }
-  const hooks = registerHooks({
-    load(specifier, context, next) {
-      if (specifier !== url.href) return next(specifier, context);
-      return { format: 'module-typescript', shortCircuit: true, source };
-    },
-  });
-  try {
-    return await import(url.href);
-  } finally {
-    hooks.deregister();
-  }
-}
 
 test('the wire oracle rejects the user endpoint, an unchecked publication and an unbound enqueue', async () => {
   for (const [label, from, to, args, scenario] of [

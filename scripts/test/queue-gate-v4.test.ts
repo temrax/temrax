@@ -8,7 +8,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { SELF as V3_LAUNCHER } from '../queue-gate/v3/main.ts';
 import { checkWorkflow as checkWorkflowV3 } from '../queue-gate/v3/workflow.ts';
+import { wouldRun as wouldRunV3 } from '../queue-gate/v3/would-run.ts';
 import { launcherGraph } from '../queue-gate/v4/imports.ts';
 import { parseExactJson } from '../queue-gate/v4/json.ts';
 import {
@@ -49,7 +51,6 @@ type Workflow = Record<string, any>;
 const shadowText = () => own(SHADOW_PATH)!.toString('utf8');
 const shadow = (): Workflow =>
   parseExactJson(shadowText().slice('# prettier-ignore\n'.length)) as Workflow;
-const ALWAYS_QUEUE = "${{ always() && github.event_name == 'merge_group' }}";
 const ON_QUEUE = "${{ github.event_name == 'merge_group' }}";
 const PLANNED = "${{ steps.planned.outputs.run == 'true' }}";
 
@@ -66,7 +67,33 @@ test('shadow: the required version 3 takes its form: both triggers, one launcher
   assert.match(own(REQUIRED_PATH)!.toString('utf8'), /node scripts\/queue-gate\/v3\/main\.ts/u);
 });
 
-test('shadow: three jobs, each only in a merge group run; G after P and V, always', () => {
+test('version 3 admits the shadow with the required names and G enabled on ready pull requests', () => {
+  const { name, jobs } = shadow();
+  assert.equal(name, 'queue-gate');
+  assert.equal(jobs.gate.name, name);
+  assert.equal(jobs.plan.name, 'queue-gate P');
+  assert.equal(
+    jobs.verify.name,
+    'queue-gate V ${{ matrix.index }} of ${{ needs.plan.outputs.count }}',
+  );
+  assert.equal(
+    jobs.gate.if,
+    "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+  );
+  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8'));
+  const reasons = wouldRunV3(
+    { source: COMMITS.B, subject: COMMITS.Q, launcher: V3_LAUNCHER },
+    {
+      blob: (_, file) => own(file),
+      readModule,
+      tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
+      shadowRunGreen: () => assert.fail('the required file is unchanged'),
+    },
+  );
+  assert.deepEqual(reasons, []);
+});
+
+test('shadow: only merge groups plan and verify, G depends on both jobs', () => {
   const document = shadow();
   assert.deepEqual(Object.keys(document.on).sort(), ['merge_group', 'pull_request']);
   assert.deepEqual(document.permissions, {});
@@ -92,7 +119,6 @@ test('shadow: three jobs, each only in a merge group run; G after P and V, alway
     ),
   );
   assert.deepEqual(jobs.verify!.needs, ['plan']);
-  assert.equal(jobs.gate!.if, ALWAYS_QUEUE);
   assert.deepEqual(jobs.gate!.needs, ['plan', 'verify']);
   // One runner image for all three, as P's plan names the environment V runs in.
   for (const job of Object.values(jobs)) assert.equal(job['runs-on'], 'ubuntu-latest');
@@ -213,6 +239,9 @@ test('shadow: the artifacts carry the names G collects, under the places the wra
     ['queue-gate-attempt-${{ github.run_attempt }}', '${{ runner.temp }}/queue-gate'],
     ['temrax-history-${{ github.run_attempt }}', '${{ runner.temp }}/queue-gate-history'],
   ]);
+  for (const step of jobs.gate!.steps as Workflow[])
+    if (String(step.uses).startsWith('actions/upload-artifact@'))
+      assert.equal(step.if, "${{ !cancelled() && github.event_name == 'merge_group' }}");
   const places = placesOf('/runner/temp');
   assert.deepEqual(
     [places.plan, places.verify, places.artifact, places.history],
@@ -348,7 +377,11 @@ const answer = (stdout: Buffer | string = '', status: number | null = 0): Proces
 });
 const COMMITS = { B: '3'.repeat(40), Q: '4'.repeat(40) };
 const PIN = 'a'.repeat(40);
-const V4_FILES = launcherGraph(SELF, own, readModule, true).files;
+const WRAPPERS = Object.fromEntries(
+  [V3_LAUNCHER, SELF]
+    .flatMap((launcher) => launcherGraph(launcher, own, readModule, true).files)
+    .map((file) => [file, own(file)!]),
+);
 const FILES = 'b'.repeat(64);
 const PART = { index: 1, files: FILES, tools: [] };
 const MANIFEST = Buffer.from(
@@ -371,11 +404,8 @@ interface Options {
 
 /** A merge group run of the shadow on B, whose own files are the real ones; Q changes one file. */
 function runWorld(options: Options = {}) {
-  const wrapper: Record<string, Buffer> = Object.fromEntries(
-    V4_FILES.map((file) => [file, own(file)!]),
-  );
   const base = {
-    ...wrapper,
+    ...WRAPPERS,
     [REQUIRED_PATH]: own(REQUIRED_PATH)!,
     [SHADOW_PATH]: own(SHADOW_PATH)!,
     [PIN_PATH]: Buffer.from(
@@ -491,6 +521,25 @@ function runWorld(options: Options = {}) {
 }
 
 const run = (world: ReturnType<typeof runWorld>, job: Job) => execute(world.sources, job);
+
+test('G on a pull request checks the pin without starting the tool or writing queue output', async () => {
+  for (const tag of [true, false]) {
+    const world = runWorld({ tag });
+    world.environment.GITHUB_EVENT_NAME = 'pull_request';
+    const result = await execute(
+      {
+        ...world.sources,
+        eventText: () => JSON.stringify({ pull_request: { base: { ref: 'main' } } }),
+        writeFile: () => assert.fail('no queue output on a pull request'),
+      },
+      'gate',
+    );
+    assert.equal(result.outcome?.mode, 'pull_request');
+    assert.deepEqual(result.outcome.wouldRunReasons, tag ? [] : ['pin_tag_mismatch']);
+    assert.equal(result.exitCode, tag ? 0 : 1);
+    assert.deepEqual(world.runs, []);
+  }
+});
 
 test('P: the pinned tool plans Q from Q and B with the token; the outputs name the manifest digest', async () => {
   const world = runWorld();
