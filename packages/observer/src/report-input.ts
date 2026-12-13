@@ -64,6 +64,7 @@ const INTERVENTIONS = [
   'unknown',
 ] as const;
 const PARTS = ['review', 'qa', 'verification', 'gate'] as const;
+export const COST_PARTS = [...PARTS, 'architect', 'worker'] as const;
 const LINKS = ['cut', 'no_spec', 'unknown', 'conflicting'] as const;
 const SUBJECTS = ['amendment', 'late_question'] as const;
 const CLASSES = ['avoidable', 'unavoidable', 'unknown'] as const;
@@ -228,12 +229,12 @@ function copyFigure(value: unknown, where: string): Analysis['costPerCheckedDeli
   };
 }
 
-const PART_SHARES = (value: unknown, where: string) => {
-  const shares = object(value, PARTS, where);
+function partShares<T extends string>(value: unknown, where: string, parts: readonly T[]) {
+  const shares = object(value, parts, where);
   return Object.fromEntries(
-    PARTS.map((part) => [part, share(shares[part], `${where}.${part}`)]),
-  ) as DeliveryAnalysis['costShares'];
-};
+    parts.map((part) => [part, share(shares[part], `${where}.${part}`)]),
+  ) as Readonly<Record<T, number | null>>;
+}
 
 function stateFields(state: Plain, where: string): ProcessState {
   return {
@@ -325,7 +326,7 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
     where,
   );
   const judgement = object(item.judgement, ['checked', 'reasons'], `${where}.judgement`);
-  const parts = object(item.costByPart, PARTS, `${where}.costByPart`);
+  const parts = object(item.costByPart, COST_PARTS, `${where}.costByPart`);
   const origin = object(item.origin, ['link', 'cut'], `${where}.origin`);
   const link = oneOf(origin.link, LINKS, `${where}.origin.link`);
   const coverage = object(
@@ -346,12 +347,12 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
     },
     cost: copyTotal(item.cost, `${where}.cost`),
     costByPart: Object.fromEntries(
-      PARTS.map((part) => [
+      COST_PARTS.map((part) => [
         part,
         parts[part] === null ? null : copyTotal(parts[part], `${where}.costByPart.${part}`),
       ]),
     ) as DeliveryAnalysis['costByPart'],
-    costShares: PART_SHARES(item.costShares, `${where}.costShares`),
+    costShares: partShares(item.costShares, `${where}.costShares`, COST_PARTS),
     secondsByPhase: record(
       item.secondsByPhase,
       (name) => PHASE.test(name),
@@ -364,7 +365,7 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
       seconds,
       `${where}.waitSecondsByReason`,
     ),
-    timeShares: PART_SHARES(item.timeShares, `${where}.timeShares`),
+    timeShares: partShares(item.timeShares, `${where}.timeShares`, PARTS),
     openSpans: count(item.openSpans, `${where}.openSpans`),
     interventions:
       item.interventions === null

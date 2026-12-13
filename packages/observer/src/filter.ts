@@ -306,6 +306,8 @@ function filter(candidate: unknown, settings: FilterSettings, rawSession: boolea
   }
 
   const payload = record.payload;
+  if (record.schemaVersion === 5 && isObject(payload) && Object.hasOwn(payload, 'note'))
+    return { status: 'refused', reason: 'invalid_document' };
   const note = isObject(payload) && Object.hasOwn(payload, 'note') ? payload.note : undefined;
   // Outside the note no value can be dropped without changing the record: a secret shape in any
   // string of it (envelope, source, context, payload) refuses it.

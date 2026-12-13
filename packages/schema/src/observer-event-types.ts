@@ -21,7 +21,7 @@ export interface EventContext {
   /** A 64-digit hex pseudonym, never the client's own session identifier. */
   readonly session?: string;
 }
-export interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 | 3 = 1> {
+export interface Envelope<K extends string, S extends EventSource, P, V extends 1 | 2 | 3 | 5 = 1> {
   readonly schemaVersion: V;
   readonly kind: K;
   /** SHA-256 of the emitter's stable source identity; the same record keeps the same id. */
@@ -325,12 +325,37 @@ export type ObserverEventV3 = Envelope<
   };
 };
 
-export type ObserverEvent = ObserverEventV1 | ObserverEventV2 | ObserverEventV3;
+export type DeliveryAction = 'contract' | 'review' | 'submit' | 'confirmation';
+type Point<K extends string, C, P> = Envelope<
+  K,
+  {
+    readonly adapter: 'architect-window';
+    readonly adapterVersion: 1;
+    readonly formatVersion: '1';
+    readonly clientVersion: null;
+  },
+  P,
+  5
+> & { readonly occurredAt: string; readonly context: C };
+export type ObserverEventV5 =
+  | Point<
+      'delivery_activity',
+      { readonly delivery: string },
+      { readonly action: DeliveryAction; readonly record: string }
+    >
+  | Point<
+      'session_place',
+      { readonly session: string },
+      { readonly observation: string; readonly primary: boolean | null }
+    >;
+
+export type ObserverEvent = ObserverEventV1 | ObserverEventV2 | ObserverEventV3 | ObserverEventV5;
 
 export type JournalEntry = (
   | { readonly schemaVersion: 1; readonly event: ObserverEventV1 }
   | { readonly schemaVersion: 2; readonly event: ObserverEventV2 }
   | { readonly schemaVersion: 3; readonly event: ObserverEventV3 }
+  | { readonly schemaVersion: 5; readonly event: ObserverEventV5 }
 ) & {
   /** Position in the append-only journal, starting at 0. */
   readonly sequence: number;

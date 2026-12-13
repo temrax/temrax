@@ -1,3 +1,5 @@
+export { instant as observationInstant } from './event-content.ts';
+export { ARCHITECT_SOURCE, activityGap, deliveryActivity } from './architect-events.ts';
 export { teamFacts, refusal as teamRefusal, gap as teamGap } from './team-facts.ts';
 export { writeTeamReport } from './team-report.ts';
 export type { UsageMeasurement } from './analysis.ts';
@@ -53,7 +55,7 @@ export {
   type DecisionReader,
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
-export { GitReadFailure, gitReadForms } from './local-git.ts';
+export { GitReadFailure, gitReadForms, recordAdditions } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,
@@ -121,6 +123,7 @@ export {
   REPORT_FORMAT,
   reportJson,
   reportVersion2,
+  reportVersion3,
   selectStream,
   writeReport,
   type AmountState,
@@ -133,6 +136,7 @@ export {
   type GapView,
   type ObservationReport,
   type ObservationReportV2,
+  type ObservationReportV3,
   type ReportInput,
   type RunFacts,
   type UnattributedView,

@@ -701,7 +701,9 @@ receives ordinary events through its inbox and has no network dependency.
 
 ## Delivery process in report version 3
 
-Read the top-level `format` before reading the deliveries. The default
+Read the top-level `format` before reading the deliveries. The default version 4 adds
+[architect and worker costs](architect-windows.md). Select `--report-version 3` for the earlier view.
+Compared with version 2,
 `temrax-observation-report/3` adds `deliveries[].process`, [`processComparisons`](process-comparisons.md)
 and Markdown sections for the same measurements (REQ-OBS-003, REQ-OBS-011, REQ-OBS-014,
 REQ-OBS-015). For an existing reader use

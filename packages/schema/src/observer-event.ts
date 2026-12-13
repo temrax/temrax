@@ -1,3 +1,5 @@
+import version5 from '../observer-event-v5.schema.json' with { type: 'json' };
+import version6 from '../observer-event-v6.schema.json' with { type: 'json' };
 import version1 from '../observer-event-v1.schema.json' with { type: 'json' };
 import version2 from '../observer-event-v2.schema.json' with { type: 'json' };
 import version4 from '../observer-event-v4.schema.json' with { type: 'json' };
@@ -17,7 +19,7 @@ import {
 export * from './observer-event-types.ts';
 export * from './observer-team.ts';
 
-function compile(document: typeof version1 | typeof version2 | typeof version3) {
+function compile(document: typeof version1 | typeof version2 | typeof version3 | typeof version5) {
   return {
     event: compileResultSchema(document),
     entry: compileResultSchema({
@@ -28,7 +30,12 @@ function compile(document: typeof version1 | typeof version2 | typeof version3) 
   };
 }
 
-const schemas = { 1: compile(version1), 2: compile(version2), 3: compile(version3) };
+const schemas = {
+  1: compile(version1),
+  2: compile(version2),
+  3: compile(version3),
+  5: compile(version5),
+};
 const hookRecord = compileResultSchema({
   $schema: version3.$schema,
   $defs: version3.$defs,
@@ -115,51 +122,72 @@ export const readObserverEventThroughV2 = eventReader([1, 2]);
 export const readJournalEntryThroughV2 = journalReader([1, 2]);
 
 /** The current reader selects the closed schema of the exact version on each line. */
-export const readObserverEvent: Reader<ObserverEvent> = eventReader([1, 2, 3]);
-export const readJournalEntry: Reader<JournalEntry> = journalReader([1, 2, 3]);
+export const readObserverEvent: Reader<ObserverEvent> = eventReader([1, 2, 3, 5]);
+export const readJournalEntry: Reader<JournalEntry> = journalReader([1, 2, 3, 5]);
 
-// The only external references are the three frozen event documents. Dispatch on the
-// exact nested version below, before JSON.parse can round a version or token count.
-const privateSchema = {
-  ...version4,
-  $defs: { ...version4.$defs, observation: true },
-};
-const privateEvent = compileResultSchema(privateSchema);
-const privateEntry = compileResultSchema({ ...privateSchema, $ref: '#/$defs/journalEntry' });
-
-export interface ObserverEventV4 {
-  readonly schemaVersion: 4;
+// Resolve the external observation reference by exact version before JSON.parse.
+function privateValidators(document: typeof version4 | typeof version6) {
+  const schema = { ...document, $defs: { ...document.$defs, observation: true } };
+  return {
+    event: compileResultSchema(schema),
+    entry: compileResultSchema({ ...schema, $ref: '#/$defs/journalEntry' }),
+  };
+}
+const wrappers = { 4: privateValidators(version4), 6: privateValidators(version6) };
+type PrivateVersion = keyof typeof wrappers;
+interface PrivateEvent<V extends PrivateVersion> {
+  readonly schemaVersion: V;
   readonly context: { readonly account: string };
-  readonly observation: ObserverEvent;
+  readonly observation: Extract<ObserverEvent, { schemaVersion: V extends 4 ? 1 | 2 | 3 : 5 }>;
 }
-export interface JournalEntryV4 extends Omit<JournalEntry, 'schemaVersion' | 'event'> {
-  readonly schemaVersion: 4;
-  readonly event: ObserverEventV4;
+interface PrivateEntry<V extends PrivateVersion> extends Omit<
+  JournalEntry,
+  'schemaVersion' | 'event'
+> {
+  readonly schemaVersion: V;
+  readonly event: PrivateEvent<V>;
 }
+export type ObserverEventV4 = PrivateEvent<4>;
+export type JournalEntryV4 = PrivateEntry<4>;
+export type ObserverEventV6 = PrivateEvent<6>;
+export type JournalEntryV6 = PrivateEntry<6>;
 
-function checkPrivateEvent(decoded: unknown): void {
-  readSchemaVersion(decoded, [4], refuse);
-  if (!isRecord(decoded) || !privateEvent(decoded)) throw refuse('invalid_document');
-  const version = readSchemaVersion(decoded.observation, [1, 2, 3], refuse);
+function checkPrivateEvent(decoded: unknown, allowed: readonly PrivateVersion[]) {
+  const wrapper = readSchemaVersion(decoded, allowed, refuse);
+  if (!isRecord(decoded) || !wrappers[wrapper].event(decoded)) throw refuse('invalid_document');
+  const version = readSchemaVersion(
+    decoded.observation,
+    wrapper === 4 ? ([1, 2, 3] as const) : ([5] as const),
+    refuse,
+  );
   if (!schemas[version].event(decoded.observation)) throw refuse('invalid_document');
 }
-
-export const readObserverEventV4: Reader<ObserverEventV4> = (text, options) => {
-  checkPrivateEvent(decodeJsonText(text, maximumRecordLength, refuse));
-  const event: ObserverEventV4 = JSON.parse(text);
-  checkEvent(event.observation, checkOptions(options));
-  return event;
-};
-
-export const readJournalEntryV4: Reader<JournalEntryV4> = (text, options) => {
-  const decoded = decodeJsonText(text, maximumRecordLength, refuse);
-  readSchemaVersion(decoded, [4], refuse);
-  if (!isRecord(decoded)) throw refuse('invalid_document');
-  checkPrivateEvent(decoded.event);
-  if (!privateEntry(decoded)) throw refuse('invalid_document');
-  const entry: JournalEntryV4 = JSON.parse(text);
-  if (!isUtcTimestamp(entry.recordedAt) || (entry.sequence === 0) !== (entry.previous === null))
-    throw refuse('invalid_document');
-  checkEvent(entry.event.observation, checkOptions(options));
-  return entry;
-};
+function privateReader<V extends PrivateVersion>(version: V): Reader<PrivateEvent<V>> {
+  return (text, options) => {
+    checkPrivateEvent(decodeJsonText(text, maximumRecordLength, refuse), [version]);
+    const event: PrivateEvent<V> = JSON.parse(text);
+    checkEvent(event.observation, checkOptions(options));
+    return event;
+  };
+}
+function privateJournalReader<V extends PrivateVersion>(
+  allowed: readonly V[],
+): Reader<PrivateEntry<V>> {
+  return (text, options) => {
+    const decoded = decodeJsonText(text, maximumRecordLength, refuse);
+    const version = readSchemaVersion(decoded, allowed, refuse);
+    if (!isRecord(decoded)) throw refuse('invalid_document');
+    checkPrivateEvent(decoded.event, [version]);
+    if (!wrappers[version].entry(decoded)) throw refuse('invalid_document');
+    const entry: PrivateEntry<V> = JSON.parse(text);
+    if (!isUtcTimestamp(entry.recordedAt) || (entry.sequence === 0) !== (entry.previous === null))
+      throw refuse('invalid_document');
+    checkEvent(entry.event.observation, checkOptions(options));
+    return entry;
+  };
+}
+export const readObserverEventV4 = privateReader(4);
+export const readObserverEventV6 = privateReader(6);
+export const readJournalEntryV4 = privateJournalReader([4]);
+export const readJournalEntryV6 = privateJournalReader([6]);
+export const readPrivateJournalEntry = privateJournalReader([4, 6]);
