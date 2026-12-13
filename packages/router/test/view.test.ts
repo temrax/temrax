@@ -334,6 +334,15 @@ test('a request binds its exact bytes, refuses raw diffs, secrets and withheld c
   );
 });
 
+test('a prompt may quote an unselected file but is refused for a file excluded by release rules', async () => {
+  const files = { 'notes.txt': 'ordinary review notes', 'private.txt': 'private review notes' };
+  const candidate = { ...files, 'docs/change.md': 'new content' };
+  const view = await pair(files, candidate, { exclude: ['private.txt'] });
+  const bind = (prompt: string) => bindRequest(view, { operation: 'review', prompt });
+  assert.equal(bind(files['notes.txt']).operation, 'review');
+  assert.throws(() => bind(files['private.txt']), /the request holds content of a withheld file/u);
+});
+
 test('a withheld fragment refuses a request only when the bound view does not release it too', async () => {
   const withheld = [
     'see src/release-check-adapter.ts',
