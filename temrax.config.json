@@ -328,7 +328,7 @@
         "stage": "required",
         "date": "2026-12-13",
         "evidence": "docs/delivery/m7-evidence.md",
-        "decision": "owner decision after the M7.10 count of five and the probes at pin-19, pull request 312"
+        "decision": "owner decision after the M7.10 count of five at pin-19 and the two targeted proofs at pin-20, pull request 312"
       },
       {
         "component": "review",
@@ -349,7 +349,7 @@
         "stage": "required",
         "date": "2026-12-13",
         "evidence": "docs/delivery/m7-evidence.md",
-        "decision": "owner decision after the M7.10 count of five and the probes at pin-19, pull request 312"
+        "decision": "owner decision after the M7.10 count of five at pin-19 and the two targeted proofs at pin-20, pull request 312"
       }
     ]
   }
