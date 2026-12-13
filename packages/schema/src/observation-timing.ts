@@ -44,7 +44,7 @@ export function checkInterval(value: TimingInterval) {
   check(!estimated || phase === 'gate' || phase === 'group_ci');
 }
 
-export function intervalSeconds(intervals: readonly TimingInterval[]) {
+export function intervalSeconds(intervals: readonly Pick<TimingInterval, 'start' | 'end'>[]) {
   if (!intervals.length) return null;
   let end = -Infinity,
     ms = 0;

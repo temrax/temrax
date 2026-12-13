@@ -44,7 +44,10 @@ export interface TeamUsage {
 }
 
 type Payloads = {
-  timing: TimingInterval | { readonly gap: 'ci_unavailable' };
+  timing:
+    | TimingInterval
+    | { readonly gap: 'ci_unavailable' }
+    | { readonly expected: 'review' | 'gate' | 'group_ci'; readonly id: string };
   usage: TeamUsage;
   time_span: TimeSpanPayload;
   review_outcome: TeamReview;
@@ -139,7 +142,7 @@ export function readTeamEntry(text: string): TeamEntry {
           event.context.session === null &&
           event.context.client === null,
       );
-      if ('gap' in event.payload) requireFact(event.occurredAt === null);
+      if (!('start' in event.payload)) requireFact(event.occurredAt === null);
       else {
         checkInterval(event.payload);
         requireFact(event.occurredAt === event.payload.start);

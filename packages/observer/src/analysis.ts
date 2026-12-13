@@ -16,6 +16,7 @@ import {
   type ValuationTotal,
 } from '@temrax/pricing';
 import {
+  intervalSeconds,
   type AmendmentPayload,
   type InterventionClass,
   type ObserverEvent,
@@ -29,7 +30,7 @@ import {
 } from './predicates.ts';
 import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
-import { privateTime } from './timing.ts';
+import { privateTime, resolvedWorkflowGaps } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
@@ -386,6 +387,7 @@ function resolvedWorkGaps(
 export function analysisEvents(journalLines: readonly string[]) {
   const read = readEvents(journalLines);
   const replaced = supersededProbeGates(read.events);
+  const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
   return {
@@ -394,6 +396,7 @@ export function analysisEvents(journalLines: readonly string[]) {
     events: read.events.filter(
       (event) =>
         !replaced.has(event.eventId) &&
+        !completed.has(event.eventId) &&
         !(
           event.kind === 'gap' &&
           (event.source.adapter === WORK || event.source.adapter === ROUTER) &&
@@ -577,7 +580,11 @@ function spanKey(event: Of<'time_span'>): string {
 
 export function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
-  const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
+  const closed: {
+    readonly start: Of<'time_span'>;
+    readonly end: string;
+    readonly seconds: number;
+  }[] = [];
   // A start while its span is open and an end without an open start cannot be paired: counted.
   let unpaired = 0;
   const ordered = events
@@ -598,6 +605,7 @@ export function closedSpans(events: readonly Of<'time_span'>[]) {
     starts.delete(key);
     closed.push({
       start,
+      end: event.occurredAt!,
       seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
     });
   }
@@ -682,17 +690,25 @@ function spansOf(
   const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
   const secondsByPhase = new Map<string, number>();
-  for (const { start, seconds } of closed) {
-    if (!timedSource(start)) add(secondsByPhase, start.payload.phase, seconds);
+  // A manually emitted span and a job or workflow can witness the same work.
+  // Keep their endpoints until the union, including any disjoint portions.
+  const ranges = new Map<string, { start: string; end: string }[]>();
+  const include = (phase: string, start: string, end: string) => {
+    const group = ranges.get(phase) ?? [];
+    group.push({ start, end });
+    ranges.set(phase, group);
+  };
+  for (const { start, end, seconds } of closed) {
+    if (timedSource(start)) continue;
+    const { phase } = start.payload;
+    if (phase === 'review' || phase === 'gate') include(phase, start.occurredAt!, end);
+    else add(secondsByPhase, phase, seconds);
   }
   if (events.some(timedSource)) {
-    // Shares and process summaries use the same measured union as the detailed report.
-    const { phases } = privateTime(delivery, own);
-    for (const phase of ['review', 'review_wait', 'gate', 'group_ci'] as const) {
-      const { seconds } = phases[phase];
-      if (seconds !== null) add(secondsByPhase, phase, seconds);
-    }
+    for (const item of privateTime(delivery, own).intervals)
+      if (!item.estimated && item.phase !== 'queue') include(item.phase, item.start, item.end);
   }
+  for (const [phase, intervals] of ranges) add(secondsByPhase, phase, intervalSeconds(intervals)!);
   if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
   return {
     secondsByPhase,

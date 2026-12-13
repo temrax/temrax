@@ -150,6 +150,20 @@
               },
               "required": ["gap"],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "enum": ["review", "gate", "group_ci"]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": ["expected", "id"],
+              "additionalProperties": false
             }
           ]
         }

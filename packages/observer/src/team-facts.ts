@@ -9,7 +9,7 @@ import {
 } from '@temrax/schema/observer-event';
 import { analysisEvents, type UsageMeasurement } from './analysis.ts';
 import { sha256 } from './digest.ts';
-import { timingFacts } from './timing.ts';
+import { timingFacts, workflowExpectation } from './timing.ts';
 import { reviewFact } from './predicates.ts';
 
 export const teamDigest = (field: string, value: unknown) =>
@@ -124,6 +124,9 @@ function project(
       };
     }
     case 'gap':
+      // Project a known attempt once, with its identity. A generic team gap
+      // would outlive a later completion because it has no run to match.
+      if (workflowExpectation(event)) return null;
       return { ...base, kind: event.kind, payload: event.payload };
     // These are inputs to local analysis only. An unsupported event cannot be
     // made suitable for a team ref by removing a note.
@@ -153,11 +156,16 @@ export function teamFacts(
   }
   for (const [delivery, group] of byDelivery) {
     for (const payload of timingFacts(group)) {
-      const id = 'gap' in payload ? [payload.gap] : [payload.phase, payload.id, payload.estimated];
+      const id =
+        'gap' in payload
+          ? [payload.gap]
+          : 'expected' in payload
+            ? ['expected', payload.expected, payload.id]
+            : [payload.phase, payload.id, payload.estimated];
       facts.push({
         kind: 'timing',
         stream,
-        occurredAt: 'gap' in payload ? null : payload.start,
+        occurredAt: 'start' in payload ? payload.start : null,
         eventId: teamDigest('timing', [delivery, ...id]),
         context: {
           account,

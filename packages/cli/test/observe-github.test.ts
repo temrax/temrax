@@ -351,15 +351,31 @@ test('a required gate needs the same attempt on both listings and a required wor
     workflowUrl: 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/1',
   } as const;
   const time = { id: '1', attempt: '2', start: at(1), completedAt: at(9), updatedAt: null };
-  assert.equal(groupTimes(input, group, [run], [time]).length, 2);
-  for (const lines of [
-    groupTimes(input, group, [run], [{ ...time, attempt: '1' }]),
-    groupTimes(input, group, [{ ...run, workflowUrl: null }], [time]),
-    groupTimes(input, group, [run], [{ ...time, completedAt: null }]),
-  ]) {
+  const complete = groupTimes(input, group, [run], [time]);
+  assert.equal(complete.length, 2);
+  const id = JSON.parse(complete[0]!).context.run;
+  for (const [workflow, missing, adapter] of [
+    [run, { ...time, completedAt: null }, 'group-gate-gap'],
+    [run, { ...time, attempt: '1' }, 'group-gate-gap'],
+    [{ ...run, conclusion: 'skipped' }, time, 'group-gate-gap'],
+    [
+      { ...run, path: '.github/workflows/ci.yml' },
+      { ...time, completedAt: at(11) },
+      'group-ci-gap',
+    ],
+    [{ ...run, path: '.github/workflows/ci.yml' }, { ...time, start: null }, 'group-ci-gap'],
+  ] as const) {
+    const lines = groupTimes(input, group, [workflow], [missing]);
     assert.equal(lines.length, 1);
-    assert.equal(JSON.parse(lines[0]!).kind, 'gap');
+    const gap = JSON.parse(lines[0]!);
+    assert.equal(gap.kind, 'gap');
+    assert.equal(gap.source.adapter, adapter);
+    assert.match(id, /^[a-f0-9]{64}$/u);
+    assert.equal(gap.context.run, id);
   }
+  const ordinary = groupTimes(input, group, [{ ...run, workflowUrl: null }], [time]);
+  assert.equal(ordinary.length, 1);
+  assert.equal(JSON.parse(ordinary[0]!).kind, 'gap');
 });
 
 function rounds(folder: string, base: string, head: string, team: boolean) {

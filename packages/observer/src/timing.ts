@@ -88,14 +88,20 @@ function fromEdges(edges: Edge[], rounds: Map<string, number | null>): TimingInt
   return null;
 }
 
-function reviewResults(events: readonly (ObserverEvent | TeamEvent)[]) {
+function reviewResults(
+  events: readonly (ObserverEvent | TeamEvent)[],
+  finished?: ReadonlySet<string>,
+) {
   const rounds = new Map<string, number | null>();
   const assignments = new Map<string, string>();
   for (const event of events) {
     if (event.kind !== 'review_outcome') continue;
     const payload = event.payload;
-    if ('operation' in payload && (payload.operation !== 'review' || payload.status !== 'finished'))
-      continue;
+    // Legacy team outcomes omit status. Only a positive completion fact from the
+    // private journal makes a result eligible for timing in the team projection.
+    if ('operation' in payload) {
+      if (payload.operation !== 'review' || payload.status !== 'finished') continue;
+    } else if (!finished?.has(payload.result)) continue;
     const round = 'round' in payload ? payload.round : null;
     if (!round) {
       if (!rounds.has(payload.result)) rounds.set(payload.result, null);
@@ -115,18 +121,20 @@ function reviewResults(events: readonly (ObserverEvent | TeamEvent)[]) {
   return rounds;
 }
 
-export function timingFacts(events: readonly ObserverEvent[]) {
-  const rounds = reviewResults(events);
+export function workflowExpectation(event: ObserverEvent) {
+  if (event.kind !== 'gap' || event.payload.dimension !== 'time') return null;
+  const { adapter } = event.source;
+  const { run } = event.context;
+  if (!run || !/^[a-f0-9]{64}$/u.test(run)) return null;
+  if (adapter === 'group-gate-gap') return { expected: 'gate', id: run } as const;
+  if (adapter === 'group-ci-gap') return { expected: 'group_ci', id: run } as const;
+  return null;
+}
+
+function edgeGroups(events: readonly ObserverEvent[]) {
   const grouped = new Map<string, Edge[]>();
-  const facts: TimingPayload[] = [];
   for (const event of events) {
     const { adapter } = event.source;
-    if (
-      event.kind === 'gap' &&
-      adapter === 'ci-disabled' &&
-      event.payload.reason === 'missing_source'
-    )
-      facts.push({ gap: 'ci_unavailable' });
     if (
       event.kind !== 'time_span' ||
       (adapter !== 'review-timing' && adapter !== 'group-timing' && adapter !== 'github-pull')
@@ -144,7 +152,45 @@ export function timingFacts(events: readonly ObserverEvent[]) {
     group.push(event);
     grouped.set(key, group);
   }
-  for (const edges of grouped.values()) {
+  return grouped.values();
+}
+
+// Retire the original private gap only after both measured edges of this
+// attempt agree. Estimates and completions on another delivery cannot close it.
+export function resolvedWorkflowGaps(events: readonly ObserverEvent[]) {
+  const key = (event: ObserverEvent, phase: string, id: string) =>
+    JSON.stringify([event.stream, event.context.delivery, phase, id]);
+  const pending = new Map<string, string>();
+  for (const event of events) {
+    const fact = workflowExpectation(event);
+    if (fact) pending.set(event.eventId, key(event, fact.expected, fact.id));
+  }
+  const resolved = new Set<string>();
+  if (!pending.size) return resolved;
+  const completed = new Set<string>();
+  for (const edges of edgeGroups(events)) {
+    if (edges[0]!.source.adapter !== 'group-timing') continue;
+    const item = fromEdges(edges, new Map());
+    if (item && !item.estimated) completed.add(key(edges[0]!, item.phase, item.id));
+  }
+  for (const [id, identity] of pending) if (completed.has(identity)) resolved.add(id);
+  return resolved;
+}
+
+export function timingFacts(events: readonly ObserverEvent[], rounds = reviewResults(events)) {
+  const facts: TimingPayload[] = [];
+  for (const id of rounds.keys()) facts.push({ expected: 'review', id });
+  for (const event of events) {
+    const expected = workflowExpectation(event);
+    if (expected) facts.push(expected);
+    if (
+      event.kind === 'gap' &&
+      event.source.adapter === 'ci-disabled' &&
+      event.payload.reason === 'missing_source'
+    )
+      facts.push({ gap: 'ci_unavailable' });
+  }
+  for (const edges of edgeGroups(events)) {
     const interval = fromEdges(edges, rounds);
     if (interval) facts.push(interval);
   }
@@ -163,9 +209,15 @@ function deliveryTime(
   const disabled = facts.some((item) => 'gap' in item);
   // A measured completion replaces the same estimate. Conflicting copies cannot
   // establish an interval, even if two writers chose different event identifiers.
+  const workflows = { gate: new Set<string>(), group_ci: new Set<string>() };
   const distinct = new Map<string, TimingInterval | null>();
   for (const fact of facts) {
     if ('gap' in fact) continue;
+    if ('expected' in fact) {
+      if (fact.expected !== 'review') workflows[fact.expected].add(fact.id);
+      continue;
+    }
+    if (fact.phase === 'gate' || fact.phase === 'group_ci') workflows[fact.phase].add(fact.id);
     const key = fact.phase + '/' + fact.id;
     const prior = distinct.get(key);
     if (prior === undefined || (prior?.estimated && !fact.estimated)) distinct.set(key, fact);
@@ -200,7 +252,7 @@ function deliveryTime(
       : workflow
         ? stays.some((i) => i.outcome === 'drop')
           ? null
-          : own.length || null
+          : workflows[phase].size || null
         : stays.length || null;
     const covered = closed.length;
     const missing = expected !== null && covered < expected;
@@ -220,14 +272,15 @@ function deliveryTime(
 }
 
 export function privateTime(delivery: string, events: readonly ObserverEvent[]) {
-  return deliveryTime(delivery, timingFacts(events), reviewResults(events));
+  const rounds = reviewResults(events);
+  return deliveryTime(delivery, timingFacts(events, rounds), rounds);
 }
 export function teamTime(delivery: string, events: readonly TeamEvent[]) {
-  return deliveryTime(
-    delivery,
-    events.flatMap((event) => (event.kind === 'timing' ? [event.payload] : [])),
-    reviewResults(events),
+  const facts = events.flatMap((event) => (event.kind === 'timing' ? [event.payload] : []));
+  const finished = new Set(
+    facts.flatMap((fact) => ('expected' in fact && fact.expected === 'review' ? [fact.id] : [])),
   );
+  return deliveryTime(delivery, facts, reviewResults(events, finished));
 }
 
 export function timingReport(deliveries: readonly DeliveryTiming[]): TimingReport {

@@ -22,12 +22,15 @@ function envelope(input: Source, adapter: string, formatVersion: string) {
 
 export function timingGap(
   input: Source,
-  adapter: 'ci-disabled' | 'review-timing' | 'group-timing',
+  adapter: 'ci-disabled' | 'review-timing' | 'group-timing' | 'group-gate-gap' | 'group-ci-gap',
   key: string,
   reason: 'missing_source' | 'missing_time' | 'invalid_record',
 ) {
   return JSON.stringify({
     ...envelope(input, adapter, adapter === 'review-timing' ? '3' : '1'),
+    ...(adapter === 'group-gate-gap' || adapter === 'group-ci-gap'
+      ? { context: { delivery: input.delivery, run: key } }
+      : {}),
     kind: 'gap',
     occurredAt: null,
     eventId: hash(adapter, key, reason),
@@ -83,9 +86,7 @@ export function groupTimes(
       !run ||
       run.head !== group.commit ||
       run.repository.toLowerCase() !== repository ||
-      run.event !== 'merge_group' ||
-      String(run.attempt) !== time.attempt ||
-      'unbound' in time
+      run.event !== 'merge_group'
     ) {
       lines.push(invalid(time.id));
       continue;
@@ -96,13 +97,19 @@ export function groupTimes(
       lines.push(invalid(id));
       continue;
     }
+    // Keep the same run and attempt digest on a gap and its later completion.
+    const gap = gate ? 'group-gate-gap' : 'group-ci-gap';
+    if (String(run.attempt) !== time.attempt || 'unbound' in time) {
+      lines.push(timingGap(input, gap, id, 'invalid_record'));
+      continue;
+    }
     const end = time.completedAt ?? time.updatedAt;
     if (run.status !== 'completed' || run.conclusion === 'skipped' || !time.start || !end) {
-      lines.push(timingGap(input, 'group-timing', id, 'missing_time'));
+      lines.push(timingGap(input, gap, id, 'missing_time'));
       continue;
     }
     if (time.start < group.entered || end < time.start || end > group.merged) {
-      lines.push(invalid(id));
+      lines.push(timingGap(input, gap, id, 'invalid_record'));
       continue;
     }
     const phase = gate
