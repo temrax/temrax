@@ -1968,18 +1968,29 @@ report expected failures or omit a step whose cases are all on the list.
 
 `pin-20` names `95816a4b` ([pull request 319](https://github.com/temrax/temrax/pull/319)).
 The base selects `pin-19` for review of the raise. Configuration version 7 and all stages
-stay unchanged. The review view now covers only what the change touches (M7.21v).
+stay unchanged. G rebuilds the review view and checks base movement against it. That view
+now covers only what the change touches (M7.21v).
 Verdicts built before `pin-20` get `view_changed` once and need one fresh review.
 
 The pin also carries the app bot noreply check (M7.18f), the `pin-19` count, deterministic
-probes and live team evidence (M7.10p, M7.10q, M7.10e), distinct reasons for V to stop
-before its first step (M7.10c2), the recorded account check for reused team verdicts in
-every base mode (M7.10c5), precise mixed lockfile errors and the shrinkwrap refusal oracle
-(M7.10c4), and recovery instructions for `pin-17` through `pin-19` (M7.10c3).
+probes and live team evidence (M7.10p, M7.10q, M7.10e), the shrinkwrap refusal oracle
+(M7.10c4) and recovery instructions for `pin-17` through `pin-19` (M7.10c3).
+
+What V and G decide has stayed the same since the count at `pin-19`. Two changes affect
+only diagnostics. V now names a distinct reason for each stop before its first step
+(M7.10c2, [pull request 314](https://github.com/temrax/temrax/pull/314)). The node stack
+now names the exact mix of lockfiles in each error without changing the planning outcome
+(M7.10c4, [pull request 316](https://github.com/temrax/temrax/pull/316)).
+
+Review reporting changed outside G. In every base mode, only the account named in the
+verdict record can report a reused team verdict
+(M7.10c5, [pull request 317](https://github.com/temrax/temrax/pull/317)). This check has
+no effect in single-user mode.
 
 The decision of 2026-12-13 makes `pin-20` the last pin before the move to `required`.
-V and G are unchanged since the count at `pin-19`, so two targeted live proofs at `pin-20`
-replace a new count of five consecutive pull requests.
+Two targeted live proofs at `pin-20` test how G checks base movement against the scoped
+review view (M7.21v, [pull request 319](https://github.com/temrax/temrax/pull/319)).
+They replace a new count of five consecutive pull requests.
 
 - A landing in an imported package makes a pending verdict stale.
 - An unrelated landing leaves it current.
@@ -1987,11 +1998,18 @@ replace a new count of five consecutive pull requests.
 ### The way back to `pin-19`
 
 Restore only `temrax.pin.json` from the parent of the `pin-20` change in one rule pull
-request. Submit it through the base launcher with `--preceding-tool` pointing to the
-retained `pin-19` clone.
+request. The return stays in the recovery class only if `temrax.config.json`, the three
+local launcher files and the required wrapper have all stayed unchanged since the
+`pin-20` change. In that case, submit it through the base launcher with `--preceding-tool`
+pointing to the retained `pin-19` clone. Otherwise, `pin-20` judges the head and you
+submit it without `--preceding-tool`.
 
 Returning to `pin-19` gives up the scoped review view. The gate rebuilds the whole-tree
 view for verdicts built at `pin-20`. They get `view_changed` and need one fresh review.
+
+The return also removes the account check for reused team verdicts in every base mode
+(M7.10c5), V's distinct stop reasons (M7.10c2) and the exact mixed lockfile errors
+(M7.10c4). Of these three changes, only the reason names matter in single-user mode.
 
 ## Returning the required workflow to version 3
 
