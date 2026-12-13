@@ -379,9 +379,11 @@ test('the gate counts the stored app verdict and a change of viewer stops its re
 });
 
 test('team review requires CI, the attesting login at report and reuse, and an attested first role', async (t) => {
+  const file = 'temrax.config.json';
   const config = {
     ...CONFIG,
     ...teamProject,
+    security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [file] })) },
     router: {
       ...CONFIG.router,
       assignments: [...CONFIG.router.assignments, { role: 'second', profiles: ['sol'] }],
@@ -470,6 +472,19 @@ test('team review requires CI, the attesting login at report and reuse, and an a
   assert.equal(p.api.requests, 1);
   assert.equal(await review(PULL, 'second'), EXIT.passed, JSON.stringify(p.last()));
   assert.equal(p.last().status, 'written');
+
+  await t.test('a single-user base still requires the attesting account to report', async () => {
+    p.tip = p.commitOn(p.world.base, {
+      [file]: JSON.stringify({ ...CONFIG, security: config.security }),
+    });
+    login = 'Someone-Else';
+    assert.equal(await review(PULL, 'code-review'), EXIT.refused);
+    assert.equal(p.last().refusal, 'account_mismatch');
+    login = 'Example-Developer';
+    assert.equal(await review(PULL, 'code-review'), EXIT.passed);
+    assert.equal(p.last().status, 'current');
+    assert.deepEqual(p.last().report, { status: 'repeated' });
+  });
 });
 
 test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {

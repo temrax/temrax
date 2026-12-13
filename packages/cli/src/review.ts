@@ -407,7 +407,8 @@ async function report(
   body: string,
 ): Promise<{ readonly status: 'reported' | 'repeated' } | { status: 'failed'; reason: string }> {
   try {
-    const receipt = await reportReview(vcs, operationSettings(config).mode, pull, stored, body);
+    const mode = stored.record.team === null ? operationSettings(config).mode : 'team';
+    const receipt = await reportReview(vcs, mode, pull, stored, body);
     return { status: receipt.repeated ? 'repeated' : 'reported' };
   } catch (error) {
     if (error instanceof AdapterRefusal && error.reason === 'account_mismatch')
