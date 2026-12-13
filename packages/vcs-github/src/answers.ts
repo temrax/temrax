@@ -2,17 +2,24 @@
 // field by field: every object must hold exactly the fields asked for, a missing, foreign,
 // duplicated or malformed field refuses, and nothing of an answer is used before it passed its
 // reader. `docs/design/vcs-github.md` is the note.
-import { AdapterRefusal, isVcsAccount } from '@temrax/core/vcs';
+import { AdapterRefusal, isAppAccount, isVcsAccount } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
+
+/** A platform call that did not complete or failed in a way no answer names. */
+export class PlatformUnavailable extends Error {
+  override readonly name = 'PlatformUnavailable';
+}
 
 export const ACCOUNT_QUERY = 'query { viewer { login } }';
 
-export function readAccountAnswer(document: Json): string {
+export function readAccountAnswer(document: Json, appSlug?: string): string {
   const data = nested(exactly(document, 'data'), 'data');
   const viewer = nested(exactly(data, 'viewer'), 'viewer');
   const { login } = exactly(viewer, 'login');
-  if (!isVcsAccount(login)) throw invalid();
-  return login;
+  if (appSlug === undefined) {
+    if (isVcsAccount(login)) return login;
+  } else if (isAppAccount(login, appSlug)) return login;
+  throw invalid();
 }
 
 /** The pull read: the pull request and whether the target branch has a merge queue. */
