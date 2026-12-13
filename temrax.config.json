@@ -206,6 +206,8 @@
           "packages/schema/observer-event-v2.schema.json",
           "packages/schema/observer-event-v3.schema.json",
           "packages/schema/observer-event-v4.schema.json",
+          "packages/schema/observer-event-v5.schema.json",
+          "packages/schema/observer-event-v6.schema.json",
           "packages/schema/observer-report-v4.schema.json",
           "packages/schema/observer-team-ref-v1.schema.json",
           "packages/schema/observer-team-ref-v2.schema.json",
