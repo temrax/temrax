@@ -105,18 +105,19 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
       if (!isPytestStep(step)) throw new PytestRefusal('foreign_step');
       const read = readPytestListing(listing, step.members);
       if (read.outcome === 'refused') throw new PytestRefusal(read.reason);
-      if (exact && (membersCollide(step.members) || !listedPairs(read.cases)))
-        throw new PytestRefusal('ambiguous_case');
+      const available = exact && !membersCollide(step.members) && listedPairs(read.cases) !== null;
       return [...read.files].map(([path, cases]) => ({
         path,
         testKind: pytestTestKind,
         cases: cases.length,
         ...(exact
           ? {
-              detail: cases.map((nodeId) => ({
-                id: caseIdentity('pytest', [nodeId]),
-                outcome: null,
-              })),
+              detail: !available
+                ? null
+                : cases.map((nodeId) => ({
+                    id: caseIdentity('pytest', [nodeId]),
+                    outcome: null,
+                  })),
             }
           : {}),
       }));

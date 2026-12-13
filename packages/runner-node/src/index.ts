@@ -185,7 +185,7 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
           testKind: nodeTestKind,
           cases: file.cases,
           failed: file.failed,
-          ...(file.detail ? { detail: file.detail } : {}),
+          ...(file.detail !== undefined ? { detail: file.detail } : {}),
         })),
         fingerprint: null,
         images: [],

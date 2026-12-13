@@ -230,7 +230,12 @@ export type RunVerdict =
   | {
       readonly verdict: 'blocked';
       readonly reason:
-        'runner_unqualified' | 'window_missing' | 'no_results' | 'interrupted' | 'stale_plan';
+        | 'runner_unqualified'
+        | 'window_missing'
+        | 'no_results'
+        | 'interrupted'
+        | 'stale_plan'
+        | 'uncovered';
     };
 /** A slot hold whose release was refused: its job directory stays, with the refusal's cause. */
 export interface ReleaseFailure {
@@ -247,6 +252,7 @@ export type ExecutionRun =
       readonly journal: string;
       readonly obligations: readonly ObligationResult[];
       readonly exactAggregate?: boolean;
+      readonly detailUnavailable?: readonly string[];
       readonly observations?: ReturnType<typeof observedCases>;
       /** Slot holds left with an unconfirmed end or a refused release: they stay locked. */
       readonly locked: readonly string[];
@@ -582,6 +588,9 @@ function verdictOf(results: readonly ObligationResult[], released: boolean): Run
   // A run that stopped early, or whose hold could not be given back, is interrupted.
   if (!released || results.some((result) => result.outcome === 'not_run'))
     return { verdict: 'blocked', reason: 'interrupted' };
+  // An approved omission has no receipt and cannot cover an admitted obligation.
+  if (results.some((result) => result.outcome === 'known_failing'))
+    return { verdict: 'blocked', reason: 'uncovered' };
   // Never green without cases: at least one passed case among the obligations (claim 18).
   const cases = results.reduce(
     (sum, result) => sum + (result.outcome === 'passed' ? (result.cases?.passed ?? 0) : 0),
@@ -732,11 +741,21 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     ...(selection
       ? {
           exactAggregate: input.knownFailing!.aggregate,
-          observations: results.flatMap((entry) =>
-            'evidence' in entry && entry.evidence
-              ? observedCases(entry.step, entry.evidence, selection)
+          detailUnavailable: results.flatMap((entry) =>
+            selection.listed.get(entry.step)?.ids === null ||
+            ('evidence' in entry && entry.evidence?.files.some((file) => file.detail === null))
+              ? [entry.step]
               : [],
           ),
+          observations: selection.unmatched
+            .map((row) => ({ ...row, observation: 'unmatched_case' }))
+            .concat(
+              results.flatMap((entry) =>
+                'evidence' in entry && entry.evidence
+                  ? observedCases(entry.step, entry.evidence, selection)
+                  : [],
+              ),
+            ),
         }
       : {}),
     locked: context.locked,

@@ -48,7 +48,15 @@ export async function readKnownFailures(
 
 export interface CaseSelection {
   readonly omit: ReadonlySet<string>;
-  readonly listed: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly listed: ReadonlyMap<
+    string,
+    {
+      readonly ids: ReadonlySet<string> | null;
+      readonly counts: ReadonlyMap<string, number>;
+    }
+  >;
+  readonly prior: ReadonlyMap<string, readonly FailureCase[]>;
+  readonly unmatched: readonly FailureCase[];
   readonly failures: ReadonlySet<string>;
 }
 
@@ -75,54 +83,83 @@ export function selectCases(
   if (inventory.outcome !== 'answered') return null;
   const approved = new Set(failures.map(key));
   const omit = new Set<string>();
-  const listed = new Map<string, Set<string>>();
-  const byStep = new Map(steps.map((step) => [step.id, step]));
+  const prior = new Map<string, FailureCase[]>();
+  for (const row of failures) {
+    const rows = prior.get(row.step) ?? [];
+    rows.push(row);
+    prior.set(row.step, rows);
+  }
+  const listed = new Map<string, { ids: Set<string> | null; counts: Map<string, number> }>();
+  const admitted = new Set<string>();
+  const unmatched: FailureCase[] = [];
   const answers = new Map(inventory.output.steps.map((entry) => [entry.step, entry]));
   for (const step of steps) {
     if (step.class !== 'test') continue;
+    admitted.add(step.id);
     const entry = answers.get(step.id);
     if (!entry || entry.outcome === 'failed') return null;
     if (entry.outcome !== 'listed') continue;
     const ids = identities(step.id, entry.files);
-    if (!ids) return null;
-    listed.set(step.id, ids);
-    const members = new Set(entry.files.map((file) => file.path));
-    const complete = step.members.every((member) => members.has(member));
-    if (!aggregate && complete && ids.size > 0 && [...ids].every((id) => approved.has(id)))
+    if (!ids && !entry.files.every((file) => file.detail === null)) return null;
+    const counts = new Map(entry.files.map((file) => [file.path, file.cases]));
+    listed.set(step.id, { ids, counts });
+    const rows = prior.get(step.id) ?? [];
+    const missing = rows.filter((row) => !ids?.has(key(row)));
+    unmatched.push(...missing);
+    // A deleted case must not turn a subset of the approved failures into a whole-step match.
+    if (
+      !aggregate &&
+      ids &&
+      ids.size > 0 &&
+      ids.size === rows.length &&
+      !missing.length &&
+      step.members.every((member) => counts.has(member))
+    )
       omit.add(step.id);
   }
-  for (const row of failures) {
-    const step = byStep.get(row.step);
-    if (
-      step?.class !== 'test' ||
-      !step.members.includes(row.member) ||
-      listed.get(row.step)?.has(key(row)) === false
-    )
-      return null;
-  }
-  return { omit, listed, failures: approved };
+  for (const row of failures) if (!admitted.has(row.step)) unmatched.push(row);
+  return { omit, listed, failures: approved, prior, unmatched };
 }
 
+/** Only the current listing constrains the report. Prior failures never define today's inventory. */
 export function matchesCases(selection: CaseSelection, step: string, evidence: RunnerEvidence) {
   const ids = identities(step, evidence.files);
-  if (!ids) return false;
+  if (!ids && !evidence.files.every((file) => file.detail === null)) return false;
   const listed = selection.listed.get(step);
-  if (listed) return listed.size === ids.size && [...listed].every((id) => ids.has(id));
-  for (const id of selection.failures) if (id.startsWith(step + '\0') && !ids.has(id)) return false;
-  return true;
+  if (!listed) return true;
+  if (
+    listed.counts.size !== evidence.files.length ||
+    evidence.files.some((file) => listed.counts.get(file.path) !== file.cases)
+  )
+    return false;
+  return (
+    !listed.ids ||
+    !ids ||
+    (listed.ids.size === ids.size && [...listed.ids].every((id) => ids.has(id)))
+  );
 }
 
 /** Report only positively observed outcomes. A skip never proves recovery. */
 export function observedCases(step: string, evidence: RunnerEvidence, selection: CaseSelection) {
-  return evidence.files.flatMap((file) =>
-    (file.detail ?? []).flatMap((row) => {
-      const identity = { step, member: file.path, case: row.id };
-      const known = selection.failures.has(key(identity));
-      if (row.outcome === 'failed')
-        return [{ ...identity, observation: known ? 'expected' : 'failed' }];
-      if (row.outcome === 'passed' && known) return [{ ...identity, observation: 'recovered' }];
-      return [];
-    }),
+  const ids = identities(step, evidence.files);
+  const listed = selection.listed.get(step);
+  const missing = listed
+    ? []
+    : (selection.prior.get(step) ?? [])
+        .filter((row) => !ids?.has(key(row)))
+        .map((row) => ({ ...row, observation: 'unmatched_case' }));
+  if (!ids || listed?.ids === null) return missing;
+  return missing.concat(
+    evidence.files.flatMap((file) =>
+      (file.detail ?? []).flatMap((row) => {
+        const identity = { step, member: file.path, case: row.id };
+        const known = selection.failures.has(key(identity));
+        if (row.outcome === 'failed')
+          return [{ ...identity, observation: known ? 'expected' : 'failed' }];
+        if (row.outcome === 'passed' && known) return [{ ...identity, observation: 'recovered' }];
+        return [];
+      }),
+    ),
   );
 }
 
@@ -143,6 +180,7 @@ export function proposeFailures(
     admission?.outcome !== 'admitted' ||
     execution?.outcome !== 'executed' ||
     !execution.exactAggregate ||
+    execution.detailUnavailable?.length ||
     recorded !== sha256(canonicalJson(result)) ||
     result.run !== sha256(window.run) ||
     result.candidate !== window.candidate ||

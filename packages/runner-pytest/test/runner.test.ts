@@ -262,6 +262,19 @@ test('exact evidence preserves the listed parameter IDs and folds a failed teard
     exit: 1,
     exact: true,
   });
+  const colliding = identifyStep(step(['tests/sub/test_deep.py', 'tests/sub.test_deep.py']));
+  const ambiguous = runner.inventory(
+    bytes('tests/sub/test_deep.py::test_one\n\n1 test collected in 0.01s\n'),
+    colliding,
+    true,
+  );
+  assert.deepEqual(
+    ambiguous.map((file) => [file.cases, file.detail]),
+    [
+      [1, null],
+      [0, null],
+    ],
+  );
   const ids = inventory.flatMap((file) => file.detail!.map((row) => row.id));
   assert.equal(new Set(ids).size, 15);
   assert.deepEqual(

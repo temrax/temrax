@@ -550,7 +550,13 @@ test('v2 matches request, report, members, identities and outcomes independently
   };
   const read = (row: Json) => parseStackResponse(json(row), text);
   assert.doesNotThrow(() => read(message));
+  const unavailable: Json = structuredClone(message);
+  unavailable.output.files[0].detail = null;
+  assert.doesNotThrow(() => read(unavailable));
+  unavailable.output.files[0].failed = 0;
+  assert.throws(() => read(unavailable), StackProtocolRefusal);
   for (const change of [
+    (m: Json) => delete m.output.files[0].detail,
     (m: Json) => (m.version = 1),
     (m: Json) => (m.request = reportDigest),
     (m: Json) => (m.output.reportDigest = first.id),
@@ -592,6 +598,11 @@ test('v2 matches request, report, members, identities and outcomes independently
     },
   };
   assert.doesNotThrow(() => parseStackResponse(json(listed), listing));
+  const countsOnly: Json = structuredClone(listed);
+  countsOnly.output.steps[0].files[0].detail = null;
+  assert.doesNotThrow(() => parseStackResponse(json(countsOnly), listing));
+  delete countsOnly.output.steps[0].files[0].detail;
+  assert.throws(() => parseStackResponse(json(countsOnly), listing), StackProtocolRefusal);
   listed.output.steps[0]!.files[0]!.cases = 2;
   assert.throws(() => parseStackResponse(json(listed), listing), StackProtocolRefusal);
 });

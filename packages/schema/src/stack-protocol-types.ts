@@ -57,8 +57,8 @@ export interface CaseDetail {
   readonly outcome: 'passed' | 'failed' | 'skipped' | null;
 }
 export interface InventoryFile {
-  /** Required for exact inventory and evidence in protocol version 2. */
-  readonly detail?: readonly CaseDetail[];
+  /** Required in v2. Null on every file of a step when its cases cannot be distinguished. */
+  readonly detail?: readonly CaseDetail[] | null;
   readonly path: string;
   readonly testKind: string;
   readonly cases: number;

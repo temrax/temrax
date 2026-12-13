@@ -402,10 +402,9 @@ function caseDetails(tree: Tree) {
   const byFile = new Map<string, CaseDetail[]>();
   const ids = new Set<string>();
   for (const entry of tree.entries) {
-    if (!entry.titles.at(-1)?.trim() || entry.outcome === 'retried')
-      throw new PlaywrightReportRefusal('unreadable_report');
+    if (!entry.titles.at(-1)?.trim() || entry.outcome === 'retried') return null;
     const id = caseIdentity('playwright', [entry.file, entry.project, ...entry.titles]);
-    if (ids.has(id)) throw new PlaywrightReportRefusal('listing_mismatch');
+    if (ids.has(id)) return null;
     ids.add(id);
     const rows = byFile.get(entry.file) ?? [];
     rows.push({ id, outcome: entry.outcome });
@@ -528,7 +527,7 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
           path,
           testKind: playwrightTestKind,
           cases,
-          ...(details ? { detail: details.get(path)! } : {}),
+          ...(exact ? { detail: details?.get(path) ?? null } : {}),
         }));
     },
     qualify(step): Qualification {
@@ -554,8 +553,10 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       if (run.entries.some((entry) => entry.outcome === 'retried'))
         throw new PlaywrightReportRefusal('retried_case');
       const details = input.exact ? caseDetails(run) : null;
-      if (details) {
-        for (const [path, rows] of caseDetails(listed)) {
+      const expected = input.exact ? caseDetails(listed) : null;
+      if (!!expected !== !!details) throw new PlaywrightReportRefusal('listing_mismatch');
+      if (details && expected) {
+        for (const [path, rows] of expected) {
           const ids = new Set(details.get(path)?.map((row) => row.id));
           if (rows.some((row) => !ids.has(row.id)))
             throw new PlaywrightReportRefusal('listing_mismatch');
@@ -576,7 +577,7 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
           testKind: playwrightTestKind,
           cases: tally.cases,
           failed: tally.failed,
-          ...(details ? { detail: details.get(path)! } : {}),
+          ...(input.exact ? { detail: details?.get(path) ?? null } : {}),
         }));
       const total = files.reduce((sum, file) => sum + file.cases, 0);
       const failed = files.reduce((sum, file) => sum + file.failed, 0);

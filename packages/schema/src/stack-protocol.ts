@@ -137,8 +137,12 @@ export function stackRequestText<K extends StackOperation>(
   return text;
 }
 
-function checkDetail(file: import('./stack-protocol-types.ts').InventoryFile) {
-  invalidUnless(file.detail?.length === file.cases && unique(file.detail.map((row) => row.id)));
+/** A step supplies complete detail or explicitly declares it unavailable on every file. */
+function checkDetail(files: readonly import('./stack-protocol-types.ts').InventoryFile[]) {
+  if (files.length > 0 && files.every((file) => file.detail === null)) return false;
+  for (const file of files)
+    invalidUnless(file.detail?.length === file.cases && unique(file.detail.map((row) => row.id)));
+  return true;
 }
 
 const checks: {
@@ -216,7 +220,7 @@ const checks: {
       invalidUnless(reported.has(entry.step));
       invalidUnless(sortedUnique(entry.files.map((file) => file.path)));
       invalidUnless(filesOfStep(entry.files, request.input.steps[index]!));
-      if (request.version === 2) for (const file of entry.files) checkDetail(file);
+      if (request.version === 2) checkDetail(entry.files);
     }
   },
   evidence(output, request) {
@@ -224,15 +228,16 @@ const checks: {
     invalidUnless(output.step === request.input.step.id);
     if (request.version === 2) {
       invalidUnless(output.reportDigest === request.input.reportDigest);
-      let passed = 0;
-      for (const file of files) {
-        checkDetail(file);
-        invalidUnless(
-          file.detail!.filter((row) => row.outcome === 'failed').length === file.failed,
-        );
-        passed += file.detail!.filter((row) => row.outcome === 'passed').length;
+      if (checkDetail(files)) {
+        let passed = 0;
+        for (const file of files) {
+          invalidUnless(
+            file.detail!.filter((row) => row.outcome === 'failed').length === file.failed,
+          );
+          passed += file.detail!.filter((row) => row.outcome === 'passed').length;
+        }
+        invalidUnless(passed === cases.passed);
       }
-      invalidUnless(passed === cases.passed);
     }
     invalidUnless(sum([cases.passed, cases.failed, cases.skipped]) === BigInt(cases.total));
     invalidUnless(sortedUnique(files.map((file) => file.path)));

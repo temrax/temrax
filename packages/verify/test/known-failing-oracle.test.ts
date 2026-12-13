@@ -22,8 +22,17 @@ test('the exact base, account and named case must agree before any omission', as
   const inventory = exactInventory(world);
   const select = (rows: readonly FailureCase[], aggregate = false) =>
     selectCases([beta], inventory, rows, aggregate);
-  assert.equal(select([{ ...first, case: 'd'.repeat(64) }]), null);
-  assert.equal(select([{ ...first, member: 'test/other.ts' }]), null);
+  const removed = { ...first, case: 'd'.repeat(64) };
+  for (const stale of [removed, { ...first, member: 'test/other.ts' }]) {
+    const subset = select([...list.failures, stale]);
+    assert.deepEqual(subset?.unmatched, [stale]);
+    assert.equal(subset?.omit.size, 0);
+  }
+  const outside = { ...first, step: 'e'.repeat(64) };
+  const separate = select([...list.failures, outside]);
+  assert.deepEqual(separate?.unmatched, [outside]);
+  assert.equal(separate?.omit.has(beta.id), true);
+  assert.equal(select([removed, ...list.failures.slice(1)])?.omit.size, 0);
   assert.equal(select(list.failures)?.omit.has(beta.id), true);
   assert.equal(select(list.failures, true)?.omit.size, 0);
   assert.equal(select([first])?.omit.size, 0);
@@ -71,7 +80,30 @@ test('the exact base, account and named case must agree before any omission', as
   const wrong = report(['failed', 'passed', 'skipped']);
   wrong.files[0]!.detail[0]!.id = 'd'.repeat(64);
   assert.equal(matchesCases(selection, beta.id, wrong), false);
-  assert.equal(matchesCases(unlisted!, beta.id, wrong), false);
+  assert.equal(matchesCases(unlisted!, beta.id, wrong), true);
+  assert.deepEqual(observedCases(beta.id, wrong, unlisted!), [
+    { ...first, observation: 'unmatched_case' },
+    { ...removed, observation: 'failed' },
+    { ...list.failures[1], observation: 'recovered' },
+  ]);
+  const ambiguous = { ...wrong, files: [{ ...wrong.files[0]!, detail: null }] };
+  const unknown = selectCases(
+    [beta],
+    {
+      outcome: 'answered',
+      output: { steps: [{ step: beta.id, outcome: 'listed', files: ambiguous.files }] },
+    },
+    list.failures,
+    false,
+  );
+  assert.ok(unknown);
+  assert.equal(unknown.omit.size, 0);
+  assert.equal(matchesCases(unknown, beta.id, ambiguous), true);
+  assert.deepEqual(observedCases(beta.id, ambiguous, unknown), []);
+  assert.equal(
+    matchesCases(unknown, beta.id, { ...ambiguous, files: [{ ...ambiguous.files[0]!, cases: 2 }] }),
+    false,
+  );
 
   const scripts = {
     build: ends(0),

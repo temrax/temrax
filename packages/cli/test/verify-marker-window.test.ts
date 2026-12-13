@@ -13,7 +13,11 @@ import { EXIT } from '../src/outcome.ts';
 import { approve, marker, markerWorld } from './support/verify-marker.ts';
 
 test('aggregate: only the assigned window starts; its green run moves the marker; the next window starts there', async (t) => {
-  const world = markerWorld(t);
+  // Node cannot list these cases in advance or distinguish them in the report.
+  const world = markerWorld(
+    t,
+    "import test from 'node:test';\ntest('same',()=>{});\ntest('same',()=>{});\n",
+  );
   const approval = await approve(world);
   const aggregate = (assigned: string, base = world.base, digest = approval) =>
     run(
@@ -25,6 +29,7 @@ test('aggregate: only the assigned window starts; its green run moves the marker
         digest,
         '--assign-candidate',
         assigned,
+        '--refresh-known-failing',
       ],
       world.host,
     );
@@ -45,6 +50,11 @@ test('aggregate: only the assigned window starts; its green run moves the marker
   assert.equal(await aggregate(world.candidate), EXIT.passed);
   const ran = world.line();
   assert.deepEqual([ran.outcome, ran.mode, ran.counts.passed], ['passed', 'observing', 1]);
+  assert.equal(ran.counts.cases, 2);
+  assert.deepEqual(ran.detailUnavailable, [ran.obligations[0].step]);
+  assert.deepEqual(ran.observations, []);
+  assert.equal(ran.refresh.reason, 'inexact_evidence');
+  assert.equal(ran.refresh.digest, undefined);
   assert.deepEqual(ran.aggregate, {
     since: world.base,
     candidate: world.candidate,

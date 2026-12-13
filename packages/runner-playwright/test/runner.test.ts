@@ -763,7 +763,7 @@ test('a member that may run Playwright without declaring it is unknown, also bes
   });
 });
 
-test('case IDs follow projects across reordering and refuse indistinguishable repetitions', (t) => {
+test('case IDs follow projects across reordering and are unavailable on indistinguishable repetitions', (t) => {
   const { root, runner } = world(t);
   const own = step('functional');
   const first: Entry = ['a.spec.ts', 'toy', 'same'];
@@ -787,7 +787,16 @@ test('case IDs follow projects across reordering and refuse indistinguishable re
     { id: ids[1], outcome: 'failed' },
     { id: ids[0], outcome: 'passed' },
   ]);
-  assert.throws(() => runner.inventory(listing(root, [first, first]), own, true), {
-    name: 'PlaywrightReportRefusal',
+  const duplicate = listing(root, [first, first]);
+  assert.equal(runner.inventory(duplicate, own, true)[0]!.detail, null);
+  const ordinary = runner.read({
+    exact: true,
+    step: own,
+    listing: duplicate,
+    report: report(root, [first, first]),
+    outputs: [],
+    exit: 0,
   });
+  assert.deepEqual(ordinary.cases, { total: 2, passed: 2, failed: 0, skipped: 0 });
+  assert.equal(ordinary.files[0]!.detail, null);
 });

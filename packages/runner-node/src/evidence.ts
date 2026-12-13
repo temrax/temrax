@@ -13,7 +13,7 @@ export interface NodeFileEvidence {
   readonly passed: number;
   readonly failed: number;
   readonly skipped: number;
-  readonly detail?: readonly CaseDetail[];
+  readonly detail?: readonly CaseDetail[] | null;
   /** The file's process failed (load error or non-zero exit); counted as one failed case. */
   readonly fileFailed: boolean;
 }
@@ -120,8 +120,7 @@ function tallyCases(
       }
     } else {
       tally[count] += 1;
-      if (input.exact) {
-        if (!testcase.name.trim()) return 'unreadable_report';
+      if (input.exact && testcase.name.trim()) {
         tally.detail.push({
           id: caseIdentity('node', [...testcase.suites, testcase.name]),
           outcome: count,
@@ -144,6 +143,7 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
   const tallies = tallyCases(cases, input);
   if (typeof tallies === 'string') return { outcome: 'refused', reason: tallies };
   const files: NodeFileEvidence[] = [];
+  let available = true;
   for (const [path, tally] of tallies) {
     const total = tally.passed + tally.failed + tally.skipped;
     if (total === 0 && tally.entries === 0) return { outcome: 'refused', reason: 'missing_member' };
@@ -151,7 +151,7 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
       input.exact &&
       (tally.entryFailed || new Set(tally.detail.map((row) => row.id)).size !== total)
     )
-      return { outcome: 'refused', reason: 'unreadable_report' };
+      available = false;
     files.push({
       path,
       cases: total,
@@ -175,6 +175,6 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
   return {
     outcome: 'read',
     cases: { total: passed + failed + skipped, passed, failed, skipped },
-    files,
+    files: available ? files : files.map((file) => ({ ...file, detail: null })),
   };
 }

@@ -54,22 +54,29 @@
                               "$ref": "#/$defs/count"
                             },
                             "detail": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "id": {
-                                    "$ref": "#/$defs/digest"
+                              "anyOf": [
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "$ref": "#/$defs/digest"
+                                      },
+                                      "outcome": {
+                                        "type": "null"
+                                      }
+                                    },
+                                    "required": ["id", "outcome"],
+                                    "additionalProperties": false
                                   },
-                                  "outcome": {
-                                    "type": "null"
-                                  }
+                                  "minItems": 0,
+                                  "maxItems": 131072
                                 },
-                                "required": ["id", "outcome"],
-                                "additionalProperties": false
-                              },
-                              "minItems": 0,
-                              "maxItems": 131072
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": ["path", "testKind", "cases", "detail"],
@@ -140,22 +147,29 @@
                     "$ref": "#/$defs/count"
                   },
                   "detail": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "$ref": "#/$defs/digest"
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "$ref": "#/$defs/digest"
+                            },
+                            "outcome": {
+                              "enum": ["passed", "failed", "skipped"]
+                            }
+                          },
+                          "required": ["id", "outcome"],
+                          "additionalProperties": false
                         },
-                        "outcome": {
-                          "enum": ["passed", "failed", "skipped"]
-                        }
+                        "minItems": 0,
+                        "maxItems": 131072
                       },
-                      "required": ["id", "outcome"],
-                      "additionalProperties": false
-                    },
-                    "minItems": 0,
-                    "maxItems": 131072
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["path", "testKind", "cases", "failed", "detail"],

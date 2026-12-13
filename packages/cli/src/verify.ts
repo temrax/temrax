@@ -555,6 +555,9 @@ function runView(verification: Verification, planned: PlannedChange) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
   return {
+    ...(run?.outcome === 'executed' && run.detailUnavailable?.length
+      ? { detailUnavailable: run.detailUnavailable }
+      : {}),
     ...(run?.outcome === 'executed' && run.observations ? { observations: run.observations } : {}),
     ...(run?.outcome === 'refused' ? { executionRefusal: run.reason } : {}),
     verdict: verification.result.verdict,
@@ -1266,8 +1269,10 @@ async function refreshFailures(
   choice: VcsChoice,
 ) {
   const terminal = host.terminal?.();
-  if (!terminal)
-    return { proposal: proposeFailures(window, verification), reason: 'terminal_required' };
+  if (!terminal) {
+    const proposal = proposeFailures(window, verification);
+    return proposal ? { proposal, reason: 'terminal_required' } : { reason: 'inexact_evidence' };
+  }
   try {
     return await approveFailures({
       window,

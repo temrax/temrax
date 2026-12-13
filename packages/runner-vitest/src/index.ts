@@ -201,7 +201,7 @@ const add = (counts: Map<string, number>, key: string) =>
   counts.set(key, (counts.get(key) ?? 0) + 1);
 
 interface Listed {
-  readonly identities: ReadonlyMap<string, string>;
+  readonly identities: ReadonlyMap<string, string> | null;
   readonly byFile: ReadonlyMap<string, CaseDetail[]>;
   readonly cases: ReadonlyMap<string, number>;
   readonly files: ReadonlyMap<string, number>;
@@ -213,6 +213,7 @@ function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
   if (!Array.isArray(document)) throw new VitestReportRefusal('unreadable_listing');
   const cases = new Map<string, number>();
   const files = new Map<string, number>();
+  let available = exact;
   const identities = new Map<string, string>();
   const byFile = new Map<string, CaseDetail[]>();
   for (const entry of document) {
@@ -228,8 +229,7 @@ function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
     const key = identity(file, entry['name']);
     if (exact) {
       // JUnit has no project discriminator. A repeated title cannot be assigned to either project.
-      if (!entry['name'].trim() || identities.has(key))
-        throw new VitestReportRefusal('listing_mismatch');
+      if (!entry['name'].trim() || identities.has(key)) available = false;
       const id = caseIdentity('vitest', [entry['projectName'] ?? '', entry['name']]);
       identities.set(key, id);
       const rows = byFile.get(file) ?? [];
@@ -240,7 +240,7 @@ function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
     add(files, file);
   }
   if (cases.size === 0) throw new VitestReportRefusal('empty_listing');
-  return { cases, files, identities, byFile };
+  return { cases, files, identities: available ? identities : null, byFile };
 }
 
 /** How a case ended, in the classes the JUnit report and the JSON results share. */
@@ -359,7 +359,7 @@ export function readVitestEvidence(input: {
     if (ending === 'failed') tally.failed += 1;
     if (ending === 'skipped') tally.skipped += 1;
     if (ending === 'passed') add(passed, key);
-    if (input.exact) {
+    if (listed.identities) {
       const id = listed.identities.get(key);
       if (!id || reported.get(key) !== 1) throw new VitestReportRefusal('listing_mismatch');
       const rows = details.get(file) ?? [];
@@ -380,8 +380,9 @@ export function readVitestEvidence(input: {
   for (const key of new Set([...results.keys(), ...outcomes.keys()])) {
     const inResults = results.get(key) ?? 0;
     const inReport = outcomes.get(key) ?? 0;
-    const failing = (JSON.parse(key) as [string, Ending])[1] === 'failed';
-    if (failing && !input.exact ? inResults > inReport : inResults !== inReport)
+    const [title, ending] = JSON.parse(key) as [string, Ending];
+    const mayBeFileFailure = ending === 'failed' && (!input.exact || !listed.cases.has(title));
+    if (mayBeFileFailure ? inResults > inReport : inResults !== inReport)
       throw new VitestReportRefusal('results_mismatch');
   }
   const files = [...tallies]
@@ -391,7 +392,7 @@ export function readVitestEvidence(input: {
       testKind: vitestTestKind,
       cases: tally.cases,
       failed: tally.failed,
-      ...(input.exact ? { detail: details.get(path)! } : {}),
+      ...(input.exact ? { detail: listed.identities ? details.get(path)! : null } : {}),
     }));
   const total = files.reduce((sum, file) => sum + file.cases, 0);
   const failed = files.reduce((sum, file) => sum + file.failed, 0);
@@ -594,7 +595,7 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
           path,
           testKind: vitestTestKind,
           cases,
-          ...(exact ? { detail: listed.byFile.get(path)! } : {}),
+          ...(exact ? { detail: listed.identities ? listed.byFile.get(path)! : null } : {}),
         }));
     },
     qualify(step): Qualification {
