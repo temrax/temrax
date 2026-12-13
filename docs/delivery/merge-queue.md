@@ -215,4 +215,8 @@ Since row M7.6c the repository workflow `.github/workflows/queue-gate-shadow.yml
 of the wrapper beside it in every merge group run, as three jobs: P plans the group commit's verify
 obligations with the pinned tool, V runs them in a checkout of the group commit without a token,
 and G judges with V's run. It records only: no rule requires it, and its result does not hold the
-queue. Its green runs are the evidence a later switch of the required file reads.
+queue. A later switch reads the shadow's green merge group run on the base commit.
+
+Since row M7.6d1 both workflows display as `queue-gate`. On ready pull requests the shadow runs
+G's static checks and skips P and V. The submit selects the required path and required workflow
+URL, then checks [the jobs of that run](../design/queue-gate.md#the-pull-request-stage).

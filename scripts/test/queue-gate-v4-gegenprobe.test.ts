@@ -119,11 +119,11 @@ const REAL = readWorkflowText(REAL_TEXT);
 // ---- The oracle ---------------------------------------------------------------------------------
 
 const RULES = [
-  // 1. Only merge group runs; G always, after P and V; V after P; no workflow-level permissions.
+  // 1. P and V only in the queue. G runs after both, even on a ready pull request.
   'workflow-permissions-empty',
   'jobs-are-plan-verify-gate',
   'merge-group-only',
-  'gate-always',
+  'gate-always-unless-draft',
   'gate-needs-plan-and-verify',
   'verify-needs-plan',
   // 2. P reads contents and actions, G also pull requests, V has no permission; nothing writes.
@@ -343,11 +343,16 @@ function trustViolations(workflow: unknown): string[] {
     violate('workflow-permissions-empty', 'permissions');
   if (jobNames.slice().sort().join(',') !== 'gate,plan,verify')
     violate('jobs-are-plan-verify-gate', 'jobs');
-  for (const name of jobNames)
+  for (const name of ['plan', 'verify'])
     if (!(conjunctsOf(job(name).if)?.includes(MERGE_GROUP_ONLY) ?? false))
       violate('merge-group-only', `jobs.${name}.if`);
-  if (!(conjunctsOf(job('gate').if)?.includes('always()') ?? false))
-    violate('gate-always', 'jobs.gate.if');
+  const gateCondition = job('gate').if;
+  if (
+    typeof gateCondition !== 'string' ||
+    squeeze(gateCondition) !==
+      "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}"
+  )
+    violate('gate-always-unless-draft', 'jobs.gate.if');
   if (needsOf(job('gate')).sort().join(',') !== 'plan,verify')
     violate('gate-needs-plan-and-verify', 'jobs.gate.needs');
   if (!needsOf(job('verify')).includes('plan')) violate('verify-needs-plan', 'jobs.verify.needs');
@@ -630,9 +635,11 @@ const MUTATIONS: readonly Mutation[] = [
   },
   {
     name: 'always() removed from G',
-    rule: 'gate-always',
+    rule: 'gate-always-unless-draft',
     at: 'jobs.gate.if',
-    mutate: (w) => void (jobIn(w, 'gate').if = "${{ github.event_name == 'merge_group' }}"),
+    mutate: (w) =>
+      void (jobIn(w, 'gate').if =
+        "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}"),
   },
   {
     name: 'the merge group filter removed from P',
@@ -650,10 +657,23 @@ const MUTATIONS: readonly Mutation[] = [
   },
   {
     name: 'G only outside a merge group run',
-    rule: 'merge-group-only',
+    rule: 'gate-always-unless-draft',
     at: 'jobs.gate.if',
     mutate: (w) =>
       void (jobIn(w, 'gate').if = "${{ always() && github.event_name != 'merge_group' }}"),
+  },
+  {
+    name: 'G skips ready pull requests',
+    rule: 'gate-always-unless-draft',
+    at: 'jobs.gate.if',
+    mutate: (w) =>
+      void (jobIn(w, 'gate').if = "${{ always() && github.event_name == 'merge_group' }}"),
+  },
+  {
+    name: 'G runs on drafts',
+    rule: 'gate-always-unless-draft',
+    at: 'jobs.gate.if',
+    mutate: (w) => void (jobIn(w, 'gate').if = '${{ always() }}'),
   },
   {
     name: 'G no longer needs V',

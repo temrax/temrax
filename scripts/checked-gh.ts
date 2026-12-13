@@ -1128,6 +1128,7 @@ export interface RequiredWorkflowEntry {
 }
 
 const WORKFLOW_ENTRY_KEYS = ['path', 'ref', 'repository_id', 'sha'];
+const QUEUE_GATE_JOB = 'queue-gate';
 
 /**
  * The `workflows` entries of the active rules of `main`, read exactly: a list on one page, every
@@ -1246,9 +1247,8 @@ export function requiredRuns(
 }
 
 /**
- * The result of the newest matching run, by its jobs in the latest attempt: green when every job
- * completed with success; a run whose every job was skipped is a draft run, and the run of the
- * ready pull request comes later; any other ending, a skipped job beside others included, is red.
+ * In the latest attempt of the newest matching run, the launcher must succeed. Version 4 skips
+ * plan and verify on pull requests. A draft skips every job and waits for the ready run.
  */
 export function requiredRunOf(
   runs: readonly RequiredRun[],
@@ -1289,7 +1289,14 @@ function* requiredRunOfSteps(
       reason: 'the newest run skipped every job (a draft run)',
       url: newest.url,
     };
-  const failed = jobs.find((job) => field(job, 'conclusion') !== 'success');
+  const launchers = jobs.filter((job) => field(job, 'name') === QUEUE_GATE_JOB);
+  if (launchers.length !== 1)
+    return { kind: 'red', url: newest.url, reason: `expected exactly one ${QUEUE_GATE_JOB} job` };
+  const failed = jobs.find((job) => {
+    const conclusion = field(job, 'conclusion');
+    if (conclusion === 'skipped') return job === launchers[0];
+    return conclusion !== 'success';
+  });
   if (failed !== undefined)
     return {
       kind: 'red',
