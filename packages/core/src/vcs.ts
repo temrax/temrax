@@ -104,11 +104,26 @@ export function isReviewReport(value: unknown): value is ReviewReport {
   );
 }
 
+const appSlugForm = '[a-z0-9][a-z0-9-]{0,94}';
+const appSlug = new RegExp(`^${appSlugForm}$`, 'u');
+const appLogin = new RegExp(`^(${appSlugForm})\\[bot\\]$`, 'u');
+
+export function isAppSlug(value: unknown): value is string {
+  return typeof value === 'string' && appSlug.test(value);
+}
+
+/** An installation may attest only under the bot login belonging to its own platform slug. */
+export function isAppAccount(value: unknown, slug?: string): value is string {
+  if (typeof value !== 'string') return false;
+  const match = appLogin.exec(value);
+  return match !== null && (slug === undefined || match[1] === slug);
+}
+
 /** Validate the exact login before comparing it or writing it into a record. */
 export function vcsAccountKind(value: unknown): 'person' | 'bot' | null {
   if (typeof value !== 'string') return null;
   if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(value)) return 'person';
-  return /^[a-z0-9][a-z0-9-]{0,94}\[bot\]$/u.test(value) ? 'bot' : null;
+  return isAppAccount(value) ? 'bot' : null;
 }
 
 /** The personal account form shared with mergeGovernance.approvers. */
