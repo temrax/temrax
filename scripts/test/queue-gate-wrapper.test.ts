@@ -730,8 +730,9 @@ function runSources(
   const X = '4'.repeat(40);
   const MAIN = '5'.repeat(40);
   const ownFiles: Record<string, Buffer> = Object.fromEntries(
-    [...OWN_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
+    [...OWN_FILES, PIN_PATH].map((file) => [file, own(file)!]),
   );
+  ownFiles[CONFIG_PATH] = Buffer.from(BASE_FILES[CONFIG_PATH]!);
   ownFiles[REQUIRED_PATH] = Buffer.from(workflow());
   const changed = Object.fromEntries(
     Object.entries(options.atX ?? {}).map(([file, text]) => [file, Buffer.from(text)]),

@@ -109,7 +109,7 @@
   },
   "evidence": {
     "verify": {
-      "effectLevel": "observing",
+      "effectLevel": "required",
       "stateDir": "verify"
     },
     "stack": {
@@ -325,10 +325,10 @@
       },
       {
         "component": "verify",
-        "stage": "observing",
-        "date": "2026-12-06",
-        "evidence": "docs/delivery/verify-evidence.md",
-        "decision": "owner decision after the M4 acceptance, pin pin-6, pull request #96"
+        "stage": "required",
+        "date": "2026-12-13",
+        "evidence": "docs/delivery/m7-evidence.md",
+        "decision": "owner decision after the M7.10 count of five and the probes at pin-19, pull request 312"
       },
       {
         "component": "review",
@@ -346,10 +346,10 @@
       },
       {
         "component": "queue-gate",
-        "stage": "observing",
-        "date": "2026-12-09",
-        "evidence": "docs/delivery/self-hosting.md",
-        "decision": "owner decision for M7 cut 1, stage 1a, pin pin-9, pull request 163"
+        "stage": "required",
+        "date": "2026-12-13",
+        "evidence": "docs/delivery/m7-evidence.md",
+        "decision": "owner decision after the M7.10 count of five and the probes at pin-19, pull request 312"
       }
     ]
   }

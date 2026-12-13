@@ -61,10 +61,10 @@ These are the [stages in Temrax's own development](docs/delivery/self-hosting.md
 | `router`     | required  | 2026-12-03 | [Review routing](docs/delivery/self-hosting.md#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`   | observing | 2026-12-03 | [Journal and reports](docs/delivery/observer-evidence.md)                                           |
 | `slots`      | observing | 2026-12-04 | [Shared capacity](docs/delivery/slots-evidence.md)                                                  |
-| `verify`     | observing | 2026-12-06 | [Verification plans and runs](docs/delivery/verify-evidence.md)                                     |
+| `verify`     | required  | 2026-12-13 | [Server verification](docs/delivery/m7-evidence.md)                                                 |
 | `review`     | observing | 2026-12-09 | [Review assignments and verdicts](docs/delivery/review-gate-evidence.md)                            |
 | `gate`       | observing | 2026-12-09 | [Merge decisions](docs/delivery/review-gate-evidence.md)                                            |
-| `queue-gate` | observing | 2026-12-09 | [Merge queue runs](docs/delivery/self-hosting.md#the-queue-gate-in-the-merge-queue-run)             |
+| `queue-gate` | required  | 2026-12-13 | [Merge queue runs](docs/delivery/m7-evidence.md)                                                    |
 
 <!-- stage-plan:end -->
 

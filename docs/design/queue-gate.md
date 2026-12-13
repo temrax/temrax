@@ -9,10 +9,10 @@ changes, configuration version 5, and what stage 1b builds. No requirement chang
 
 ## Status and stages
 
-**Today.** The merge queue's only required check, `ci-gate`, is defined by the candidate: the queue
-run is `ci.yml` on `merge_group`, and the workflow and `scripts/ci` come from the checked commit
-([merge queue](../delivery/merge-queue.md)). The own gate judges locally before the enqueue, at the
-effect level `observing`, on a merge commit it computes itself ([vcs-github](vcs-github.md)).
+**Before stage 1a.** The [merge queue](../delivery/merge-queue.md) required only `ci-gate`.
+The `merge_group` run took `ci.yml` and `scripts/ci` from the candidate. Before the enqueue
+the local gate judged a merge commit it computed itself at the effect level `observing`
+([vcs-github](vcs-github.md)).
 
 **Goal of cut 1.** A merge into `main` happens only after a run the candidate cannot change has
 checked the commit that lands. The pinned `verify` runs, on that commit's tree, the plan the
@@ -21,14 +21,14 @@ records against base, pull request head and group commit. Only the run the prote
 requires reports the check. This holds against the content of the candidate, not beyond it: the
 [residuals](#residuals) stay named.
 
-- **Stage 1a, now, everything `observing`:** the protected invocation on the real queue, the
-  records in the run, and the pinned gate on the group commit. Without the confirmation of stage
+- **Stage 1a (`observing`).** The trial covered the protected invocation on the real queue,
+  the records in the run and the pinned gate on the group commit. Without the confirmation of stage
   1b the contract is the one the operator names, so stage 1a is a transport and subject-binding
   trial and no evidence for claim 1. It yields platform behaviour, subject binding, latency and the
   count of base moves (row M7.4). Then the owner decides whether stage 1b starts.
-- **Stage 1b, later:** confirmation and server plan, verify and history in the run, the queue path
-  under `required`, two pins with the full check, the count and the independent probes at exactly
-  the revision to be required, then the owner's raise. A change of pin, execution split or evidence
+- **Stage 1b (`required` since M7.11).** The queue run uses the confirmation, server plan,
+  verification and history. The raise required two pins with the full check, the count and the
+  independent probes at the revision being raised. A change of pin, execution split or evidence
   path after the count restarts it.
 
 **Decided.** The invocation is an organisation ruleset rule "Require workflows to pass before
@@ -636,7 +636,8 @@ the shadow's `merge_group` run on B succeeded. The switch removes the shadow and
 versions' files under `scripts/queue-gate/` unchanged.
 
 From the next group onward version 4 is the required wrapper. The ruleset still names the same
-path on `refs/heads/main`. The pin stays `pin-18` and the queue gate stays `observing`.
+path on `refs/heads/main`. The switch kept `pin-18` and the `observing` stage.
+M7.11 raised the queue gate to `required` at `pin-19`.
 The local launcher reads the required workflow at B and follows its imports, including
 `v4/parts.ts`. It still imports the recovery and file readers from version 3. M7.6d3 will move
 those imports to version 4 and remove version 3's files. See the
@@ -719,13 +720,15 @@ configuration version. The record means:
 | Record      | Meaning                                                               |
 | ----------- | --------------------------------------------------------------------- |
 | absent      | as `observing`, the default effect level                              |
-| `observing` | G judges and reports would-decisions; the local gate decides as today |
+| `observing` | G reports its judgement without deciding whether the group can merge. |
 | `required`  | G's decision binds; the local gate is preliminary (below)             |
 
-The record enters the stage plan at `observing` with the rule pull request of `pin-9` (row M7.4)
-and becomes `required` only at the raise, each on the owner's word. The way back is the rule pull
-request that lowers the record. The local launcher reads the same record at the base. The effect levels of configuration version 5 (plan, verdict, gate) keep their
-meaning. The verdict effect level stays `observing` and is deferred: the gate does not read it
+The owner introduced the record at `observing` with `pin-9` (M7.4) and raised it to `required`
+at `pin-19` in [M7.11](../delivery/self-hosting.md#the-raise-of-the-queue-gate-m711).
+The way back is a [rule pull request](../delivery/self-hosting.md#the-way-back-after-m711).
+The local launcher reads the same record at the base. The effect levels of configuration
+version 5 (plan, verdict, gate) keep their meaning.
+The verdict effect level stays `observing` and is deferred: the gate does not read it
 ([gate](gate.md), "The decision").
 
 **The queue path under `required` (built in rows M7.7a and M7.7b).** Row M7.7a builds steps 1 and 2
@@ -757,13 +760,13 @@ base and builds the half of steps 1 to 3 that is not the command's
   decision 4). It reads it as `queueGateStage` and the wrapper's `stageOf` do: no `delivery` or no
   `stages` is `absent`; a `delivery` that is no object, `stages` that are no array of objects, or a
   last record whose stage is neither `observing` nor `required` exits 3 with
-  `queue_gate_stage_refused` before anything runs. Absent or `observing` is today's path, unchanged
-  in its steps, line and exits, with the two additions below that apply in both stages. The stage
+  `queue_gate_stage_refused` before anything runs. Absent or `observing` selects the earlier path
+  with the two additions below that apply in both stages. The stage
   check of the `gate` record (`gate_required_unsupported`, `gate_not_observing`) stays in both
   paths: under a required queue gate the local gate is preliminary and decides nothing locally, so
-  its own record stays `observing`. The raise keeps it there and sets only the `queue-gate` record
-  to `required` ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 4: the
-  local check is a preliminary check where the server's check binds).
+  its own record stays `observing`. M7.11 sets the `queue-gate` and `verify` records and
+  `evidence.verify.effectLevel` to `required` while keeping the local gate preliminary
+  ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 4).
 - **The pin check under `required`.** After today's pin check (`pin_unknown`), the judging pin's
   commit must hold `packages/gate/src/preliminary.ts`, the file row M7.7a2 added together with
   `temrax gate --preliminary`, as a regular file. The launcher asks Git for the path at the pinned
@@ -792,7 +795,7 @@ base and builds the half of steps 1 to 3 that is not the command's
   later package.
 - **A refused publication stops under `required`.** Every refusal of the publication, and a pin
   whose commit holds no records command, stops with `stop: {step: records, code, reason}`, exit 2
-  and no enqueue. Under `observing` the outcome is recorded and the enqueue goes on, as today.
+  and no enqueue. Under `observing` the outcome is recorded and the enqueue goes on.
 - **The bounded retry, both stages.** Concurrent submits from several sessions move the stores
   between a read and a push. The pinned records command runs at most three times in all. It runs
   again after its refusal `stores_moved`, and, as today, once after a push whose local tips moved

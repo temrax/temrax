@@ -26,10 +26,10 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `router`     | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`   | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`      | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
-| `verify`     | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
+| `verify`     | 4           | required  | 2026-12-13 | `pin-19` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
 | `review`     | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
 | `gate`       | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
-| `queue-gate` | 5           | observing | 2026-12-09 | `pin-9`  | [the queue gate](../design/queue-gate.md), [raising the pin to `pin-9`](#raising-the-pin-to-pin-9)                         |
+| `queue-gate` | 5           | required  | 2026-12-13 | `pin-19` | [m7-evidence.md](m7-evidence.md), [the raise of the queue gate](#the-raise-of-the-queue-gate-m711)                         |
 
 <!-- stage-plan:end -->
 
@@ -362,8 +362,9 @@ runs reviews without a slot, or leaves slots out once their stage is lowered.
 
 ## Verify in own use
 
-Since `pin-6` verification takes part in Temrax's own work at stage `observing`
-([verify-evidence.md](verify-evidence.md)). Every own pull request is to get one `temrax verify` run
+This section describes the `observing` trial at `pin-6` ([verify-evidence.md](verify-evidence.md)).
+For the current server check see [M7.11](#the-raise-of-the-queue-gate-m711).
+The trial calls for one `temrax verify` run per pull request
 of the pinned installation beside the full suite, on hosts where the run can end (see below). The run decides nothing: it is no required check, no
 CI job and no condition of a merge, so the required checks and the ready-to-merge time stay as they
 were. The aim of this stage is the parallel-run count below.
@@ -1928,7 +1929,8 @@ The old wrapper again omits history without a plan and fails V's job on a domain
 
 `pin-19` names `8782ea9c` ([pull request 297](https://github.com/temrax/temrax/pull/297)).
 The base selects `pin-18` for review of the raise. The required workflow keeps its version 4
-wrapper. Configuration version 7 and all stages stay unchanged. The queue gate still observes.
+wrapper. Configuration version 7 and all stages stayed unchanged at the pin change.
+The queue gate observed until [M7.11](#the-raise-of-the-queue-gate-m711).
 The five consecutive pull requests and the independent probes for the move to `required`
 must use this same revision.
 
@@ -1940,6 +1942,9 @@ same green record, `5f554ff2ed846bb14b197a34afb18703d106bc831c89e128c2b27190ad8b
 
 ### The way back to `pin-18`
 
+This procedure applied before M7.11. See [the way back after M7.11](#the-way-back-after-m711)
+for the configuration that recovery now requires.
+
 Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
 Submit it through the base launcher with `--preceding-tool` pointing to the retained
 `pin-18` clone. Keep the required workflow, wrapper and configuration in place.
@@ -1947,6 +1952,53 @@ Submit it through the base launcher with `--preceding-tool` pointing to the reta
 `pin-18` supports the [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c).
 P can plan verification in parts. V writes a manifest even on a domain refusal (exit 1).
 G accepts the ordered part digests and judges growth. It writes history even without a plan.
+
+## The raise of the queue gate (M7.11)
+
+On 2026-12-13 the owner raised `queue-gate`, `verify` and `evidence.verify.effectLevel` to
+`required` at `pin-19` ([pull request 312](https://github.com/temrax/temrax/pull/312)).
+In each merge group P plans the confirmed checks, V runs the parts and G judges the joined
+evidence. A passing server verification clears `verify_observing`. A missing or failed
+verification blocks the merge.
+
+In single-user mode the local `gate` record, `mergeGovernance.gate.effectLevel` and
+`mergeGovernance.verdict.effectLevel` stay `observing` (record 0011, decision 4).
+The [preliminary check](#a-submit-under-a-required-queue-gate-row-m77b) needs no local
+verify run. The launcher still requires `--green`, accepts the placeholder of 64 zeros and
+omits the option from the preliminary check. It records a missing confirmation and allows
+submission, including for a rule pull request. Without a valid confirmation P cannot plan
+and the group cannot land.
+
+The owner based the decision on the [M7.10 evidence](m7-evidence.md) for five consecutive
+pull requests and the independent probes at `pin-19`. The time measure compares elapsed time
+from ready for review to merge for five deliveries before the raise and five after it.
+For a documentation change, a product change and a repair, record reruns and runner minutes
+alongside that elapsed time.
+
+### The way back after M7.11
+
+- **A working gate.** In one rule pull request lower both stage records and
+  `evidence.verify.effectLevel` to `observing`. Evidence of a defect suffices.
+- **A broken gate under `required`.** Submit one rule pull request through the base launcher
+  with `--preceding-tool` pointing to the `pin-18` clone. Restoring `temrax.pin.json` alone
+  to `pin-18` selects that tool only if the change belongs to the
+  [recovery class](../../scripts/queue-gate/v4/recovery.ts).
+
+  Walk the base's first parents to the most recent commit that changed the pin record.
+  Its first parent supplies the reference bytes for the pin record, `temrax.config.json`
+  and the three local launchers (`scripts/pinned-gate.ts`, `scripts/pinned-review.ts` and
+  `scripts/checked-gh.ts`). The current base supplies the reference bytes for the required
+  workflow and its wrapper, including the full import graph. The predicted merge at submit
+  and the group commit in the queue must each match both sets byte for byte.
+
+  M7.11 changed the configuration after the move to `pin-19`. Restoring the pin alone now
+  gives `config_not_preceding` and leaves `pin-19` in charge. To qualify, restore the
+  configuration from before that pin change in the same rule pull request as the pin record.
+
+- **A broken wrapper.** Hold submits until the queue is empty. The owner
+  [repoints the ruleset entry](../design/queue-gate.md#the-pin-and-the-way-back) to the
+  repair commit and returns it to `main` with the queue empty after the repair lands.
+  Backlog item M7.CD9 asks for a repair without owner intervention.
 
 ## Returning the required workflow to version 3
 
@@ -1996,7 +2048,8 @@ query's refusal code or none.
 
 The command is the same. The base's last `queue-gate` record chooses what the launcher does
 ([the queue gate](../design/queue-gate.md), "The launcher under `required`"). While it is absent or
-`observing`, as today, everything above holds. Once the raise sets it to `required`:
+`observing`, everything above holds. Since [M7.11](#the-raise-of-the-queue-gate-m711) it is
+`required`.
 
 1. The base's pin, or for a head of the recovery class the preceding pin, must carry
    `temrax gate --preliminary` (`pin-14` or later); an older pin refuses `pin_unsupported`

@@ -215,7 +215,8 @@ selects the required path and workflow URL, then checks
 every other job must succeed or skip. A draft skips all jobs and leaves the submit waiting.
 
 In a merge group P plans verification with the pinned tool, V runs the planned parts in
-separate jobs without a repository token and G judges the results. While the queue gate is
-`observing`, G records the gate's decision. A refusal alone does not block the queue.
+separate jobs without a repository token and G judges the results. Since
+[M7.11](self-hosting.md#the-raise-of-the-queue-gate-m711) the queue gate and server verification
+are `required` at `pin-19`. A refusal blocks the merge.
 A failed job or a reason from the would-run check still turns the required run red. See
 [returning to version 3](self-hosting.md#returning-the-required-workflow-to-version-3).

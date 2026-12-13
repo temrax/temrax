@@ -1,7 +1,7 @@
 // The repository's own self-hosting records: the pin record has its form, the configuration passes
 // the configuration loader, the starter accepts it for both authors, the observer observes with free
-// text off, slots observe with one review slot, verify observes in a slot folder of its own, the
-// queue gate observes, and both published stage tables equal the stage records.
+// text off, slots observe with one review slot, verify and the queue gate are required, and both
+// published stage tables equal the stage records.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,7 +37,7 @@ import {
   reviewRole,
   slotStage,
 } from '../pinned-review.ts';
-import { stageOf } from '../queue-gate/v3/would-run.ts';
+import { stageOf } from '../queue-gate/v4/would-run.ts';
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
@@ -178,14 +178,14 @@ test('slots observe: their stage record, one review slot in a state folder of it
   assert.deepEqual(settings.resources, []);
 });
 
-test('verify observes: its stage record, a slot folder of its own, the checks this repository can pass', () => {
+test('verify is required with its own slot folder and the checks this repository can pass', () => {
   const text = read('temrax.config.json');
   const config = resolveConfig({ project: text });
   const verify = (config.delivery?.stages ?? [])
     .filter((record) => record.component === 'verify')
     .at(-1);
-  assert.equal(verify?.stage, 'observing');
-  assert.equal(verify?.evidence, 'docs/delivery/verify-evidence.md');
+  assert.equal(verify?.stage, 'required');
+  assert.equal(verify?.evidence, 'docs/delivery/m7-evidence.md');
   const evidence = evidenceSettings(config);
   assert.equal(evidence.verify.effectLevel, verify?.stage);
   assert.equal(evidence.stack.adapter, 'node');
@@ -224,26 +224,24 @@ test('review and gate observe from pin-8: their stage records, the starter takes
   // The launcher's stage check passes, and the checked submit sees the gate in use.
   assert.doesNotThrow(() => checkGateStage(raw));
   assert.equal(gateStageOf(text), 'observing');
-  // Nothing binds: the verdict, the gate and verify observe; the router stays where it was.
+  // The verdict and local gate still observe after the raise of server verification.
   const governance = mergeGovernanceSettings(config);
   assert.equal(governance.verdict.effectLevel, 'observing');
   assert.equal(governance.gate.effectLevel, 'observing');
-  assert.equal(evidenceSettings(config).verify.effectLevel, 'observing');
+  assert.equal(evidenceSettings(config).verify.effectLevel, 'required');
   assert.equal(config.router.effectLevel, 'required');
 });
 
-test('the queue gate observes from pin-9: its stage record, read alike by admission and the wrapper', () => {
+test('admission and the wrapper read the queue gate as required from pin-19', () => {
   const text = read('temrax.config.json');
   const record = (resolveConfig({ project: text }).delivery?.stages ?? [])
     .filter((entry) => entry.component === 'queue-gate')
     .at(-1);
-  assert.equal(record?.stage, 'observing');
-  assert.equal(record?.evidence, 'docs/delivery/self-hosting.md');
-  assert.match(record?.decision ?? '', /pin pin-9, pull request [1-9][0-9]*$/u);
-  // Admission and main-audit read the record as the wrapper does: nothing binds. The pin is not
-  // asserted: the way back to pin-8 keeps this record and changes only the pin record.
-  assert.equal(queueGateStage(text), 'observing');
-  assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'observing' });
+  assert.equal(record?.stage, 'required');
+  assert.equal(record?.evidence, 'docs/delivery/m7-evidence.md');
+  assert.match(record?.decision ?? '', /at pin-19, pull request 312$/u);
+  assert.equal(queueGateStage(text), 'required');
+  assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'required' });
 });
 
 test('the review rule, the approver and the contract store stay in place for worker turns', () => {
