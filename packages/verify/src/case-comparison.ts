@@ -4,15 +4,15 @@ import type { FailureCase, StepBody } from '@temrax/schema/verify';
 
 export const caseKey = (row: FailureCase) => [row.step, row.member, row.case].join('\0');
 
+interface ListedCases {
+  readonly ids: ReadonlySet<string> | null;
+  readonly counts: ReadonlyMap<string, number>;
+  readonly members: ReadonlySet<string>;
+}
+
 export interface CaseComparison {
   readonly exact: ReadonlySet<string>;
-  readonly listed: ReadonlyMap<
-    string,
-    {
-      readonly ids: ReadonlySet<string> | null;
-      readonly counts: ReadonlyMap<string, number>;
-    }
-  >;
+  readonly listed: ReadonlyMap<string, ListedCases>;
   readonly prior: ReadonlyMap<string, readonly FailureCase[]>;
   readonly unmatched: readonly FailureCase[];
   readonly failures: ReadonlySet<string>;
@@ -46,7 +46,7 @@ export function compareCases(
     rows.push(row);
     prior.set(row.step, rows);
   }
-  const listed = new Map<string, { ids: Set<string> | null; counts: Map<string, number> }>();
+  const listed = new Map<string, ListedCases>();
   const admitted = new Set<string>();
   const unmatched: FailureCase[] = [];
   const answers = new Map(inventory.output.steps.map((entry) => [entry.step, entry]));
@@ -59,7 +59,7 @@ export function compareCases(
     const ids = identities(step.id, entry.files);
     if (!ids && !entry.files.every((file) => file.detail === null)) return null;
     const counts = new Map(entry.files.map((file) => [file.path, file.cases]));
-    listed.set(step.id, { ids, counts });
+    listed.set(step.id, { ids, counts, members: new Set(step.members) });
     const rows = prior.get(step.id) ?? [];
     const missing = rows.filter((row) => !ids?.has(caseKey(row)));
     unmatched.push(...missing);
@@ -95,12 +95,19 @@ export function matchesCases(selection: CaseComparison, step: string, evidence: 
   const ids = identities(step, evidence.files);
   if (!ids && !evidence.files.every((file) => file.detail === null)) return false;
   const listed = selection.listed.get(step);
-  if (!listed) return true;
-  if (
-    listed.counts.size !== evidence.files.length ||
-    evidence.files.some((file) => listed.counts.get(file.path) !== file.cases)
-  )
-    return false;
+  if (!listed) return evidence.files.every((file) => file.unlistedNonPassing === undefined);
+  // Subtract only the non-passing surplus checked by the runner and protocol.
+  // Every listed member still has to be present with its entire listed count.
+  const remaining = new Map(listed.counts);
+  for (const file of evidence.files) {
+    const count = remaining.get(file.path);
+    const extra = file.unlistedNonPassing;
+    if (count === undefined && (extra === undefined || !listed.members.has(file.path)))
+      return false;
+    if (file.cases - (extra ?? 0) !== (count ?? 0)) return false;
+    remaining.delete(file.path);
+  }
+  if (remaining.size > 0) return false;
   return (
     !listed.ids ||
     !ids ||

@@ -130,6 +130,19 @@ test('the exact base, account and named case must agree before any omission', as
     false,
   );
 
+  // A larger report is credible only for the checked surplus at that member.
+  const surplus = { ...ambiguous.files[0]!, cases: 4 };
+  const more = { ...ambiguous, cases: { total: 4, passed: 1, failed: 1, skipped: 2 } };
+  assert.equal(matchesCases(selection, beta.id, { ...more, files: [surplus] }), false);
+  assert.equal(
+    matchesCases(selection, beta.id, { ...more, files: [{ ...surplus, unlistedNonPassing: 1 }] }),
+    true,
+  );
+  const extra = { ...surplus, path: 'test/other.ts', cases: 1, failed: 0, unlistedNonPassing: 1 };
+  assert.equal(
+    matchesCases(selection, beta.id, { ...more, files: [...ambiguous.files, extra] }),
+    false,
+  );
   const scripts = {
     build: ends(0),
     alpha: ends(0, toyReport({ passed: 3, failed: 0 })),

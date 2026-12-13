@@ -228,6 +228,16 @@ const checks: {
     invalidUnless(output.step === request.input.step.id);
     if (request.version === 2) {
       invalidUnless(output.reportDigest === request.input.reportDigest);
+      // Extras must fit in the non-passing outcomes. Each file can account for at
+      // most its own failures. Any remaining extras consume skips from the step.
+      let requiredSkips = 0n;
+      for (const file of files) {
+        const extra = file.unlistedNonPassing;
+        if (extra === undefined) continue;
+        invalidUnless(file.detail === null && extra <= file.cases);
+        requiredSkips += BigInt(Math.max(0, extra - file.failed));
+      }
+      invalidUnless(requiredSkips <= BigInt(cases.skipped));
       if (checkDetail(files)) {
         let passed = 0;
         for (const file of files) {

@@ -553,10 +553,17 @@ test('v2 matches request, report, members, identities and outcomes independently
   const unavailable: Json = structuredClone(message);
   unavailable.output.files[0].detail = null;
   assert.doesNotThrow(() => read(unavailable));
+  unavailable.output.files[0].unlistedNonPassing = 1;
+  assert.doesNotThrow(() => read(unavailable));
+  // The second case passed. Neither a failure nor a skip can explain it.
+  unavailable.output.files[0].unlistedNonPassing = 2;
+  assert.throws(() => read(unavailable), StackProtocolRefusal);
+  unavailable.output.files[0].unlistedNonPassing = 1;
   unavailable.output.files[0].failed = 0;
   assert.throws(() => read(unavailable), StackProtocolRefusal);
   for (const change of [
     (m: Json) => delete m.output.files[0].detail,
+    (m: Json) => (m.output.files[0].unlistedNonPassing = 1),
     (m: Json) => (m.version = 1),
     (m: Json) => (m.request = reportDigest),
     (m: Json) => (m.output.reportDigest = first.id),

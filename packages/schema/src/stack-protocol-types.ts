@@ -73,6 +73,8 @@ export type StepInventory =
   | { readonly step: string; readonly outcome: 'not_listable' | 'failed'; readonly files: null };
 export interface EvidenceFile extends InventoryFile {
   readonly failed: number;
+  /** V2 only. Checked failures or skips beyond this member's executable listing. */
+  readonly unlistedNonPassing?: number;
 }
 /**
  * What a runner's report shows for one finished step. Its `files` are the step's case inventory

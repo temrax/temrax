@@ -401,11 +401,20 @@ test('a report that is not its listing, a retried pass or an empty run is no res
     ],
   ];
   for (const [reason, code, input] of refusals)
-    assert.throws(() => read(root, input), { name: 'VitestReportRefusal', code }, reason);
-  assert.equal(
-    read(root, { report: passingA, outputs: [aResults], listing: aListed }).cases.passed,
-    1,
+    for (const exact of [false, true])
+      assert.throws(
+        () => read(root, { ...input, exact }),
+        { name: 'VitestReportRefusal', code },
+        reason,
+      );
+  const single = { report: passingA, outputs: [aResults], listing: aListed };
+  const exact = read(root, { ...single, exact: true });
+  assert.deepEqual(exact.cases, read(root, single).cases);
+  assert.deepEqual(
+    exact.files[0]!.detail?.map((row) => row.outcome),
+    ['passed'],
   );
+  assert.equal(exact.files[0]!.unlistedNonPassing, undefined);
 });
 
 test('a file that fails to load is a failing case outside the listing: red, never refused', (t) => {

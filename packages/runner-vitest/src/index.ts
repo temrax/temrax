@@ -325,6 +325,7 @@ export function readVitestEvidence(input: {
   const inRoot = (path: string) => (input.folder === undefined ? path : `${input.folder}/${path}`);
   const listed = readListing(input.listing, input.root, input.exact);
   const details = new Map<string, CaseDetail[]>();
+  let complete = listed.identities !== null;
   const members = new Set(input.step.members);
   for (const file of listed.files.keys())
     if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
@@ -359,12 +360,14 @@ export function readVitestEvidence(input: {
     if (ending === 'failed') tally.failed += 1;
     if (ending === 'skipped') tally.skipped += 1;
     if (ending === 'passed') add(passed, key);
-    if (listed.identities) {
-      const id = listed.identities.get(key);
-      if (!id || reported.get(key) !== 1) throw new VitestReportRefusal('listing_mismatch');
-      const rows = details.get(file) ?? [];
-      rows.push({ id, outcome: ending });
-      details.set(file, rows);
+    if (complete) {
+      const id = listed.identities?.get(key);
+      if (!id || reported.get(key) !== 1) complete = false;
+      else {
+        const rows = details.get(file) ?? [];
+        rows.push({ id, outcome: ending });
+        details.set(file, rows);
+      }
     }
     add(outcomes, ended(key, ending));
     tallies.set(file, tally);
@@ -387,13 +390,19 @@ export function readVitestEvidence(input: {
   }
   const files = [...tallies]
     .sort(([left], [right]) => (left < right ? -1 : 1))
-    .map(([path, tally]) => ({
-      path,
-      testKind: vitestTestKind,
-      cases: tally.cases,
-      failed: tally.failed,
-      ...(input.exact ? { detail: listed.identities ? details.get(path)! : null } : {}),
-    }));
+    .map(([path, tally]) => {
+      // Every listed occurrence was reported and every pass was listed. Only failures
+      // or skips can account for this difference, even when titles repeat.
+      const extra = tally.cases - (listed.files.get(path) ?? 0);
+      return {
+        path,
+        testKind: vitestTestKind,
+        cases: tally.cases,
+        failed: tally.failed,
+        ...(input.exact ? { detail: complete ? details.get(path)! : null } : {}),
+        ...(input.exact && extra > 0 ? { unlistedNonPassing: extra } : {}),
+      };
+    });
   const total = files.reduce((sum, file) => sum + file.cases, 0);
   const failed = files.reduce((sum, file) => sum + file.failed, 0);
   const skipped = [...tallies.values()].reduce((sum, tally) => sum + tally.skipped, 0);
