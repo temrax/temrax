@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.21v2","previous":null,"protective":false,"revision":1,"risks":["review"],"schemaVersion":2,"scope":["packages/router/src/","packages/router/test/"],"surfaces":[]}
