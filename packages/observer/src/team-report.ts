@@ -11,7 +11,8 @@ import {
 import { namespaceFolder, type StreamLayout } from './layout.ts';
 import { judgeTeamDelivery, type DeliveryFacts, type DeliveryPredicate } from './predicates.ts';
 import { distinctFacts, teamJournal, type TeamJournal } from './team-journal.ts';
-import { teamTime, timingReport, timingMarkdown } from './timing.ts';
+import { timingMarkdown } from './process-markdown.ts';
+import { teamTime, timingReport } from './timing.ts';
 import { gap, teamDigest } from './team-facts.ts';
 
 type Charge = Extract<TeamEvent, { kind: 'usage' }>;

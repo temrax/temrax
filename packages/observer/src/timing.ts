@@ -306,48 +306,55 @@ export function timingReport(deliveries: readonly DeliveryTiming[]): TimingRepor
   return { deliveries, totals };
 }
 
-export function timingMarkdown(report: TimingReport) {
-  const row = (label: string, values: PhaseTimes) =>
-    [
-      label,
-      ...timingPhases.map((name) => {
-        const v = values[name];
-        return (
-          (v.seconds === null ? 'unknown' : v.seconds + ' s') +
-          ' (' +
-          v.covered +
-          '/' +
-          (v.expected ?? '?') +
-          (v.gap ? ', ' + v.gap : '') +
-          ')'
-        );
-      }),
-    ].join(' | ');
-  return [
-    '',
-    '## Review and queue time',
-    '',
-    'Delivery | Review | Slot wait | Queue | Queue gate | Group CI',
-    '--- | --- | --- | --- | --- | ---',
-    ...report.deliveries.map((d) => row(d.delivery, d.phases)),
-    row('Total', report.totals),
-    '',
-    'Coverage counts measured intervals over expected intervals. Queue stays include their workflows. Earlier starter wait is unknown.',
-    '',
-    ...report.deliveries.flatMap((item) =>
-      item.intervals.map(
-        (i) =>
-          '- ' +
-          item.delivery +
-          ' · ' +
-          i.phase +
-          (i.round === null ? '' : ' round ' + i.round + ' (' + i.attempts + ' attempts)') +
-          (i.outcome ? ' ' + i.outcome : '') +
-          ' · ' +
-          (Date.parse(i.end) - Date.parse(i.start)) / 1000 +
-          ' s' +
-          (i.estimated ? ' (estimated)' : ''),
-      ),
-    ),
-  ];
+export function timedSource(event: Edge) {
+  return event.source.adapter === 'review-timing' || event.source.adapter === 'group-timing';
+}
+
+type ClosedSpan = { readonly start: Edge; readonly end: string; readonly seconds: number };
+
+/** Combine independent clocks before computing time shares for a delivery. */
+export function phaseTotals(
+  closed: readonly ClosedSpan[],
+  measured: readonly TimingInterval[],
+  turn: number | null,
+) {
+  const secondsByPhase = new Map<string, number>();
+  const add = (phase: string, seconds: number) =>
+    secondsByPhase.set(phase, (secondsByPhase.get(phase) ?? 0) + seconds);
+  // A manually emitted span and a job or workflow can witness the same work.
+  // Keep their endpoints until the union, including any disjoint portions.
+  const ranges = new Map<string, { start: string; end: string }[]>();
+  const include = (phase: string, start: string, end: string) => {
+    const group = ranges.get(phase) ?? [];
+    group.push({ start, end });
+    ranges.set(phase, group);
+  };
+  for (const item of measured)
+    if (!item.estimated && item.phase !== 'queue') include(item.phase, item.start, item.end);
+  for (const { start, end, seconds } of closed) {
+    if (timedSource(start)) continue;
+    const { phase } = start.payload;
+    // Without a measured clock for this phase, retain the existing role-time sum.
+    if (ranges.has(phase)) include(phase, start.occurredAt!, end);
+    else add(phase, seconds);
+  }
+  for (const [phase, intervals] of ranges) secondsByPhase.set(phase, intervalSeconds(intervals)!);
+  if (turn !== null) add('turn', turn);
+  const total = secondsByPhase.get('delivery');
+  const share = (phase: string) => {
+    const seconds = secondsByPhase.get(phase);
+    // Parallel role spans can exceed the work window and have no share of it.
+    return seconds === undefined || total === undefined || total === 0 || seconds > total
+      ? null
+      : Math.round((seconds * 1_000_000) / total);
+  };
+  return {
+    secondsByPhase: Object.fromEntries(secondsByPhase),
+    timeShares: {
+      review: share('review'),
+      qa: share('qa'),
+      verification: share('verification'),
+      gate: share('gate'),
+    },
+  };
 }

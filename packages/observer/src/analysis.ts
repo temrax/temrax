@@ -16,7 +16,6 @@ import {
   type ValuationTotal,
 } from '@temrax/pricing';
 import {
-  intervalSeconds,
   type AmendmentPayload,
   type InterventionClass,
   type ObserverEvent,
@@ -30,7 +29,7 @@ import {
 } from './predicates.ts';
 import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
-import { privateTime, resolvedWorkflowGaps } from './timing.ts';
+import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
@@ -221,7 +220,6 @@ const JOB_RECORD = 'router-job-record';
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, WORK, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
 const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
-const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
 const PPM = 1_000_000n;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The event ids of a router adapter: SHA-256 of adapter, record digest, kind and place. A job
@@ -709,10 +707,6 @@ function add(map: Map<string, number>, key: string, by: number): void {
 }
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
-function timedSource(event: Of<'time_span'>) {
-  return event.source.adapter === 'review-timing' || event.source.adapter === 'group-timing';
-}
-
 function spansOf(
   delivery: string,
   own: readonly ObserverEvent[],
@@ -720,30 +714,9 @@ function spansOf(
 ) {
   const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
-  const secondsByPhase = new Map<string, number>();
-  // A manually emitted span and a job or workflow can witness the same work.
-  // Keep their endpoints until the union, including any disjoint portions.
-  const ranges = new Map<string, { start: string; end: string }[]>();
-  const include = (phase: string, start: string, end: string) => {
-    const group = ranges.get(phase) ?? [];
-    group.push({ start, end });
-    ranges.set(phase, group);
-  };
-  if (events.some(timedSource)) {
-    for (const item of privateTime(delivery, own).intervals)
-      if (!item.estimated && item.phase !== 'queue') include(item.phase, item.start, item.end);
-  }
-  for (const { start, end, seconds } of closed) {
-    if (timedSource(start)) continue;
-    const { phase } = start.payload;
-    // Without a measured clock for this phase, retain the existing role-time sum.
-    if (ranges.has(phase)) include(phase, start.occurredAt!, end);
-    else add(secondsByPhase, phase, seconds);
-  }
-  for (const [phase, intervals] of ranges) secondsByPhase.set(phase, intervalSeconds(intervals)!);
-  if (activity?.work.length) add(secondsByPhase, 'turn', turnSeconds(activity));
+  const intervals = events.some(timedSource) ? privateTime(delivery, own).intervals : [];
   return {
-    secondsByPhase,
+    ...phaseTotals(closed, intervals, activity?.work.length ? turnSeconds(activity) : null),
     waitSecondsByReason: waitSeconds(closed, open, activity),
     open: open.length,
   };
@@ -965,7 +938,6 @@ export function analyze(
       ]),
     ) as Record<CostPart, ValuationTotal | null>;
     const spans = spansOf(id, own, hooks.get(id));
-    const total = spans.secondsByPhase.get('delivery');
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',
     );
@@ -1020,23 +992,11 @@ export function analyze(
       costShares: Object.fromEntries(
         COST_PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
       ) as Record<CostPart, Share>,
-      secondsByPhase: recordOf(spans.secondsByPhase),
+      secondsByPhase: spans.secondsByPhase,
       waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
         Record<WaitReason, number>
       >,
-      timeShares: Object.fromEntries(
-        PARTS.map((part) => {
-          const seconds = spans.secondsByPhase.get(part);
-          return [
-            part,
-            // Parallel role spans can exceed the work window. Their seconds still stand,
-            // but there is no fraction of that window to report.
-            seconds === undefined || total === undefined || total === 0 || seconds > total
-              ? null
-              : Math.round((seconds * 1_000_000) / total),
-          ];
-        }),
-      ) as Record<SharedPart, Share>,
+      timeShares: spans.timeShares,
       openSpans: spans.open,
       interventions:
         interventions.length === 0 ||

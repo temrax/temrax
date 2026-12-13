@@ -34,14 +34,14 @@ import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
-import { comparisonMarkdown, processMarkdown } from './process-markdown.ts';
+import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
 import { compareProcesses, type ProcessComparisons } from './process-comparisons.ts';
 import { processEvents } from './process-events.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { COST_PARTS, readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
-import { privateTime, timingReport, timingMarkdown } from './timing.ts';
+import { privateTime, timingReport } from './timing.ts';
 
 export const REPORT_FORMAT = 'temrax-observation-report/4';
 const PROCESS_FORMAT = 'temrax-observation-report/3';
