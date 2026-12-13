@@ -39,6 +39,7 @@ import {
   readWorktrees,
   type SessionPlace,
   selectStream,
+  storedRecords,
   streamLayout,
   writeReport,
   createInbox,
@@ -1051,6 +1052,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const witnesses = await collectRecords(
     {
       lines: collected.lines,
+      storedRecords,
       tally: (adapter) => tally(collected, adapter),
       entries: entriesBelow,
       pending: (path) => unstored(collected, path),

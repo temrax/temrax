@@ -14,7 +14,7 @@ import type { ContractHeadV2 } from '@temrax/schema/verify';
 import { canonicalText, gitGovernanceStore, sha256, storeContract } from '@temrax/verify';
 import { checkPublishedRecords, writeContractChoice } from '../../src/index.ts';
 import type { PublishedAnswer, PublishedTip } from '../../src/index.ts';
-import { gateRepository } from './repository.ts';
+import { copyRepository, gateRepository } from './repository.ts';
 import type { GateRepository } from './repository.ts';
 import {
   acceptance,
@@ -59,12 +59,13 @@ function listed(contractRef: string): readonly (readonly [string, StoreKind])[] 
   ];
 }
 
-export const approvers = ['Owner-One'];
+export const approvers = ['Owner-One'] as const;
 
 // ---------------------------------------------------------------------------------------------
 // The records a state may hold, by label
 
 type RecordKind = StoreKind | 'acceptance';
+type Authorizer = 'architect' | { readonly account: string };
 
 interface RecordSpec {
   readonly kind: RecordKind;
@@ -80,7 +81,7 @@ interface RecordSpec {
   readonly revision?: number;
   readonly after?: string;
   readonly change?: 'first' | 'adds' | 'narrows';
-  readonly authorizer?: 'architect' | 'approver';
+  readonly authorizer?: Authorizer;
 }
 
 export const headA = digestOf('head A').slice(0, 40);
@@ -91,7 +92,7 @@ const head = (
   pkg: string,
   revision: number,
   change: 'first' | 'adds' | 'narrows',
-  authorizer: 'architect' | 'approver',
+  authorizer: Authorizer,
   after?: string,
 ): RecordSpec => ({
   kind: 'contract-head',
@@ -113,10 +114,14 @@ const catalogue: Readonly<Record<string, RecordSpec>> = {
   rF: { kind: 'role-result', repository: otherRepository },
   rX: { kind: 'role-result', extraField: true },
   k1: head('demo', 1, 'first', 'architect'),
-  k1a: head('demo', 1, 'first', 'approver'),
+  k1a: head('demo', 1, 'first', { account: 'Owner-One' }),
   k1b: head('demo', 1, 'adds', 'architect'),
   k2: head('demo', 2, 'adds', 'architect', 'k1'),
-  k2a: head('demo', 2, 'adds', 'approver', 'k1'),
+  k2a: head('demo', 2, 'adds', { account: 'owner-one' }, 'k1'),
+  k2u: head('demo', 2, 'adds', { account: 'Guest' }, 'k1'),
+  k2approved: head('demo', 2, 'narrows', { account: 'Owner-One' }, 'k1'),
+  brokenAfterGuest: head('demo', 3, 'adds', 'architect', 'k1'),
+  narrowerAfterGuest: head('demo', 3, 'narrows', 'architect', 'k2u'),
   k2n: head('demo', 2, 'narrows', 'architect', 'k1'),
   k2o: head('demo', 2, 'adds', 'architect'),
   k3: head('other', 1, 'first', 'architect'),
@@ -170,8 +175,8 @@ export function contractOf(label: string): ContractHeadV2 {
         ? null
         : digestOf('no such revision');
   const authorizer =
-    spec.authorizer === 'approver'
-      ? { role: 'approver', account: 'Owner-One' }
+    typeof spec.authorizer === 'object'
+      ? { role: 'approver', account: spec.authorizer.account }
       : { role: 'architect', profile: null };
   const built = { ...start, criteria, surfaces, revision, previous, authorizer };
   return parseVerifyRecord(JSON.stringify(built), 'contract-head') as ContractHeadV2;
@@ -248,6 +253,8 @@ interface StoreSpec {
 export interface State {
   readonly name: string;
   readonly stores: Readonly<Record<string, StoreSpec>>;
+  /** Check the same tips again under a later base's list. */
+  readonly laterApprovers?: readonly string[];
   /** The configuration's `evidence.git.contractRef`, the default unless given. */
   readonly contractRef?: string;
   /** Further content outside the published refs. */
@@ -259,6 +266,7 @@ type Expected =
       readonly status: 'checked';
       readonly tips: readonly PublishedTip[];
       readonly counts: Readonly<Record<string, number>>;
+      readonly unauthorizedContracts: ReadonlyMap<string, unknown>;
     }
   | {
       readonly status: 'refused';
@@ -286,8 +294,10 @@ function inStoreForm(commit: CommitSpec, kind: StoreKind): boolean {
   );
 }
 
-/** Whether every package's chain is whole and every narrowing has a listed approver. */
-function chainsAuthorized(heads: readonly (RecordSpec & { label: string })[]): boolean {
+type LabeledRecord = RecordSpec & { label: string };
+
+/** A structural fault anywhere in a chain blocks the store, regardless of membership. */
+function chainsIntact(heads: readonly LabeledRecord[]): boolean {
   const packages = new Set(heads.map((spec) => spec.package));
   for (const name of packages) {
     const chain = heads.filter((spec) => spec.package === name);
@@ -299,21 +309,45 @@ function chainsAuthorized(heads: readonly (RecordSpec & { label: string })[]): b
         const before = chain.find((spec) => spec.revision === revision - 1);
         if (before === undefined || current.after !== before.label) return false;
       }
-      if (
-        current.change === 'narrows' &&
-        !(current.authorizer === 'approver' && approvers.includes('Owner-One'))
-      ) {
-        return false;
-      }
+      if (current.change === 'narrows' && current.authorizer === 'architect') return false;
     }
   }
   return true;
 }
 
+/** Derive disqualified packages from the declared accounts, then cover all their revisions. */
+function disqualifiedContracts(
+  heads: readonly LabeledRecord[],
+  accounts: readonly string[],
+  ref: string,
+) {
+  const listed = new Set(accounts.map((account) => account.toLowerCase()));
+  const firstUnlisted = new Map<string, number>();
+  for (const { authorizer, package: name, revision } of heads) {
+    if (typeof authorizer !== 'object' || listed.has(authorizer.account.toLowerCase())) continue;
+    firstUnlisted.set(name!, Math.min(firstUnlisted.get(name!) ?? Infinity, revision!));
+  }
+  const blocked = new Map<string, unknown>();
+  for (const { package: name, label } of heads) {
+    const revision = firstUnlisted.get(name!);
+    if (revision === undefined) continue;
+    blocked.set(digestOf(canonical(contractOf(label))), {
+      code: 'contract_chain_unauthorized',
+      ref,
+      detail: { package: name, revision, reason: 'approver_unlisted' },
+    });
+  }
+  return blocked;
+}
+
 /** The answer the note gives for a state whose refs were realized with these tips. */
-function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
+function oracle(
+  state: State,
+  realized: ReadonlyMap<string, string>,
+  accounts: readonly string[],
+): Expected {
   const contractRef = state.contractRef ?? refs.contracts;
-  const held = new Map<string, (RecordSpec & { label: string })[]>();
+  const held = new Map<string, LabeledRecord[]>();
   // Each published store alone: its ref, every commit's form, growth, and its reader.
   for (const [ref, kind] of listed(contractRef)) {
     const store = state.stores[ref];
@@ -359,10 +393,7 @@ function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
   const heads = new Set(choices.map((choice) => choice.head));
   if (heads.size !== choices.length) return refusal('choice_conflict', refs.choices);
   const contracts = held.get(contractRef) ?? [];
-  if (contracts.some((spec) => spec.authorizer === 'approver')) {
-    return refusal('approver_revision', contractRef);
-  }
-  if (!chainsAuthorized(contracts)) return refusal('contract_chain_unauthorized', contractRef);
+  if (!chainsIntact(contracts)) return refusal('contract_chain_unauthorized', contractRef);
   const order = listed(contractRef)
     .map(([ref]) => ref)
     .sort();
@@ -370,6 +401,7 @@ function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
     status: 'checked',
     tips: order.map((ref) => ({ ref, commit: realized.get(ref) ?? null })),
     counts: Object.fromEntries(order.map((ref) => [ref, (held.get(ref) ?? []).length])),
+    unauthorizedContracts: disqualifiedContracts(contracts, accounts, contractRef),
   };
 }
 
@@ -494,11 +526,10 @@ async function writeRecord(
 }
 
 async function realize(
-  context: TestContext,
+  repository: GateRepository,
   state: State,
   config: EffectiveConfig,
-): Promise<{ repository: GateRepository; tips: Map<string, string> }> {
-  const repository = gateRepository(context);
+): Promise<Map<string, string>> {
   const contractRef = state.contractRef ?? refs.contracts;
   // Contracts first: a choice's writer needs its contract stored.
   const order = Object.keys(state.stores).sort(
@@ -539,12 +570,17 @@ async function realize(
     }
   }
   state.setup?.(repository);
-  return { repository, tips: new Map(order.map((ref) => [ref, tipOf(repository, ref)])) };
+  return new Map(order.map((ref) => [ref, tipOf(repository, ref)]));
 }
 
 function projection(answer: PublishedAnswer): unknown {
   return answer.status === 'checked'
-    ? { status: answer.status, tips: answer.tips, counts: answer.counts }
+    ? {
+        status: answer.status,
+        tips: answer.tips,
+        counts: answer.counts,
+        unauthorizedContracts: answer.unauthorizedContracts ?? new Map(),
+      }
     : { status: answer.status, code: answer.reason.code, ref: answer.reason.ref };
 }
 
@@ -554,10 +590,13 @@ function comparable(expected: Expected): unknown {
     : { status: expected.status, code: expected.code, ref: expected.ref };
 }
 
-export function configWith(contractRef?: string): EffectiveConfig {
+export function configWith(
+  contractRef?: string,
+  accounts: readonly string[] = approvers,
+): EffectiveConfig {
   return contractRef === undefined
-    ? configOf()
-    : configOf({ extra: { evidence: { git: { contractRef } } } });
+    ? configOf({ approvers: accounts })
+    : configOf({ approvers: accounts, extra: { evidence: { git: { contractRef } } } });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -574,13 +613,24 @@ export const hand = (
 });
 export const store = (...chain: readonly CommitSpec[]): StoreSpec => ({ chain });
 
-export async function checkState(context: TestContext, state: State): Promise<void> {
-  const config = configWith(state.contractRef);
-  const { repository, tips } = await realize(context, state, config);
-  const expected = oracle(state, tips);
+export async function checkState(
+  context: TestContext,
+  state: State,
+  fixture?: GateRepository,
+): Promise<void> {
+  const repository = fixture ? copyRepository(context, fixture) : gateRepository(context);
+  const tips = await realize(repository, state, configWith(state.contractRef));
   const before = gitIn(repository, ['for-each-ref']);
-  const answer = await checkPublishedRecords(repository.git, config, subject.repository);
-  assert.equal(gitIn(repository, ['for-each-ref']), before, 'the check writes nothing');
+  for (const accounts of state.laterApprovers ? [approvers, state.laterApprovers] : [approvers]) {
+    const expected = oracle(state, tips, accounts);
+    const config = configWith(state.contractRef, accounts);
+    const answer = await checkPublishedRecords(repository.git, config, subject.repository);
+    assert.equal(gitIn(repository, ['for-each-ref']), before, 'the check writes nothing');
+    compareProjection(answer, expected);
+  }
+}
+
+function compareProjection(answer: PublishedAnswer, expected: Expected): void {
   assert.deepEqual(projection(answer), comparable(expected));
   // The refusal detail is compared field by field: the store's reason, the digest and the
   // reader's code, each exactly (`null` where the note names none).

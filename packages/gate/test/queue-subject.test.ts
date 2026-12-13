@@ -4,7 +4,9 @@
 // before its judgement P refuses with G's first reason, detail included.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { storeContract } from '@temrax/verify';
 import {
+  checkPublishedRecords,
   judgeQueueRun,
   QueueRunSeamRefusal,
   queueRunReads,
@@ -17,13 +19,16 @@ import {
 } from '../src/index.ts';
 import {
   bothReviews,
+  CONTRACTS,
   current,
+  ENTRY,
   NAME,
   PULL,
   queueWorld,
   squash,
   tipsOf,
 } from './support/queue-run-world.ts';
+import { configOf, contractHead } from './support/world.ts';
 
 type World = Awaited<ReturnType<typeof queueWorld>>;
 
@@ -78,6 +83,67 @@ test('P resolves the subject G binds: the entry pull request, H, the tree of Q a
   world.calls.entry = 0;
   await resolveQueueSubject(world.input());
   assert.equal(world.calls.entry, 1);
+});
+
+test('approver oracle: only the package with a revoked approver loses its choice in P and G', async (t) => {
+  const world = await queueWorld(t, { choose: false });
+  const { git } = world.repository;
+  const store = { ...git, ref: CONTRACTS };
+  const previous = await storeContract(store, { ...contractHead(), package: 'other' }, []);
+  const former = ['Owner-One', 'Former'];
+  const narrow = (name: string, parent: string, account: string) =>
+    storeContract(
+      store,
+      {
+        ...contractHead({ risks: [] }),
+        package: name,
+        revision: 2,
+        previous: parent,
+        authorizer: { role: 'approver', account },
+      },
+      former,
+    );
+  const revoked = await narrow('other', previous, 'Former');
+  const listed = await narrow('demo', world.contract, 'owner-one');
+  const choice = { repository: NAME, head: world.head, pullRequest: PULL, contract: revoked };
+  const refusal = {
+    code: 'contract_chain_unauthorized',
+    ref: CONTRACTS,
+    detail: { package: 'other', revision: 2, reason: 'approver_unlisted' },
+  };
+  // Both choices were legitimate at the earlier base. Only Owner-One is listed now.
+  const old = configOf({ approvers: former });
+  assert.equal((await writeContractChoice(git, old, choice)).status, 'written');
+  assert.deepEqual(await writeContractChoice(git, world.config, choice), {
+    status: 'refused',
+    reason: refusal,
+  });
+  const otherPull = PULL + 1;
+  const allowed = { ...choice, contract: listed, pullRequest: otherPull };
+  assert.equal((await writeContractChoice(git, world.config, allowed)).status, 'written');
+  const published = await checkPublishedRecords(git, world.config, NAME);
+  assert.equal(published.status, 'checked');
+  assert.equal(published.counts[CONTRACTS], 4);
+  for (const digest of [previous, revoked])
+    assert.deepEqual(published.unauthorizedContracts?.get(digest), refusal);
+  const blocked = await both(world);
+  assert.equal(blocked.p.outcome, 'refused');
+  assert.deepEqual(blocked.p.reason, { code: 'records_refused', detail: refusal });
+  assert.deepEqual(blocked.g.reasons[0], blocked.p.reason);
+  assert.equal(blocked.g.decision, null);
+  const accepted = await both(world, {
+    entry: async () => ({
+      outcome: 'current',
+      entry: { entry: ENTRY, pull: otherPull, head: world.head },
+    }),
+  });
+  assert.equal(accepted.p.outcome, 'resolved');
+  assert.equal(accepted.p.subject.contract, listed);
+  assert.equal(accepted.g.contract, listed);
+  assert.ok(accepted.g.decision);
+  assert.ok(
+    !accepted.g.decision.record.reasons.some(({ code }) => code === 'contract_unauthorized'),
+  );
 });
 
 test('a refused, unreadable or stale entry refuses P as it voids G', async (t) => {

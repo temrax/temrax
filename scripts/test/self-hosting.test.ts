@@ -59,10 +59,16 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * Row M7.20p names the aggregate assignment and the version 2 verify marker before M7.20 adds them.
  * Row M7.18ap names the version 3 review verdict and role result before M7.18a adds them.
  * Row M7.16p names the version 4 observer event, the team ref and the team report before M7.16 adds them.
+ * Row M2.O20p names the router job record v3, the observation report v4 and the team ref and team report v2 before M2.O20 adds them.
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = [];
+const PENDING_PATHS: readonly string[] = [
+  'packages/schema/observer-report-v4.schema.json',
+  'packages/schema/observer-team-ref-v2.schema.json',
+  'packages/schema/observer-team-report-v2.schema.json',
+  'packages/schema/router-job-record-v3.schema.json',
+];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
