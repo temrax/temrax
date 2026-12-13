@@ -30,7 +30,7 @@ export interface Lockfile {
 }
 
 export type LockfileGap =
-  /** Not UTF-8, larger than the bound, or with a byte order mark. */
+  /** Unreadable, not a regular file, oversized, invalid UTF-8 or prefixed with a byte order mark. */
   | 'unreadable'
   /** The lockfile version is not supported. */
   | 'version'
@@ -38,6 +38,7 @@ export type LockfileGap =
   | 'syntax'
   /** A key twice where it must be once. */
   | 'duplicate'
+  /** Competing lockfiles or a root npm lockfile beside a pnpm workspace declaration. */
   | 'mixed_lockfiles'
   | 'missing_entry'
   | 'invalid_version'

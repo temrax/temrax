@@ -61,15 +61,17 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   cannot be planned, `describe` is `unavailable`, and the plan blocks. A tool the importer does not
   declare keeps its reason (`compiler_unavailable`, `format_tool_unavailable`,
   `lint_tool_unavailable`).
+  The planner refuses a symlinked `pnpm-lock.yaml` even if its target is inside the checkout
+  because the link could be redirected outside the checkout before the read.
 - **npm version 3.** The same identity comes from `package-lock.json`. The JSON reader checks
   duplicate keys and the exact numeric `lockfileVersion`. In `packages`, the root (`""`) and each
   workspace folder must have an entry. For each declared tool the first `node_modules/<name>`
   entry from the importer up to the root must give a registry version, an HTTP(S) `resolved`
   URL and an SRI `integrity`. The importer stays the declaring folder even for a hoisted tool.
   A broken nearer entry blocks the lookup. Tools cannot be links. Workspace links must name
-  project-relative entries. A mix of npm and pnpm lockfiles anywhere among the root and its
-  members, or a competing root `npm-shrinkwrap.json` beside the npm lockfile, refuses with
-  `mixed_lockfiles`. This and other npm gaps such as `version`, `missing_entry`, `duplicate`,
+  project-relative entries. Mixing npm and pnpm lockfiles across the root and its members
+  yields `mixed_lockfiles`, as does a root `package-lock.json` beside `pnpm-workspace.yaml`
+  or `npm-shrinkwrap.json`. This and other npm gaps such as `version`, `missing_entry`, `duplicate`,
   `invalid_link`, `invalid_version`, `invalid_resolution` and `invalid_integrity` accompany
   `launcher_unknown` in `checkSteps`.
 - **In the step.** The step's `command.tool` is `pkg-` and the first 48 hex digits of the SHA-256

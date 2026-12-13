@@ -2,7 +2,15 @@
 // tools are frozen SHA-256 prefixes of the three identity tuples, calculated outside the adapter.
 // The refusal table gives the expected answer directly, without the reader or identity helpers.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -99,7 +107,7 @@ function planned(root: string) {
   return answer.output.fixed;
 }
 
-function refused(root: string, gap: string) {
+function refused(root: string, gap: string | null, target = 'package-lock.json') {
   const answer = checkSteps({
     root,
     required: ['typecheck', 'format'],
@@ -108,7 +116,7 @@ function refused(root: string, gap: string) {
   assert.deepEqual(answer, {
     outcome: 'refused',
     reason: 'launcher_unknown',
-    target: 'package-lock.json',
+    target,
     gap,
   });
   const response = describe(root);
@@ -193,6 +201,45 @@ test('both root lockfiles refuse even when their tools agree', (t) => {
   write(root, 'pnpm-lock.yaml', pnpm);
   refused(root, 'mixed_lockfiles');
   assert.equal(bindLaunchers(root, [rootCompiler])[0]!.outcome, 'unreadable');
+});
+
+test('a pnpm workspace beside an npm lockfile refuses before checking member entries', (t) => {
+  const root = project(t);
+  const standalone = { ...manifest, workspaces: undefined };
+  write(root, 'package.json', JSON.stringify(standalone));
+  write(
+    root,
+    'package-lock.json',
+    npm({ '': standalone, 'node_modules/typescript': compiler, 'node_modules/prettier': prettier }),
+  );
+  assert.equal(planned(root)[0]!.command.tool, rootCompiler);
+  write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
+  refused(root, 'mixed_lockfiles');
+});
+
+test('npm plans without a shrinkwrap and refuses even an identical shrinkwrap', (t) => {
+  const root = project(t);
+  assert.equal(planned(root)[0]!.command.tool, rootCompiler);
+  write(root, 'npm-shrinkwrap.json', npm(entries));
+  refused(root, 'mixed_lockfiles', 'npm-shrinkwrap.json');
+});
+
+test('pnpm plans with a regular lockfile and refuses a symlink to it inside the checkout', (t) => {
+  const root = project(t);
+  rmSync(join(root, 'package-lock.json'));
+  write(root, 'pnpm-lock.yaml', pnpm);
+  assert.equal(planned(root)[0]!.command.tool, rootCompiler);
+  const lock = join(root, 'pnpm-lock.yaml');
+  const target = join(root, 'real.yaml');
+  renameSync(lock, target);
+  try {
+    symlinkSync(target, lock, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM')
+      return t.skip('this host does not permit file symlinks');
+    throw error;
+  }
+  refused(root, null, 'pnpm-lock.yaml');
 });
 
 test('opposite lockfiles in the root and a member refuse in either direction', (t) => {

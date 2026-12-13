@@ -116,7 +116,7 @@ export function projectLockfile(root: string, folders?: readonly string[]): Lock
     if (npm) file = npmLock;
     const hasNpm = npm || folders.some((folder) => present(posix.join(folder, npmLock)));
     const hasPnpm = pnpm || folders.some((folder) => present(posix.join(folder, pnpmLock)));
-    if (hasNpm && hasPnpm)
+    if ((hasNpm && hasPnpm) || (npm && present('pnpm-workspace.yaml')))
       return { outcome: 'unknown', gap: 'mixed_lockfiles', line: null, file: npmLock };
     if (npm && present('npm-shrinkwrap.json'))
       return {
