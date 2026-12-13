@@ -230,6 +230,7 @@ async function gateInput(
   green: string,
   merge: string,
   requiredTree?: string,
+  initialBase?: string,
 ): Promise<{ readonly input: GateInput; readonly tree: string }> {
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
@@ -269,6 +270,7 @@ async function gateInput(
     verification: {
       evidence: localEvidenceStore(verifying.evidence),
       requiredTree,
+      initialBase,
       journal,
       adapter,
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
@@ -434,7 +436,7 @@ async function decideSerialized(
         if (operationSettings(configuration.config).mode !== 'team')
           throw new AdapterRefusal('wrong_state');
       }
-      const refs = snapshotRefs(configuration.config);
+      const refs = [...snapshotRefs(configuration.config), configuration.settings.git.approvalRef];
       return {
         tips: () => refTips(delivery.repository, refs),
         judge: () =>
@@ -449,6 +451,7 @@ async function decideSerialized(
               run.green,
               candidate.commit,
               candidate.tree,
+              run.pull.base,
             );
             if (tree !== candidate.tree) throw new AdapterRefusal('tree_mismatch');
             return judgeGate(input);

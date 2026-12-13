@@ -1400,10 +1400,11 @@ without a commit (the branch pin); `.github/repository-settings.json` holds its 
 ([the queue gate](../design/queue-gate.md#binding-to-the-active-rule-entry)). The required file first
 ran version 1 of the wrapper, which bound the subject. Version 2 introduced the pinned
 `temrax gate queue-run` on each group commit and arrived as the shadow
-([pull request 164](https://github.com/temrax/temrax/pull/164)). The required file now runs
-version 3 ([pull request 185](https://github.com/temrax/temrax/pull/185)). While the stage is
-`observing`, the run reports the gate's would-decision in its summary and artifact and turns red
-only when the wrapper fails or its would-run check finds a reason.
+([pull request 164](https://github.com/temrax/temrax/pull/164)). Version 3 introduced recovery
+([pull request 185](https://github.com/temrax/temrax/pull/185)). Row M7.6d2 switches the same
+path to [version 4](../design/queue-gate.md#the-wrapper-version-4-row-m76c). While the stage is
+`observing`, the run reports the gate's would-decision in its summary and artifact. A failed
+job or a reason from the would-run check still turns the run red.
 
 **Pull requests after the ruleset entry.** A draft gets a skipped run of the required workflow, and
 marking it ready starts none, so a ready pull request needs a new push (an empty commit will do)
@@ -1902,6 +1903,48 @@ multipart run still needs a confirmation for the predicted merge.
 Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
 Keep configuration version 7 and both workflows. The previous tool supports verification
 in parts, but it will again refuse publication on a store containing an approver revision.
+
+## Raising the pin to `pin-18`
+
+`pin-18` names `d4e0b882` ([pull request 301](https://github.com/temrax/temrax/pull/301)).
+The base selects `pin-17` for review of the raise. Configuration version 7, the host mark,
+the stages and both workflow files carry over.
+
+The [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c) hands G
+the manifest digest even when V reports a domain refusal. G can then explain the refusal
+and record missing verification while observing. Every merge group run carries the history
+forward, including a run without a plan.
+
+### The way back to `pin-17`
+
+While version 4 is the shadow, restore `temrax.pin.json`, `scripts/queue-gate/v4/` and its
+two version 4 tests from the parent of the raise in one rule pull request. Keep both workflows
+and configuration version 7. Once version 4 is required, its files are fixed while in use.
+Return to version 3 first if the repair must change them.
+The old gate requires a plan digest whenever it receives the history folder.
+The old wrapper again omits history without a plan and fails V's job on a domain refusal.
+
+## Returning the required workflow to version 3
+
+Row M7.6d2 leaves the ruleset, `pin-18` and the `observing` stage in place. To repair a
+broken version 4 in **one rule pull request**, use the
+[owner's repair procedure](../design/queue-gate.md#the-pin-and-the-way-back). A direct revert
+under the branch pin would fail with `required_file_changed`. There is no green version 3
+shadow on the new base.
+
+1. Restore `.github/workflows/queue-gate.yml` from `a0101935` and update the workflow tests.
+   Keep the matching `scripts/queue-gate/v3/` files, restoring them too if M7.6d3 has removed
+   them. Leave the pin and configuration alone.
+2. Hold submits until the queue is empty. The owner points the existing workflow entry at
+   the repair branch, pinned to the repair commit. Push a fresh head with the same workflow
+   and wrapper bytes. Parts 1 and 2 now compare the candidate with that repair commit.
+3. Use the local launcher from the current base and its `--tool` checkout of `pin-18`.
+   Its imports must be available on the base, including the version 3 readers until M7.6d3.
+   Changing the required workflow excludes the pin recovery class, so the launcher needs
+   no `--preceding-tool`. Review and submit the repair through the normal checks.
+4. Once it lands and the queue is empty, the owner returns the entry to `refs/heads/main`
+   without a commit. Check the main audit with the branch pin restored. Other pull requests
+   need fresh heads after each change of the entry.
 
 ## The launcher's confirmation check (stage 1b)
 

@@ -1,4 +1,4 @@
-// Counter-test of the trust split of the queue gate's shadow (row M7.6c): P plans, V runs, G judges.
+// Counter-test of the required queue gate (row M7.6d2): P plans, V runs, G judges.
 // The oracle below is written from the trust rules of the three jobs alone (the design note's
 // sections on wrapper version 4 and on the trust boundaries of G and V), not from the wrapper's code
 // or its own tests. It runs on the real workflow file and on a table of mutated copies, each of which
@@ -14,11 +14,10 @@ import { test } from 'node:test';
 import { execute, type Job, type WrapperSources } from '../queue-gate/v4/main.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v4/tool.ts';
-import { REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v4/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const WORKFLOW_PATH = '.github/workflows/queue-gate-shadow.yml';
+const WORKFLOW_PATH = '.github/workflows/queue-gate.yml';
 const FORM_LINE = '# prettier-ignore\n';
 
 // ---- Reading the workflow exactly -----------------------------------------------------------------
@@ -119,11 +118,11 @@ const REAL = readWorkflowText(REAL_TEXT);
 // ---- The oracle ---------------------------------------------------------------------------------
 
 const RULES = [
-  // 1. Only merge group runs; G always, after P and V; V after P; no workflow-level permissions.
+  // 1. P and V only in the queue. G runs after both, even on a ready pull request.
   'workflow-permissions-empty',
   'jobs-are-plan-verify-gate',
   'merge-group-only',
-  'gate-always',
+  'gate-always-unless-draft',
   'gate-needs-plan-and-verify',
   'verify-needs-plan',
   // 2. P reads contents and actions, G also pull requests, V has no permission; nothing writes.
@@ -343,11 +342,16 @@ function trustViolations(workflow: unknown): string[] {
     violate('workflow-permissions-empty', 'permissions');
   if (jobNames.slice().sort().join(',') !== 'gate,plan,verify')
     violate('jobs-are-plan-verify-gate', 'jobs');
-  for (const name of jobNames)
+  for (const name of ['plan', 'verify'])
     if (!(conjunctsOf(job(name).if)?.includes(MERGE_GROUP_ONLY) ?? false))
       violate('merge-group-only', `jobs.${name}.if`);
-  if (!(conjunctsOf(job('gate').if)?.includes('always()') ?? false))
-    violate('gate-always', 'jobs.gate.if');
+  const gateCondition = job('gate').if;
+  if (
+    typeof gateCondition !== 'string' ||
+    squeeze(gateCondition) !==
+      "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}"
+  )
+    violate('gate-always-unless-draft', 'jobs.gate.if');
   if (needsOf(job('gate')).sort().join(',') !== 'plan,verify')
     violate('gate-needs-plan-and-verify', 'jobs.gate.needs');
   if (!needsOf(job('verify')).includes('plan')) violate('verify-needs-plan', 'jobs.verify.needs');
@@ -509,7 +513,7 @@ function trustViolations(workflow: unknown): string[] {
 
 // ---- The oracle on the real file ----------------------------------------------------------------
 
-test('oracle: the real shadow workflow reads exactly and breaks no trust rule', () => {
+test('oracle: the required workflow reads exactly and breaks no trust rule', () => {
   assert.deepEqual(trustViolations(REAL), []);
 });
 
@@ -630,9 +634,11 @@ const MUTATIONS: readonly Mutation[] = [
   },
   {
     name: 'always() removed from G',
-    rule: 'gate-always',
+    rule: 'gate-always-unless-draft',
     at: 'jobs.gate.if',
-    mutate: (w) => void (jobIn(w, 'gate').if = "${{ github.event_name == 'merge_group' }}"),
+    mutate: (w) =>
+      void (jobIn(w, 'gate').if =
+        "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}"),
   },
   {
     name: 'the merge group filter removed from P',
@@ -650,10 +656,23 @@ const MUTATIONS: readonly Mutation[] = [
   },
   {
     name: 'G only outside a merge group run',
-    rule: 'merge-group-only',
+    rule: 'gate-always-unless-draft',
     at: 'jobs.gate.if',
     mutate: (w) =>
       void (jobIn(w, 'gate').if = "${{ always() && github.event_name != 'merge_group' }}"),
+  },
+  {
+    name: 'G skips ready pull requests',
+    rule: 'gate-always-unless-draft',
+    at: 'jobs.gate.if',
+    mutate: (w) =>
+      void (jobIn(w, 'gate').if = "${{ always() && github.event_name == 'merge_group' }}"),
+  },
+  {
+    name: 'G runs on drafts',
+    rule: 'gate-always-unless-draft',
+    at: 'jobs.gate.if',
+    mutate: (w) => void (jobIn(w, 'gate').if = '${{ always() }}'),
   },
   {
     name: 'G no longer needs V',
@@ -998,6 +1017,15 @@ const WRAPPER_DIRECTORY = 'scripts/queue-gate/v4';
 const WRAPPER_FILES = readdirSync(path.join(ROOT, WRAPPER_DIRECTORY))
   .filter((name) => name.endsWith('.ts'))
   .map((name) => `${WRAPPER_DIRECTORY}/${name}`);
+const wrapper = Object.fromEntries(WRAPPER_FILES.map((file) => [file, own(file)]));
+const rules = JSON.stringify([
+  {
+    type: 'workflows',
+    parameters: {
+      workflows: [{ path: WORKFLOW_PATH, repository_id: 4242, ref: 'refs/heads/main' }],
+    },
+  },
+]);
 
 const answer = (stdout: Buffer | string = '', status: number | null = 0): ProcessAnswer => ({
   status,
@@ -1021,6 +1049,7 @@ interface WorldOptions {
   /** What P's tool leaves: its exit and the bytes of `manifest.json` in its output folder. */
   readonly planExit?: number | null;
   readonly manifest?: Buffer | null;
+  readonly verify?: { readonly exit: number | null; readonly manifest: Buffer | null };
 }
 
 const argumentAfter = (args: readonly string[], option: string) => {
@@ -1049,16 +1078,14 @@ const holdsToken = (started: Started) =>
   started.args.some(carriesToken);
 
 /**
- * A merge group run of the shadow: B is main's tip, Q the group commit and the workflow's commit.
+ * A required merge group run. B is main's tip and the workflow's commit. Q is the group commit.
  * Both hold the real wrapper and workflow files and the same pin record, so B's pin judges.
  */
 function runWorld(options: WorldOptions = {}) {
   const tags = options.tags ?? [PIN.tag];
-  const wrapper = Object.fromEntries(WRAPPER_FILES.map((file) => [file, own(file)]));
   const state = {
     ...wrapper,
-    [WORKFLOW_PATH]: own(WORKFLOW_PATH),
-    [REQUIRED_PATH]: own(REQUIRED_PATH),
+    [WORKFLOW_PATH]: Buffer.from(REAL_TEXT),
     [PIN_PATH]: Buffer.from(`${JSON.stringify({ schemaVersion: 1, ...PIN })}\n`),
     [CONFIG_PATH]: Buffer.from(
       `${JSON.stringify({ delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] } })}\n`,
@@ -1084,8 +1111,8 @@ function runWorld(options: WorldOptions = {}) {
     GITHUB_EVENT_NAME: 'merge_group',
     GITHUB_REPOSITORY: 'o/r',
     GITHUB_REPOSITORY_ID: '4242',
-    GITHUB_WORKFLOW_REF: `o/r/${WORKFLOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${COMMITS.B}`,
-    GITHUB_WORKFLOW_SHA: COMMITS.Q,
+    GITHUB_WORKFLOW_REF: `o/r/${WORKFLOW_PATH}@refs/heads/main`,
+    GITHUB_WORKFLOW_SHA: COMMITS.B,
     GITHUB_SHA: COMMITS.Q,
     GITHUB_RUN_ID: '77',
     GITHUB_RUN_ATTEMPT: '1',
@@ -1121,7 +1148,7 @@ function runWorld(options: WorldOptions = {}) {
       }
       if (verb === 'rev-parse') {
         const last = rest.at(-1)!;
-        if (last === 'HEAD') return answer(`${COMMITS.Q}\n`);
+        if (last === 'HEAD') return answer(`${COMMITS.B}\n`);
         if (last === `${PIN_REF}^{commit}`)
           return pinFetched ? answer(`${PIN.commit}\n`) : answer('', 1);
         const named = /^([0-9a-f]{40})(?:\^\{commit\})?$/u.exec(last);
@@ -1175,8 +1202,11 @@ function runWorld(options: WorldOptions = {}) {
           files.set(`${out}/manifest.json`, options.manifest);
         return answer('', options.planExit === undefined ? 0 : options.planExit);
       }
-      if (commandIs(args, 'verify', 'queue-run') && out !== undefined)
-        files.set(out + '/manifest.json', Buffer.from('run'));
+      if (commandIs(args, 'verify', 'queue-run') && out !== undefined) {
+        const result = options.verify ?? { exit: 0, manifest: Buffer.from('run') };
+        if (result.manifest !== null) files.set(out + '/manifest.json', result.manifest);
+        return answer('', result.exit);
+      }
       if (commandIs(args, 'gate', 'queue-run') && out !== undefined) {
         files.set(`${out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
         files.set(`${out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
@@ -1194,7 +1224,7 @@ function runWorld(options: WorldOptions = {}) {
     node: '/usr/bin/node',
     api: async (apiPath) =>
       apiPath.startsWith('/rules/')
-        ? { status: 200, text: '[{"type":"merge_queue"}]' }
+        ? { status: 200, text: rules }
         : { status: 404, text: '{"message":"Not Found"}' },
   };
   return { sources, started, outputs, files, unknownGit };
@@ -1299,33 +1329,61 @@ test('run: V prepares the tool before its first candidate process and gives none
   assert.deepEqual(unknown.started.filter(isCandidate), [], unknownRun.trace);
 });
 
-/** The options of stage 1b, by the design note: the digest, the history and the workflow and pin. */
-const STAGE_ONE_B_OPTIONS = [
-  '--plan-digest',
-  '--history-out',
-  '--workflow-ref',
-  '--workflow-sha',
-  '--pin-tag',
-  '--pin-commit',
-];
+test('counter-test: V hands G the exact manifest only for a completed domain answer', async () => {
+  const refused = Buffer.from('{"complete":false,"steps":[]}\r\n');
+  const passed = Buffer.from('{"complete":true}\n');
+  const cases: [number | null, Buffer | null, boolean][] = [
+    [0, passed, true],
+    [1, refused, true],
+    [0, null, false],
+    [1, null, false],
+    [2, refused, false],
+    [3, refused, false],
+    [4, refused, false],
+    [null, refused, false],
+  ];
+  for (const [exit, manifest, accepted] of cases) {
+    const world = verifyWorld({ verify: { exit, manifest } });
+    const { run, trace } = await runJob(world, 'verify');
+    assert.equal(run.exitCode, accepted ? 0 : 1, trace);
+    assert.deepEqual(world.outputs, accepted ? [['digest', '1:' + sha256(manifest!)]] : [], trace);
+  }
+});
 
 /** The pinned gate's command line in G, given the digest in the variable the workflow sets. */
 async function gateArguments(digest: string | undefined, inputs: Record<string, string> = {}) {
   const world = runWorld({
     environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest, ...inputs },
   });
-  const { trace } = await runJob(world, 'gate');
+  const { run, trace } = await runJob(world, 'gate');
+  assert.equal(run.outcome?.role, 'required', trace);
+  assert.deepEqual(run.outcome.subjectReasons, [], trace);
+  assert.equal(run.exitCode, 0, trace);
   const gate = world.started.filter((started) => commandIs(started.args, 'gate', 'queue-run'));
   assert.equal(gate.length, 1, trace);
   assert.deepEqual(gate[0]!.env, TOOL_ENVIRONMENT, trace);
   return gate[0]!.args;
 }
 
-test('run: G passes --plan-digest for 64 lowercase hex characters; the twins of another form pass no stage 1b option at all', async () => {
-  const args = await gateArguments(DIGEST);
+test('counter-test: G always carries history and binds part outputs only to a valid plan', async () => {
+  const inputs = {
+    QUEUE_GATE_COUNT: '1',
+    QUEUE_GATE_RESULT: 'success',
+    QUEUE_GATE_PARTS: JSON.stringify({ part1: '1:' + DIGEST }),
+  };
+  const history = (args: readonly string[]) => {
+    assert.equal(argumentAfter(args, '--history-out'), TEMP + '/queue-gate-history');
+    assert.equal(argumentAfter(args, '--workflow-ref'), `o/r/${WORKFLOW_PATH}@refs/heads/main`);
+    assert.equal(argumentAfter(args, '--workflow-sha'), COMMITS.B);
+    assert.equal(argumentAfter(args, '--group'), COMMITS.Q);
+    assert.equal(argumentAfter(args, '--pin-tag'), PIN.tag);
+    assert.equal(argumentAfter(args, '--pin-commit'), PIN.commit);
+  };
+  const args = await gateArguments(DIGEST, inputs);
+  history(args);
   assert.equal(args.filter((arg) => arg === '--plan-digest').length, 1);
   assert.equal(argumentAfter(args, '--plan-digest'), DIGEST);
-  for (const option of STAGE_ONE_B_OPTIONS) assert.ok(args.includes(option), option);
+  assert.equal(argumentAfter(args, '--part-digest'), '1:' + DIGEST);
 
   const twins: [string, string | undefined][] = [
     ['absent', undefined],
@@ -1339,9 +1397,10 @@ test('run: G passes --plan-digest for 64 lowercase hex characters; the twins of 
     ['not hex', 'g'.repeat(64)],
   ];
   for (const [name, digest] of twins) {
-    const twinArgs = await gateArguments(digest);
-    for (const option of STAGE_ONE_B_OPTIONS)
-      assert.ok(!twinArgs.includes(option), `${name}: ${option}`);
+    const twinArgs = await gateArguments(digest, inputs);
+    history(twinArgs);
+    assert.ok(!twinArgs.includes('--plan-digest'), name);
+    assert.ok(!twinArgs.includes('--part-digest'), name);
   }
 });
 

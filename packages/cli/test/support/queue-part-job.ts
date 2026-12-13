@@ -70,6 +70,7 @@ interface Checkout {
   group: string;
   replan: BasePlan;
   incomplete: boolean;
+  dirty: boolean;
   onDispatch(input: ExecutionInput): void;
 }
 
@@ -135,6 +136,7 @@ export function admitPlan(input: AdmissionInput) {
   const { approval } = job.stored!;
   const steps = input.basePlan.steps;
   job.submitted = steps;
+  if (job.dirty) return { outcome: 'refused', reason: 'dirty_tree' };
   return {
     outcome: 'admitted',
     binding: approval.binding,

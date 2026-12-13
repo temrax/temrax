@@ -240,7 +240,7 @@ This **would-run check** has three parts, and none of them executes Q's code ins
    the pinned gate with rows M7.3b and M7.4 and came through the shadow in two rule pull requests.
 
 3. **Static checks** on Q, also in the pull request stage:
-   - the required file and the shadow: present, in the one accepted form (the line
+   - the required file and any shadow present must use the one accepted form (the line
      `# prettier-ignore`, then the whole workflow as exact JSON: JSON is YAML, so GitHub reads it,
      and the wrapper reads it with JSON alone; the comment keeps the formatter from rewriting it),
      triggered by `merge_group` and `pull_request`, every `needs` target present and the job graph
@@ -375,15 +375,12 @@ with its own rules, so a mixed change is blocked by that judge once the gate is 
   unknown at `origin` ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
   decision 6).
 
-**What is live and what waits.** Row M7.3c1 brought version 3 in as the shadow, together with the
+**Introducing the class.** Row M7.3c1 brought version 3 in as the shadow, together with the
 launcher's class. The shadow's runs on real group commits showed that version 3 runs and reads B's
-history as the required run does. Row M7.3c2 made the required file start version 3, so from the
-next group on the required run judges by the class. Neither of today's pins (`pin-9` and `pin-10`) carries the full
-check of stage 1b. So the class can return only to a pin whose gate observes, and it protects nothing
-yet: what it builds is the mechanics, proved with stand-in pins.
-
-Row M7.3c1 proves the multi-file repair pair, with and without a good preceding pin, and a twin for
-every condition of the class.
+history as the required run does. Row M7.3c2 made the required file start version 3. Since then
+the required run has used the class to select the judging pin. Neither pin at the time (`pin-9`
+and `pin-10`) carried the full check of stage 1b. Row M7.3c1 used stand-in pins to prove the
+multi-file repair pair, with and without a good preceding pin, and a twin for every condition.
 
 ## The pull request stage
 
@@ -413,9 +410,16 @@ is still going (fact 5). After the admission they read the active rules of `main
 `workflows` entry (one of another repository refuses) they find, in the repository's list of
 `pull_request` runs at the expected head, the newest run with the entry's path and exactly the
 workflow URL of its own ID below `actions/required_workflows/` of this repository on the host's
-API, and judge it by its jobs: every job succeeded is green, a run whose every job was skipped is a
-draft run and pending, any other ending (a skipped job beside others included) is red. No green run within the wait refuses with nothing enqueued; a head pushed before the rules
-changed needs a new push. Without an entry nothing more is read.
+API. The shadow has a different path and a repository workflow URL. A shared display name cannot
+make its result count.
+
+The latest attempt stays pending while it has no jobs or any job is still running. A run that
+skipped every job counts as a draft and stays pending too. Otherwise a green run needs exactly
+one launcher job named `queue-gate` and it must succeed (row M7.6d1). Every other job must
+succeed or be skipped. This admits version 3's single success and version 4's successful G with
+P and V skipped. Any other completed result is red. Without a green run in time the submit
+enqueues nothing. A head pushed before the rules changed needs a new push. Without an entry
+nothing more is read.
 
 **Assumption with a proposed probe.** A required file that lists only `merge_group` might not be
 demanded on the pull request at all; then the pull request mode could go. It was not tried. The
@@ -454,7 +458,7 @@ the pull request of this note.
 ## The wrapper, version 1 (row M7.1)
 
 Row M7.4e removed `scripts/queue-gate/v1/`. Version 2 had its own copy of the shared modules.
-This section records version 1's checks, which version 3 still runs.
+This section records version 1's checks, which version 4 still runs.
 
 The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
 accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
@@ -560,9 +564,9 @@ place while the switch was judged. M7.W removed them after the switch.
 ## The wrapper, version 4 (row M7.6c)
 
 Version 4 runs stage 1b in one workflow. P plans, V runs the [planned parts](verify-parts.md)
-in separate jobs and G judges the whole plan. It runs first as the shadow
-(`.github/workflows/queue-gate-shadow.yml`) beside the required version 3, records only, and changes
-no rule. All jobs start the same launcher
+in separate jobs and G judges the whole plan. Version 4 first ran as the shadow
+(`.github/workflows/queue-gate-shadow.yml`) beside the required version 3. Only the required
+run counted for admission. All jobs start the same launcher
 `scripts/queue-gate/v4/main.ts`: without an argument it is G, with `plan` P, with `verify` V. Each
 takes the pin the way G takes it, the pin at S or the preceding pin of the recovery class, so the
 plan, the run and the judgement name one pin, and each prepares that pin's tool before anything
@@ -590,26 +594,53 @@ else.
   the pinned CLI and checks the plan digest, assignment and installed tool identities before
   installing Q's dependencies with lifecycle scripts and package manager hooks disabled.
   Each `temrax verify queue-run` starts with only `PATH` and `HOME` on the same runner image
-  as P. Its artifact is `temrax-verify-<attempt>-<index>-of-<count>`. A successful run supplies
-  the digest of its manifest in the output slot for its index. **The residual:** candidate code
+  as P. Its artifact is `temrax-verify-<attempt>-<index>-of-<count>`. With a manifest and exit
+  0 (passed) or 1 (domain blocked), the job succeeds and puts the digest of the manifest bytes
+  in its index's output slot. G judges the part. Any other exit, a signal, a timeout or a missing
+  manifest fails the job and leaves its slot empty. **The residual:** candidate code
   shares the runner with the steps that follow it in V (the upload of V's artifact and the post
   steps of the setup actions), and can change their files or read what they receive: the job
   token, which has no permission, and the run's artifact runtime token, with which it can upload
   or replace artifacts of this run. G trusts none of it: it takes P's plan only by the digest of
   P's job output, and admits V's artifact only bound to run, attempt, Q and that plan.
-- **G**, trusted, needs P and V and runs always in a merge group run: version 3's judgement, now
-  with the stage 1b options when P's output names a digest (`--plan-digest`, `--history-out`, the
-  workflow ref and commit, the pin). G passes `--part-digest` for each index in order only
-  when every V job succeeded and the slots match P's count. Missing evidence cannot verify
-  a version 2 plan. G uploads
+- **G**, trusted, needs P and V and runs in every merge group run. The wrapper always passes
+  the workflow ref and commit, the pin and `--history-out`. G writes the history even when P
+  produced no plan or verification failed. Only a valid manifest digest from P adds
+  `--plan-digest`. With it, the wrapper passes `--part-digest` for each index in order only
+  when every V job succeeded and the slots match P's count. G judges every part, including
+  refusals. Missing evidence cannot verify a version 2 plan. G uploads
   `queue-gate-attempt-<n>` and `temrax-history-<attempt>`.
 
-**The required version 3 checks the shadow.** At every commit under test version 3's would-run
-check reads the shadow file in its one form (both triggers, every job with a runner and steps, every
-action pinned, exactly one launcher step whose `run` is the launcher alone). Version 4 keeps that
-form: `on` names `pull_request` and `merge_group`, and each job's `if` runs it only in a merge
-group run; only G's step is the bare launcher, P's and V's name their job. Version 3's wholeness
-check of the launcher's import graph therefore covers every file of version 4.
+**Tool changes for pin-18 (M7.6h).** When a part stops before dispatch, V names the reason
+on its answer line and keeps its exit code. The version 2 manifest still has `complete: false`,
+the inventory V counted and no steps. G checks the same bindings and file digests as for a
+passing part, including the server approval derived from G's donor. G checks growth on the
+bound inventory even if no step ran. If growth blocks, G reports `growth_blocked` with the
+reason. Otherwise it reports `failed` with the first incomplete part's index. Both leave
+`verify_missing`. Only a complete join can supply the final case counts and a green record.
+
+**Preparing the switch (row M7.6d1).** On a ready pull request P and V skip. G uses `always()`
+so those skips do not suppress the [pull request checks](#the-pull-request-stage). It runs the
+static checks without starting the pinned gate or uploading queue output or history. Drafts skip
+all three jobs. In a merge group G still runs after P and V whatever their results.
+
+The workflow and G both use the required name `queue-gate`. P and V appear as `queue-gate P`
+and `queue-gate V <index> of <count>`. This keeps the check names stable across a byte-for-byte
+switch. P and V pass their job as an argument. G's bare launcher step leads the would-run
+check to the whole version 4 graph.
+
+**The switch (row M7.6d2).** Version 3 judges the switch's own group. Part 2 of its
+[would-run check](#the-pin-and-the-way-back) admits the new `.github/workflows/queue-gate.yml`
+when its bytes match B's shadow, the shadow's launcher files are unchanged from B to Q and
+the shadow's `merge_group` run on B succeeded. The switch removes the shadow and leaves both
+versions' files under `scripts/queue-gate/` unchanged.
+
+From the next group onward version 4 is the required wrapper. The ruleset still names the same
+path on `refs/heads/main`. The pin stays `pin-18` and the queue gate stays `observing`.
+The local launcher reads the required workflow at B and follows its imports, including
+`v4/parts.ts`. It still imports the recovery and file readers from version 3. M7.6d3 will move
+those imports to version 4 and remove version 3's files. See the
+[way back to version 3](../delivery/self-hosting.md#returning-the-required-workflow-to-version-3).
 
 ## Switching the required set
 
@@ -1066,8 +1097,9 @@ architect's growth word once. No other gap needs a new word.
   `approved`. A blocked growth is `growth_blocked`, which leaves `verify_missing`.
 
 **Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
-artifact `temrax-history-<attempt>` of its own run: the donor's entries still within the retention,
-this run's own green run when G judged V verified, and the record tips this run read. Its manifest,
+artifact `temrax-history-<attempt>` of its own run. G carries the donor's entries still within
+retention and the record tips it read, even without a plan or a verified join. With no donor the
+index starts empty. G adds its own entry only when it judged V verified. Its manifest,
 the record `ci-history-run`, names the run ID, the attempt, B and Q, the run's
 `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, the index's digest and every record file, which
 travel as `evidence/<sha256>`. A run whose group does not land leaves an index nobody takes, since a
@@ -1153,8 +1185,9 @@ Once that version uses it, it is frozen.
 ```text
 temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> --group <Q>
   --run <id> --attempt <n> --enforcing <prefix>... --out <folder> --gh <file> [--git <file>]
-  [--plan-digest <sha256> --workflow-ref <ref> --workflow-sha <commit>
-   --pin-tag <pin-n> --pin-commit <commit>]
+  [--history-out <folder> --workflow-ref <ref> --workflow-sha <commit>
+   --pin-tag <pin-n> --pin-commit <commit>
+   [--plan-digest <sha256> [--part-digest <index>:<sha256>...]]]
 ```
 
 - `--remote` is the repository's https URL without credentials (a full path in tests). Q with its
@@ -1164,12 +1197,11 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 - The pull request and H come from the queue entry, never from an option. There is no `--green`
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
-- The stage 1b options come all together or not at all (rows M7.6a and M7.6b). `--plan-digest` is
-  the digest of P's manifest, which P's job output carries; `--workflow-ref`, `--workflow-sha`, the
-  pin's tag and commit are the run's own; `--history-out` is the folder G writes its history
-  artifact into, which must not exist. Without them the run planned no V, as with every wrapper
-  up to version 3, and verify stays missing. None of them answers for a check: a digest that is
-  not P's binds no plan, and verify stays missing too.
+- Stage 1b takes the run's workflow ref, workflow commit, pin tag and pin commit together with
+  `--history-out`, a new folder for the history artifact. Without this set, G runs stage 1a.
+  When P planned, add `--plan-digest` from P's job output and each `--part-digest` in index
+  order for a version 2 plan. Without a plan digest, G refuses part digests, skips collection
+  of P and V and leaves verify missing.
 - `--enforcing` names the [enforcing paths](#the-enforcing-paths-behind-ci-gate), which live with
   the wrapper at the workflow's commit. A prefix that ends in `/` covers its folder and every path
   below it; any other prefix covers exactly one path. Both are compared folded, as the guard
@@ -1178,7 +1210,8 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   it and renames that folder to `<out>`, so the output appears whole or not at all; the line on
   standard output follows it:
   - one JSON line on standard output, and the same line in `<out>/queue-run.json`; in stage 1b
-    its `verify` names G's judgement of V (`verified` with the green record, `failed`,
+    its `verify` names G's judgement of V (`verified` with the green record, `failed` with the
+    part index for a version 2 run, `growth_blocked` with the reason,
     `refused` with the code, or `confirmation_stale` with the condition), `null` without one;
   - the report for the job summary in `<out>/report.md`;
   - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.

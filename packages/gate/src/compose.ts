@@ -36,6 +36,7 @@ import { surfaceImages } from './image.ts';
 import { judgeDelivery } from './judgement.ts';
 import { refCollisions, snapshotRefs } from './refs.ts';
 import { renderGateReport } from './report.ts';
+import { serializedConfirmation } from './serialized.ts';
 import { cachedViews, recordValidity, type ViewReader } from './record-validity.ts';
 import type { ValidityFailure } from './validity-failure.ts';
 import type {
@@ -63,6 +64,8 @@ export interface RecheckSources {
   readonly evidence: EvidenceStore;
   /** Serialization also requires the green record itself to name the locked tree. */
   readonly requiredTree?: string;
+  /** The request's base before the first lock attempt. */
+  readonly initialBase?: string;
   /** Absolute folder of the run journals that holds the green run's journal. */
   readonly journal: string;
   /** The trusted stack adapter, bound to the merge commit's tree. */
@@ -205,7 +208,11 @@ async function readBase(git: GitRepository, base: string): Promise<BaseConfigura
 }
 
 /** The green record with its mode, bound contract and recheck on the merge commit. */
-async function readVerify(input: GateInput, approvalRef: string): Promise<VerifyInput | null> {
+async function readVerify(
+  input: GateInput,
+  configuration: BaseConfiguration,
+  contract: ContractInput,
+): Promise<VerifyInput | null> {
   if (input.green === null) return null;
   const { git, subject, verification } = input;
   const digest = input.green;
@@ -222,9 +229,10 @@ async function readVerify(input: GateInput, approvalRef: string): Promise<Verify
       throw error;
     }
     if (green === null) return null;
+    const store = { ...git, ref: configuration.settings.git.approvalRef };
     const answer = await recheck({
       repository: git,
-      store: { ...git, ref: approvalRef },
+      store,
       evidence: verification.evidence,
       journal: verification.journal,
       green: digest,
@@ -233,18 +241,26 @@ async function readVerify(input: GateInput, approvalRef: string): Promise<Verify
       adapter: verification.adapter,
       ...(verification.checkers === undefined ? {} : { checkers: verification.checkers }),
     });
-    return {
-      digest,
-      mode: green.mode,
-      contract: green.binding.contract,
-      recheck:
-        answer.outcome === 'stale'
-          ? { outcome: 'stale', reason: answer.reason }
-          : verification.requiredTree !== undefined &&
-              green.binding.tree !== verification.requiredTree
-            ? { outcome: 'stale', reason: 'tree_mismatch' }
-            : { outcome: 'holds' },
-    };
+    const record = { digest, mode: green.mode, contract: green.binding.contract };
+    if (answer.outcome === 'stale')
+      return { ...record, recheck: { outcome: 'stale', reason: answer.reason } };
+    if (verification.requiredTree !== undefined) {
+      if (green.binding.tree !== verification.requiredTree)
+        return { ...record, recheck: { outcome: 'stale', reason: 'tree_mismatch' } };
+      if (contract.authorized && contract.head && contract.digest === green.binding.contract) {
+        const refusal = await serializedConfirmation({
+          store,
+          configuration,
+          subject,
+          contract: contract.head,
+          green: answer.green,
+          adapter: verification.adapter,
+          initialBase: verification.initialBase ?? subject.base,
+        });
+        if (refusal !== null) throw new Refused('verify_refused', refusal);
+      }
+    }
+    return { ...record, recheck: { outcome: 'holds' } };
   });
 }
 
@@ -323,6 +339,8 @@ async function readAndJudge(input: GateInput) {
   const kinds = refCollisions(config);
   if (kinds.length > 0) throw new Refused('ref_collision', { kinds });
   const refs = snapshotRefs(config);
+  if (input.verification?.requiredTree !== undefined)
+    refs.push(configuration.settings.git.approvalRef);
   const before = await reading('git_failed', () => refTips(git, refs));
 
   const contract: ContractInput = await reading('verify_refused', () =>
@@ -331,7 +349,7 @@ async function readAndJudge(input: GateInput) {
   const verify =
     input.verified !== undefined
       ? input.verified
-      : await readVerify(input, configuration.settings.git.approvalRef);
+      : await readVerify(input, configuration, contract);
   const { changed, tree, headTree } = await reading('git_failed', async () => {
     await commitOf(git, 'head', subject.head);
     await commitOf(git, 'merge', subject.merge);

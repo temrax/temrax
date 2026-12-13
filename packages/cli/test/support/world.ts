@@ -112,6 +112,9 @@ function commitAll(repository: string, message: string): string {
     'user.name=Example Author',
     '-c',
     'user.email=author@example.invalid',
+    // A background maintenance lock could outlive the commit and change the first listing.
+    '-c',
+    'maintenance.auto=false',
     'commit',
     '--quiet',
     '--message',

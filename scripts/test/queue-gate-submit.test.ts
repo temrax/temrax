@@ -1,6 +1,6 @@
 // `pr submit` and the gate launcher wait for the pull request stage run of every workflow the
 // active rules of `main` require (scripts/checked-gh.ts, submitToQueue), and refuse without it.
-// GitHub's answers are invented; nothing runs `gh`.
+// Offline answers, including the job fields recorded for the version 4 switch.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,10 +11,14 @@ import {
   ADMISSION_WAIT_MS,
   CI_WORKFLOW,
   CommandRefused,
+  readSubmitAnswer,
+  requiredRunOf,
+  requiredRuns,
   requiredWorkflowEntries,
   submitToQueue,
   type GhSeams,
 } from '../checked-gh.ts';
+import { variant } from './support/script-variant.ts';
 import { testSearchList } from './support/search-list.ts';
 
 const HEAD = 'a'.repeat(40);
@@ -85,6 +89,7 @@ function requiredRun(overrides: Record<string, unknown> = {}): Record<string, un
   const id = Number(overrides.id ?? 200);
   return {
     id,
+    name: 'queue-gate',
     event: 'pull_request',
     path: REQUIRED,
     workflow_id: REQUIRED_ID,
@@ -220,7 +225,7 @@ test('a red, running or draft-only run is not green; a newer green run decides',
     assert.ok(pending.submit() instanceof CommandRefused);
     assert.equal(pending.record.enqueued, 0);
   }
-  // A skipped job beside a successful one is no green run.
+  // A successful helper cannot stand in for a skipped launcher.
   const mixed = fixture(t, {
     requiredJobs: () =>
       list('jobs', [
@@ -240,6 +245,48 @@ test('a red, running or draft-only run is not green; a newer green run decides',
   assert.equal(newer.submit(), 0);
 });
 
+// Run 49124015214. GitHub left the matrix expressions in the skipped job's name.
+const recordedJobs = [
+  { name: 'queue-gate', status: 'completed', conclusion: 'success' },
+  { name: 'queue-gate P', status: 'completed', conclusion: 'skipped' },
+  {
+    name: 'queue-gate V ${{ matrix.index }} of ${{ needs.plan.outputs.count }}',
+    status: 'completed',
+    conclusion: 'skipped',
+  },
+];
+
+test('the recorded v4 jobs on the required path are green, all skipped stays pending', () => {
+  const runs = requiredRuns(
+    list('workflow_runs', [requiredRun()]),
+    requiredWorkflowEntries(rulesWith(ENTRY))[0]!,
+    { number: '7', expectedHead: HEAD },
+    readSubmitAnswer(SUBMIT_ANSWER),
+    { host: 'github.com', repository: 'o/r' },
+  );
+  const draft = recordedJobs.map((job) => ({ ...job, conclusion: 'skipped' }));
+  assert.equal(requiredRunOf(runs, () => list('jobs', recordedJobs)).kind, 'green');
+  assert.equal(requiredRunOf(runs, () => list('jobs', draft)).kind, 'pending');
+});
+
+test('submit takes the required run even beside a newer shadow with the same name', (t) => {
+  const shadow = requiredRun({
+    id: 201,
+    path: '.github/workflows/queue-gate-shadow.yml',
+    workflow_id: 992,
+    workflow_url: 'https://api.github.com/repos/o/r/actions/workflows/992',
+  });
+  const f = fixture(t, {
+    runs: [[shadow, requiredRun()]],
+    requiredJobs: (id) => {
+      assert.equal(id, 200);
+      return list('jobs', recordedJobs);
+    },
+  });
+  assert.equal(f.submit(), 0);
+  assert.equal(f.record.enqueued, 1);
+});
+
 test('only the required run counts: a repository workflow at the same path, another head or event is not it', (t) => {
   for (const other of [
     { workflow_url: `https://api.github.com/repos/o/r/actions/workflows/${REQUIRED_ID}` },
@@ -252,13 +299,68 @@ test('only the required run counts: a repository workflow at the same path, anot
     },
     { head_sha: 'b'.repeat(40) },
     { event: 'merge_group' },
-    { path: '.github/workflows/other.yml' },
+    { path: '.github/workflows/queue-gate-shadow.yml' },
     { pull_requests: [{ number: 8 }] },
     { head_branch: 'claude/other' },
   ]) {
     const f = fixture(t, { runs: [[requiredRun(other)]] });
     assert.ok(f.submit() instanceof CommandRefused, JSON.stringify(other));
     assert.equal(f.record.enqueued, 0);
+  }
+});
+
+// Hand-written outcomes for the latest attempt. Only the exact launcher can supply success.
+const completed = (name: string) => (conclusion: string) => ({
+  name,
+  status: 'completed',
+  conclusion,
+});
+const plan = completed('queue-gate P');
+const verify = completed('queue-gate V 1 of 1');
+const gate = completed('queue-gate');
+const outcomes = [
+  ['v3', [gate('success')], 'green'],
+  ['ready', [plan('skipped'), verify('skipped'), gate('success')], 'green'],
+  ['draft', [plan('skipped'), verify('skipped'), gate('skipped')], 'pending'],
+  ['skipped launcher', [plan('success'), gate('skipped')], 'red'],
+  ['missing launcher', [plan('success')], 'red'],
+  ['two launchers', [gate('success'), gate('success')], 'red'],
+  ['failed launcher', [gate('failure')], 'red'],
+  ['cancelled launcher', [gate('cancelled')], 'red'],
+  ['failed part', [plan('success'), gate('success'), verify('failure')], 'red'],
+  ['timeout', [plan('timed_out'), gate('success')], 'red'],
+  ['all passed', [plan('success'), gate('success'), verify('success')], 'green'],
+] as const;
+
+function disagreements(judge: typeof requiredRunOf) {
+  const runs = [{ id: 200, url: 'https://github.com/o/r/actions/runs/200' }];
+  return outcomes.flatMap(([label, attempt, expected]) => {
+    const result = judge(runs, () => list('jobs', [...attempt]));
+    return result.kind === expected ? [] : [label];
+  });
+}
+
+test('the job oracle accepts the submit reader and detects each wrong decision in memory', async () => {
+  assert.deepEqual(disagreements(requiredRunOf), []);
+  const skipped = 'return job === launchers[0];';
+  for (const [label, from, to] of [
+    ['skipped launcher', skipped, 'return false;'],
+    ['ready', skipped, 'return true;'],
+    [
+      'failed part',
+      "return conclusion !== 'success';",
+      "return conclusion !== 'success' && (job === launchers[0] || conclusion !== 'failure');",
+    ],
+    [
+      'draft',
+      "kind: 'pending',\n      reason: 'the newest run skipped every job (a draft run)',",
+      "kind: 'green',",
+    ],
+  ] as const) {
+    const mutant: typeof import('../checked-gh.ts') = await variant('checked-gh', label, [
+      [from, to],
+    ]);
+    assert.deepEqual(disagreements(mutant.requiredRunOf), [label]);
   }
 });
 

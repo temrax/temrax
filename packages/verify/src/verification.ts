@@ -103,7 +103,9 @@ const staleReasons: ReadonlySet<string> = new Set([
   'base_not_ancestor',
 ]);
 const refusals = [VerifyRefusal, ConfigRefusal, JournalRefusal, EvidenceRefusal];
-const isRefusal = (error: unknown) => refusals.some((kind) => error instanceof kind);
+type Refusal = InstanceType<(typeof refusals)[number]>;
+const isRefusal = (error: unknown): error is Refusal =>
+  refusals.some((kind) => error instanceof kind);
 
 function admissionReason(admission: Exclude<Admission, { outcome: 'admitted' }>): BlockedReason {
   if (admission.reason === 'selection_unknown') return 'selection_unknown';
@@ -241,33 +243,40 @@ export async function basisRun(
   return { plan: newest.plan, cases: await greenRunCases(store, newest.record, newest.plan) };
 }
 
+type PartRefusal = {
+  readonly outcome: 'refused';
+  readonly reason:
+    | 'plan_mismatch'
+    | 'unbound_obligations'
+    | 'unbound_records'
+    | Exclude<Admission, { outcome: 'admitted' }>['reason']
+    | Extract<GrowthCheck, { outcome: 'blocked' }>['reason']
+    | Refusal['code'];
+};
+
 /** A matrix job admits the whole plan and runs only its assigned steps. Nothing here
  * records a verify result or a green pointer. G alone sees the cases of the entire run. */
 export async function runVerificationPart(
   input: VerificationInput,
   plan: CiVerifyPlanV2,
   index: number,
-): Promise<ExecutionRun | null> {
+): Promise<ExecutionRun | PartRefusal> {
   const { admission: admit, execution, history } = input;
   const part = plan.parts[index - 1];
-  if (
-    !history ||
-    !part ||
-    plan.parts.length < 2 ||
-    recordDigest(admit.basePlan) !== plan.executionPlan
-  )
-    return null;
+  if (!part || plan.parts.length < 2 || recordDigest(admit.basePlan) !== plan.executionPlan)
+    return { outcome: 'refused', reason: 'plan_mismatch' };
   const count = countCases(admit.basePlan, input.inventory);
-  if (count.outcome !== 'counted' || count.notListable.length !== plan.parts.length) return null;
+  if (!history || count.outcome !== 'counted' || count.notListable.length !== plan.parts.length)
+    return { outcome: 'refused', reason: 'inventory_missing' };
   try {
     const admission = await admitPlan({ ...admit, inventory: count.inventory });
-    if (admission.outcome !== 'admitted') return null;
+    if (admission.outcome !== 'admitted') return { outcome: 'refused', reason: admission.reason };
     const expected = plan.parts.flatMap((entry) => entry.obligations).sort();
     if (canonicalJson(admission.steps.map((step) => step.id).sort()) !== canonicalJson(expected))
-      return null;
+      return { outcome: 'refused', reason: 'unbound_obligations' };
     const approval = await readApproval(admit.store, admission.approval);
     const scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
-    if (!approval || !scaffold) return null;
+    if (!approval || !scaffold) return { outcome: 'refused', reason: 'unbound_records' };
     const base = await baseConfiguration(admit.candidate, admit.basePlan.base);
     const before = growthBeforeStart(
       approval,
@@ -275,7 +284,7 @@ export async function runVerificationPart(
       history.basis,
       base.settings.verify.growthApproval,
     );
-    if (before.outcome === 'blocked') return null;
+    if (before.outcome === 'blocked') return { outcome: 'refused', reason: before.reason };
     const assigned = new Set(part.obligations);
     return await executePlan({
       ...execution,
@@ -283,7 +292,7 @@ export async function runVerificationPart(
       obligations: execution.obligations.filter((entry) => assigned.has(entry.step.id)),
     });
   } catch (error) {
-    if (isRefusal(error)) return null;
+    if (isRefusal(error)) return { outcome: 'refused', reason: error.code };
     throw error;
   }
 }

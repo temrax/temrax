@@ -127,11 +127,12 @@ export function blockedGrowth(
   approval: Confirmation,
   scaffold: PlanScaffold,
   basePlan: BasePlan,
-  steps: readonly StepRecord[],
+  steps: readonly StepRecord[] | null,
 ) {
   const grown = growthHistory(growth.history, basis);
   const before = growthBeforeStart(approval, scaffold, grown.basis, growth.threshold);
   if (before.outcome === 'blocked') return before.reason;
+  if (steps === null) return null;
   const ranTests = steps
     .filter((step) => step.class === 'test' && step.receipt !== null)
     .map((step) => step.step);

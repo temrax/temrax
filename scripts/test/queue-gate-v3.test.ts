@@ -3,6 +3,7 @@
 // a whole run, with and without a good preceding pin; and the wrapper's own files. Git, programs and
 // GitHub are replaced by invented answers, except where the tests read the wrapper's own files.
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +14,6 @@ import { ENFORCING } from '../queue-gate/v3/enforcing.ts';
 import { launcherGraph, type ModuleReader } from '../queue-gate/v3/imports.ts';
 import { parseExactJson } from '../queue-gate/v3/json.ts';
 import { execute, placesOf, roleOf, SELF, type WrapperSources } from '../queue-gate/v3/main.ts';
-import { readModule } from '../queue-gate/v3/module.ts';
 import {
   judgeOf,
   LOCAL_LAUNCHER_FILES,
@@ -24,6 +24,7 @@ import { queueSubject, workflowEntries } from '../queue-gate/v3/subject.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v3/tool.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v3/workflow.ts';
 import { CONFIG_PATH, PIN_PATH, wouldRun } from '../queue-gate/v3/would-run.ts';
+import { readOnce as readModule } from './support/queue-gate-modules.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const own = (file: string) => {
@@ -54,8 +55,10 @@ const lineReader: ModuleReader = (text) => ({
   specifiers: [...text.matchAll(/^import '(\.\/[a-z]+\.ts)';$/gmu)].map((match) => match[1]!),
 });
 
+// The required file at the switch base. A shallow test checkout has no parent to read.
+const V3_REQUIRED = own('scripts/test/support/queue-gate-v3.yml')!;
 const WRAPPER: Files = {
-  [REQUIRED_PATH]: own(REQUIRED_PATH)!.toString('utf8'),
+  [REQUIRED_PATH]: V3_REQUIRED.toString('utf8'),
   [SELF]: "import './helper.ts';\n",
   'scripts/queue-gate/v3/helper.ts': '// the helper\n',
 };
@@ -322,7 +325,7 @@ interface RunWorld {
 }
 
 /**
- * A queue run of the required workflow after the switch: B's required file starts version 3, whose
+ * A queue run of the required workflow before the switch: B's required file starts version 3, whose
  * own files are the real ones. P holds pin-1, C raised to pin-2 with its configuration and a launcher
  * file, B follows C.
  */
@@ -330,7 +333,7 @@ function runWorld(world: RunWorld) {
   const wrapper: Record<string, Buffer> = Object.fromEntries(
     V3_FILES.map((file) => [file, own(file)!]),
   );
-  wrapper[REQUIRED_PATH] = own(REQUIRED_PATH)!;
+  wrapper[REQUIRED_PATH] = V3_REQUIRED;
   const bytes = (files: Files) =>
     Object.fromEntries(Object.entries(files).map(([file, text]) => [file, Buffer.from(text)]));
   const base = { ...wrapper, ...bytes(STATE_B), 'notes.txt': Buffer.from('b') };
@@ -486,21 +489,17 @@ test("run: a partial repair and an ordinary group commit are judged by B's pin; 
 
 // ---- The wrapper's own files --------------------------------------------------------------------
 
-test('own files: since the switch the required file starts version 3, whose graph reads whole', () => {
-  const required = own(REQUIRED_PATH);
-  assert.ok(required);
-  assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
+test('own files: the version 3 launcher in use at the switch base still reads whole', () => {
+  assert.deepEqual(checkWorkflow(V3_REQUIRED), { reasons: [], launcher: SELF });
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), V3_FILES);
-  // Row M7.6c: the shadow starts version 4 (its tests: queue-gate-v4.test.ts).
-  assert.notEqual(own(SHADOW_PATH), null);
 });
 
 type Workflow = Record<string, unknown>;
 
-test('own files: the required file reads only, holds no secret, cache or environment, and keeps the output without failing', () => {
-  const text = own(REQUIRED_PATH)!.toString('utf8');
+test('the version 3 workflow at the base reads only and keeps the output without failing', () => {
+  const text = V3_REQUIRED.toString('utf8');
   const document = parseExactJson(text.slice('# prettier-ignore\n'.length)) as Workflow;
   assert.deepEqual(document.permissions, {});
   const job = (document.jobs as Record<string, Workflow>)['queue-gate']!;
@@ -623,40 +622,25 @@ test('read-back: the same entry with a commit of another form is unreadable to b
 
 // ---- The switch, with this repository's own files ------------------------------------------------
 
-const NEXT_LAUNCHER = 'scripts/queue-gate/v4/main.ts';
-const NEXT_RECOVERY = 'scripts/queue-gate/v4/recovery.ts';
+// Recorded at a0101935. Bind both workflows independently of the workflow reader.
+const REQUIRED_DIGEST = '10599f63983aecebc726c2e46a8d00a60f1c0843b66a12182299a26e33a40099';
+const SHADOW_DIGEST = '8199ad0340179fdc3d88f556fcaebe0be7433f63eccb051a9e46a00a347b10ce';
+const promoted = own(REQUIRED_PATH)!;
 
-/**
- * At S, the required workflow uses the real wrapper and the shadow uses a stand-in for a future
- * wrapper. At X, the shadow's bytes become the required workflow and the shadow is removed.
- */
+// Both launcher graphs carry over from B. Only Q receives the in-memory mutations.
 function switchCheck(atX: Record<string, string> = {}, green = true) {
   const S = COMMITS.B;
   const X = COMMITS.Q;
-  const required = own(REQUIRED_PATH)!;
-  const shadow = Buffer.from(
-    required.toString('utf8').replace(`node ${SELF}`, `node ${NEXT_LAUNCHER}`),
-  );
-  const files = Object.fromEntries(
-    [...V3_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
-  );
-  files[NEXT_LAUNCHER] = Buffer.from("import './recovery.ts';\n");
-  files[NEXT_RECOVERY] = Buffer.from('export {};\n');
-  const trees: Record<string, Record<string, Buffer>> = {
-    [S]: { ...files, [REQUIRED_PATH]: required, [SHADOW_PATH]: shadow },
-    [X]: {
-      ...files,
-      [REQUIRED_PATH]: shadow,
-      ...Object.fromEntries(
-        Object.entries(atX).map(([path, content]) => [path, Buffer.from(content)]),
-      ),
-    },
-  };
   const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
   return wouldRun(
     { source: S, subject: X, launcher: SELF },
     {
-      blob: (commit, path) => trees[commit]?.[path] ?? null,
+      blob: (commit, path) => {
+        if (commit === S && path === REQUIRED_PATH) return V3_REQUIRED;
+        if (commit === S && path === SHADOW_PATH) return promoted;
+        if (commit === X && Object.hasOwn(atX, path)) return Buffer.from(atX[path]!);
+        return own(path);
+      },
       readModule,
       tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
       shadowRunGreen: (commit) => commit === S && green,
@@ -664,21 +648,42 @@ function switchCheck(atX: Record<string, string> = {}, green = true) {
   );
 }
 
-test('switch: the required wrapper admits the switch to its green shadow with the shadow removed', () => {
+test('switch: version 3 admits the exact green v4 shadow at B as the only workflow at Q', () => {
+  assert.equal(hash('sha256', V3_REQUIRED), REQUIRED_DIGEST);
+  assert.equal(hash('sha256', promoted), SHADOW_DIGEST);
+  assert.equal(own(SHADOW_PATH), null);
   assert.deepEqual(switchCheck(), []);
 });
 
 test('switch: the required wrapper refuses an unproven shadow or a changed launcher file', () => {
   assert.deepEqual(switchCheck({}, false), ['required_file_changed']);
-  assert.deepEqual(switchCheck({ [NEXT_RECOVERY]: '// changed\nexport {};\n' }), [
+  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v4/parts.ts': '// changed\nexport {};\n' }), [
     'required_file_changed',
   ]);
   assert.deepEqual(switchCheck({ 'scripts/queue-gate/v3/json.ts': '// changed\nexport {};\n' }), [
     'wrapper_changed',
   ]);
-  assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${own(REQUIRED_PATH)!.toString('utf8')}\n` }), [
+  assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${promoted.toString('utf8')}\n` }), [
     'required_file_changed',
   ]);
+});
+
+test('after the switch the local recovery reader follows the required v4 graph through parts.ts', () => {
+  const files = sourcesOf(history(), { repair: STATE_A, changed: STATE_A });
+  const sources: RecoverySources = {
+    firstParent: files.firstParent,
+    readModule,
+    blob: (commit, path) => {
+      if (commit === 'changed' && path === 'scripts/queue-gate/v4/parts.ts') return null;
+      if (path === REQUIRED_PATH || path.startsWith('scripts/queue-gate/')) return own(path);
+      return files.blob(commit, path);
+    },
+  };
+  assert.equal(judgeOf('B', 'repair', sources).kind, 'preceding');
+  assert.deepEqual(judgeOf('B', 'changed', sources), {
+    kind: 'base',
+    reasons: ['wrapper_changed'],
+  });
 });
 
 test("own files: the class's local launcher files are the files the launcher checks against its base", () => {

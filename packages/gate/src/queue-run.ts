@@ -98,7 +98,7 @@ export interface QueueRunInput {
 /** G's judgement of V, as the answer reports it. */
 export type ServerVerifyView =
   | { readonly status: 'verified'; readonly green: string }
-  | { readonly status: 'failed' }
+  | { readonly status: 'failed'; readonly part?: number }
   | { readonly status: 'refused'; readonly code: string }
   | { readonly status: 'confirmation_stale'; readonly detail: string }
   | { readonly status: 'growth_blocked'; readonly reason: string };
@@ -110,7 +110,9 @@ function serverVerifyView(judgement: VerifyRunJudgement): ServerVerifyView {
     return { status: 'confirmation_stale', detail: judgement.detail };
   if (judgement.status === 'growth_blocked')
     return { status: 'growth_blocked', reason: judgement.reason };
-  return { status: 'failed' };
+  return judgement.part === undefined
+    ? { status: 'failed' }
+    : { status: 'failed', part: judgement.part };
 }
 
 export type QueueRunReasonCode =

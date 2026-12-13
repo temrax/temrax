@@ -83,7 +83,10 @@ export type Recheck =
     };
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const stale = (reason: RecheckReason, detail: readonly string[] = []): Recheck => ({
+const stale = (
+  reason: RecheckReason,
+  detail: readonly string[] = [],
+): Extract<Recheck, { outcome: 'stale' }> => ({
   outcome: 'stale',
   reason,
   detail: [...detail].sort(),
@@ -160,19 +163,27 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     ...fromBase.filter((path) => !own.has(path)),
   ];
   if (foreign.length > 0) return stale('tree_mismatch', [...new Set(foreign)]);
-  if (moved.length === 0) return { outcome: 'holds', green, moved };
+  const impact = await baseChangeImpact(input, moved, plan.configuration);
+  return impact ?? { outcome: 'holds', green, moved };
+}
 
+export async function baseChangeImpact(
+  input: Pick<RecheckInput, 'repository' | 'base' | 'adapter'>,
+  moved: readonly string[],
+  expectedConfiguration: string,
+) {
+  if (moved.length === 0) return null;
   // A move holds only without test impact: no rule path, the same configuration bytes, every moved
   // path mapped, and the adapter names no test, group or unknown path for them.
   const rules = moved.filter((path) => ruleKindOf(path) !== null);
   if (rules.length > 0) return stale('rule_path_moved', rules);
   let configuration: string | null;
   try {
-    configuration = (await baseConfiguration(repository, input.base)).digest;
+    configuration = (await baseConfiguration(input.repository, input.base)).digest;
   } catch {
     configuration = null;
   }
-  if (configuration !== plan.configuration) return stale('configuration_changed');
+  if (configuration !== expectedConfiguration) return stale('configuration_changed');
   const layout = await input.adapter.layout(moved);
   if (layout.outcome !== 'answered') return stale('adapter_refused');
   const classes = new Map(layout.output.classes.map((entry) => [entry.path, entry.class]));
@@ -187,5 +198,5 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     return stale('test_impact', [
       ...new Set([...tests.map((test) => test.path), ...unknown, ...groups.map((g) => g.group)]),
     ]);
-  return { outcome: 'holds', green, moved };
+  return null;
 }
