@@ -18,8 +18,9 @@ import { scanText, type ExemptMatch, type Finding, type SearchList } from './sea
 const ZERO_OBJECT_ID = /^0+$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SUBMODULE_MODE = '160000';
-// GitHub's form: optional account id and plus sign, then the login (letters, digits, hyphens).
-const NOREPLY_ADDRESS = /^(?:[0-9]+\+)?[a-z0-9][a-z0-9-]{0,38}@users\.noreply\.github\.com$/i;
+// Person logins and app slugs follow the same rules. Keep the ID and suffix for isAllowedAddress.
+const NOREPLY_ADDRESS =
+  /^(?:([0-9]+)\+)?[a-z0-9][a-z0-9-]{0,38}(\[bot\])?@users\.noreply\.github\.com$/i;
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
@@ -221,8 +222,12 @@ export function checkMessageText(searchList: SearchList, message: string): Findi
   return [...scanCommitMessage(searchList, message, 'commit message'), ...gitleaks.scan()];
 }
 
-function isAllowedAddress(address: string): boolean {
-  return NOREPLY_ADDRESS.test(address) || address.toLowerCase() === GITHUB_SERVICE_ADDRESS;
+export function isAllowedAddress(address: string): boolean {
+  const match = NOREPLY_ADDRESS.exec(address);
+  if (!match) return address.toLowerCase() === GITHUB_SERVICE_ADDRESS;
+  // GitHub always writes an app bot with an ID and a lowercase suffix, even on queue commits.
+  const [, id, suffix] = match;
+  return suffix === undefined || (id !== undefined && suffix === '[bot]');
 }
 
 /** What a pushed commit's metadata must satisfy, beside the content checks every commit gets. */

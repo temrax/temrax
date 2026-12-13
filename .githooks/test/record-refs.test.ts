@@ -160,6 +160,7 @@ test('record refs: a commit outside the store form is refused; the store form pa
     GIT_COMMITTER_EMAIL: '1+temrax-test@users.noreply.github.com',
   };
   const root = storeCommit(sandbox, tree, [], 'temrax verdict');
+  const bot = '12345678+example-app[bot]@users.noreply.github.com';
   const nested = output(sandbox, ['mktree'], `040000 tree ${tree}\tfolder\n`);
   const signature = 'Temrax verify <verify@temrax.invalid> 1765000000 +0100';
   const raw = (headers: string, message: string) =>
@@ -170,6 +171,20 @@ test('record refs: a commit outside the store form is refused; the store form pa
     );
   const cases: readonly [string, string][] = [
     ['a noreply identity', storeCommit(sandbox, tree, [], 'temrax verdict', noreply)],
+    [
+      'an app bot as author',
+      storeCommit(sandbox, tree, [], 'temrax verdict', {
+        ...STORE_ENVIRONMENT,
+        GIT_AUTHOR_EMAIL: bot,
+      }),
+    ],
+    [
+      'an app bot as committer',
+      storeCommit(sandbox, tree, [], 'temrax verdict', {
+        ...STORE_ENVIRONMENT,
+        GIT_COMMITTER_EMAIL: bot,
+      }),
+    ],
     ['another message', storeCommit(sandbox, tree, [], 'temrax verdicts')],
     ['the message of another store', storeCommit(sandbox, tree, [], 'temrax role-result')],
     ['a message with a body', storeCommit(sandbox, tree, [], 'temrax verdict\n\nmore')],

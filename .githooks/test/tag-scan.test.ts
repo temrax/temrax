@@ -173,6 +173,21 @@ test('a tagger address outside the noreply rule blocks; noreply and GitHub tagge
   assertPassed(w, push(w, 'v3'), 'refs/tags/v3');
 });
 
+test('an app bot can tag only with its numeric ID', (t) => {
+  const w = world(t);
+  const withoutId = 'example-app[bot]@users.noreply.github.com';
+  const fault = annotate(w, 'v1', 'Release one', 'HEAD', { GIT_COMMITTER_EMAIL: withoutId });
+  annotate(w, 'v2', 'Release one', 'HEAD', { GIT_COMMITTER_EMAIL: `12345678+${withoutId}` });
+
+  assertBlocked(
+    w,
+    push(w, 'v1'),
+    'refs/tags/v1',
+    at('tagger of tag', fault, 'identity rule noreply-address [S0]'),
+  );
+  assertPassed(w, push(w, 'v2'), 'refs/tags/v2');
+});
+
 test('a tag object without a tagger blocks; its twin with a tagger passes', (t) => {
   const w = world(t);
   const fault = rawTag(w, 'v1', `object ${w.base}\ntype commit\ntag v1\n\nRelease one\n`);
