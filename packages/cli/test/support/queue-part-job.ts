@@ -15,7 +15,9 @@ import {
   type ExecutionRun,
   type GitRepository,
   type ObligationResult,
+  type VerificationInput,
 } from '@temrax/verify';
+import { inventoryAnswer } from '../../../verify/test/support/verification.ts';
 import type { VerifyPlaces } from '../../src/verify-plan.ts';
 
 export * from '@temrax/verify';
@@ -58,11 +60,23 @@ export async function partCommand(): Promise<typeof import('../../src/verify.ts'
     },
   });
   try {
-    runVerificationPart = (await import(verification)).runVerificationPart;
+    const runPart = (await import(verification)).runVerificationPart;
+    runVerificationPart = (input, plan, index) => runPart(partInput(input), plan, index);
     return (await import(cli)).verify;
   } finally {
     hook.deregister();
   }
+}
+
+export type PartChange = 'noHistory' | 'refusedInventory' | 'listed';
+
+function partInput(input: VerificationInput): VerificationInput {
+  if (job.partChange === 'noHistory') return { ...input, history: undefined };
+  if (job.partChange === 'refusedInventory')
+    return { ...input, inventory: { outcome: 'refused', reason: 'tool_failed' } };
+  if (job.partChange === 'listed')
+    return { ...input, inventory: inventoryAnswer(input.admission.basePlan) };
+  return input;
 }
 
 interface Checkout {
@@ -71,6 +85,8 @@ interface Checkout {
   replan: BasePlan;
   incomplete: boolean;
   dirty: boolean;
+  failedListing?: boolean;
+  partChange?: PartChange;
   onDispatch(input: ExecutionInput): void;
 }
 
@@ -118,7 +134,11 @@ export function planCandidate({ candidate }: { candidate: GitRepository }) {
       inventory: (tests: StepBody[]) => ({
         outcome: 'answered',
         output: {
-          steps: tests.map((step) => ({ step: step.id, outcome: 'not_listable', files: null })),
+          steps: tests.map((step) => ({
+            step: step.id,
+            outcome: job.failedListing ? 'failed' : 'not_listable',
+            files: null,
+          })),
         },
       }),
     },
