@@ -1924,6 +1924,30 @@ Return to version 3 first if the repair must change them.
 The old gate requires a plan digest whenever it receives the history folder.
 The old wrapper again omits history without a plan and fails V's job on a domain refusal.
 
+## Raising the pin to `pin-19`
+
+`pin-19` names `8782ea9c` ([pull request 297](https://github.com/temrax/temrax/pull/297)).
+The base selects `pin-18` for review of the raise. The required workflow keeps its version 4
+wrapper. Configuration version 7 and all stages stay unchanged. The queue gate still observes.
+The five consecutive pull requests and the independent probes for the move to `required`
+must use this same revision.
+
+G at `pin-19` replayed each run's recorded plan and eight verification parts.
+For [run 49129964749](https://github.com/temrax/temrax/actions/runs/49129964749) it reproduced
+`growth_blocked` with `inventory_missing`. Using that run's history, G verified the join for
+[run 49131632003](https://github.com/temrax/temrax/actions/runs/49131632003) and produced the
+same green record, `5f554ff2ed846bb14b197a34afb18703d106bc831c89e128c2b27190ad8b0818`.
+
+### The way back to `pin-18`
+
+Restore only `temrax.pin.json` from the parent of the raise in one rule pull request.
+Submit it through the base launcher with `--preceding-tool` pointing to the retained
+`pin-18` clone. Keep the required workflow, wrapper and configuration in place.
+
+`pin-18` supports the [version 4 wrapper](../design/queue-gate.md#the-wrapper-version-4-row-m76c).
+P can plan verification in parts. V writes a manifest even on a domain refusal (exit 1).
+G accepts the ordered part digests and judges growth. It writes history even without a plan.
+
 ## Returning the required workflow to version 3
 
 Row M7.6d2 leaves the ruleset, `pin-18` and the `observing` stage in place. To repair a
@@ -1938,7 +1962,7 @@ shadow on the new base.
 2. Hold submits until the queue is empty. The owner points the existing workflow entry at
    the repair branch, pinned to the repair commit. Push a fresh head with the same workflow
    and wrapper bytes. Parts 1 and 2 now compare the candidate with that repair commit.
-3. Use the local launcher from the current base and its `--tool` checkout of `pin-18`.
+3. Use the local launcher from the current base and its `--tool` checkout of the base pin.
    Its imports must be available on the base, including the version 3 readers until M7.6d3.
    Changing the required workflow excludes the pin recovery class, so the launcher needs
    no `--preceding-tool`. Review and submit the repair through the normal checks.
