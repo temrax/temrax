@@ -298,7 +298,7 @@ function matrix(history: History | null, change: Change = {}, config = singleUse
       digest,
       plans,
       jobs,
-      { history, threshold: 20, config },
+      { history, config },
     );
   }
   return { judge, artifacts, digests, plan, digest, records };
@@ -416,20 +416,12 @@ test('the join requires both jobs once and counts both before green', () => {
   ])
     assert.equal(matrix(history, change).judge().status, 'refused', JSON.stringify(change));
   assert.equal(matrix(history, { red: true }).judge().status, 'failed');
-  assert.deepEqual(matrix(history, { extraCase: true }).judge(), {
-    status: 'growth_blocked',
-    reason: 'growth_unapproved',
-  });
-  assert.equal(
-    matrix(history, { extraCase: true, confirmation: approved }).judge().status,
-    'verified',
-  );
-  assert.equal(matrix(null).judge().status, 'growth_blocked');
+  assert.equal(matrix(history, { extraCase: true }).judge().status, 'verified');
+  assert.equal(matrix(null).judge().status, 'verified');
 });
 
-test('G binds every stopped part before deciding growth and never counts a refusal as green', () => {
-  // Remove all receipts from part 2. Recompute the job output so a stale digest cannot
-  // explain the refusal. Only a growth word can cover the absent donor.
+test('G binds every stopped part and never counts a refusal as green', () => {
+  // Recompute the output after removing receipts so a stale digest cannot explain the refusal.
   function stopped(confirmation: Confirmation, change: Partial<CiVerifyRunV2> = {}) {
     const { judge, artifacts } = matrix(null, { confirmation });
     const second = artifacts[1]!;
@@ -448,10 +440,7 @@ test('G binds every stopped part before deciding growth and never counts a refus
     assert.equal(verifyInputOf(result), null);
     return result;
   }
-  assert.deepEqual(stopped(confirmation), {
-    status: 'growth_blocked',
-    reason: 'inventory_missing',
-  });
+  assert.deepEqual(stopped(confirmation), { status: 'failed', part: 2 });
   assert.deepEqual(stopped(approved), { status: 'failed', part: 2 });
   for (const [change, code] of [
     [{ run: { ...run, id: '4713' } }, 'artifact_foreign_run'],
@@ -463,7 +452,7 @@ test('G binds every stopped part before deciding growth and never counts a refus
     assert.deepEqual(stopped(confirmation, change), { status: 'refused', code });
 });
 
-test('V admits the full selection, checks growth, then dispatches just its part without green', async (t) => {
+test('V admits the full selection and dispatches just its part without green', async (t) => {
   const root = temporaryFolder(t, 'part-job');
   const tool = join(root, 'tool');
   writeFileSync(tool, 'example tool for profile hashing');
@@ -516,12 +505,11 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     [{ otherEnvironment: true }, 2, 'environment_mismatch', []],
     [{ replan: true }, 2, 'plan_mismatch', []],
     [{ failedListing: true }, 2, 'case_count_failed', []],
-    [{ partChange: 'noHistory' }, 2, 'history_missing', []],
     [{ partChange: 'refusedInventory' }, 2, 'case_count_failed', []],
     [{ partChange: 'listed' }, 2, 'plan_mismatch', []],
     [{ dirty: true }, 2, 'dirty_tree', []],
     [{ omitFormat: true }, 2, 'unbound_obligations', []],
-    [{ plan: 'within' }, 2, 'inventory_missing', []],
+    [{ plan: 'within' }, 2, 'ran', second],
     [{}, 1, 'ran', first],
     [{}, 2, 'ran', second],
     [{ attempt: 3 }, 2, 'ran', second],
@@ -626,9 +614,7 @@ test('V admits the full selection, checks growth, then dispatches just its part 
     assert.equal(starts, expected === 'ran' ? 1 : 0, name);
     assert.deepEqual(
       labels(job.submitted),
-      ['ran', 'dirty_tree', 'unbound_obligations', 'inventory_missing'].includes(expected)
-        ? all
-        : [],
+      ['ran', 'dirty_tree', 'unbound_obligations'].includes(expected) ? all : [],
       name,
     );
     assert.deepEqual(

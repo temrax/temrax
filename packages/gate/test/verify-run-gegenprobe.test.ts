@@ -615,7 +615,6 @@ const firstRun: ServerGrowth = {
     greens: new Map(),
     steps: new Map(),
   },
-  threshold: 0,
 };
 
 function judge(

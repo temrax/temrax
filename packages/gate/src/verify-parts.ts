@@ -20,7 +20,6 @@ import {
   type Confirmed,
 } from '@temrax/verify';
 import {
-  blockedGrowth,
   boundManifest,
   checkFiles,
   passedStep,
@@ -171,16 +170,6 @@ export function judgeParts(join: Join): VerifyRunJudgement {
     if (!same([...named].sort(), manifest.records)) return refuse('evidence_unbound');
     for (const [digest, content] of part.files) files.set(digest, content);
   }
-  // Even a refusal before dispatch supplies the bound inventory. Never compare partial receipts.
-  const reason = blockedGrowth(
-    growth,
-    basis,
-    approval,
-    scaffold,
-    execution,
-    failedPart === undefined ? steps : null,
-  );
-  if (reason) return { status: 'growth_blocked', reason };
   if (failedPart !== undefined) return { status: 'failed', part: failedPart };
 
   const fields = {

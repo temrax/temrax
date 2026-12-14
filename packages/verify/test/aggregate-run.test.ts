@@ -7,7 +7,6 @@ import test from 'node:test';
 import type { StackAdapter, StackResult } from '@temrax/core/evidence';
 import {
   aggregateStatus,
-  basisRun,
   readGreenPointer,
   proposeFailures,
   finishAggregate,
@@ -246,7 +245,7 @@ test('an omission covers no obligation and leaves no green pointer in the journa
       ),
     },
   };
-  const { scaffold, scaffoldDigest, digest } = await world.approveCounted(answer);
+  const { scaffold, digest } = await world.approveCounted(answer);
   // Every group runs, the beta group only for breadth: nothing protects a known-failing step there.
   const broadly = await world.world.approve(
     {
@@ -288,10 +287,6 @@ test('an omission covers no obligation and leaves no green pointer in the journa
   });
   assert.equal(verification.green, null);
   assert.equal(readGreenPointer(world.journalRoot, run), null);
-  assert.equal(
-    await basisRun(world.journalRoot, world.store, world.world.store, scaffoldDigest),
-    null,
-  );
   assert.equal(verification.execution?.outcome, 'executed');
   assert.deepEqual(
     verification.execution.obligations.find((row) => row.step === beta.id),
@@ -322,6 +317,5 @@ test('an omission covers no obligation and leaves no green pointer in the journa
   );
   assert.ok(full.green);
   assert.equal(readGreenPointer(world.journalRoot, later), full.green);
-  assert.ok(await basisRun(world.journalRoot, world.store, world.world.store, scaffoldDigest));
   assert.equal((await readMarker(markers)).marker!.lastGreen, null);
 });

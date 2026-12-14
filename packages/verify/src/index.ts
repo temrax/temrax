@@ -214,27 +214,15 @@ export {
 } from './reuse.ts';
 export {
   countCases,
-  growthAfterRun,
-  growthBasis,
-  growthBeforeStart,
-  growthOf,
-  grewPast,
-  inventoryCounts,
   inventorySteps,
   unlistedInventory,
-  runCounts,
   type BasisRun,
   type CaseCount,
-  type CaseCounts,
-  type Growth,
   type GrowthBasis,
-  type GrowthCheck,
   type RunCases,
 } from './growth.ts';
 export {
-  basisRun,
   casesOf,
-  greenRunCases,
   readGreenPointer,
   runVerification,
   runVerificationPart,
