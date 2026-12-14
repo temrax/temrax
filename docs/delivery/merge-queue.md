@@ -37,7 +37,9 @@ checks follow the selection.
 The protected base determines whether the required [queue verifier](../design/queue-gate.md)
 covers Linux. Only when both `queue-gate` and `verify` are required can CI leave the
 Linux suite to V. An unknown change set or a [repair](recovery.md#repairing-the-pin-or-wrapper)
-keeps CI coverage. Missing or failed verification stops an ordinary merge.
+keeps CI coverage. A single-user change confined to the pin, the required workflow and
+the wrapper folder retains CI coverage even when it replaces the repair classifier.
+Missing or failed verification stops an ordinary merge.
 The nightly run covers compatibility on both supported Node lines. A selected subset
 cannot satisfy that run, and a nightly success cannot admit a PR.
 

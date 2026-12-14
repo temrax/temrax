@@ -680,6 +680,9 @@ test('only the protected base can assign the Linux selection to the queue verifi
   assert.equal(gate(needsOf(product, { 'test-part': 'success' }), 'merge_group').passed, false);
   const pin = 'temrax.pin.json';
   assert.equal((await run([pin])).jobs['test-part'], true);
+  const wrapper = ['scripts/queue-gate/v5/repair.ts', '.github/workflows/queue-gate.yml'];
+  assert.equal((await run(wrapper)).jobs['test-part'], true);
+  assert.equal((await run([...wrapper, change])).jobs['test-part'], false);
   assert.equal((await run([pin, change])).jobs['test-part'], false);
   assert.equal((await run([pin], 'team')).jobs['test-part'], false);
   assert.equal((await run([change], 'single-user', 'observing')).jobs['test-part'], true);

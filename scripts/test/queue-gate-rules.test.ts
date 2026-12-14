@@ -1,7 +1,11 @@
 // The accepted rule sets of `main` (scripts/ci/queue-rules.ts): S0 and S1, chosen by the stage plan
 // record `queue-gate`, for admission and audit. Invented answers only.
 import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { PlanRefused, plan, type PlanSources } from '../ci/plan.ts';
 import {
@@ -235,4 +239,31 @@ test('the push audit names only a repair under the preceding single-user base', 
   assert.equal(marked('team', pin), false);
   assert.equal(marked('single-user', pin + 'packages/tool.ts\0'), false);
   assert.equal(marked('single-user', ''), false);
+});
+
+test('a changed repair classifier cannot pass Linux work back to a skipped verifier', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'queue-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'ci'));
+  mkdirSync(join(root, 'queue-gate/v5'), { recursive: true });
+  for (const file of ['queue-rules.ts', 'exact-json.ts'])
+    copyFileSync(new URL(`../ci/${file}`, import.meta.url), join(root, 'ci', file));
+
+  // The base accepts this repair. The candidate no longer recognizes it.
+  writeFileSync(
+    join(root, 'queue-gate/v5/repair.ts'),
+    'export function repairOnly() { return false }\n',
+  );
+  const candidate: typeof import('../ci/queue-rules.ts') = await import(
+    pathToFileURL(join(root, 'ci/queue-rules.ts')).href
+  );
+  const base = JSON.stringify({
+    operation: { mode: 'single-user' },
+    delivery: {
+      stages: ['verify', 'queue-gate'].map((component) => ({ component, stage: 'required' })),
+    },
+  });
+  const repair = ['scripts/queue-gate/v5/repair.ts', REQUIRED_WORKFLOW];
+  assert.equal(candidate.queueRunsLinux(base, repair), false);
+  assert.equal(candidate.queueRunsLinux(base, [...repair, 'packages/toy/src/change.ts']), true);
 });

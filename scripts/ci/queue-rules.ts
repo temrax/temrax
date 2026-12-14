@@ -142,11 +142,24 @@ export function queueGateStage(configuration: string): QueueGateStage {
  * A bounded repair does not start the tool, so CI must still test it. */
 export function queueRunsLinux(configuration: string, paths: readonly string[]): boolean {
   const base = parseExactJson(configuration);
-  return (
-    stageOf(base, 'queue-gate') === 'required' &&
-    stageOf(base, 'verify') === 'required' &&
-    !repairOnly(base, paths)
-  );
+  if (stageOf(base, 'queue-gate') !== 'required' || stageOf(base, 'verify') !== 'required')
+    return false;
+
+  // A repair may replace the classifier itself. The base wrapper can skip V
+  // even when its replacement would refuse the repair. Keep CI for the whole
+  // wrapper folder so a newly named module cannot leave Linux untested.
+  const possibleRepair =
+    isRecord(base) &&
+    isRecord(base.operation) &&
+    base.operation.mode === 'single-user' &&
+    paths.length > 0 &&
+    paths.every(
+      (path) =>
+        path === 'temrax.pin.json' ||
+        path === REQUIRED_WORKFLOW ||
+        path.startsWith('scripts/queue-gate/'),
+    );
+  return !possibleRepair;
 }
 
 function stageOf(document: unknown, component: 'queue-gate' | 'verify'): QueueGateStage {
