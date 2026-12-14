@@ -17,9 +17,6 @@ const GENERAL_FILE = 'general.txt';
 const EXCEPTIONS_FILE = 'exceptions.txt';
 const RULE_LINE = /^(\S+)\s+([i-])\s+(.+)$/;
 const EXCEPTION_LINE = /^(\S+)\s+\S.*$/;
-// A ticket-class (Z8) match is not a hit when it lies inside a full requirement ID.
-const TICKET_CLASS = 'Z8';
-const REQUIREMENT_ID = /\bREQ-[A-Z]{2,5}-[0-9]{3}\b/g;
 
 /** Private rules never take exceptions; general rules do. */
 export type RuleKind = 'private' | 'general';
@@ -114,19 +111,7 @@ function readOptionalExceptions(file: string, label: string): Set<string> {
   return text === undefined ? new Set() : parseExceptions(text, label);
 }
 
-/** The public exceptions belong to the repository: a missing or empty file means a broken checkout. */
-function readPublicExceptions(folder: string): Set<string> {
-  const text = readListFile(path.join(folder, EXCEPTIONS_FILE), EXCEPTIONS_FILE, true) ?? '';
-  const words = parseExceptions(text, EXCEPTIONS_FILE);
-  if (words.size === 0) throw new HookBlocked(`${EXCEPTIONS_FILE} has no entries`);
-  return words;
-}
-
-/**
- * Loads the general part (both public files required) and, when a private file is named, the
- * private part. A named private file that is missing, empty or malformed blocks; its sibling lists
- * `general.txt` and `exceptions.txt` are optional.
- */
+/** A configured private list is required. Its two sibling files are optional. */
 export function loadSearchList(sources: SearchListSources): SearchList {
   const generalFile = path.join(sources.publicFolder, GENERAL_FILE);
   const rules = parseRules(
@@ -134,9 +119,8 @@ export function loadSearchList(sources: SearchListSources): SearchList {
     GENERAL_FILE,
     'general',
   );
-  const exceptions = readPublicExceptions(sources.publicFolder);
   if (sources.privateFile === undefined) {
-    return { rules, exceptions, privatePartActive: false };
+    return { rules, exceptions: new Set(), privatePartActive: false };
   }
   if (sources.privateFile === '') {
     throw new HookBlocked(`${PRIVATE_CHECK_KEY} is set but empty`);
@@ -149,11 +133,10 @@ export function loadSearchList(sources: SearchListSources): SearchList {
   if (privateGeneral !== undefined) {
     rules.push(...parseRules(privateGeneral, PRIVATE_GENERAL_LIST, 'general'));
   }
-  const privateExceptions = readOptionalExceptions(
+  const exceptions = readOptionalExceptions(
     path.join(privateFolder, EXCEPTIONS_FILE),
     PRIVATE_EXCEPTIONS,
   );
-  for (const word of privateExceptions) exceptions.add(word);
   return { rules, exceptions, privatePartActive: true };
 }
 
@@ -165,48 +148,12 @@ export function loadSearchListFromGit(cwd?: string): SearchList {
   });
 }
 
-function requirementIdSpans(line: string): Array<readonly [number, number]> {
-  return [...line.matchAll(REQUIREMENT_ID)].map((m) => [m.index, m.index + m[0].length] as const);
-}
-
-function isInsideRequirementId(line: string, start: number, end: number): boolean {
-  return requirementIdSpans(line).some(([from, to]) => from <= start && end <= to);
-}
-
-function isExemptGeneralMatch(
-  rule: SearchRule,
-  match: RegExpExecArray,
-  line: string,
-  exceptions: ReadonlySet<string>,
-): boolean {
-  if (match[0].length === 0) return false; // a zero-length match is always a hit
-  if (exceptions.has(match[0])) return true;
-  return (
-    rule.ruleClass === TICKET_CLASS &&
-    isInsideRequirementId(line, match.index, match.index + match[0].length)
-  );
-}
-
-/**
- * A caller's narrow exemption for one non-empty match: the rule, the 1-based line, and where the
- * match starts and ends in that line. The match is found in the unchanged text.
- */
-export type ExemptMatch = (rule: SearchRule, line: number, start: number, end: number) => boolean;
-
-function ruleHitsLine(
-  rule: SearchRule,
-  line: string,
-  lineNumber: number,
-  exceptions: ReadonlySet<string>,
-  exemptMatch: ExemptMatch | undefined,
-): boolean {
+function ruleHitsLine(rule: SearchRule, line: string, exceptions: ReadonlySet<string>): boolean {
   rule.pattern.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = rule.pattern.exec(line)) !== null) {
-    const end = match.index + match[0].length;
-    if (match[0].length > 0 && exemptMatch?.(rule, lineNumber, match.index, end)) continue;
-    if (rule.kind === 'private') return true;
-    if (!isExemptGeneralMatch(rule, match, line, exceptions)) return true;
+    const word = match[0];
+    if (rule.kind === 'private' || !word || !exceptions.has(word)) return true;
   }
   return false;
 }
@@ -217,12 +164,11 @@ export function scanText(
   text: string,
   place: string,
   name?: string,
-  exemptMatch?: ExemptMatch,
 ): Finding[] {
   const findings: Finding[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
     for (const rule of searchList.rules) {
-      if (!ruleHitsLine(rule, line, index + 1, searchList.exceptions, exemptMatch)) continue;
+      if (!ruleHitsLine(rule, line, searchList.exceptions)) continue;
       findings.push({
         list: rule.list,
         rule: `rule line ${rule.line}`,
