@@ -41,7 +41,12 @@ const T2 = 'f'.repeat(40);
 const ENTRY = 'MQE_lQDOExample0000000001';
 const ENFORCING = ['scripts/ci/'];
 const REQUIRED = [{ role: 'review', paths: ['src/'] }];
-const config = configOf({ required: REQUIRED });
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+const config = configOf({
+  required: REQUIRED,
+  gateEffect: 'required',
+  extra: { operation: teamProject.operation, delivery: teamProject.delivery },
+});
 // A version-5 configuration whose contract store collides with a governance ref: no published refs.
 const colliding = resolveConfig({
   project: projectText({

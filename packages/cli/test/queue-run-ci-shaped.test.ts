@@ -12,16 +12,18 @@ import test, { before, type TestContext } from 'node:test';
 import { writeContractChoice } from '@temrax/gate';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { parseVerifyRecord, type ContractHeadV2 } from '@temrax/schema/verify';
+import { operationSettings } from '@temrax/core/config';
 import { baseConfiguration, recordDigest, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { queueWorld } from './support/queue-world.ts';
-import { PROJECT } from './support/verify.ts';
+import { APPROVE, PROJECT } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
@@ -69,7 +71,8 @@ function heads(): { one: ContractHeadV2; two: ContractHeadV2 } {
 
 async function ciWorld(t: TestContext) {
   const configText = projectText({
-    gateEffect: 'observing',
+    gateEffect: 'required',
+    extra: { operation: teamProject.operation, delivery: teamProject.delivery },
     required: [{ role: 'review', paths: ['example.ts'] }],
   });
   const world = queueWorld(t, JSON.parse(configText), {
@@ -117,6 +120,7 @@ async function ciWorld(t: TestContext) {
   const bound = await storeContract({ ...records, ref: CONTRACTS }, two, ['Owner-One']);
   const contractFile = world.file('contract-two.json', JSON.stringify(two));
   const config = (await baseConfiguration(records, base)).config;
+  assert.equal(operationSettings(config).mode, 'team');
   const chosen = await writeContractChoice(records, config, {
     repository: REPOSITORY,
     pullRequest: PULL,
@@ -124,6 +128,24 @@ async function ciWorld(t: TestContext) {
     contract: bound,
   });
   assert.equal(chosen.status, 'written');
+  git(world.repository, 'config', '--local', 'temrax.account', 'toy-owner');
+  const confirm = [
+    'verify',
+    'confirm',
+    '--repository',
+    world.repository,
+    '--base',
+    base,
+    '--contract',
+    contractFile,
+    '--git',
+    gitPath(),
+    '--head',
+    head,
+    ...ENFORCING,
+    ...APPROVE,
+  ];
+  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   const queue = queuePlatform(() =>
     ok(
       queueAnswer(
