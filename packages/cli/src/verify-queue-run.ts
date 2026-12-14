@@ -38,7 +38,7 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
-import { mergeGovernanceSettings } from '@temrax/core/config';
+import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import {
   assignment,
   checkPartTools,
@@ -69,6 +69,7 @@ export interface QueueRunRequest {
   readonly contract: ContractHead;
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approval: string;
+  readonly fullSelection?: true;
 }
 /** The existing `verify run` path; its answer line read back. */
 export type RunVerify = (
@@ -208,7 +209,6 @@ export async function verifyQueueRun(
   const original: BasePlan = record(plan.binding.basePlan, 'base-plan');
   const basePlan = plan.schemaVersion === 2 ? record(plan.executionPlan, 'base-plan') : original;
   const contract: ContractHead = record(plan.binding.contract, 'contract-head');
-  const confirmation = record(plan.confirmation, 'plan-approval');
   const target: GitRepository = { repository: input.repository, git: input.git };
   const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(JSON.stringify({ command: 'verify', operation: 'queue-run', exit, ...fields }));
@@ -220,28 +220,42 @@ export async function verifyQueueRun(
       'the checkout is not the group commit the plan names',
     );
   const configuration = await readBase(target, plan.subject.base);
-  if (!isConfirmation(confirmation, configuration.config))
-    throw new CliRefusal('plan_unreadable', 'the plan needs a confirmation valid for the base');
-  if (plan.schemaVersion === 2) {
-    const decision = planServerRun(
-      {
-        approval: confirmation,
-        basePlan: record(confirmation.binding.basePlan, 'base-plan'),
-        scaffold: record(confirmation.scaffold, 'plan-scaffold'),
-      },
-      { binding: plan.binding, basePlan: original, head: plan.subject.head },
+  let confirmation: Confirmation | null = null;
+  if (operationSettings(configuration.config).mode === 'team') {
+    if (plan.confirmation === plan.binding.basePlan)
+      throw new CliRefusal('plan_unreadable', 'a team confirmation is missing');
+    const approval = record(plan.confirmation, 'plan-approval');
+    if (!isConfirmation(approval, configuration.config))
+      throw new CliRefusal(
+        'plan_unreadable',
+        'the team confirmation must match the protected base',
+      );
+    confirmation = approval;
+  } else if (plan.confirmation !== plan.binding.basePlan) {
+    throw new CliRefusal(
+      'plan_unreadable',
+      'the single-user selection must come from the original plan',
     );
-    if (
-      !runPart ||
-      input.attempt < plan.run.attempt ||
-      decision.outcome !== 'run' ||
-      decision.path !== plan.path ||
-      canonicalJson(decision.groups) !== canonicalJson(plan.groups) ||
-      canonicalJson(decision.obligations) !== canonicalJson(plan.obligations) ||
-      !matchesParts(plan, original, basePlan, partRules)
-    )
-      throw new CliRefusal('plan_unreadable', 'the partition differs from the confirmed selection');
   }
+  const decision = planServerRun(
+    confirmation === null
+      ? null
+      : {
+          approval: confirmation,
+          basePlan: record(confirmation.binding.basePlan, 'base-plan'),
+          scaffold: record(confirmation.scaffold, 'plan-scaffold'),
+        },
+    { binding: plan.binding, basePlan: original, head: plan.subject.head },
+  );
+  if (
+    input.attempt < plan.run.attempt ||
+    decision.outcome !== 'run' ||
+    decision.path !== plan.path ||
+    canonicalJson(decision.groups) !== canonicalJson(plan.groups) ||
+    canonicalJson(decision.obligations) !== canonicalJson(plan.obligations) ||
+    (plan.schemaVersion === 2 && (!runPart || !matchesParts(plan, original, basePlan, partRules)))
+  )
+    throw new CliRefusal('plan_unreadable', 'the queue plan differs from the authorized selection');
   await installChain(target, plan, configuration, records, contract);
 
   // A split replaces the original steps. The scaffold must name the execution plan G rebuilds.
@@ -341,16 +355,20 @@ export async function verifyQueueRun(
     if (count.outcome !== 'counted') return stopped('case_count_failed');
     inventory = count.inventory;
     const scaffold = planScaffold({ binding, basePlan, inventory });
-    const approval: Confirmation = serverApproval(confirmation, scaffold, {
-      head: plan.subject.head,
-      plannedAt: plan.plannedAt,
-    });
-    approvalDigest = recordDigest(approval);
-    // The throwaway approval store of V's own checkout.
-    await storeApproval(
-      { ...target, ref: configuration.settings.git.approvalRef },
-      { contract, basePlan, scaffold, approval },
-    );
+    if (confirmation) {
+      const approval = serverApproval(confirmation, scaffold, {
+        head: plan.subject.head,
+        plannedAt: plan.plannedAt,
+      });
+      approvalDigest = recordDigest(approval);
+      await storeApproval(
+        { ...target, ref: configuration.settings.git.approvalRef },
+        { contract, basePlan, scaffold, approval },
+      );
+    } else {
+      // Every step runs. Bind the receipt directly to the scaffold reconstructed by G.
+      approvalDigest = recordDigest(scaffold);
+    }
     const request: QueueRunRequest = {
       repository: input.repository,
       git: input.git,
@@ -358,6 +376,7 @@ export async function verifyQueueRun(
       contract,
       tools: input.tools,
       approval: approvalDigest,
+      ...(confirmation === null ? { fullSelection: true as const } : {}),
     };
     if (plan.schemaVersion === 2) {
       const result = await runPart!(request, {

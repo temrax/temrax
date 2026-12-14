@@ -38,6 +38,7 @@ import {
   isConfirmation,
   correspondence,
   planScaffold,
+  planServerRun,
   recordDigest,
   serverApproval,
   transferConfirmation,
@@ -45,7 +46,7 @@ import {
   type Confirmed,
   type PartRules,
 } from '@temrax/verify';
-import type { EffectiveConfig } from '@temrax/core/config';
+import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { VerifyInput } from './types.ts';
 
 /** What G knows of its own run before it reads V's artifact. */
@@ -206,7 +207,7 @@ export type VerifyRunJudgement =
       readonly green: GreenRecord;
       readonly steps: readonly StepRecord[];
       /** The server approval G derived and V ran under. */
-      readonly serverApproval: Confirmation;
+      readonly serverApproval: Confirmation | null;
       /** The scaffold G derived from V's inventory, and the base plan it binds. */
       readonly scaffold: PlanScaffold;
       readonly basePlan: BasePlan;
@@ -224,6 +225,25 @@ export type VerifyRunJudgement =
     };
 
 /** A record P's artifact carries, read by its exact reader; `plan_unreadable` otherwise. */
+/** The base alone determines whether a stored confirmation may restrict the selection. */
+function confirmationFor(
+  config: EffectiveConfig,
+  plan: CiVerifyPlan,
+  records: PlanRecords,
+): Confirmed | null {
+  if (operationSettings(config).mode === 'single-user') {
+    if (plan.confirmation !== plan.binding.basePlan) throw new PlanUnreadable();
+    return null;
+  }
+  const approval = planRecord(records, plan.confirmation, 'plan-approval');
+  if (!isConfirmation(approval, config)) throw new PlanUnreadable();
+  return {
+    approval,
+    scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
+    basePlan: planRecord(records, approval.binding.basePlan, 'base-plan'),
+  };
+}
+
 function planRecord<K extends 'base-plan' | 'plan-approval' | 'plan-scaffold'>(
   records: PlanRecords,
   digest: string,
@@ -257,24 +277,16 @@ export function judgeVerifyRun(
   if (plan.schemaVersion !== 1 || context.matrix)
     return { status: 'refused', code: 'plan_foreign' };
   let basePlan: BasePlan;
-  let confirmation: Confirmation;
-  let confirmed: Confirmed;
+  let confirmed: Confirmed | null;
   try {
     basePlan = planRecord(records, plan.binding.basePlan, 'base-plan');
-    const approval = planRecord(records, plan.confirmation, 'plan-approval');
-    if (!isConfirmation(approval, config)) throw new PlanUnreadable();
-    confirmation = approval;
-    confirmed = {
-      approval,
-      scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
-      basePlan: planRecord(records, approval.binding.basePlan, 'base-plan'),
-    };
+    confirmed = confirmationFor(config, plan, records);
   } catch (error) {
     if (error instanceof PlanUnreadable) return { status: 'refused', code: 'plan_unreadable' };
     throw error;
   }
   const binding: PlanBinding = plan.binding;
-  let derived: { scaffold: PlanScaffold; approval: Confirmation } | null = null;
+  let derived: { scaffold: PlanScaffold; approval: Confirmation | null } | null = null;
   const expected: ExpectedPlan = {
     basePlan: binding.basePlan,
     confirmation: plan.confirmation,
@@ -286,12 +298,18 @@ export function judgeVerifyRun(
     derive(inventory) {
       try {
         const scaffold = planScaffold({ binding, basePlan, inventory });
-        const approval = serverApproval(confirmation, scaffold, {
-          head: context.subject.head,
-          plannedAt: plan.plannedAt,
-        });
+        const approval =
+          confirmed === null
+            ? null
+            : serverApproval(confirmed.approval, scaffold, {
+                head: context.subject.head,
+                plannedAt: plan.plannedAt,
+              });
         derived = { scaffold, approval };
-        return { scaffold: recordDigest(scaffold), serverApproval: recordDigest(approval) };
+        return {
+          scaffold: recordDigest(scaffold),
+          serverApproval: recordDigest(approval ?? scaffold),
+        };
       } catch (error) {
         if (!(error instanceof VerifyRefusal)) throw error;
         // An inventory that makes no scaffold binds nothing V could name.
@@ -304,7 +322,16 @@ export function judgeVerifyRun(
   if (admission.status === 'failed') return { status: 'failed' };
   const { scaffold, approval } = derived!;
   const server = { scaffold, basePlan };
-  if (plan.path === 'correspondence') {
+  if (confirmed === null) {
+    const full = planServerRun(null, { binding, basePlan, head: context.subject.head });
+    if (
+      full.outcome !== 'run' ||
+      plan.path !== full.path ||
+      !same(full.groups, plan.groups) ||
+      !same(full.obligations, plan.obligations)
+    )
+      return { status: 'refused', code: 'artifact_plan_mismatch' };
+  } else if (plan.path === 'correspondence') {
     const answer = correspondence(confirmed, server, context.subject.head);
     if (answer.outcome !== 'corresponds')
       return { status: 'confirmation_stale', detail: answer.field };
@@ -385,13 +412,7 @@ export function judgeServerVerify(
   if (plan.schemaVersion === 2) {
     if (!context.matrix || plan.run.attempt > context.run.attempt) return refused('plan_foreign');
     try {
-      const approval = planRecord(records, plan.confirmation, 'plan-approval');
-      if (!isConfirmation(approval, config)) throw new PlanUnreadable();
-      const confirmed = {
-        approval,
-        scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
-        basePlan: planRecord(records, approval.binding.basePlan, 'base-plan'),
-      };
+      const confirmed = confirmationFor(config, plan, records);
       return judgeParts({
         context,
         matrix: context.matrix,

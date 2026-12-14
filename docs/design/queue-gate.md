@@ -143,8 +143,8 @@ shadow; after the raise it is a failure of `main-audit`.
 
 **Which binding names what.**
 
-- Verdicts, role results, acceptances, the contract choice and the confirmation name H (and the
-  review view's base).
+- Verdicts, role results and acceptances bind H and their review base.
+  The team contract choice and confirmation bind H.
 - The green record of the run names head Q, tree T and base B. The recheck accepts a candidate that
   is the green head itself, and a squash commit has no second parent.
 - The decision's subject is (B, H, Q, T). The gate decision record of version 1 holds base, head and
@@ -152,12 +152,16 @@ shadow; after the raise it is a failure of `main-audit`.
   with Q (row M7.3b): without Q and without a time, identical inputs give the local and the run
   decision the same record and digest, which is the comparison the shadow makes.
 
-**The confirmation (stage 1b)** is made before the enqueue, for the launcher's predicted base B',
-head H and tree T', and never for a commit ID: the predicted merge commit is never Q. Row M7.5a
-builds it as a version-2 plan approval with that subject, written by the architect's
-`temrax verify confirm` and answered by `temrax verify confirmation` ([verify contracts](verify-contracts.md)),
-which the launcher asks from a later row on. The correspondence rule below was chosen for it; its
-register wording comes with row M7.5b, together with REQ-VERIFY-020 as decision D-7 reads it.
+**Single-user selection.** P computes the plan on Q under the protected base and takes every
+selected group. V and G independently reconstruct the obligations. To keep the existing wire
+format, `confirmation` identifies the source base plan, `path` is `correspondence` and
+`serverApproval` identifies the execution scaffold. These digests give no permission to skip
+work. No confirmation is carried or fetched.
+
+**Team confirmation.** Before enqueue, the architect confirms the predicted merge at B' for
+head H and tree T'. The account-bound approval names the subject, independently of the synthetic
+merge commit. The team uses `verify confirm` and `verify confirmation` to write and read it
+as described in [verify contracts](verify-contracts.md). REQ-VERIFY-020 governs transfer.
 
 - **Same tree, other commit** (B equals B', T equals T'). The confirmation binds the complete
   digest of the predicted scaffold, a `plan-scaffold` record of version 1 unchanged: its binding

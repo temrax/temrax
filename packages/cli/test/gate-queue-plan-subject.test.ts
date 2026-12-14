@@ -22,7 +22,7 @@ import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok, type Answer } from '../../vcs-github/test/support/world.ts';
 import { queueWorld } from './support/queue-world.ts';
-import { APPROVE, type VerifyWorld } from './support/verify.ts';
+import type { VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
@@ -56,13 +56,12 @@ interface Options {
   /** Write the operator's contract choice for H (default true). */
   readonly choose?: boolean;
   /** Confirm the predicted merge (default true). */
-  readonly confirm?: boolean;
 }
 
 /**
  * A toy repository on a version-5 configuration as the remote: B, H, the group commit Q under the
  * queue's branch, the contract head in the published contract store, the choice for H and the
- * architect's confirmation; a GitHub whose queue holds Q as pull request 7 at H.
+ * GitHub queue holding Q as pull request 7 at H.
  */
 async function remote(t: test.TestContext) {
   const world = queueWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
@@ -97,22 +96,6 @@ async function remote(t: test.TestContext) {
     contract,
   });
   assert.equal(chosen.status, 'written');
-  const confirm = [
-    'verify',
-    'confirm',
-    '--repository',
-    world.repository,
-    '--base',
-    base,
-    '--contract',
-    contractFile,
-    '--git',
-    gitPath(),
-    '--head',
-    head,
-    ...APPROVE,
-  ];
-  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   return { world, head, base, group, tree, contract, contractFile };
 }
 
@@ -134,10 +117,9 @@ function subjectWorld(options: Options = {}) {
   };
   // Only the negative cases change the remote. Drop the corresponding published
   // refs in private copies so the other cases can keep reading the original.
-  if (options.confirm === false || options.choose === false) {
+  if (options.choose === false) {
     world.repository = join(root, 'remote');
     cpSync(source.repository, world.repository, { recursive: true });
-    if (options.confirm === false) git(world, 'update-ref', '-d', 'refs/temrax/approvals');
     if (options.choose === false) git(world, 'update-ref', '-d', governanceRefs['contract-choice']);
   }
   const current = () =>
@@ -273,18 +255,6 @@ test('P resolves the pull request, H and the chosen contract from Q and B and pl
   assert.deepEqual(withoutTime(explicit), withoutTime(out));
 });
 
-test('without the confirmation P names it; the subject it resolved stands in its line', async () => {
-  const s = subjectWorld({ confirm: false });
-  const out = s.out();
-  assert.equal(await run(s.args(out), s.hostWith().host), EXIT.domainBlocked);
-  const answer = s.world.line();
-  assert.equal(answer.outcome, 'unplanned');
-  assert.equal(answer.reason, 'confirmation_missing');
-  assert.equal(answer.pullRequest, PULL);
-  assert.equal(answer.head, s.head);
-  assert.equal(existsSync(out), false);
-});
-
 test('explicit options that agree plan; any that differs refuses subject_mismatch and plans nothing', async () => {
   const s = subjectWorld();
   const { host } = s.hostWith();
@@ -389,7 +359,7 @@ test('no choice for H refuses contract_unchosen; a choice whose contract the sto
 });
 
 test('the option forms: exactly one of --repository and --remote; --remote needs --gh; all three subject options or none', async () => {
-  const s = subjectWorld({ confirm: false, choose: false });
+  const s = subjectWorld({ choose: false });
   const { host } = s.hostWith();
   const refused = async (line: string[]) => {
     assert.equal(await run(line, host), EXIT.refused);

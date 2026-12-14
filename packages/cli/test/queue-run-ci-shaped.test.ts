@@ -21,7 +21,7 @@ import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { queueWorld } from './support/queue-world.ts';
-import { APPROVE, PROJECT } from './support/verify.ts';
+import { PROJECT } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
@@ -124,23 +124,6 @@ async function ciWorld(t: TestContext) {
     contract: bound,
   });
   assert.equal(chosen.status, 'written');
-  const confirm = [
-    'verify',
-    'confirm',
-    '--repository',
-    world.repository,
-    '--base',
-    base,
-    '--contract',
-    contractFile,
-    '--git',
-    gitPath(),
-    '--head',
-    head,
-    ...ENFORCING,
-    ...APPROVE,
-  ];
-  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   const queue = queuePlatform(() =>
     ok(
       queueAnswer(

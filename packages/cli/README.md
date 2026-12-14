@@ -356,12 +356,12 @@ with `choice`, `tips` and `counts`; 3 a refusal of the command line, the base or
 
 `gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
 1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").
-P chooses the architect's confirmation for `--head` from the approval store at `--base`, plans
-the group commit `--group` from a read-only work tree of it, executing none of its files, and
-writes `--out`, which must not exist: `manifest.json` (`ci-verify-plan`) and the records it
-carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmation, the number of
-obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
-reason, and nothing is written. An `adapter_refused` of the `node` adapter names in `checks` the
+P plans at `--group` from a read-only worktree without executing the candidate. The protected base
+sets the mode. A single-user plan includes every selected group. A team plan needs a matching
+architect confirmation for `--head` and may exclude only eligible groups. P creates `--out` with
+`manifest.json` and its records under `evidence/<sha256>`. Exit 0 reports `planned` with the
+manifest digest and either `selection: full` or the team confirmation. Exit 1 reports `unplanned`
+and writes nothing. A Node `adapter_refused` names in `checks` the
 check it could not plan and why (`launcher_unknown` for a project tool whose identity the lockfile
 does not give exactly). P plans from the current subject. With `--remote` in place of
 `--repository` (row M7.6e) P takes only Q and B: it reads Q's queue entry through `--gh` with
@@ -604,9 +604,8 @@ installed package is the one the plan names; the answer names how each bound (`l
 obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
 the environment profile the plan binds.
 
-**The confirmation (stage 1b, REQ-VERIFY-024).** `confirm` is the architect's, run in the architect's
-own session. `--repository` is the records repository and holds both commits; `--head` is the pull
-request's head.
+**Team confirmation (REQ-VERIFY-024).** Only teams use `confirm` and `confirmation`.
+The architect runs `confirm` against the records repository that holds the base and `--head`.
 
 - It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
   not merge cleanly. Git's own merge forms it in a scratch repository that reads the repository's
@@ -614,10 +613,8 @@ request's head.
   configuration is checked first (`unsafe_git_configuration`, as for a plan). Only a clean merge
   writes its objects into the repository.
 - It refuses any changed path outside the contract's scope (`contract_scope`), before anything runs.
-- It then plans and counts a detached worktree of that merge, which it removes again. It stores a
-  version-2 plan approval under the base's approval ref, as `approve` stores version 1: the
-  architect role with `--approver-profile` as its model profile, and the subject (base, head and the
-  merge's tree). The binding names the merge commit, whose parents are the base and the head.
+- It plans the predicted merge in a temporary worktree. The team approval binds the acting
+  account, the base, the head, the merge tree and the selection.
 
 `confirmation` plans and writes nothing, the merge's objects included. It answers whether such an
 approval is stored for exactly this base, head, the merge's tree and the contract:
@@ -626,7 +623,7 @@ approval is stored for exactly this base, head, the merge's tree and the contrac
 - exit 1, `unconfirmed`, with `confirmation_missing` or `merge_conflict`.
 
 A store with a record the reader refuses, or a commit that does not resolve, is a refusal
-(`verify_refused`), never `confirmation_missing`. It is the question the gate launcher asks before the enqueue, from a later row on.
+(`verify_refused`), never `confirmation_missing`.
 
 **The queue run's V (stage 1b).** `queue-run` is job V of the merge queue run. `--repository` is
 its checkout of the group commit (`checkout_mismatch` otherwise), `--plan` P's artifact folder of
@@ -662,10 +659,9 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    0 leaves its step `failed` in the inventory. The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
    `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
    cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
-2. **Approve**: a single-user approval by the role `architect` with `--approver-profile`, every
-   group decided `run` (reason `fixed`, `risk`, `broad` or `affected`) except those
-   `--exclude` names (`unaffected`); a group the plan does not have or a mandatory group is
-   refused. Every decision names the `--evidence` lines, which admission checks at the bound head.
+2. **Approve** a local run with `--approver-profile`. Single-user mode runs every group. In team
+   mode only, `--exclude` may name a non-mandatory group in the plan. Every decision names
+   the `--evidence` lines that admission checks at the bound head.
    The approval retains the `within` value required by its format. The command stores the
    approval and its inputs under the approval ref and prints the digest.
 3. **Run** uses `--approval` to admit the plan and execute every

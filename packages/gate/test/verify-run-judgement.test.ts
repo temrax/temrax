@@ -226,7 +226,7 @@ test('judge: V on the confirmed tree, bound to the derived server approval, is v
     artifactFor(setup, setup.world.inventory),
   ]);
   assert.equal(answer.status, 'verified', JSON.stringify(answer));
-  assert.equal(answer.status === 'verified' && answer.serverApproval.mode, 'team');
+  assert.equal(answer.status === 'verified' && answer.serverApproval?.mode, 'team');
   // The confirmation excluded a group: V ran the other groups, and the run still corresponds.
   const narrow = await runWorld(t, ['toy-beta']);
   assert.ok(!narrow.plan.groups.includes('toy-beta'));
