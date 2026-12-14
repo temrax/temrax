@@ -6,8 +6,7 @@ of cut 1 names; claim 8 at every new boundary. Here: which stores are published,
 before they are published and after a run fetched them, the contract choice of stage 1a, the reader
 in the run, and the record tips that show whether a store only grew. Not here: the push (the
 launcher of the own gate, with the pre-push hook covering it, REQ-SEC-008), the gate's queue-run
-mode that reads these records (row M7.3b), and the history index that carries the tips from run to
-run (row M7.6b).
+mode that reads these records, and the check of the previous group when it becomes the base.
 
 ## The allow-list
 
@@ -172,8 +171,9 @@ exactly; `recordTipsOf` builds it from the checked tips. `checkGrowth(git, recor
 names each recorded store that did not only grow: `store_removed` when its ref is gone,
 `store_rewound` when the recorded tip is not the current tip or one of its ancestors (a tip the
 repository does not hold is no ancestor). A dropped entry within a chain is refused by the
-projection check already. Row M7.3b writes the tips into the run's output; row M7.6b carries them in
-the history index, so a later run refuses a store that was rewound in between.
+projection check already. The gate publishes a snapshot of its current tips. Its successor checks
+that snapshot against the fetched refs and rejects a lost entry, a missing ref or a rewind.
+The snapshot belongs to one group. It contains no prior plans, case counts or test receipts.
 
 ## Trust boundaries
 
