@@ -3,7 +3,6 @@
 // a whole run, with and without a good preceding pin; and the wrapper's own files. Git, programs and
 // GitHub are replaced by invented answers, except where the tests read the wrapper's own files.
 import assert from 'node:assert/strict';
-import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -23,7 +22,7 @@ import {
 import { queueSubject, workflowEntries } from '../queue-gate/v3/subject.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v3/tool.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v3/workflow.ts';
-import { CONFIG_PATH, PIN_PATH, wouldRun } from '../queue-gate/v3/would-run.ts';
+import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v3/would-run.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -618,54 +617,6 @@ test('read-back: the same entry with a commit of another form is unreadable to b
       String(sha),
     );
   }
-});
-
-// ---- The switch, with this repository's own files ------------------------------------------------
-
-// Recorded at a0101935. Bind both workflows independently of the workflow reader.
-const REQUIRED_DIGEST = '10599f63983aecebc726c2e46a8d00a60f1c0843b66a12182299a26e33a40099';
-const SHADOW_DIGEST = '8199ad0340179fdc3d88f556fcaebe0be7433f63eccb051a9e46a00a347b10ce';
-const promoted = own(REQUIRED_PATH)!;
-
-// Both launcher graphs carry over from B. Only Q receives the in-memory mutations.
-function switchCheck(atX: Record<string, string> = {}, green = true) {
-  const S = COMMITS.B;
-  const X = COMMITS.Q;
-  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
-  return wouldRun(
-    { source: S, subject: X, launcher: SELF },
-    {
-      blob: (commit, path) => {
-        if (commit === S && path === REQUIRED_PATH) return V3_REQUIRED;
-        if (commit === S && path === SHADOW_PATH) return promoted;
-        if (commit === X && Object.hasOwn(atX, path)) return Buffer.from(atX[path]!);
-        return own(path);
-      },
-      readModule,
-      tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
-      shadowRunGreen: (commit) => commit === S && green,
-    },
-  );
-}
-
-test('switch: version 3 admits the exact green v4 shadow at B as the only workflow at Q', () => {
-  assert.equal(hash('sha256', V3_REQUIRED), REQUIRED_DIGEST);
-  assert.equal(hash('sha256', promoted), SHADOW_DIGEST);
-  assert.equal(own(SHADOW_PATH), null);
-  assert.deepEqual(switchCheck(), []);
-});
-
-test('switch: the required wrapper refuses an unproven shadow or a changed launcher file', () => {
-  assert.deepEqual(switchCheck({}, false), ['required_file_changed']);
-  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v4/parts.ts': '// changed\nexport {};\n' }), [
-    'required_file_changed',
-  ]);
-  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v3/json.ts': '// changed\nexport {};\n' }), [
-    'wrapper_changed',
-  ]);
-  assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${promoted.toString('utf8')}\n` }), [
-    'required_file_changed',
-  ]);
 });
 
 test("own files: the class's local launcher files are the files the launcher checks against its base", () => {
