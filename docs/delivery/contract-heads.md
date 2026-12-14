@@ -1,9 +1,11 @@
-# Contract heads of Temrax's own deliveries
+# Claiming deliveries and setting team scope
 
-From `pin-8` every delivery package of this repository has a contract head of version 2
-([design note](../design/config-v5-contract-head-v2.md#contract-head-version-2)), authorized and
-stored before the work starts. One delivery package is one pull request; the gate and verify bind
-the pull request to its package's latest authorized revision.
+Each delivery has one pull request. In single-user mode its description records the order.
+The gate and verifier derive a repository-wide head for that pull request. Required reviews
+still follow the changed paths and the protected base. No stored revision is needed.
+
+In team mode the architect authorizes a [version 2 head](../design/config-v5-contract-head-v2.md#contract-head-version-2)
+before work starts. The gate and verifier check the selected revision and its scope.
 
 ## Claiming a package
 
@@ -15,7 +17,7 @@ In the template's **Package head**, state the order, the requirements the packag
 the acceptance evidence. Say whether the change touches a protective function and list the
 open architecture points the package closes.
 
-## The rule
+## Team contracts
 
 - One delivery package per pull request. Its authorized version-2 head exists in the contract store
   before the work starts.
