@@ -20,6 +20,20 @@ function reads(first: EntryRead, last: EntryRead): QueueRunInput['entry'] {
   return async (expected) => (expected === undefined ? first : last);
 }
 
+test('without a stored head the single-user gate still requires the path review', async (t) => {
+  const w = await queueWorld(t, { singleUser: true, choose: false });
+  const initial = await w.run();
+  assert.deepEqual(initial.reasons, []);
+  assert.deepEqual(decisionCodes(initial), [
+    ['assignment_missing', 'review'],
+    ['verify_missing', null],
+  ]);
+  await w.addVerdict();
+  const current = await w.run();
+  assert.deepEqual(decisionCodes(current), [['verify_missing', null]]);
+  assert.equal(current.contract, initial.contract);
+});
+
 test('an explicit single-user choice keeps the review required by its risk tag', async (t) => {
   const world = await queueWorld(t, { singleUser: true });
   await world.addVerdict();

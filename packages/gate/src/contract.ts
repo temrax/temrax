@@ -5,7 +5,13 @@
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
-import { checkContract, readStoredRecord, type GitRepository } from '@temrax/verify';
+import {
+  repositoryHead,
+  usesRepositoryHead,
+  checkContract,
+  readStoredRecord,
+  type GitRepository,
+} from '@temrax/verify';
 import type { ContractInput } from './types.ts';
 
 /**
@@ -22,6 +28,8 @@ export async function deliveryContract(
   config: EffectiveConfig,
   digest: string,
 ): Promise<ContractInput> {
+  if (usesRepositoryHead(config, digest))
+    return { digest, head: repositoryHead(), authorized: true };
   const { approvalRef, contractRef } = evidenceSettings(config).git;
   const store = contractRef === undefined ? null : { ...git, ref: contractRef };
   const head =

@@ -105,9 +105,10 @@ export async function queueWorld(t: TestContext, options: WorldOptions = {}) {
       : repository.commitOn(before, options.mainMove, 'Another delivery');
   const group = squash(repository, base, head);
   const config = (await baseConfiguration(repository.git, base)).config;
-  const contract = await storeContract({ ...repository.git, ref: CONTRACTS }, contractHead(), [
-    'Owner-One',
-  ]);
+  const contract =
+    options.singleUser && options.choose === false
+      ? ''
+      : await storeContract({ ...repository.git, ref: CONTRACTS }, contractHead(), ['Owner-One']);
   if (options.choose !== false) {
     const chosen = await writeContractChoice(repository.git, config, {
       repository: NAME,

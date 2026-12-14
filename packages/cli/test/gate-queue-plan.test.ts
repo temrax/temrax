@@ -19,7 +19,6 @@ import test, { before } from 'node:test';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { parseRecordTips } from '@temrax/schema/governance';
 import { parseVerifyRecord } from '@temrax/schema/verify';
-import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -103,8 +102,6 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
     head,
     '--group',
     group,
-    '--contract',
-    world.contract,
     '--run-id',
     '4711',
     '--attempt',
@@ -251,22 +248,6 @@ test('P and V use only the current plan and G keeps one snapshot across two grou
   // G, through the queue-run command: the toy repository is the remote; GitHub answers the queue
   // read and the run's artifact list with recorded answers, P's and V's folders as their archives.
   git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-7-${world.base}`, group);
-  const records = { repository: world.repository, git: gitPath() };
-  const plan = parseCiRecord(
-    readFileSync(join(planFolder, 'manifest.json'), 'utf8'),
-    'ci-verify-plan',
-  );
-  // The operator's choice of the contract for H. The toy contract is a version-1 head, which the
-  // published contract store does not take: the choice goes into its store directly, and the gate
-  // reports the contract as unknown. Only the verify part of the decision is judged here.
-  await gitGovernanceStore(records, 'contract-choice').add({
-    schemaVersion: 1,
-    kind: 'contract-choice',
-    repository: REPOSITORY,
-    pullRequest: 7,
-    head,
-    contract: plan.binding.contract,
-  });
   const zipOf = (folder: string) =>
     writeZip([
       { name: 'manifest.json', bytes: new Uint8Array(readFileSync(join(folder, 'manifest.json'))) },
@@ -388,14 +369,6 @@ test('P and V use only the current plan and G keeps one snapshot across two grou
   const { group: group2 } = groupCommitOn(world, base2, head2);
   git(world, 'update-ref', 'refs/heads/toy-head-two', head2);
   git(world, 'update-ref', 'refs/heads/toy-group-two', group2);
-  await gitGovernanceStore(records, 'contract-choice').add({
-    schemaVersion: 1,
-    kind: 'contract-choice',
-    repository: REPOSITORY,
-    pullRequest: 7,
-    head: head2,
-    contract: plan.binding.contract,
-  });
   archives['13'] = zipOf(firstHistory);
   const runObject = (id: number, headSha: string) => ({
     id,

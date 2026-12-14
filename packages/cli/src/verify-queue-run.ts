@@ -31,6 +31,7 @@ import {
   type ExecutionRun,
   planScaffold,
   recordDigest,
+  usesRepositoryHead,
   resolveCommit,
   serverApproval,
   storeApproval,
@@ -121,6 +122,7 @@ async function installChain(
   records: ReadonlyMap<string, string>,
   contract: ContractHead,
 ): Promise<void> {
+  if (usesRepositoryHead(configuration.config, plan.binding.contract)) return;
   if (contract.schemaVersion !== 2) return;
   const ref = configuration.settings.git.contractRef;
   if (ref === undefined)
