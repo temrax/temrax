@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[{"id":"exercise-the-installed-wrapper","tests":["scripts/test/pinned-gate-recovery.test.ts"]}],"kind":"contract-head","package":"M8.10c","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["scripts/test/pinned-gate-recovery.test.ts"],"surfaces":[]}
