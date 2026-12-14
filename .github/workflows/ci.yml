@@ -9,6 +9,8 @@ on:
   # runs nothing here: main-audit.yml audits the history and the queue rules.
   merge_group:
     types: [checks_requested]
+  schedule:
+    - cron: '17 2 * * *'
 
 permissions: {}
 
@@ -33,15 +35,15 @@ concurrency:
 # `ubuntu-latest`, which starts them in seconds. `plan` also chooses the runner of the Linux jobs
 # `static`, `secrets`, `synthetic-suite` and `test-part` (its output `linux-runner`,
 # scripts/ci/runner.ts): pull requests from forks always get `ubuntu-latest`; otherwise the
-# repository variable CI_RUNNER must be `ubuntu-latest`, `ubicloud-standard-2`,
-# `ubicloud-standard-4` or `ubicloud-standard-8`, and any other value, an empty one included, fails
-# the plan. `resources-docker` and the Windows jobs stay on GitHub. Only `ci-gate` is a required
+# repository variable CI_RUNNER selects a permitted runner. Unset repositories use ubuntu-latest.
+# `resources-docker` and the Windows jobs stay on GitHub. Only `ci-gate` is a required
 # check of `main`; renaming it needs the ruleset and .github/repository-settings.json changed in
 # the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. A pull request run is admission to
-# the merge queue only; a merge group owes the jobs its change set selects (scripts/ci/select.ts).
+# the merge queue only; the required verifier runs the Linux selection on ordinary groups.
+# CI covers repairs, independent jobs and the full Linux matrix each night.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See
@@ -88,7 +90,7 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_RUNNER: ${{ vars.CI_RUNNER }}
+          CI_RUNNER: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
         run: node scripts/ci/plan.ts
 
   # The format of every change; the full type check unless the change is Markdown alone (the plan's

@@ -96,6 +96,7 @@ function sources(
         }
       );
     },
+    baseConfiguration: () => '{}',
     changedPaths: async (base, head) => {
       asked.push(`changes ${base.slice(0, 1)}..${head.slice(0, 1)}`);
       return options.changes;
@@ -648,4 +649,61 @@ test('gate: Windows parts must match the plan outputs, exist exactly with the jo
       /Windows parts/,
       JSON.stringify(windowsParts),
     );
+});
+
+test('only the protected base can assign the Linux selection to the queue verifier', async () => {
+  const change = 'packages/toy/src/toy.ts';
+  const run = (paths: string[], mode = 'single-user', verify = 'required', queue = 'required') =>
+    plan(mergeGroupEvent(), {
+      ...sources({ changes: paths }),
+      baseConfiguration: (base) => {
+        assert.equal(base, BASE);
+        return JSON.stringify({
+          operation: { mode },
+          delivery: {
+            stages: [
+              { component: 'queue-gate', stage: queue },
+              { component: 'verify', stage: verify },
+            ],
+          },
+        });
+      },
+    });
+  const product = await run([change]);
+  assert.equal(product.jobs['test-part'], false);
+  assert.equal(product.linuxTests, null);
+  assert.equal(product.linuxParts, null);
+  assert.equal(product.jobs.static, true);
+  assert.equal(product.jobs.secrets, true);
+  assert.equal(product.jobs['windows-test-part'], true);
+  assert.equal(gate(needsOf(product), 'merge_group').passed, true);
+  assert.equal(gate(needsOf(product, { 'test-part': 'success' }), 'merge_group').passed, false);
+  const pin = 'temrax.pin.json';
+  assert.equal((await run([pin])).jobs['test-part'], true);
+  assert.equal((await run([pin, change])).jobs['test-part'], false);
+  assert.equal((await run([pin], 'team')).jobs['test-part'], false);
+  assert.equal((await run([change], 'single-user', 'observing')).jobs['test-part'], true);
+  assert.equal(
+    (await run([change], 'single-user', 'required', 'observing')).jobs['test-part'],
+    true,
+  );
+});
+test('nightly requires both Node lines and cannot substitute a selection or a skipped job', async () => {
+  const nightly = await plan({ eventName: 'schedule', sha: SHA, event: {} }, sources());
+  assert.deepEqual(requiredJobs(nightly), ['test-part']);
+  assert.equal(nightly.linuxTests, null);
+  assert.deepEqual(JSON.parse(testMatrixOutput(nightly)).line, ['24.12', '26']);
+  assert.equal(gate(needsOf(nightly), 'schedule').passed, true);
+  for (const result of ['skipped', 'failure', 'cancelled']) {
+    assert.equal(gate(needsOf(nightly, { 'test-part': result }), 'schedule').passed, false);
+  }
+  const short = { ...nightly, linuxTests: ['scripts/test/ci-gate.test.ts'] };
+  assert.equal(gate(needsOf(short), 'schedule').passed, false);
+  const empty = { ...nightly, jobs: { ...nightly.jobs, 'test-part': false }, linuxParts: null };
+  assert.equal(gate(needsOf(empty), 'schedule').passed, false);
+  const wrong = needsOf(nightly);
+  const outputs = (wrong.plan as { outputs: Record<string, string> }).outputs;
+  outputs['test-matrix'] = JSON.stringify({ ...JSON.parse(outputs['test-matrix']!), line: ['26'] });
+  assert.equal(gate(wrong, 'schedule').passed, false);
+  assert.equal(gate(needsOf(nightly), 'merge_group').passed, false);
 });

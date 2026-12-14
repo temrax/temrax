@@ -135,6 +135,7 @@ async function admission(config: string | undefined, rules: unknown) {
       base: { ref: 'main' },
     }),
     changedPaths: async () => undefined,
+    baseConfiguration: () => '{}',
     tree: () => ({
       files: [],
       read: (file) => {
@@ -182,6 +183,7 @@ test('admission without the repository ID admits nothing; a merge group needs no
     rulesOfMain: async () => S0,
     pullRequest: async () => assert.fail('nothing is read without the repository ID'),
     changedPaths: async () => undefined,
+    baseConfiguration: () => '{}',
     tree: () => ({ files: [], read: () => '{}' }),
   };
   const event = {

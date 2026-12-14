@@ -6,10 +6,11 @@
 // Environment: NEEDS (the job's `needs` context as JSON), GITHUB_EVENT_NAME and GITHUB_SHA (set by
 // GitHub Actions), GITHUB_STEP_SUMMARY (optional).
 //
-// One check, two meanings, by event:
+// Each event gives the check its meaning.
 //   - pull_request: admission to the merge queue only. The plan confirmed an open, non-draft pull
 //     request into `main` at its current head, and a merge queue in front of `main`. No suite ran
 //     and the gate claims none.
+//   - schedule: run the complete Linux matrix on the default branch.
 //   - merge_group: every obligation the plan named for this commit ran and succeeded. The plan
 //     names them from the change set (scripts/ci/select.ts); `static` and `secrets` are the minimum.
 //
@@ -40,7 +41,7 @@ export const OBLIGATIONS = [
 ] as const;
 
 export type Obligation = (typeof OBLIGATIONS)[number];
-export type PlannedEvent = 'pull_request' | 'merge_group';
+export type PlannedEvent = 'pull_request' | 'merge_group' | 'schedule';
 
 export interface Admission {
   readonly admitted: boolean;
@@ -226,7 +227,7 @@ export function readContract(text: string): Contract | string {
   if (value.version !== 5) return 'the plan contract has another version';
   const { event, sha, admission, jobs, linuxTests, linuxParts, windowsParts, typecheck, reasons } =
     value;
-  if (event !== 'pull_request' && event !== 'merge_group')
+  if (event !== 'pull_request' && event !== 'merge_group' && event !== 'schedule')
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
     return 'the plan contract names no full commit';
@@ -262,6 +263,7 @@ export function readContract(text: string): Contract | string {
  * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
  */
 export function minimumOf(event: PlannedEvent): readonly Obligation[] {
+  if (event === 'schedule') return ['test-part'];
   return event === 'merge_group' ? ['static', 'secrets'] : [];
 }
 
@@ -274,6 +276,14 @@ function shapeProblem(contract: Contract): string | undefined {
   if (contract.typecheck && !contract.jobs.static)
     return 'the plan asks for the type check but does not require static';
   switch (contract.event) {
+    case 'schedule':
+      if (
+        contract.admission !== null ||
+        contract.linuxTests !== null ||
+        OBLIGATIONS.some((name) => name !== 'test-part' && contract.jobs[name])
+      )
+        return 'the nightly run must cover the full Linux suite only';
+      return undefined;
     case 'merge_group':
       if (contract.admission !== null) return 'a merge group plan carries an admission';
       return undefined;
@@ -288,6 +298,8 @@ function shapeProblem(contract: Contract): string | undefined {
 function meaningOf(contract: Contract): string {
   if (contract.event === 'pull_request')
     return 'admission to the merge queue: an open, non-draft pull request into main at its current head; no suite ran on the pull request';
+  if (contract.event === 'schedule')
+    return 'the full nightly Linux suite passed on both Node lines';
   return 'the planned obligations passed on the merge group head';
 }
 

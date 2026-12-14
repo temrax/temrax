@@ -166,7 +166,7 @@ test('ci.yml: plan and ci-gate run on GitHub, the four Linux jobs on the plan ou
   assert.equal(CI.split('vars.CI_RUNNER').length - 1, 1);
   assert.ok(
     JOBS.get('plan')!.block.includes(
-      '          CI_RUNNER: ${{ vars.CI_RUNNER }}\n        run: node scripts/ci/plan.ts\n',
+      "          CI_RUNNER: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n        run: node scripts/ci/plan.ts\n",
     ),
   );
   assert.equal(CI.split('needs.plan.outputs.linux-runner').length - 1, 4);
@@ -190,7 +190,7 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
 test('ci.yml: triggers, concurrency and the plan outputs; no push, no mode, no tree-check', () => {
   assert.match(
     CI,
-    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n\n/,
+    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}schedule:\n {4}- cron: '17 2 \* \* \*'\n\n/,
   );
   assert.doesNotMatch(CI, /^ {2}push:/m);
   for (const gone of ['CI_MODE', 'tree-check', 'legacy', "event_name == 'push'"])
@@ -318,7 +318,8 @@ test('the evaluator reads the expression forms of ci.yml as GitHub does', () => 
 // ---- Whole runs ------------------------------------------------------------------------------
 
 interface Scenario {
-  readonly eventName: 'pull_request' | 'merge_group';
+  readonly eventName: 'pull_request' | 'merge_group' | 'schedule';
+  readonly verified?: boolean;
   readonly draft?: boolean;
   /** The plan job fails before it writes anything (a runner fault, a broken script). */
   readonly planFails?: boolean;
@@ -375,6 +376,18 @@ function sourcesFor(scenario: Scenario): PlanSources {
       head: { sha: HEAD },
       base: { ref: 'main' },
     }),
+    baseConfiguration: () =>
+      scenario.verified
+        ? JSON.stringify({
+            operation: { mode: 'single-user' },
+            delivery: {
+              stages: ['verify', 'queue-gate'].map((component) => ({
+                component,
+                stage: 'required',
+              })),
+            },
+          })
+        : '{}',
     changedPaths: async () => scenario.changes,
     tree: () => TREE,
   };
@@ -391,6 +404,8 @@ function eventOf(scenario: Scenario): Record<string, unknown> {
           base: { sha: BASE, ref: 'main' },
         },
       };
+    case 'schedule':
+      return {};
     case 'merge_group':
       return { merge_group: { head_sha: SHA, base_sha: BASE, base_ref: 'refs/heads/main' } };
   }
@@ -749,4 +764,33 @@ test('main-audit.yml is the tripwire of the queue: it proves the rules on every 
   // Node is set up before the first step that may fail, so the later steps can run.
   assert.ok(AUDIT.indexOf('actions/setup-node@') < AUDIT.indexOf('Install gitleaks'));
   assert.match(AUDIT, /\n {4}permissions:\n {6}contents: read\n {4}steps:/);
+});
+
+test('an ordinary protected group leaves Linux to V and a repair keeps its CI run', async () => {
+  const current = await run({
+    eventName: 'merge_group',
+    verified: true,
+    changes: ['packages/toy/src/toy.ts'],
+  });
+  assert.equal(current['test-part'], 'skipped');
+  for (const job of ['static', 'secrets', 'windows-test-part', 'ci-gate'])
+    assert.equal(current[job], 'success', job);
+  const repair = await run({
+    eventName: 'merge_group',
+    verified: true,
+    changes: ['scripts/queue-gate/v5/main.ts'],
+    failing: ['test-part'],
+  });
+  assert.equal(repair['test-part'], 'failure');
+  assert.equal(repair['ci-gate'], 'failure');
+});
+test('only the full Linux job runs under the nightly schedule and a failure reaches the gate', async () => {
+  const nightly = await run({ eventName: 'schedule' });
+  assert.deepEqual(jobsThatRan(nightly), ['ci-gate', 'plan', 'test-part']);
+  assert.equal(nightly['ci-gate'], 'success');
+  assert.equal(nightly[`test-part: ${GITLEAKS}`], 'ran');
+  assert.equal(
+    (await run({ eventName: 'schedule', failing: ['test-part'] }))['ci-gate'],
+    'failure',
+  );
 });

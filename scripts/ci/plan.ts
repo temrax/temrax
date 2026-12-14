@@ -12,10 +12,8 @@
 // queue and runs nothing else: an open, non-draft pull request into `main` at the head of the run,
 // and only while the active rules of `main` hold a set the queue gate stage at the commit under test
 // accepts (a merge queue rule, `ci-gate` as the only required check, and the required workflow as
-// that stage demands; scripts/ci/queue-rules.ts). A merge group owes the jobs its change set
-// selects (scripts/ci/select.ts): the change from the merge group base to its head. `static` and
-// `secrets` always run; an unreadable, empty or unknown change set gives the full set, with every
-// output written.
+// that stage demands). Groups keep the static, secret, platform and integration checks.
+// The required verifier runs Linux unless this is a repair. A schedule runs both Node lines.
 //
 // A failed plan writes no output. Every planned job starts only on a successful plan and an
 // explicit `true`, so nothing runs, and `ci-gate` reports the failure red.
@@ -41,6 +39,7 @@ import {
   CONFIG_FILE,
   RULES_OF_MAIN,
   queueGateStage,
+  queueRunsLinux,
   queueProblem,
   readRepository,
   repositoryIdOf,
@@ -68,6 +67,8 @@ export interface PlanSources {
   pullRequest(number: number): Promise<unknown>;
   /** The paths that differ between two commits; undefined when Git cannot tell. */
   changedPaths(base: string, head: string): Promise<readonly string[] | undefined>;
+  /** The protected base decides which controls are required. */
+  baseConfiguration(base: string): string;
   /** The repository at the commit of the run. */
   tree(): RepositoryTree;
 }
@@ -193,6 +194,21 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         reasons: [`admission only (${admission.reason}); the merge group runs the suites`],
       };
     }
+    case 'schedule':
+      return {
+        ...base,
+        event: 'schedule',
+        admission: null,
+        jobs: Object.fromEntries(OBLIGATIONS.map((name) => [name, name === 'test-part'])) as Record<
+          Obligation,
+          boolean
+        >,
+        linuxTests: null,
+        linuxParts: partsFor('linux', sources.tree()),
+        windowsParts: null,
+        typecheck: false,
+        reasons: ['Nightly Linux suite on both Node lines'],
+      };
     case 'merge_group': {
       const group = isRecord(input.event) ? input.event.merge_group : undefined;
       if (!isRecord(group)) throw new PlanRefused('the event names no merge group');
@@ -202,19 +218,26 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       if (head !== sha) throw new PlanRefused('the commit of the run is not the merge group head');
       const groupBase = fullSha(textAt(group, 'base_sha'), 'the merge group base');
       const tree = sources.tree();
-      const selection = select(await sources.changedPaths(groupBase, head), tree);
+      const paths = await sources.changedPaths(groupBase, head);
+      const selection = select(paths, tree);
+      const verified =
+        paths !== undefined && queueRunsLinux(sources.baseConfiguration(groupBase), paths);
+      const linux = selection.jobs['test-part'] && !verified;
       return {
         ...base,
         event: 'merge_group',
         admission: null,
-        jobs: selection.jobs,
-        linuxTests: selection.linuxTests,
-        linuxParts: selection.jobs['test-part']
-          ? partsFor('linux', tree, selection.linuxTests)
-          : null,
+        jobs: { ...selection.jobs, 'test-part': linux },
+        linuxTests: linux ? selection.linuxTests : null,
+        linuxParts: linux ? partsFor('linux', tree, selection.linuxTests) : null,
         windowsParts: selection.jobs['windows-test-part'] ? partsFor('windows', tree) : null,
         typecheck: selection.typecheck,
-        reasons: ['merge group: the jobs the change set owes', ...selection.reasons],
+        reasons: [
+          ...selection.reasons,
+          verified
+            ? 'The required queue verifier owns Linux execution'
+            : 'CI retains Linux coverage for this group',
+        ],
       };
     }
     default:
@@ -251,6 +274,7 @@ function liveSources(): PlanSources {
     rulesOfMain: () => readRepository(RULES_OF_MAIN),
     pullRequest: (number) => readRepository(`/pulls/${number}`),
     changedPaths: async (base, head) => gitChangedPaths(base, head),
+    baseConfiguration: (base) => gitOutput(['show', base + ':' + CONFIG_FILE]),
     tree: () => ({
       files: gitOutput(['ls-files', '-z']).split('\0').filter(Boolean),
       read: (path) => readFileSync(path, 'utf8'),
