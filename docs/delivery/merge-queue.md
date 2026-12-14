@@ -17,22 +17,28 @@ It runs for every push to main. A failure freezes other merges until the repair 
 
 ## Events
 
-| Event                | CI                                                                    | Required queue workflow                                                 |
-| -------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Draft PR             | Jobs skip                                                             | Jobs skip                                                               |
-| Ready PR             | Verify open PR, current head, target and live rules                   | Validate the source and the proposed workflow                           |
-| Ordinary merge group | Static checks, secret scan and selected platform and integration jobs | Plan, run Linux verification and judge the exact group                  |
-| Single-user repair   | Keep the selected Linux work as well                                  | Check the subject and successor without launching the tool under repair |
-| Nightly at 02:17 UTC | Full Linux suite on Node 24.12 and 26                                 | No group to judge                                                       |
-| Push to main         | Main audit                                                            | No group to judge                                                       |
+| Event                | CI                                                                   | Required queue workflow                                                 |
+| -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Draft PR             | Jobs skip                                                            | Jobs skip                                                               |
+| Ready PR             | Check the current head, target, live rules and selected Windows jobs | Validate the source and the proposed workflow                           |
+| Ordinary merge group | Static checks, secret scan and selected integration jobs             | Plan, run Linux verification and judge the exact group                  |
+| Single-user repair   | Keep the selected Linux work as well                                 | Check the subject and successor without launching the tool under repair |
+| Nightly at 02:17 UTC | Full Linux suite on Node 24.12 and 26, full Windows matrix and proof | No group to judge                                                       |
+| Push to main         | Main audit                                                           | No group to judge                                                       |
 
 ## Selection
 
 The [selector](../../scripts/ci/select.ts) classifies every path in the diff from
 the group base to its head. Static checks and the full secret scan are mandatory on
 every group. Static checks include formatting. Markdown-only changes outside broad
-inputs can omit type checking. Windows tests, Windows proof, Docker and synthetic
-checks follow the selection.
+inputs can omit type checking. Docker and synthetic checks follow the group selection.
+
+For a ready PR the planner compares the event base with the tested merge commit.
+The same dependency rule selects the Windows package matrix and the Windows proof
+independently. An unreadable diff requests both. A required Windows failure blocks
+admission for that head. Later changes on main can affect Windows behavior before
+the group lands. The full nightly run checks the integrated tree without making
+each merge group wait for another Windows run.
 
 The protected base determines whether the required [queue verifier](../design/queue-gate.md)
 covers Linux. Only when both `queue-gate` and `verify` are required can CI leave the

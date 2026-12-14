@@ -96,7 +96,7 @@ the ruleset. Appointment of a Temrax deputy is **open**. Until then only the own
    submissions.
 
 The push to `main` starts the audit of history and rules only. [CI](../../.github/workflows/ci.yml)
-has no push or manual trigger, and a PR run proves admission only. If no group run can be
+has no push or manual trigger, and a PR run checks admission and selected Windows jobs. If no group run can be
 restarted at the landed commit, the method of obtaining that missing run is **open** for the
 owner. Keep merges stopped. Neither local output nor a run at a different SHA closes the gap.
 

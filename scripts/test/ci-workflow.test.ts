@@ -317,6 +317,9 @@ test('the evaluator reads the expression forms of ci.yml as GitHub does', () => 
 
 // ---- Whole runs ------------------------------------------------------------------------------
 
+const WINDOWS = ['windows-test-part', 'windows-proof'];
+const GROUP = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
+
 interface Scenario {
   readonly eventName: 'pull_request' | 'merge_group' | 'schedule';
   readonly verified?: boolean;
@@ -508,12 +511,18 @@ test('run: a failed plan starts nothing but the gate, and the gate is red, in ei
 
 test('run: a plan output GitHub did not pass on skips its job, and the gate is red', async () => {
   for (const name of OBLIGATIONS) {
-    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
+    const results = await run({
+      eventName: name.startsWith('windows-') ? 'pull_request' : 'merge_group',
+      dropOutputs: [name],
+    });
     assert.equal(results[name], 'skipped', name);
     assert.equal(results['ci-gate'], 'failure', name);
   }
   for (const name of ['typecheck', 'test-gitleaks', 'test-matrix', 'windows-matrix']) {
-    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
+    const results = await run({
+      eventName: name.startsWith('windows-') ? 'pull_request' : 'merge_group',
+      dropOutputs: [name],
+    });
     assert.equal(results['ci-gate'], 'failure', name);
   }
 });
@@ -521,7 +530,8 @@ test('run: a plan output GitHub did not pass on skips its job, and the gate is r
 test('run: a valid unknown or unreadable change set runs the full selection, and the gate is green', async () => {
   for (const changes of [undefined, [], ['mystery.bin'], ['docs/glossary.md', 'x/unknown.z']]) {
     const results = await run({ eventName: 'merge_group', ...(changes ? { changes } : {}) });
-    for (const name of [...OBLIGATIONS, 'ci-gate'])
+    for (const job of WINDOWS) assert.equal(results[job], 'skipped', job);
+    for (const name of [...GROUP, 'ci-gate'])
       assert.equal(results[name], 'success', `${name} ${JSON.stringify(changes)}`);
     assert.equal(results[`static: ${TYPES}`], 'ran');
     assert.equal(results[`test-part: ${GITLEAKS}`], 'ran');
@@ -529,7 +539,7 @@ test('run: a valid unknown or unreadable change set runs the full selection, and
 });
 
 test('run: a merge group; a failed obligation turns the gate red', async () => {
-  for (const failing of OBLIGATIONS) {
+  for (const failing of GROUP) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
     assert.equal(results['ci-gate'], 'failure', failing);
   }
@@ -538,24 +548,31 @@ test('run: a merge group; a failed obligation turns the gate red', async () => {
 test('run: a failed static or secrets holds back no other job, and the gate is red', async () => {
   for (const failing of ['static', 'secrets']) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
-    for (const name of OBLIGATIONS) assert.equal(results[name] === 'skipped', false, name);
+    for (const name of GROUP) assert.equal(results[name] === 'skipped', false, name);
     assert.equal(results['ci-gate'], 'failure', failing);
   }
 });
 
-test('run: a ready pull request does admission only, and the gate is green', async () => {
-  const results = await run({ eventName: 'pull_request', changes: ['packages/toy/src/toy.ts'] });
-  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan']);
+test('ready pull requests run only the Windows jobs selected by the dependency rule', async () => {
+  const product = { eventName: 'pull_request', changes: ['packages/toy/src/toy.ts'] } as const;
+  const results = await run(product);
+  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan', 'windows-proof', 'windows-test-part']);
   assert.equal(results['ci-gate'], 'success');
+  for (const job of WINDOWS)
+    assert.equal((await run({ ...product, failing: [job] }))['ci-gate'], 'failure');
+  const docs = await run({ eventName: 'pull_request', changes: ['docs/glossary.md'] });
+  assert.deepEqual(jobsThatRan(docs), ['ci-gate', 'plan']);
+  assert.equal(docs['ci-gate'], 'success');
 });
 
 test('run: a cancelled run reaches the gate, never a skipped one; a cancelled merge group is red', async () => {
   const group = await run({ eventName: 'merge_group', cancelled: true });
   assert.deepEqual(jobsThatRan(group), ['ci-gate', 'plan']);
   assert.equal(group['ci-gate'], 'failure');
-  // A pull request owes no job: its gate still runs and states the admission the plan made.
+  // The unknown change set needs Windows, so cancellation cannot admit this PR.
   const admission = await run({ eventName: 'pull_request', cancelled: true });
   assert.deepEqual(jobsThatRan(admission), ['ci-gate', 'plan']);
+  assert.equal(admission['ci-gate'], 'failure');
 });
 
 test('run: a draft runs nothing, not even the gate', async () => {
@@ -587,16 +604,16 @@ test('run: settings keep the type check; a hook-side test installs gitleaks; a W
   const hookSide = await run({ eventName: 'merge_group', changes: ['scripts/checked-gh.ts'] });
   assert.equal(hookSide[`test-part: ${GITLEAKS}`], 'ran');
   assert.equal(hookSide['ci-gate'], 'success');
-  const proof = await run({ eventName: 'merge_group', changes: ['scripts/windows-proof/run.ts'] });
+  const proof = await run({ eventName: 'pull_request', changes: ['scripts/windows-proof/run.ts'] });
   assert.equal(proof['windows-proof'], 'success');
   assert.equal(proof['windows-test-part'], 'skipped');
   assert.equal(proof['ci-gate'], 'success');
 });
 
-test('run: a package change runs Linux, Windows and Python', async () => {
+test('run: a package merge group keeps Linux and Python and skips Windows', async () => {
   const results = await run({ eventName: 'merge_group', changes: ['packages/toy/src/toy.ts'] });
-  for (const name of ['test-part', 'windows-test-part', 'windows-proof', 'synthetic-suite'])
-    assert.equal(results[name], 'success', name);
+  for (const name of WINDOWS) assert.equal(results[name], 'skipped', name);
+  for (const name of ['test-part', 'synthetic-suite']) assert.equal(results[name], 'success', name);
   assert.equal(results['resources-docker'], 'skipped');
   assert.equal(results['ci-gate'], 'success');
 });
@@ -773,8 +790,8 @@ test('an ordinary protected group leaves Linux to V and a repair keeps its CI ru
     changes: ['packages/toy/src/toy.ts'],
   });
   assert.equal(current['test-part'], 'skipped');
-  for (const job of ['static', 'secrets', 'windows-test-part', 'ci-gate'])
-    assert.equal(current[job], 'success', job);
+  for (const name of WINDOWS) assert.equal(current[name], 'skipped', name);
+  for (const job of ['static', 'secrets', 'ci-gate']) assert.equal(current[job], 'success', job);
   const repair = await run({
     eventName: 'merge_group',
     verified: true,
@@ -784,13 +801,17 @@ test('an ordinary protected group leaves Linux to V and a repair keeps its CI ru
   assert.equal(repair['test-part'], 'failure');
   assert.equal(repair['ci-gate'], 'failure');
 });
-test('only the full Linux job runs under the nightly schedule and a failure reaches the gate', async () => {
+test('nightly requires full Linux and Windows coverage and the Windows proof', async () => {
   const nightly = await run({ eventName: 'schedule' });
-  assert.deepEqual(jobsThatRan(nightly), ['ci-gate', 'plan', 'test-part']);
+  assert.deepEqual(jobsThatRan(nightly), [
+    'ci-gate',
+    'plan',
+    'test-part',
+    'windows-proof',
+    'windows-test-part',
+  ]);
   assert.equal(nightly['ci-gate'], 'success');
   assert.equal(nightly[`test-part: ${GITLEAKS}`], 'ran');
-  assert.equal(
-    (await run({ eventName: 'schedule', failing: ['test-part'] }))['ci-gate'],
-    'failure',
-  );
+  for (const job of ['test-part', ...WINDOWS])
+    assert.equal((await run({ eventName: 'schedule', failing: [job] }))['ci-gate'], 'failure');
 });

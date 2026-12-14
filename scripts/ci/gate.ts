@@ -7,10 +7,8 @@
 // GitHub Actions), GITHUB_STEP_SUMMARY (optional).
 //
 // Each event gives the check its meaning.
-//   - pull_request: admission to the merge queue only. The plan confirmed an open, non-draft pull
-//     request into `main` at its current head, and a merge queue in front of `main`. No suite ran
-//     and the gate claims none.
-//   - schedule: run the complete Linux matrix on the default branch.
+//   - pull_request: check admission at the live head and run the selected Windows jobs.
+//   - schedule: run the full Linux and Windows suites and the Windows proof.
 //   - merge_group: every obligation the plan named for this commit ran and succeeded. The plan
 //     names them from the change set (scripts/ci/select.ts); `static` and `secrets` are the minimum.
 //
@@ -41,6 +39,7 @@ export const OBLIGATIONS = [
 ] as const;
 
 export type Obligation = (typeof OBLIGATIONS)[number];
+export const WINDOWS_JOBS: readonly Obligation[] = ['windows-test-part', 'windows-proof'];
 export type PlannedEvent = 'pull_request' | 'merge_group' | 'schedule';
 
 export interface Admission {
@@ -263,11 +262,11 @@ export function readContract(text: string): Contract | string {
  * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
  */
 export function minimumOf(event: PlannedEvent): readonly Obligation[] {
-  if (event === 'schedule') return ['test-part'];
+  if (event === 'schedule') return ['test-part', ...WINDOWS_JOBS];
   return event === 'merge_group' ? ['static', 'secrets'] : [];
 }
 
-/** The shape of the contract for its event: a pull request is admission only. */
+/** A Windows job belongs to PR admission or the nightly suite. */
 function shapeProblem(contract: Contract): string | undefined {
   if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
     return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
@@ -280,26 +279,28 @@ function shapeProblem(contract: Contract): string | undefined {
       if (
         contract.admission !== null ||
         contract.linuxTests !== null ||
-        OBLIGATIONS.some((name) => name !== 'test-part' && contract.jobs[name])
+        OBLIGATIONS.some((name) => !minimumOf('schedule').includes(name) && contract.jobs[name])
       )
-        return 'the nightly run must cover the full Linux suite only';
+        return 'the nightly run must cover the full Linux and Windows suites';
       return undefined;
     case 'merge_group':
       if (contract.admission !== null) return 'a merge group plan carries an admission';
+      if (WINDOWS_JOBS.some((name) => contract.jobs[name]))
+        return 'a merge group cannot run Windows jobs';
       return undefined;
     case 'pull_request':
       if (contract.admission === null) return 'a pull request plan carries no admission';
-      if (OBLIGATIONS.some((name) => contract.jobs[name]))
-        return 'a pull request plan requires a job, but a pull request run is admission only';
+      if (OBLIGATIONS.some((name) => contract.jobs[name] && !WINDOWS_JOBS.includes(name)))
+        return 'a pull request may run only selected Windows jobs';
       return undefined;
   }
 }
 
 function meaningOf(contract: Contract): string {
   if (contract.event === 'pull_request')
-    return 'admission to the merge queue: an open, non-draft pull request into main at its current head; no suite ran on the pull request';
+    return 'admission passed at the current pull request head with all selected Windows checks';
   if (contract.event === 'schedule')
-    return 'the full nightly Linux suite passed on both Node lines';
+    return 'the nightly Linux and Windows suites and Windows proof passed';
   return 'the planned obligations passed on the merge group head';
 }
 

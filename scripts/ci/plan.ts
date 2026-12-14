@@ -8,12 +8,10 @@
 // variable of the same name). The extra output `linux-runner` is the label of the Linux jobs that
 // may use a larger runner (scripts/ci/runner.ts); a value outside the allowed labels fails the plan.
 //
-// The merge queue is the only path into `main`. A pull request run admits the pull request to the
-// queue and runs nothing else: an open, non-draft pull request into `main` at the head of the run,
-// and only while the active rules of `main` hold a set the queue gate stage at the commit under test
-// accepts (a merge queue rule, `ci-gate` as the only required check, and the required workflow as
-// that stage demands). Groups keep the static, secret, platform and integration checks.
-// The required verifier runs Linux unless this is a repair. A schedule runs both Node lines.
+// Ready pull requests must pass admission and the Windows checks selected from
+// the tested change. Groups keep static, secret and integration checks. The
+// required verifier runs Linux for ordinary groups. The nightly run exercises
+// the full Linux matrix on both Node lines and all Windows jobs.
 //
 // A failed plan writes no output. Every planned job starts only on a successful plan and an
 // explicit `true`, so nothing runs, and `ci-gate` reports the failure red.
@@ -26,6 +24,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 
 import {
   OBLIGATIONS,
+  WINDOWS_JOBS,
+  minimumOf,
   testFilesOutput,
   testGitleaksOutput,
   testMatrixOutput,
@@ -107,6 +107,7 @@ function fullSha(value: string | undefined, what: string): string {
 interface EventPullRequest {
   readonly number: number;
   readonly headSha: string;
+  readonly baseSha: string;
 }
 
 function readEventPullRequest(event: unknown): EventPullRequest {
@@ -117,7 +118,11 @@ function readEventPullRequest(event: unknown): EventPullRequest {
     throw new PlanRefused('the pull request of the event has no number');
   if (pullRequest.draft !== false)
     throw new PlanRefused('the pull request of the event is a draft');
-  return { number, headSha: fullSha(textAt(pullRequest, 'head', 'sha'), 'the pull request head') };
+  return {
+    number,
+    headSha: fullSha(textAt(pullRequest, 'head', 'sha'), 'the pull request head'),
+    baseSha: fullSha(textAt(pullRequest, 'base', 'sha'), 'the pull request base'),
+  };
 }
 
 /** Admission to the queue: GitHub's current answer for the pull request of the event. */
@@ -152,6 +157,13 @@ function partsFor(
   return testParts(platform, files, times ?? {});
 }
 
+function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
+  return Object.fromEntries(OBLIGATIONS.map((name) => [name, required.includes(name)])) as Record<
+    Obligation,
+    boolean
+  >;
+}
+
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
 export async function plan(input: PlanInput, sources: PlanSources): Promise<Contract> {
   const sha = fullSha(input.sha, 'the commit of the run');
@@ -162,9 +174,10 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       if (input.repositoryId === undefined)
         throw new PlanRefused('GITHUB_REPOSITORY_ID is not set, so no required workflow is known');
       // The stage that chooses the accepted rule sets is read at the commit under test.
+      const tree = sources.tree();
       let stage: QueueGateStage;
       try {
-        stage = queueGateStage(sources.tree().read(CONFIG_FILE));
+        stage = queueGateStage(tree.read(CONFIG_FILE));
       } catch (error) {
         throw new PlanRefused(
           `the queue gate stage is unreadable (${error instanceof Error ? error.message : String(error)})`,
@@ -175,40 +188,40 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         stage,
       });
       if (problem !== undefined)
-        throw new PlanRefused(
-          `${problem}: a pull request run only admits to the merge queue, so it admits nothing without one`,
-        );
+        throw new PlanRefused(`${problem}. Admission requires an active merge queue`);
       const admission = admit(await sources.pullRequest(pullRequest.number), pullRequest);
+      // GitHub tests the PR merge commit. Compare that tree with the event base,
+      // so an older branch does not inherit unrelated changes from main.
+      const selection = admission.admitted
+        ? select(await sources.changedPaths(pullRequest.baseSha, sha), tree)
+        : undefined;
+      const jobs = jobsFor(WINDOWS_JOBS.filter((name) => selection?.jobs[name]));
       return {
         ...base,
         event: 'pull_request',
         admission,
-        jobs: Object.fromEntries(OBLIGATIONS.map((name) => [name, false])) as Record<
-          Obligation,
-          boolean
-        >,
+        jobs,
         linuxTests: null,
         linuxParts: null,
-        windowsParts: null,
+        windowsParts: jobs['windows-test-part'] ? partsFor('windows', tree) : null,
         typecheck: false,
-        reasons: [`admission only (${admission.reason}); the merge group runs the suites`],
+        reasons: [admission.reason, ...(selection?.reasons ?? [])],
       };
     }
-    case 'schedule':
+    case 'schedule': {
+      const tree = sources.tree();
       return {
         ...base,
         event: 'schedule',
         admission: null,
-        jobs: Object.fromEntries(OBLIGATIONS.map((name) => [name, name === 'test-part'])) as Record<
-          Obligation,
-          boolean
-        >,
+        jobs: jobsFor(minimumOf('schedule')),
         linuxTests: null,
-        linuxParts: partsFor('linux', sources.tree()),
-        windowsParts: null,
+        linuxParts: partsFor('linux', tree),
+        windowsParts: partsFor('windows', tree),
         typecheck: false,
-        reasons: ['Nightly Linux suite on both Node lines'],
+        reasons: ['Full nightly suites on Linux and Windows'],
       };
+    }
     case 'merge_group': {
       const group = isRecord(input.event) ? input.event.merge_group : undefined;
       if (!isRecord(group)) throw new PlanRefused('the event names no merge group');
@@ -227,10 +240,15 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         ...base,
         event: 'merge_group',
         admission: null,
-        jobs: { ...selection.jobs, 'test-part': linux },
+        jobs: {
+          ...selection.jobs,
+          'test-part': linux,
+          'windows-test-part': false,
+          'windows-proof': false,
+        },
         linuxTests: linux ? selection.linuxTests : null,
         linuxParts: linux ? partsFor('linux', tree, selection.linuxTests) : null,
-        windowsParts: selection.jobs['windows-test-part'] ? partsFor('windows', tree) : null,
+        windowsParts: null,
         typecheck: selection.typecheck,
         reasons: [
           ...selection.reasons,

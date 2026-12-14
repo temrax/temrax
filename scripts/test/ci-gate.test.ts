@@ -34,6 +34,9 @@ const BASE = 'c'.repeat(40);
 const REPOSITORY_ID = 1101;
 const AUDIT = { repositoryId: REPOSITORY_ID, stage: 'observing' } as const;
 
+const WINDOWS = ['windows-test-part', 'windows-proof'];
+const GROUP = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
+
 const QUEUE_RULES = [
   { type: 'pull_request', parameters: {} },
   { type: 'merge_queue', parameters: { merge_method: 'SQUASH' } },
@@ -165,11 +168,11 @@ function gate(needs: Record<string, unknown>, event: string, sha = SHA) {
 
 // ---- Plan ----------------------------------------------------------------------------------
 
-test('plan: a merge group with an unreadable or unknown change set owes the full set, every output written', async () => {
+test('plan: a broad merge group runs every group job and writes all outputs', async () => {
   for (const changes of [undefined, [], ['mystery.bin'], ['packages/toy/src/toy.ts', 'x/y.z']]) {
     const seen = sources({ ...(changes === undefined ? {} : { changes }) });
     const contract = await plan(mergeGroupEvent(), seen);
-    assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS], JSON.stringify(changes));
+    assert.deepEqual(requiredJobs(contract), GROUP, JSON.stringify(changes));
     assert.equal(contract.admission, null);
     assert.equal(contract.linuxTests, null);
     assert.equal(contract.typecheck, true);
@@ -186,7 +189,8 @@ test('plan: a merge group with an unreadable or unknown change set owes the full
       'windows-matrix',
       'typecheck',
     ]);
-    for (const name of OBLIGATIONS) assert.ok(outputLines(contract).includes(`${name}=true`));
+    for (const name of OBLIGATIONS)
+      assert.ok(outputLines(contract).includes(`${name}=${GROUP.includes(name)}`));
     assert.ok(outputLines(contract).includes('test-gitleaks=true'));
   }
 });
@@ -202,11 +206,11 @@ test('plan: a merge group owes what its change set selects, from the group base 
   const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
   assert.deepEqual(
     requiredJobs(product),
-    OBLIGATIONS.filter((name) => name !== 'resources-docker'),
+    GROUP.filter((name) => name !== 'resources-docker'),
   );
   assert.equal(product.linuxTests, null);
   const empty = await plan(mergeGroupEvent(), sources({ changes: [] }));
-  assert.deepEqual(requiredJobs(empty), [...OBLIGATIONS]);
+  assert.deepEqual(requiredJobs(empty), GROUP);
 });
 
 test('plan: a merge group for another branch or another commit is refused', async () => {
@@ -219,13 +223,20 @@ test('plan: a merge group for another branch or another commit is refused', asyn
   await assert.rejects(plan({ ...mergeGroupEvent(), event: {} }, sources()), PlanRefused);
 });
 
-test('plan: a pull request run is admission only, and only with a proven queue', async () => {
+test('plan: admission selects Windows from the event base to the tested PR merge', async () => {
   const seen = sources({ changes: ['packages/toy/src/toy.ts'] });
   const contract = await plan(pullRequestEvent(), seen);
   assert.deepEqual(contract.admission?.admitted, true);
-  assert.deepEqual(requiredJobs(contract), []);
+  assert.deepEqual(requiredJobs(contract), WINDOWS);
   assert.equal(contract.typecheck, false);
-  assert.deepEqual(seen.asked, ['rules', 'pull 7'], 'no change set is read');
+  assert.deepEqual(seen.asked, ['rules', 'pull 7', 'changes c..a']);
+  const docs = await plan(pullRequestEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.deepEqual(requiredJobs(docs), []);
+  const unknown = await plan(pullRequestEvent(), sources());
+  assert.deepEqual(requiredJobs(unknown), WINDOWS);
+  const shortBase = pullRequestEvent();
+  (shortBase.event as { pull_request: { base: { sha: string } } }).pull_request.base.sha = 'short';
+  await assert.rejects(plan(shortBase, sources()), PlanRefused);
   assert.equal(testGitleaksOutput(contract), 'false');
 });
 
@@ -299,7 +310,7 @@ test('gate: a failed, cancelled or skipped required job is red', async () => {
 });
 
 test('gate: a job that ran though the plan did not require it is red', async () => {
-  const contract = await plan(pullRequestEvent(), sources());
+  const contract = await plan(pullRequestEvent(), sources({ changes: ['docs/glossary.md'] }));
   const verdict = gate(needsOf(contract, { 'windows-proof': 'success' }), 'pull_request');
   assert.equal(verdict.passed, false);
 });
@@ -355,8 +366,8 @@ test('gate: an unknown or missing obligation, or one below the event minimum, is
   }
   // A plan whose job outputs disagree with its contract is red.
   const needs = needsOf(contract);
-  (needs.plan as { outputs: Record<string, string> }).outputs['windows-proof'] = 'false';
-  needs['windows-proof'] = { result: 'skipped' };
+  (needs.plan as { outputs: Record<string, string> }).outputs['windows-proof'] = 'true';
+  needs['windows-proof'] = { result: 'success' };
   assert.equal(gate(needs, 'merge_group').passed, false);
 });
 
@@ -372,12 +383,15 @@ test('gate: a job it does not know, or a missing one, is red', async () => {
   assert.equal(judge('not json', 'merge_group', SHA).passed, false);
 });
 
-test('gate: a pull request is green on admission only, and says so', async () => {
+test('gate: selected Windows checks are required for admission', async () => {
   const contract = await plan(pullRequestEvent(), sources());
   const verdict = gate(needsOf(contract), 'pull_request');
   assert.equal(verdict.passed, true);
   assert.match(verdict.meaning, /admission/);
-  assert.match(verdict.meaning, /no suite ran/);
+  for (const job of WINDOWS)
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.equal(gate(needsOf(contract, { [job]: result }), 'pull_request').passed, false);
+    }
   const refused = await plan(
     pullRequestEvent(),
     sources({
@@ -391,12 +405,21 @@ test('gate: a pull request is green on admission only, and says so', async () =>
     }),
   );
   assert.equal(gate(needsOf(refused), 'pull_request').passed, false);
-  // A pull request plan without an admission, or with a job, contradicts the event.
+  assert.deepEqual(requiredJobs(refused), []);
+  // A pull request plan cannot claim group jobs.
   assert.equal(gate(needsOf({ ...contract, admission: null }), 'pull_request').passed, false);
   const withJob = { ...contract, jobs: { ...contract.jobs, static: true } };
-  assert.match(gate(needsOf(withJob), 'pull_request').problems.join('\n'), /admission only/);
-  // A merge group plan with an admission contradicts its event.
+  assert.match(gate(needsOf(withJob), 'pull_request').problems.join('\n'), /only selected Windows/);
+  // Neither Windows job can move back to a group.
   const group = await plan(mergeGroupEvent(), sources());
+  for (const job of WINDOWS) {
+    const bad = {
+      ...group,
+      jobs: { ...group.jobs, [job]: true },
+      windowsParts: job === 'windows-test-part' ? contract.windowsParts : null,
+    };
+    assert.equal(gate(needsOf(bad), 'merge_group').passed, false);
+  }
   assert.equal(
     gate(needsOf({ ...group, admission: { admitted: true, reason: 'x' } }), 'merge_group').passed,
     false,
@@ -586,26 +609,26 @@ test('Linux: unreadable weights send all files to five shards, missing entries g
 });
 
 test('plan: a run that owes Windows gives every package test file to exactly one part', async () => {
-  const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  const product = await plan(pullRequestEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
   const packageTests = ['packages/router/test/own-view.test.ts', 'packages/toy/test/toy.test.ts'];
   assert.deepEqual(product.windowsParts, [packageTests]);
   assert.deepEqual(JSON.parse(windowsMatrixOutput(product)), { part: [1], parts: [1] });
   assert.equal(windowsPartsOutput(product), JSON.stringify([packageTests]));
-  const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  const text = await plan(pullRequestEvent(), sources({ changes: ['docs/glossary.md'] }));
   assert.equal(text.windowsParts, null);
   assert.equal(windowsPartsOutput(text), '');
-  const admission = await plan(pullRequestEvent(), sources());
-  assert.equal(admission.windowsParts, null);
+  const group = await plan(mergeGroupEvent(), sources());
+  assert.equal(group.windowsParts, null);
 });
 
 test('gate: the plan contract and the matrices carry the most Windows parts and the whole-suite Linux parts', async () => {
-  const contract = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  const contract = await plan({ eventName: 'schedule', sha: SHA, event: {} }, sources());
   const parts = Array.from({ length: MAX_PARTS.windows }, (_, at) => [
     `packages/toy/test/${at}.test.ts`,
   ]);
   const widest = { ...contract, windowsParts: parts };
   assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
-  assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
+  assert.deepEqual(gate(needsOf(widest), 'schedule').problems, []);
   assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
     part: Array.from({ length: MAX_PARTS.windows }, (_, at) => at + 1),
     parts: [MAX_PARTS.windows],
@@ -614,7 +637,7 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
     ...contract,
     linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
   };
-  assert.deepEqual(gate(needsOf(whole), 'merge_group').problems, []);
+  assert.deepEqual(gate(needsOf(whole), 'schedule').problems, []);
   assert.deepEqual(JSON.parse(testMatrixOutput(whole)), {
     line: ['24.12', '26'],
     part: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -623,15 +646,18 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
 });
 
 test('gate: Windows parts must match the plan outputs, exist exactly with the job, and be disjoint', async () => {
-  const contract = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
-  assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
+  const contract = await plan(
+    pullRequestEvent(),
+    sources({ changes: ['packages/toy/src/toy.ts'] }),
+  );
+  assert.deepEqual(gate(needsOf(contract), 'pull_request').problems, []);
   for (const output of ['windows-parts', 'windows-matrix']) {
     const needs = needsOf(contract);
     (needs.plan as { outputs: Record<string, string> }).outputs[output] = '[]';
-    assert.equal(gate(needs, 'merge_group').passed, false, output);
+    assert.equal(gate(needs, 'pull_request').passed, false, output);
   }
   assert.match(
-    gate(needsOf({ ...contract, windowsParts: null }), 'merge_group').problems.join('\n'),
+    gate(needsOf({ ...contract, windowsParts: null }), 'pull_request').problems.join('\n'),
     /Windows parts exactly when it requires windows-test-part/,
   );
   const toy = 'packages/toy/test/toy.test.ts';
@@ -675,7 +701,8 @@ test('only the protected base can assign the Linux selection to the queue verifi
   assert.equal(product.linuxParts, null);
   assert.equal(product.jobs.static, true);
   assert.equal(product.jobs.secrets, true);
-  assert.equal(product.jobs['windows-test-part'], true);
+  assert.equal(product.jobs['windows-test-part'], false);
+  assert.equal(product.jobs['windows-proof'], false);
   assert.equal(gate(needsOf(product), 'merge_group').passed, true);
   assert.equal(gate(needsOf(product, { 'test-part': 'success' }), 'merge_group').passed, false);
   const pin = 'temrax.pin.json';
@@ -693,12 +720,22 @@ test('only the protected base can assign the Linux selection to the queue verifi
 });
 test('nightly requires both Node lines and cannot substitute a selection or a skipped job', async () => {
   const nightly = await plan({ eventName: 'schedule', sha: SHA, event: {} }, sources());
-  assert.deepEqual(requiredJobs(nightly), ['test-part']);
+  assert.deepEqual(requiredJobs(nightly), ['test-part', ...WINDOWS]);
   assert.equal(nightly.linuxTests, null);
   assert.deepEqual(JSON.parse(testMatrixOutput(nightly)).line, ['24.12', '26']);
   assert.equal(gate(needsOf(nightly), 'schedule').passed, true);
   for (const result of ['skipped', 'failure', 'cancelled']) {
     assert.equal(gate(needsOf(nightly, { 'test-part': result }), 'schedule').passed, false);
+  }
+  for (const job of WINDOWS) {
+    for (const result of ['failure', 'skipped', 'cancelled'])
+      assert.equal(gate(needsOf(nightly, { [job]: result }), 'schedule').passed, false);
+    const narrowed = {
+      ...nightly,
+      jobs: { ...nightly.jobs, [job]: false },
+      windowsParts: job === 'windows-test-part' ? null : nightly.windowsParts,
+    };
+    assert.equal(gate(needsOf(narrowed), 'schedule').passed, false);
   }
   const short = { ...nightly, linuxTests: ['scripts/test/ci-gate.test.ts'] };
   assert.equal(gate(needsOf(short), 'schedule').passed, false);

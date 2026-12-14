@@ -41,9 +41,9 @@ concurrency:
 # the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
-# contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. A pull request run is admission to
-# the merge queue only; the required verifier runs the Linux selection on ordinary groups.
-# CI covers repairs, independent jobs and the full Linux matrix each night.
+# contract. The gate checks selected Windows jobs at PR admission. Merge groups retain
+# static, secret and integration checks. The verifier runs Linux for ordinary groups.
+# Scheduled runs require full Linux and Windows coverage, including the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See

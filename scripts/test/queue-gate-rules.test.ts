@@ -136,7 +136,7 @@ async function admission(config: string | undefined, rules: unknown) {
       state: 'open',
       draft: false,
       head: { sha: 'b'.repeat(40) },
-      base: { ref: 'main' },
+      base: { ref: 'main', sha: 'c'.repeat(40) },
     }),
     changedPaths: async () => undefined,
     baseConfiguration: () => '{}',
@@ -158,7 +158,7 @@ async function admission(config: string | undefined, rules: unknown) {
           number: 7,
           draft: false,
           head: { sha: 'b'.repeat(40) },
-          base: { ref: 'main' },
+          base: { ref: 'main', sha: 'c'.repeat(40) },
         },
       },
     },
@@ -191,7 +191,12 @@ test('admission without the repository ID admits nothing; a merge group needs no
     tree: () => ({ files: [], read: () => '{}' }),
   };
   const event = {
-    pull_request: { number: 7, draft: false, head: { sha: 'b'.repeat(40) }, base: { ref: 'main' } },
+    pull_request: {
+      number: 7,
+      draft: false,
+      head: { sha: 'b'.repeat(40) },
+      base: { ref: 'main', sha: 'c'.repeat(40) },
+    },
   };
   await assert.rejects(
     plan({ eventName: 'pull_request', sha: 'a'.repeat(40), event }, sources),
