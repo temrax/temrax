@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -25,7 +24,6 @@ const HOOK_FILES = [
   'lib/report.ts',
   'lib/search-list.ts',
   'lists/general.txt',
-  'lists/exceptions.txt',
 ];
 
 /** A stand-in hook folder with every runtime file; the hooks themselves do nothing. */
@@ -183,7 +181,7 @@ test('red case: after the switch a worktree whose branch predates .githooks is s
   sandbox.git(['config', 'core.hooksPath', slashed(foreign)]);
 
   const switched = bootstrap(sandbox, sandbox.repository, '--switch');
-  writeFileSync(path.join(oldWorktree, 'leak.md'), `session ${randomUUID()}\n`);
+  writeFileSync(path.join(oldWorktree, 'leak.md'), ['DESKTOP', 'ABC1234'].join('-'));
   sandbox.git(['add', 'leak.md'], { cwd: oldWorktree });
   const commit = sandbox.git(['commit', '-q', '-m', 'Leak'], { cwd: oldWorktree });
 
@@ -191,7 +189,7 @@ test('red case: after the switch a worktree whose branch predates .githooks is s
   assert.ok(!existsSync(path.join(oldWorktree, '.githooks')));
   assert.match(switched.stdout, /old: Git runs hooks from .* entry files present/);
   assert.notEqual(commit.status, 0);
-  assert.match(commit.stderr, /general\.txt rule line \d+ \[Z12\]/);
+  assert.match(commit.stderr, /general\.txt rule line \d+ \[Z2\]/);
 });
 
 test('a relative value is replaced, because older worktrees would run no hooks', (t) => {
@@ -210,7 +208,7 @@ test('a relative value is replaced, because older worktrees would run no hooks',
 });
 
 test('a hook folder without a library file or a list is never installed', (t) => {
-  for (const file of ['lib/checks.ts', 'lists/exceptions.txt']) {
+  for (const file of ['lib/checks.ts', 'lists/general.txt']) {
     const { sandbox, worktree } = repositoryWithWorktree(t);
     sandbox.git(['rm', '-q', `.githooks/${file}`]);
 
