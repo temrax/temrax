@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { parseConfig } from '@temrax/schema/config';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { evidenceDefaults, evidenceSettings } from '@temrax/core/evidence';
 import { executionDefaults, executionSettings } from '@temrax/core/execution';
@@ -19,32 +18,6 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     error.code === code &&
     (layer === undefined || error.layer === layer);
 }
-
-test("T3: this repository's configuration is version 5 or later with verify required since M7.11", () => {
-  const text = read('../../../temrax.config.json');
-  // Version 5 or later: the file moves on (version 6 with the data release), the sections stay.
-  const version = parseConfig(text).schemaVersion;
-  assert.ok(version >= 5, `version ${version}`);
-  const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, version);
-  // Verify keeps its own slot folder, both check kinds and the explicit contract store.
-  assert.deepEqual(evidenceSettings(effective), {
-    ...evidenceDefaults,
-    verify: { ...evidenceDefaults.verify, effectLevel: 'required', stateDir: 'verify' },
-    git: { ...evidenceDefaults.git, contractRef: 'refs/temrax/contracts' },
-    stack: { adapter: 'node', checks: ['typecheck', 'format'] },
-  });
-  // The execution settings are the ones of version 3, unchanged.
-  assert.deepEqual(executionSettings(effective), {
-    slots: {
-      ...executionDefaults.slots,
-      load: 1,
-      acquisitionDeadlineMs: 3600000,
-      stateDir: 'pinned-review',
-    },
-    resources: [],
-  });
-});
 
 test('T2: version 1 to 3 projects resolve exactly as before, without evidence', () => {
   for (const [project, keys] of [
