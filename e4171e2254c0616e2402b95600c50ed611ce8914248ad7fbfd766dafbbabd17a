@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[{"id":"retire-the-completed-version-three-switch","tests":["scripts/test/queue-gate-v3.test.ts"]}],"kind":"contract-head","package":"M8.9b","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["scripts/test/queue-gate-v3.test.ts"],"surfaces":[]}
