@@ -17,7 +17,7 @@ import {
   fakeRequirementId,
   fakeSessionId,
   fakeTicketId,
-  hashAlgorithmName,
+  fakeGithubToken,
   writePrivateList,
   PRIVATE_WORD,
 } from './sandbox.ts';
@@ -25,105 +25,88 @@ import {
 const publicOnly = (): SearchList =>
   loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile: undefined });
 
-test('a full requirement ID passes the ticket rule', () => {
-  const findings = scanText(publicOnly(), `see ${fakeRequirementId()} for the reason`, 'text');
-
-  assert.deepEqual(findings, []);
+test('only a configured private ticket prefix blocks an ordinary identifier', () => {
+  const ticket = fakeTicketId();
+  const text = [
+    ticket,
+    fakeRequirementId(),
+    fakeSessionId(),
+    ['#', '312'].join(''),
+    ['Ubuntu', '22.04'].join('-'),
+  ].join(' ');
+  const shared = publicOnly();
+  assert.deepEqual(scanText(shared, text, 'text'), []);
+  const rules = parseRules('Z8 - ^ABC-[0-9]+', 'private list', 'private');
+  const local = { ...shared, rules: [...shared.rules, ...rules], privatePartActive: true };
+  assert.equal(scanText(local, text, 'text')[0]?.list, 'private list');
 });
 
-test('a bare ticket-style ID is blocked by the ticket rule', () => {
-  const findings = scanText(publicOnly(), `see ${fakeTicketId()} for the reason`, 'text');
-
-  assert.deepEqual(
-    findings.map((finding) => finding.ruleClass),
-    ['Z8'],
-  );
-});
-
-test('a ticket-style ID glued to more letters is not a full requirement ID', () => {
-  const findings = scanText(publicOnly(), `see ${fakeRequirementId()}A here`, 'text');
-
-  assert.equal(findings.length, 1);
-});
-
-test('a ticket-style ID beside a full requirement ID is still blocked', () => {
-  const line = `${fakeRequirementId()} and ${['XYZ', '987'].join('-')}`;
-
-  assert.equal(scanText(publicOnly(), line, 'text').length, 1);
-});
-
-test('a literal exception passes, the same shape with another word does not', () => {
-  assert.deepEqual(scanText(publicOnly(), `uses ${hashAlgorithmName()}`, 'text'), []);
-  assert.equal(scanText(publicOnly(), `uses ${['SHX', '256'].join('-')}`, 'text').length, 1);
-});
-
-test('a finding names list, rule line and class, never the matched text', () => {
-  const sessionId = fakeSessionId();
-
-  const [finding] = scanText(publicOnly(), `session ${sessionId}`, 'text');
-
+test('a secret finding names the rule and location without exposing the value', () => {
+  const token = fakeGithubToken();
+  const [finding] = scanText(publicOnly(), `token = ${token}`, 'text');
   assert.ok(finding);
   assert.equal(finding.list, 'general.txt');
   assert.match(finding.rule, /^rule line \d+$/);
-  assert.equal(finding.ruleClass, 'Z12');
-  assert.ok(!JSON.stringify(finding).includes(sessionId));
+  assert.equal(finding.ruleClass, 'Z0');
+  assert.ok(!JSON.stringify(finding).includes(token));
 });
 
-test('the lists of this repository do not match themselves', () => {
-  const list = publicOnly();
-  for (const file of ['general.txt', 'exceptions.txt']) {
-    const text = readFileSync(path.join(PUBLIC_LIST_FOLDER, file), 'utf8');
+test('the shared list does not match its own patterns', () => {
+  const text = readFileSync(path.join(PUBLIC_LIST_FOLDER, 'general.txt'), 'utf8');
+  assert.deepEqual(scanText(publicOnly(), text, 'general.txt'), []);
+});
 
-    assert.deepEqual(scanText(list, text, file), [], file);
+test('a file template holds no account path until the drive or server is present', () => {
+  const list = publicOnly();
+  const profile = ['Users', 'example', 'notes.txt'].join('/');
+  const template = 'file:///' + '${volume}' + '/' + profile;
+  assert.deepEqual(scanText(list, template, 'text'), []);
+  for (const root of [
+    'file:///T:',
+    'file://server',
+    'file:////server',
+    'file://///server',
+    '//files',
+  ]) {
+    const path = root + '/' + profile;
+    assert.ok(
+      scanText(list, path, 'text').some((hit) => hit.ruleClass === 'Z5'),
+      path,
+    );
   }
 });
 
-test('Z5 blocks Windows profile paths and lets the local app data variable pass only as a quoted name', () => {
-  // Built from parts, so this file holds none of the words the rules block.
-  const name = ['LOCAL', 'APP', 'DATA'].join('');
-  const folder = ['App', 'Data'].join('');
-  const z5 = (line: string) =>
-    scanText(publicOnly(), line, 'text').filter((finding) => finding.ruleClass === 'Z5');
-  for (const line of [
-    ['C:', 'Users', 'someone', 'Documents'].join('\\'),
-    ['C:', 'Users', 'someone', folder, 'Local'].join('/'),
-    `the ${folder} folder`,
-    `${folder.toLowerCase()}\\Roaming`,
-    `%${name}%\\Programs`,
-    `%${name.toLowerCase()}%`,
-    // cmd.exe substring, substitution and delayed expansions.
-    `%${name}:~0%\\Programs`,
-    `%${name}:x=y%`,
-    `!${name}!\\Programs`,
-    `!${name}:~3!`,
-    `$env:${name}`,
-    `\${env:${name}}\\Programs`,
-    // PowerShell: a backtick before a letter is no escape, so this still expands.
-    `\${env:\`${name}}\\Programs`,
-    `${name}\\Programs`,
-    `${name}/Programs`,
-    `'${name}\\\\Programs'`,
-    `"${name}\\Programs"`,
-    // A quoted name on a line that builds a path, before or after it; mismatched quotes.
-    `process.env["${name}"] + "\\\\Programs"`,
-    `"C:\\\\x\\\\" + env['${name}']`,
-    `join(env['${name}'], 'a/b')`,
-    `'${name}"`,
-    `"${name}'`,
-    // Any unquoted mention, in prose or code.
-    `the ${name} variable`,
-    `process.env.${name}`,
-    `\`${name}\``,
-    name.toLowerCase(),
-  ])
-    assert.notDeepEqual(z5(line), [], line);
-  for (const line of [
-    `'${name}',`,
-    `"${name}"`,
-    `env['${name}']`,
-    `const names = ['TEMP', '${name.toLowerCase()}'];`,
-  ])
-    assert.deepEqual(z5(line), [], line);
+test('Windows profile paths disclose a user even without a drive letter or a data folder', () => {
+  const list = publicOnly();
+  const data = ['App', 'Data'].join('');
+  const variable = 'LOCAL' + data.toUpperCase();
+  const windows = ['Users', 'someone', 'Documents'].join('\\');
+  const unix = windows.replaceAll('\\', '/');
+  for (const value of [
+    'C:\\' + windows,
+    'c:/' + unix,
+    '/c/' + unix,
+    '/cygdrive/C/' + unix,
+    '\\' + windows,
+    'root="\\' + windows + '"',
+    '\\\\host\\c$\\' + windows,
+    '//host/C$/' + unix,
+    '\\\\host\\' + windows,
+    '//host/' + unix,
+    '\\Device\\HarddiskVolume4\\' + windows,
+    '/Device/HarddiskVolume4/' + unix,
+    '\\\\?\\Volume{sample}\\' + windows,
+    ('D:\\' + windows).replaceAll('\\', '\\\\'),
+    ['Users', 'someone', data, 'Local'].join('/'),
+  ]) {
+    assert.ok(
+      scanText(list, value, 'text').some((hit) => hit.ruleClass === 'Z5'),
+      value,
+    );
+  }
+  for (const label of [data, variable, 'process.env.' + variable, '%' + variable + '%']) {
+    assert.deepEqual(scanText(list, label, 'text'), []);
+  }
 });
 
 test('a zero-length match is a hit and cannot be an exception', () => {
@@ -174,20 +157,6 @@ test('a malformed rule, an invalid pattern and an empty list block', () => {
   assert.throws(() => parseRules('# only a comment\n', 'l', 'general'), HookBlocked);
 });
 
-test('a missing or empty public exceptions file blocks', (t) => {
-  const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const folder = path.join(sandbox.root, 'public');
-  sandbox.write('../public/general.txt', 'Z8 - \\b[A-Z]{2,5}-[0-9]{3}\\b\n');
-  const load = () => loadSearchList({ publicFolder: folder, privateFile: undefined });
-
-  assert.throws(load, HookBlocked);
-  sandbox.write('../public/exceptions.txt', '# no entries\n');
-  assert.throws(load, HookBlocked);
-  sandbox.write('../public/exceptions.txt', 'WORD reason\n');
-  assert.equal(load().exceptions.size, 1);
-});
-
 test('an exception without a reason blocks', () => {
   assert.throws(() => parseExceptions('WORD\n', 'exceptions.txt'), HookBlocked);
   assert.deepEqual([...parseExceptions('WORD reason\n', 'exceptions.txt')], ['WORD']);
@@ -206,14 +175,15 @@ test('a named private file adds its rules and its sibling lists', (t) => {
   t.after(() => sandbox.dispose());
   const privateFile = writePrivateList(path.join(sandbox.root, 'private'));
   sandbox.write('../private/general.txt', 'Z9 - \\bmoonwalk[0-9]\\b\n');
-  sandbox.write('../private/exceptions.txt', `${fakeTicketId()} reason for the test\n`);
+  sandbox.write('../private/exceptions.txt', 'moonwalk8 example allowed by the project\n');
 
   const list = loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile });
 
   assert.equal(list.privatePartActive, true);
   assert.equal(scanText(list, `a ${PRIVATE_WORD} b`, 't')[0]?.list, 'private list');
   assert.equal(scanText(list, `${'moonwalk'}7`, 't')[0]?.list, 'private general list');
-  assert.deepEqual(scanText(list, fakeTicketId(), 't'), []);
+  assert.deepEqual(scanText(list, 'moonwalk8', 't'), []);
+  assert.equal(scanText(list, 'moonwalk8 moonwalk7', 't').length, 1);
 });
 
 test('a named private file that is missing or empty blocks', (t) => {

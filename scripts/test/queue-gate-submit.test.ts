@@ -133,9 +133,6 @@ function fixture(t: TestContext, scenario: Scenario) {
       };
     },
     readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-    renderMarkdown: () => {
-      throw new Error('nothing is rendered');
-    },
     readSubmitState: () => SUBMIT_ANSWER,
     readAdmissionRuns: () => ADMISSION_RUNS,
     readRunJobs: (runId) =>

@@ -1,12 +1,8 @@
 {
   ".githooks/test/hooks.test.ts": 2057,
-  ".githooks/test/record-job-id-gegenprobe.test.ts": 1061,
-  ".githooks/test/record-job-id.test.ts": 448,
   ".githooks/test/record-refs-gegenprobe.test.ts": 3176,
   ".githooks/test/record-refs.test.ts": 859,
   ".githooks/test/search-list.test.ts": 95,
-  ".githooks/test/squash-suffix-oracle.test.ts": 90,
-  ".githooks/test/squash-suffix.test.ts": 73,
   ".githooks/test/tag-scan-gegenprobe.test.ts": 4017,
   ".githooks/test/tag-scan.test.ts": 1305,
   "packages/bench/test/claim-8-inventory.test.ts": 83,

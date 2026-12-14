@@ -774,8 +774,8 @@ base and builds the half of steps 1 to 3 that is not the command's
   recovery class the judging pin is the preceding pin, which must carry the file as well (the raise
   needs two pins with the full check).
 - **The preliminary answer decides.** After today's submit checks (step 4 of the launcher's note),
-  the pinned `temrax gate --preliminary --vcs github` runs with an argument list the launcher
-  builds: the same as the plain gate's without `--green`. The plain gate never runs under
+  the launcher runs the pinned `temrax gate --preliminary --vcs github` without a local
+  verification digest. The plain gate never runs under
   `required`. The last line of its output counts only as the canonical JSON text of its value, as
   the CLI writes it, and only as the answer to this question: `command` is `gate`, `mode` is
   `preliminary`, the exit it names is the process's, and the pull request, base, head and

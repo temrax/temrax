@@ -13,7 +13,7 @@ import {
   gitText,
 } from './process.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
-import { scanText, type ExemptMatch, type Finding, type SearchList } from './search-list.ts';
+import { scanText, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -24,11 +24,6 @@ const NOREPLY_ADDRESS =
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
-// GitHub ends the subject of a squash merge with ` (#<pull request number>)`. That exact trailing
-// form, once, on line 1 of a commit message is the only text the pull request number class skips.
-const PULL_REQUEST_NUMBER_CLASS = 'Z10';
-const SQUASH_SUFFIX = / \(#[1-9][0-9]*\)$/;
-
 interface TreeEntry {
   readonly path: string;
   readonly mode: string;
@@ -58,20 +53,12 @@ function parseRawEntries(output: string): TreeEntry[] {
   return entries;
 }
 
-/** A narrow exemption of one blob's content, or none; see `jobIdExemption`. */
-type ContentExemption = (content: Buffer) => ExemptMatch | undefined;
-
-/**
- * Checks a file name and its content against the search list and queues both for gitleaks, which
- * never sees names itself. `exemptFor` may exempt one exact match of the content; the name, every
- * other match and gitleaks are never exempt.
- */
+/** Check the file name and the complete blob, including binary files and merge resolutions. */
 function checkEntry(
   searchList: SearchList,
   entry: TreeEntry,
   context: string,
   gitleaks: GitleaksBatch,
-  exemptFor?: ContentExemption,
 ): Finding[] {
   const findings = scanText(searchList, entry.path, `file name${context}`, entry.path);
   gitleaks.add(entry.path, `file name${context}`, entry.path);
@@ -81,105 +68,9 @@ function checkEntry(
   }
   // Every blob goes to gitleaks: patches omit binary files, `-diff` files and merge resolutions.
   const content = gitBytes(['cat-file', 'blob', entry.objectId]);
-  findings.push(
-    ...scanText(
-      searchList,
-      content.toString('utf8'),
-      `file${context}`,
-      entry.path,
-      exemptFor?.(content),
-    ),
-  );
+  findings.push(...scanText(searchList, content.toString('utf8'), `file${context}`, entry.path));
   gitleaks.add(content, `file${context}`, entry.path);
   return findings;
-}
-
-// The class of the session and thread identifier rule (UUID form).
-const UUID_CLASS = 'Z12';
-// The record kind of the two stores whose records carry a router job ID that Temrax made itself.
-const JOB_ID_KINDS: ReadonlyMap<string, 'verdict' | 'role-result'> = new Map([
-  ['refs/temrax/verdicts', 'verdict'],
-  ['refs/temrax/results', 'role-result'],
-]);
-const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-/** The record reader of `packages/schema` that the job ID exemption reads a blob with. */
-export interface RecordReader {
-  /** `parseGovernanceRecord`: the exact reader; it throws on anything outside the record's form. */
-  parse(text: string, kind: 'verdict' | 'role-result'): unknown;
-  /** `canonicalGovernanceText`: the one byte form of a record. */
-  canonical(record: unknown): string;
-}
-
-/**
- * Loads the record reader from `packages/schema/src/` beside this hooks folder, for the job ID
- * exemption only. The hooks stay self-contained: they never import it statically, and a hooks
- * folder without it (a copy, an older checkout) loads nothing, so no blob gets the exemption and
- * every blob is scanned whole, as before (fail closed).
- */
-export async function loadRecordReader(): Promise<RecordReader | null> {
-  try {
-    const url = new URL('../../packages/schema/src/governance.ts', import.meta.url);
-    const loaded: Record<string, unknown> = await import(url.href);
-    const parse = loaded['parseGovernanceRecord'];
-    const canonical = loaded['canonicalGovernanceText'];
-    if (typeof parse !== 'function' || typeof canonical !== 'function') return null;
-    return {
-      parse: (text, kind) => parse(text, kind),
-      canonical: (record) => canonical(record),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a push updates a store whose records carry a job ID, so the reader may be needed. */
-export function bringsJobIdRecords(input: string): boolean {
-  try {
-    return parsePushUpdates(input).some(
-      (update) => JOB_ID_KINDS.has(update.remoteRef) && !ZERO_OBJECT_ID.test(update.localObjectId),
-    );
-  } catch {
-    return false; // the push check refuses that input itself
-  }
-}
-
-/**
- * The exemption of a verdict or role result blob: when the blob is exactly a record of its store's
- * kind (exact UTF-8, read by the record reader, its canonical text), a match of the UUID class
- * that lies wholly inside the value of `job.id` is not a hit, whichever list's rule of that class
- * found it (a rule may match the whole UUID or a part of it). `job.id` is the router job Temrax
- * itself names with a random UUID, not a session or thread. Any other blob, match, class or field
- * is scanned as before; a match that reaches past the value is a hit.
- */
-function jobIdExemption(
-  reader: RecordReader,
-  kind: 'verdict' | 'role-result',
-  content: Buffer,
-): ExemptMatch | undefined {
-  let text: string;
-  let id: string;
-  try {
-    text = exactUtf8.decode(content);
-    const record = reader.parse(text, kind);
-    if (reader.canonical(record) !== text) return undefined;
-    const job = (record as { readonly job?: { readonly id?: unknown } }).job;
-    if (typeof job?.id !== 'string') return undefined;
-    id = job.id;
-  } catch {
-    return undefined;
-  }
-  // In the canonical text `job` is a top-level key once, and a quote inside a string value is
-  // escaped, so this text occurs once and names exactly where the value stands.
-  const prefix = '"job":{"id":';
-  if (JSON.stringify(id) !== `"${id}"`) return undefined; // the value is written as it is
-  const needle = `${prefix}"${id}",`;
-  const at = text.indexOf(needle);
-  if (at < 0 || text.indexOf(needle, at + 1) >= 0) return undefined;
-  const start = at + prefix.length + 1;
-  const end = start + id.length;
-  return (rule, line, from, to) =>
-    rule.ruleClass === UUID_CLASS && line === 1 && from >= start && to <= end;
 }
 
 /** pre-commit and pre-merge-commit: gitleaks over the staged changes, then every staged file. */
@@ -192,34 +83,11 @@ export function checkStagedChanges(searchList: SearchList): Finding[] {
   return findings;
 }
 
-/** Where GitHub's squash suffix starts on line 1, or undefined when line 1 does not end with it. */
-function squashSuffixStart(message: string): number | undefined {
-  const lineEnd = message.search(/\r?\n/);
-  const subject = lineEnd === -1 ? message : message.slice(0, lineEnd);
-  return SQUASH_SUFFIX.exec(subject)?.index;
-}
-
-/**
- * A commit message against the search list. Every rule reads the message as it is; a match of the
- * pull request number class that lies wholly inside the squash suffix of line 1 is not a hit.
- */
-export function scanCommitMessage(
-  searchList: SearchList,
-  message: string,
-  place: string,
-): Finding[] {
-  const suffixStart = squashSuffixStart(message);
-  if (suffixStart === undefined) return scanText(searchList, message, place);
-  return scanText(searchList, message, place, undefined, (rule, line, start) => {
-    return rule.ruleClass === PULL_REQUEST_NUMBER_CLASS && line === 1 && start >= suffixStart;
-  });
-}
-
 /** commit-msg: the whole file, because text after a scissors line survives some cleanup modes. */
 export function checkMessageText(searchList: SearchList, message: string): Finding[] {
   const gitleaks = new GitleaksBatch();
   gitleaks.add(message, 'commit message');
-  return [...scanCommitMessage(searchList, message, 'commit message'), ...gitleaks.scan()];
+  return [...scanText(searchList, message, 'commit message'), ...gitleaks.scan()];
 }
 
 export function isAllowedAddress(address: string): boolean {
@@ -477,13 +345,12 @@ function checkCommit(
   memory: ScanMemory,
   identity: CommitCheck,
   gitleaks: GitleaksBatch,
-  exemptFor?: ContentExemption,
 ): Finding[] {
   const label = commit.slice(0, 12);
   const message = gitText(['log', '-1', '--format=%B', commit]);
   gitleaks.add(message, `message of ${label}`);
   const findings = [
-    ...scanCommitMessage(searchList, message, `message of ${label}`),
+    ...scanText(searchList, message, `message of ${label}`),
     ...identity.check(commit, label, gitleaks),
   ];
   const entries = parseRawEntries(
@@ -491,7 +358,7 @@ function checkCommit(
   );
   for (const entry of entries) {
     if (memory.isNew(entry)) {
-      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks, exemptFor));
+      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks));
     }
   }
   return findings;
@@ -501,7 +368,6 @@ function checkCommitRange(
   searchList: SearchList,
   range: readonly string[],
   identity: CommitCheck = new IdentityCheck(searchList),
-  exemptFor?: ContentExemption,
 ): Finding[] {
   const commits = gitText(['rev-list', ...range])
     .split(/\r?\n/)
@@ -509,7 +375,7 @@ function checkCommitRange(
   const memory = new ScanMemory();
   const gitleaks = new GitleaksBatch();
   const findings = commits.flatMap((commit) =>
-    checkCommit(searchList, commit, memory, identity, gitleaks, exemptFor),
+    checkCommit(searchList, commit, memory, identity, gitleaks),
   );
   findings.push(...gitleaks.scan());
   if (commits.length > 0) findings.push(...scanCommitsWithGitleaks(range));
@@ -640,12 +506,7 @@ function recordUpdate(update: PushUpdate): { readonly message: string } | Findin
 }
 
 /** pre-push: ref names, push rules, and every commit the destination does not have yet. */
-export function checkPush(
-  searchList: SearchList,
-  destination: string,
-  input: string,
-  reader: RecordReader | null = null,
-): Finding[] {
+export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
   for (const update of parsePushUpdates(input)) {
@@ -699,14 +560,7 @@ export function checkPush(
     // A record ref's commits carry the stores' identity and message instead of a noreply address.
     const identity =
       record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
-    // A verdict or role result names its router job by a UUID Temrax made: that one value is no
-    // session or thread identifier. Without the record reader there is no exemption.
-    const kind = record === null ? undefined : JOB_ID_KINDS.get(update.remoteRef);
-    const exemptFor =
-      kind === undefined || reader === null
-        ? undefined
-        : (content: Buffer) => jobIdExemption(reader, kind, content);
-    findings.push(...checkCommitRange(searchList, range, identity, exemptFor));
+    findings.push(...checkCommitRange(searchList, range, identity));
   }
   return findings;
 }
