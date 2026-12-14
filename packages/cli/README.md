@@ -363,10 +363,7 @@ carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmat
 obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
 reason, and nothing is written. An `adapter_refused` of the `node` adapter names in `checks` the
 check it could not plan and why (`launcher_unknown` for a project tool whose identity the lockfile
-does not give exactly; row M7.6n). With `--gh` P finds the donor of the run's history (row M7.6b),
-carries the growth basis in the plan (the chosen entries of the donor's index with their scaffolds
-and base plans) and names the donor and the growth case in `history`; without it
-the run has no donor and every growth basis is `missing`. With `--remote` in place of
+does not give exactly). P plans from the current subject. With `--remote` in place of
 `--repository` (row M7.6e) P takes only Q and B: it reads Q's queue entry through `--gh` with
 `gate queue-run`'s reader, fetches Q, H and the published records from the remote into a
 repository of its own, and resolves the pull request, H and the contract chosen for H with G's own
@@ -376,7 +373,7 @@ steps; the contract head comes from the published contract store. A step that fa
 moment P read Q's entry current. The three subject options come all three or not at all; given
 with `--remote` they must agree with what P resolved, else `subject_mismatch` names both. Every
 option form is checked before anything is read. G's `gate queue-run` takes
-`--history-out` with the other stage 1b options and writes the run's history artifact there.
+`--history-out` with the other stage 1b options and writes only the current store tips and manifest there.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
 the named surfaces, and the approver types the account. The record is written only for an account
