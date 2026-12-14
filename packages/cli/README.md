@@ -302,31 +302,31 @@ null without the option).
 
 ```text
 temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
-            --contract <file> --green <digest> --checkout <worktree> [--git <file>]
+            [--contract <file>] --green <digest> --checkout <worktree> [--git <file>]
 temrax gate --vcs github --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --contract <file> --green <digest> --gh <file> [--git <file>]
+            --pull-request <n> [--contract <file>] --green <digest> --gh <file> [--git <file>]
 temrax gate accept --repository <bare repository> --repository-name <owner/name>
             --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
             [--vcs github --gh <file>]
 temrax gate records --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --base <commit> --head <commit> --contract <file> [--git <file>]
+            --pull-request <n> --base <commit> --head <commit> [--contract <file>] [--git <file>]
 temrax gate queue-plan --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --base <B> --head <H> --group <Q> --contract <file>
+            --pull-request <n> --base <B> --head <H> --group <Q> [--contract <file>]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
             --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
             [--gh <file>]
 temrax gate queue-plan --remote <https URL or full path> --repository-name <owner/name>
-            --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> --contract <file>]
+            --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> [--contract <file>]]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
             --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
 `--repository` is the bare repository of the local VCS adapter, which holds the pull request, its
-commits and every record. `--contract` is the contract head file `temrax verify` took; the operator
-names it, and the output names its package and digest (a text rule of single-user mode, see the
-note). `--green` is the green record of the delivery's verify run. `--checkout` is a worktree of the
-repository at the pull request's head, with nothing changed: the recheck reads its files.
+commits and every record. The single-user queue uses repository scope without `--contract`.
+Team submissions require a contract head, and every changed path must fall inside its scope.
+The standalone gate reads the green record named by `--green` and rechecks the clean worktree
+named by `--checkout`.
 
 With `--vcs github` ([design note](../../docs/design/vcs-github.md)) the pull request is read from
 GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and `--repository` is
@@ -343,16 +343,12 @@ of a required gate (`mergeGovernance.gate.effectLevel`) that is still current, b
 head and tree the decision names. An observing gate records `would-merge` or `would-block` and never
 merges. There is no option that skips a check, and no command `merge`.
 
-`gate records` runs before a pull request enters the merge queue
-([design note](../../docs/design/published-records.md)). With the configuration at `--base` (both
-commit options take full commit IDs of the repository), it writes the contract choice of
-`--contract` for `--head` to `refs/temrax/choices`, and then checks the published stores: the
-verdicts, the role results, the contract choices and the contract store, each whole, in the store
-form, only grown, every record read exactly and of `--repository-name`. It answers every published
-ref with its tip and pushes nothing; the caller publishes exactly those tips. A contract the
-contract store does not hold, another contract for a head that has a choice, and every refusal of
-the check exit 1 with `outcome: refused` and the `reason` (`code`, `ref`, `detail`); 0 is `checked`
-with `choice`, `tips` and `counts`; 3 a refusal of the command line, the base or the head.
+`gate records` checks the [published stores](../../docs/design/published-records.md) before
+enqueue. Both commit options take full IDs. In single-user mode omit `--contract` for the default
+head. The answer has `choice: null` and the command writes no choice. A team supplies the
+authorized contract, which the command binds to the head in `refs/temrax/choices`. A missing or
+conflicting choice stops the submission. A successful check returns the tips to publish and
+the record counts. The caller pushes exactly those tips.
 
 `gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
 1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").
@@ -567,15 +563,15 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
 ## `temrax verify`
 
 ```text
-temrax verify plan    --repository <dir> --base <commit> --contract <file> [tools]
-temrax verify approve --repository <dir> --base <commit> --contract <file> [tools]
+temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
+temrax verify approve --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
 temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
                       [tools] --approver-profile <id> --evidence <path>:<line>...
                       [--exclude <group>]...
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
-temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
+temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approval <digest>
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
@@ -590,10 +586,11 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 
 `verify` composes `@temrax/verify`; the design note is
 [verify-command.md](../../docs/design/verify-command.md). `--repository` is the candidate checkout,
-its `HEAD` the candidate; `--base` is the expected base as a full object ID. `--contract` names a
-contract head file: a regular file of at most 64 KiB of UTF-8, read with the record reader of
-`@temrax/schema/verify` (`contract_unreadable`, `contract_refused`). Git and the tools are fully
-qualified paths, never looked up on the search path; Git defaults to its usual place, `node` to the
+its `HEAD` the candidate and `--base` the expected base commit. Single-user `plan`, `approve`
+and `run` default to repository scope. Teams supply `--contract` as a regular UTF-8 file
+of at most 64 KiB. The record reader rejects an unreadable or invalid contract
+(`contract_unreadable`, `contract_refused`). Git and tool paths must be fully qualified.
+Git defaults to its usual place, `node` to the
 Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
 `--exclude` are list options.
 
