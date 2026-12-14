@@ -15,7 +15,7 @@ import {
   startAggregate,
 } from '../src/index.ts';
 import { recorded } from './support/verification-cases.ts';
-import { decisions } from './support/approved.ts';
+import { decisions, withTeamApprovals } from './support/approved.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
 import { buildStep, testStep, toyGroups } from './support/world.ts';
 
@@ -96,11 +96,15 @@ const host = '3'.repeat(64);
 
 async function aggregateWorld(
   context: Parameters<typeof verificationWorld>[0],
-  mode?: 'required' | 'observing',
+  mode?: 'required' | 'observing' | 'team',
 ) {
   const world = await verificationWorld(
     context,
-    mode ? { configuration, verify: { effectLevel: mode } } : {},
+    mode === 'team'
+      ? withTeamApprovals
+      : mode
+        ? { configuration, verify: { effectLevel: mode } }
+        : {},
   );
   const { toy, base, head } = world.world;
   const repository = { repository: toy.repository, git: toy.git };
@@ -164,7 +168,7 @@ test('a green run over the whole window moves the marker to its candidate', asyn
 });
 
 test('a green run whose approval excluded a group checked less than the window: the marker stays', async (t) => {
-  const { world, markers, start } = await aggregateWorld(t);
+  const { world, markers, start } = await aggregateWorld(t, 'team');
   const answer = inventoryAnswer(world.world.plan);
   const { scaffold } = await world.approveCounted(answer);
   const narrowed = await world.world.approve(
