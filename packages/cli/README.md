@@ -302,31 +302,31 @@ null without the option).
 
 ```text
 temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
-            --contract <file> --green <digest> --checkout <worktree> [--git <file>]
+            [--contract <file>] --green <digest> --checkout <worktree> [--git <file>]
 temrax gate --vcs github --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --contract <file> --green <digest> --gh <file> [--git <file>]
+            --pull-request <n> [--contract <file>] --green <digest> --gh <file> [--git <file>]
 temrax gate accept --repository <bare repository> --repository-name <owner/name>
             --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
             [--vcs github --gh <file>]
 temrax gate records --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --base <commit> --head <commit> --contract <file> [--git <file>]
+            --pull-request <n> --base <commit> --head <commit> [--contract <file>] [--git <file>]
 temrax gate queue-plan --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> --base <B> --head <H> --group <Q> --contract <file>
+            --pull-request <n> --base <B> --head <H> --group <Q> [--contract <file>]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
-            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
+            [--parts] [--pin-tag <pin-n>] --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
             [--gh <file>]
 temrax gate queue-plan --remote <https URL or full path> --repository-name <owner/name>
-            --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> --contract <file>]
+            --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> [--contract <file>]]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
-            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
+            [--parts] [--pin-tag <pin-n>] --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
 `--repository` is the bare repository of the local VCS adapter, which holds the pull request, its
-commits and every record. `--contract` is the contract head file `temrax verify` took; the operator
-names it, and the output names its package and digest (a text rule of single-user mode, see the
-note). `--green` is the green record of the delivery's verify run. `--checkout` is a worktree of the
-repository at the pull request's head, with nothing changed: the recheck reads its files.
+commits and every record. The single-user queue uses repository scope without `--contract`.
+Team submissions require a contract head, and every changed path must fall inside its scope.
+The standalone gate reads the green record named by `--green` and rechecks the clean worktree
+named by `--checkout`.
 
 With `--vcs github` ([design note](../../docs/design/vcs-github.md)) the pull request is read from
 GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and `--repository` is
@@ -343,25 +343,24 @@ of a required gate (`mergeGovernance.gate.effectLevel`) that is still current, b
 head and tree the decision names. An observing gate records `would-merge` or `would-block` and never
 merges. There is no option that skips a check, and no command `merge`.
 
-`gate records` runs before a pull request enters the merge queue
-([design note](../../docs/design/published-records.md)). With the configuration at `--base` (both
-commit options take full commit IDs of the repository), it writes the contract choice of
-`--contract` for `--head` to `refs/temrax/choices`, and then checks the published stores: the
-verdicts, the role results, the contract choices and the contract store, each whole, in the store
-form, only grown, every record read exactly and of `--repository-name`. It answers every published
-ref with its tip and pushes nothing; the caller publishes exactly those tips. A contract the
-contract store does not hold, another contract for a head that has a choice, and every refusal of
-the check exit 1 with `outcome: refused` and the `reason` (`code`, `ref`, `detail`); 0 is `checked`
-with `choice`, `tips` and `counts`; 3 a refusal of the command line, the base or the head.
+`gate records` checks the [published stores](../../docs/design/published-records.md) before
+enqueue. Both commit options take full IDs. In single-user mode omit `--contract` for the default
+head. The answer has `choice: null` and the command writes no choice. A team supplies the
+authorized contract, which the command binds to the head in `refs/temrax/choices`. A missing or
+conflicting choice stops the submission. A successful check returns the tips to publish and
+the record counts. The caller pushes exactly those tips.
+
+Partitioned plans (`--parts`) identify the tool by its full `--pin-commit`. The older unpartitioned
+format also requires `--pin-tag`. A label cannot substitute for a commit.
 
 `gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
 1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").
-P chooses the architect's confirmation for `--head` from the approval store at `--base`, plans
-the group commit `--group` from a read-only work tree of it, executing none of its files, and
-writes `--out`, which must not exist: `manifest.json` (`ci-verify-plan`) and the records it
-carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmation, the number of
-obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
-reason, and nothing is written. An `adapter_refused` of the `node` adapter names in `checks` the
+P plans at `--group` from a read-only worktree without executing the candidate. The protected base
+sets the mode. A single-user plan includes every selected group. A team plan needs a matching
+architect confirmation for `--head` and may exclude only eligible groups. P creates `--out` with
+`manifest.json` and its records under `evidence/<sha256>`. Exit 0 reports `planned` with the
+manifest digest and either `selection: full` or the team confirmation. Exit 1 reports `unplanned`
+and writes nothing. A Node `adapter_refused` names in `checks` the
 check it could not plan and why (`launcher_unknown` for a project tool whose identity the lockfile
 does not give exactly). P plans from the current subject. With `--remote` in place of
 `--repository` (row M7.6e) P takes only Q and B: it reads Q's queue entry through `--gh` with
@@ -567,15 +566,15 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
 ## `temrax verify`
 
 ```text
-temrax verify plan    --repository <dir> --base <commit> --contract <file> [tools]
-temrax verify approve --repository <dir> --base <commit> --contract <file> [tools]
+temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
+temrax verify approve --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
 temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
                       [tools] --approver-profile <id> --evidence <path>:<line>...
                       [--exclude <group>]...
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
-temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
+temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approval <digest>
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
@@ -590,10 +589,11 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 
 `verify` composes `@temrax/verify`; the design note is
 [verify-command.md](../../docs/design/verify-command.md). `--repository` is the candidate checkout,
-its `HEAD` the candidate; `--base` is the expected base as a full object ID. `--contract` names a
-contract head file: a regular file of at most 64 KiB of UTF-8, read with the record reader of
-`@temrax/schema/verify` (`contract_unreadable`, `contract_refused`). Git and the tools are fully
-qualified paths, never looked up on the search path; Git defaults to its usual place, `node` to the
+its `HEAD` the candidate and `--base` the expected base commit. Single-user `plan`, `approve`
+and `run` default to repository scope. Teams supply `--contract` as a regular UTF-8 file
+of at most 64 KiB. The record reader rejects an unreadable or invalid contract
+(`contract_unreadable`, `contract_refused`). Git and tool paths must be fully qualified.
+Git defaults to its usual place, `node` to the
 Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
 `--exclude` are list options.
 
@@ -604,9 +604,8 @@ installed package is the one the plan names; the answer names how each bound (`l
 obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
 the environment profile the plan binds.
 
-**The confirmation (stage 1b, REQ-VERIFY-024).** `confirm` is the architect's, run in the architect's
-own session. `--repository` is the records repository and holds both commits; `--head` is the pull
-request's head.
+**Team confirmation (REQ-VERIFY-024).** Only teams use `confirm` and `confirmation`.
+The architect runs `confirm` against the records repository that holds the base and `--head`.
 
 - It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
   not merge cleanly. Git's own merge forms it in a scratch repository that reads the repository's
@@ -614,10 +613,8 @@ request's head.
   configuration is checked first (`unsafe_git_configuration`, as for a plan). Only a clean merge
   writes its objects into the repository.
 - It refuses any changed path outside the contract's scope (`contract_scope`), before anything runs.
-- It then plans and counts a detached worktree of that merge, which it removes again. It stores a
-  version-2 plan approval under the base's approval ref, as `approve` stores version 1: the
-  architect role with `--approver-profile` as its model profile, and the subject (base, head and the
-  merge's tree). The binding names the merge commit, whose parents are the base and the head.
+- It plans the predicted merge in a temporary worktree. The team approval binds the acting
+  account, the base, the head, the merge tree and the selection.
 
 `confirmation` plans and writes nothing, the merge's objects included. It answers whether such an
 approval is stored for exactly this base, head, the merge's tree and the contract:
@@ -626,7 +623,7 @@ approval is stored for exactly this base, head, the merge's tree and the contrac
 - exit 1, `unconfirmed`, with `confirmation_missing` or `merge_conflict`.
 
 A store with a record the reader refuses, or a commit that does not resolve, is a refusal
-(`verify_refused`), never `confirmation_missing`. It is the question the gate launcher asks before the enqueue, from a later row on.
+(`verify_refused`), never `confirmation_missing`.
 
 **The queue run's V (stage 1b).** `queue-run` is job V of the merge queue run. `--repository` is
 its checkout of the group commit (`checkout_mismatch` otherwise), `--plan` P's artifact folder of
@@ -662,10 +659,9 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    0 leaves its step `failed` in the inventory. The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
    `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
    cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
-2. **Approve**: a single-user approval by the role `architect` with `--approver-profile`, every
-   group decided `run` (reason `fixed`, `risk`, `broad` or `affected`) except those
-   `--exclude` names (`unaffected`); a group the plan does not have or a mandatory group is
-   refused. Every decision names the `--evidence` lines, which admission checks at the bound head.
+2. **Approve** a local run with `--approver-profile`. Single-user mode runs every group. In team
+   mode only, `--exclude` may name a non-mandatory group in the plan. Every decision names
+   the `--evidence` lines that admission checks at the bound head.
    The approval retains the `within` value required by its format. The command stores the
    approval and its inputs under the approval ref and prints the digest.
 3. **Run** uses `--approval` to admit the plan and execute every

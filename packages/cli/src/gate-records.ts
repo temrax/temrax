@@ -3,7 +3,14 @@
 // (`docs/design/published-records.md`). It answers each published ref with its tip; it never
 // pushes. The caller (the launcher of the own gate) publishes exactly these tips.
 import { checkPublishedRecords, writeContractChoice, type PublishedRefusal } from '@temrax/gate';
-import { recordDigest, resolveCommit, VerifyRefusal, type GitRepository } from '@temrax/verify';
+import {
+  recordDigest,
+  repositoryHead,
+  usesRepositoryHead,
+  resolveCommit,
+  VerifyRefusal,
+  type GitRepository,
+} from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -44,7 +51,9 @@ export async function gateRecords(argv: readonly string[], host: Host): Promise<
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
   const base = commitValue(requiredValue(options, '--base'), '--base');
   const head = commitValue(requiredValue(options, '--head'), '--head');
-  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const path = options.value('--contract');
+  const contract =
+    path === undefined ? repositoryHead() : readContract(hostPath(host, path, '--contract'));
   if (contract.schemaVersion !== 2)
     throw new CliRefusal('contract_refused', 'only a version-2 contract head can be chosen');
   const digest = recordDigest(contract);
@@ -78,20 +87,25 @@ export async function gateRecords(argv: readonly string[], host: Host): Promise<
   };
   const refused = (reason: PublishedRefusal) =>
     out(EXIT.domainBlocked, { outcome: 'refused', reason });
-  const chosen = await writeContractChoice(git, config, {
-    repository: name,
-    pullRequest: number,
-    head,
-    contract: digest,
-  });
-  if (chosen.status === 'refused') return refused(chosen.reason);
+  const single = usesRepositoryHead(config, digest);
+  if (!single && path === undefined)
+    throw new CliRefusal('missing_option', 'team records require --contract');
+  const chosen = single
+    ? null
+    : await writeContractChoice(git, config, {
+        repository: name,
+        pullRequest: number,
+        head,
+        contract: digest,
+      });
+  if (chosen?.status === 'refused') return refused(chosen.reason);
   const checked = await checkPublishedRecords(git, config, name);
   if (checked.status === 'refused') return refused(checked.reason);
   const unauthorized = checked.unauthorizedContracts?.get(digest);
   if (unauthorized) return refused(unauthorized);
   return out(EXIT.passed, {
     outcome: 'checked',
-    choice: { digest: chosen.digest, repeated: chosen.repeated },
+    choice: chosen === null ? null : { digest: chosen.digest, repeated: chosen.repeated },
     tips: checked.tips,
     counts: checked.counts,
   });

@@ -33,14 +33,7 @@ import {
   type LauncherInput,
   type LauncherSeams,
 } from '../pinned-gate.ts';
-import {
-  CONFIG_PATH,
-  inside,
-  KEEPER_RUNTIME_PATH,
-  PIN_PATH,
-  StarterRefusal,
-  tagCommitOf,
-} from '../pinned-review.ts';
+import { CONFIG_PATH, inside, KEEPER_RUNTIME_PATH, PIN_PATH } from '../pinned-review.ts';
 import { testSearchList } from './support/search-list.ts';
 
 const GIT =
@@ -121,7 +114,7 @@ interface World {
   rebase(files: Record<string, string | Buffer>): string;
 }
 
-// origin holds the pinned commit A with tag pin-1 and the base B on main (the launcher's files,
+// origin holds the pinned commit A without a tag and the base B on main (the launcher's files,
 // the pin record naming A, the configuration). The records repository is a clone; the tool clone
 // stands at A with its keeper runtime. With `recordsCommand`, A holds the records command's file.
 function world(
@@ -155,9 +148,8 @@ function world(
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'base');
   const base = git(source, 'rev-parse', 'HEAD');
-  git(source, 'tag', '-a', 'pin-1', '-m', 'first pin', pinned);
   git(source, 'remote', 'add', 'origin', remote);
-  git(source, 'push', '-q', 'origin', 'main', 'refs/tags/pin-1');
+  git(source, 'push', '-q', 'origin', 'main');
   const records = join(root, 'records');
   git(root, 'clone', '-q', remote, records);
   const tool = join(root, 'tool');
@@ -178,7 +170,6 @@ function world(
       repository: records,
       contract: join(root, 'contract.json'),
       tool,
-      precedingTool: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
       ...fields,
@@ -372,23 +363,11 @@ test('an observing gate never blocks the enqueue: a would-block and a failing ga
   }
 });
 
-test('recovery case 3: an unknown pin refuses before any write and any gate; nothing is judged or enqueued', (t) => {
+test('an unknown commit pin refuses before a gate or enqueue', (t) => {
   const cases: [string, (w: World) => string][] = [
-    // The base names a pin whose tag this host and origin do not know.
     [
-      'tag_missing_local',
-      (w) =>
-        w.rebase({
-          [PIN_PATH]: `${JSON.stringify({ schemaVersion: 1, tag: 'pin-2', commit: w.pinned })}\n`,
-        }),
-    ],
-    // The tag is gone at origin.
-    [
-      'tag_missing_remote',
-      (w) => {
-        git(w.remote, 'tag', '-d', 'pin-1');
-        return w.base;
-      },
+      'pin_not_on_main',
+      (w) => w.rebase({ [PIN_PATH]: JSON.stringify({ schemaVersion: 2, commit: 'a'.repeat(40) }) }),
     ],
     // The tool checkout stands elsewhere.
     [
@@ -532,33 +511,13 @@ test('a change the tool checkout hides from status makes the pin unknown', (t) =
   }
 });
 
-test('folder containment and the tag advertisement are read exactly', () => {
+test('folder containment is checked by path components', () => {
   const records = resolve('records');
   assert.equal(inside(records, join(records, '..tool')), true);
   assert.equal(inside(records, join(records, 'sub', 'tool')), true);
   assert.equal(inside(records, records), true);
   assert.equal(inside(records, resolve('tool')), false);
   assert.equal(inside(records, resolve('..', 'tool')), false);
-  const pinned = 'a'.repeat(40);
-  const tagObject = 'b'.repeat(40);
-  const other = 'c'.repeat(40);
-  assert.equal(
-    tagCommitOf(`${tagObject}\trefs/tags/pin-1\n${pinned}\trefs/tags/pin-1^{}\n`, 'pin-1'),
-    pinned,
-  );
-  assert.equal(tagCommitOf(`${pinned}\trefs/tags/pin-1\n`, 'pin-2'), null);
-  for (const listed of [
-    `${other}\trefs/tags/pin-1^{}\n${pinned}\trefs/tags/pin-1^{}\n`,
-    `${pinned}\trefs/tags/pin-1\n${other}\trefs/tags/pin-1\n`,
-    `${pinned} refs/tags/pin-1\n`,
-    `${pinned}\trefs/heads/main\n`,
-    `${pinned.slice(1)}\trefs/tags/pin-1\n`,
-  ])
-    assert.throws(
-      () => tagCommitOf(listed, 'pin-1'),
-      (error: Error) => error instanceof StarterRefusal && error.code === 'tag_unverified',
-      listed,
-    );
 });
 
 test('a tool checkout whose Git reads another work tree makes the pin unknown', (t) => {
@@ -855,12 +814,13 @@ test('records: a hook finding pushes nothing of the set; a remote the local stor
   assert.equal(launch(w.input(), searchList(t), grown.seams, OWN), 0);
   assert.equal(grown.record.lines[0]?.records.status, 'published');
   assert.match(remoteRecords(w), new RegExp(`refs/temrax/verdicts ${second}`));
-  // The remote moves to a chain the local store does not hold: diverged, nothing pushed.
+  // Advance two independent children of round 2. Neither may replace the other.
   const other = join(w.root, 'other');
   git(w.root, 'clone', '-q', w.remote, other);
   const foreignTree = git(other, 'mktree');
-  const foreign = git(other, 'commit-tree', foreignTree, '-m', 'temrax verdict');
-  git(other, 'push', '-q', '--force', 'origin', `${foreign}:refs/temrax/verdicts`);
+  git(other, 'fetch', '-q', 'origin', 'refs/temrax/verdicts');
+  const foreign = git(other, 'commit-tree', foreignTree, '-p', second, '-m', 'temrax verdict');
+  git(other, 'push', '-q', 'origin', `${foreign}:refs/temrax/verdicts`);
   storeCommit(w, 'refs/temrax/verdicts', 'round 3');
   const diverged = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
   assert.equal(launch(w.input(), searchList(t), diverged.seams, OWN), 0);
@@ -1176,7 +1136,6 @@ test('confirmation: the pin is read at its commit; a pin commit the tool cannot 
     base: w.base,
     pin: { tag: 'pin-1', commit },
     tool: realTool(w),
-    recovery: null,
   });
   // The twin: the pin's own commit holds the query's file, so the query is asked.
   assert.deepEqual(checkConfirmation(input, prepared(w.pinned), run), {
@@ -1206,7 +1165,6 @@ test('confirmation: the pin is read at its commit; a pin commit the tool cannot 
         base: bare.base,
         pin: { tag: 'pin-1', commit: bare.pinned },
         tool: realTool(bare),
-        recovery: null,
       },
       run,
     ),
@@ -1249,7 +1207,6 @@ test('confirmation: a replace ref in the tool clone does not change what the pin
     base: w.base,
     pin: { tag: 'pin-1', commit: w.pinned },
     tool: realTool(w),
-    recovery: null,
   });
   const tool = (w: World, ...args: string[]) =>
     spawnSync(GIT, ['-C', realTool(w), ...args], { encoding: 'utf8' }).stdout.trim();

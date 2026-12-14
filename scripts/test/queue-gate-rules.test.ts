@@ -1,11 +1,12 @@
 // The accepted rule sets of `main` (scripts/ci/queue-rules.ts): S0 and S1, chosen by the stage plan
-// record `queue-gate`, and the repaired state; admission and `main-audit`. Invented answers only.
+// record `queue-gate`, for admission and audit. Invented answers only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { PlanRefused, plan, type PlanSources } from '../ci/plan.ts';
 import {
   REQUIRED_WORKFLOW,
+  auditRepair,
   queueGateStage,
   queueProblem,
   type QueueContext,
@@ -38,35 +39,19 @@ const S1_ENTRY = { repository_id: REPOSITORY_ID, path: REQUIRED_WORKFLOW, ref: '
 const S0 = BASE_RULES;
 const S1 = withWorkflows(S1_ENTRY);
 const S1_NULL_SHA = withWorkflows({ ...S1_ENTRY, sha: null });
-const REPAIRED = withWorkflows({ ...S1_ENTRY, ref: 'refs/heads/repair', sha: REPAIR });
+const REDIRECT = withWorkflows({ ...S1_ENTRY, ref: 'refs/heads/repair', sha: REPAIR });
 
-const context = (stage: QueueContext['stage'], use: QueueContext['use']): QueueContext => ({
+const context = (stage: QueueContext['stage']): QueueContext => ({
   repositoryId: REPOSITORY_ID,
   stage,
-  use,
 });
 
 test('sets: observing accepts S0 and S1, required only S1, for admission and audit alike', () => {
-  for (const use of ['admission', 'audit'] as const) {
-    assert.equal(queueProblem(S0, context('observing', use)), undefined);
-    assert.equal(queueProblem(S1, context('observing', use)), undefined);
-    assert.equal(queueProblem(S1_NULL_SHA, context('observing', use)), undefined);
-    assert.equal(queueProblem(S1, context('required', use)), undefined);
-    assert.match(
-      queueProblem(S0, context('required', use)) ?? '',
-      /although the queue gate is required/,
-    );
-  }
-});
-
-test('sets: the repaired state is admitted in every stage and is a finding of the audit', () => {
-  for (const stage of ['observing', 'required'] as const) {
-    assert.equal(queueProblem(REPAIRED, context(stage, 'admission')), undefined);
-    assert.match(
-      queueProblem(REPAIRED, context(stage, 'audit')) ?? '',
-      /pinned to a repair commit/,
-    );
-  }
+  assert.equal(queueProblem(S0, context('observing')), undefined);
+  assert.equal(queueProblem(S1, context('observing')), undefined);
+  assert.equal(queueProblem(S1_NULL_SHA, context('observing')), undefined);
+  assert.equal(queueProblem(S1, context('required')), undefined);
+  assert.match(queueProblem(S0, context('required')) ?? '', /although the queue gate is required/);
 });
 
 test('sets: any other workflows rule is refused, as today', () => {
@@ -74,8 +59,10 @@ test('sets: any other workflows rule is refused, as today', () => {
     withWorkflows(),
     withWorkflows(S1_ENTRY, S1_ENTRY),
     withWorkflows({ ...S1_ENTRY, repository_id: REPOSITORY_ID + 1 }),
-    withWorkflows({ ...S1_ENTRY, path: '.github/workflows/queue-gate-shadow.yml' }),
+    withWorkflows({ ...S1_ENTRY, path: '.github/workflows/other.yml' }),
     withWorkflows({ ...S1_ENTRY, ref: 'refs/heads/other' }),
+    REDIRECT,
+    withWorkflows({ ...S1_ENTRY, sha: REPAIR }),
     withWorkflows({ ...S1_ENTRY, sha: 'short' }),
     withWorkflows({ ...S1_ENTRY, extra: true }),
     [...S1, S1.at(-1)],
@@ -83,11 +70,7 @@ test('sets: any other workflows rule is refused, as today', () => {
   ];
   for (const rules of refused)
     for (const stage of ['observing', 'required'] as const)
-      assert.notEqual(
-        queueProblem(rules, context(stage, 'admission')),
-        undefined,
-        JSON.stringify(rules),
-      );
+      assert.notEqual(queueProblem(rules, context(stage)), undefined, JSON.stringify(rules));
 });
 
 test('sets: ci-gate must be bound to GitHub Actions; its twin is', () => {
@@ -108,11 +91,8 @@ test('sets: ci-gate must be bound to GitHub Actions; its twin is', () => {
     },
   ];
   for (const rules of [unbound, otherApp])
-    assert.match(
-      queueProblem(rules, context('observing', 'audit')) ?? '',
-      /not bound to GitHub Actions/,
-    );
-  assert.equal(queueProblem(S0, context('observing', 'audit')), undefined);
+    assert.match(queueProblem(rules, context('observing')) ?? '', /not bound to GitHub Actions/);
+  assert.equal(queueProblem(S0, context('observing')), undefined);
 });
 
 test('stage: the last queue-gate record of the stage plan; none is observing; another form throws', () => {
@@ -187,7 +167,7 @@ test('admission reads the stage at the commit it checks: required refuses S0, it
   });
   await assert.rejects(admission(required, S0), PlanRefused);
   assert.equal((await admission(required, S1)).admission?.admitted, true);
-  assert.equal((await admission(required, REPAIRED)).admission?.admitted, true);
+  await assert.rejects(admission(required, REDIRECT), PlanRefused);
   assert.equal((await admission('{}', S0)).admission?.admitted, true);
   await assert.rejects(admission(undefined, S0), PlanRefused);
   await assert.rejects(admission('not json', S0), PlanRefused);
@@ -226,4 +206,31 @@ test('admission without the repository ID admits nothing; a merge group needs no
     sources,
   );
   assert.equal(group.event, 'merge_group');
+});
+
+test('the push audit names only a repair under the preceding single-user base', () => {
+  function marked(mode: string, paths: string) {
+    return auditRepair((args) => {
+      if (args[0] === 'diff-tree') {
+        assert.deepEqual(args, [
+          'diff-tree',
+          '--no-commit-id',
+          '--no-renames',
+          '--name-only',
+          '-r',
+          '-z',
+          'HEAD',
+          '--',
+        ]);
+        return paths;
+      }
+      assert.deepEqual(args, ['show', 'HEAD^1:temrax.config.json']);
+      return JSON.stringify({ operation: { mode } });
+    });
+  }
+  const pin = 'temrax.pin.json\0';
+  assert.equal(marked('single-user', pin), true);
+  assert.equal(marked('team', pin), false);
+  assert.equal(marked('single-user', pin + 'packages/tool.ts\0'), false);
+  assert.equal(marked('single-user', ''), false);
 });

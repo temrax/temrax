@@ -75,7 +75,7 @@ function configText(stage: Stage, effect: Effect): string {
   })}\n`;
 }
 
-const PINS: readonly Pin[] = ['known', 'unknown-tag', 'malformed-record'];
+const PINS: readonly Pin[] = ['known', 'off-history', 'malformed-record'];
 const STAGES: readonly Stage[] = ['observing', 'required', 'none', 'accepted'];
 const EFFECTS: readonly Effect[] = ['observing', 'required', 'absent'];
 
@@ -103,8 +103,8 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
         const record =
           pin === 'known'
             ? { schemaVersion: 1, tag: 'pin-1', commit: pinned }
-            : pin === 'unknown-tag'
-              ? { schemaVersion: 1, tag: 'pin-9', commit: pinned }
+            : pin === 'off-history'
+              ? { schemaVersion: 2, commit: 'e'.repeat(40) }
               : { schemaVersion: 1, tag: 'latest' };
         write(source, PIN_PATH, `${JSON.stringify(record)}\n`);
         write(source, CONFIG_PATH, configText(stage, effect));
@@ -259,7 +259,6 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       repository: records,
       contract: join(root, 'contract.json'),
       tool,
-      precedingTool: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
     };

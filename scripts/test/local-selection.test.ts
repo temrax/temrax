@@ -42,7 +42,7 @@ function planFor(changes: string[], extra: Record<string, string> = {}) {
   return localPlan(changes, { files: Object.keys(contents), read: (file) => contents[file]! });
 }
 
-for (const name of ['queue-gate-v4-gegenprobe', 'config-version-guard', 'observation-trigger']) {
+for (const name of ['queue-gate-v5-workflow', 'config-version-guard', 'observation-trigger']) {
   test(`a new ${name} that lists a folder runs the selector guard locally`, () => {
     const file = `scripts/test/${name}.test.ts`;
     // A listing in the invented file only. This test does not enumerate the repository.

@@ -143,7 +143,8 @@ export interface StarterInput {
 }
 
 export interface Pin {
-  readonly tag: string;
+  /** A legacy record may name a label. Tool selection always uses the commit. */
+  readonly tag?: string;
   readonly commit: string;
 }
 
@@ -385,17 +386,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export function parsePin(value: unknown): Pin {
-  if (
-    !isRecord(value) ||
-    Object.keys(value).sort().join(',') !== 'commit,schemaVersion,tag' ||
-    value.schemaVersion !== 1 ||
-    typeof value.tag !== 'string' ||
-    !PIN_TAG.test(value.tag) ||
-    typeof value.commit !== 'string' ||
-    !OBJECT_ID.test(value.commit)
-  )
-    throw new StarterRefusal('pin_invalid', 'the pin record at the base has not the pin form');
-  return { tag: value.tag, commit: value.commit };
+  if (isRecord(value) && typeof value.commit === 'string' && OBJECT_ID.test(value.commit)) {
+    const keys = Object.keys(value).sort().join(',');
+    if (value.schemaVersion === 2 && keys === 'commit,schemaVersion')
+      return { commit: value.commit };
+    if (
+      value.schemaVersion === 1 &&
+      keys === 'commit,schemaVersion,tag' &&
+      typeof value.tag === 'string' &&
+      PIN_TAG.test(value.tag)
+    )
+      return { tag: value.tag, commit: value.commit };
+  }
+  throw new StarterRefusal('pin_invalid', 'the base needs an exact pin record');
 }
 
 // The stage of the router, from the base configuration: both paths need it in use. Only the exact
@@ -540,7 +543,7 @@ export function choosePath(config: unknown, pin: Pin): Decision {
     : undefined;
   const reviewStage = isRecord(review) && typeof review.stage === 'string' ? review.stage : null;
   const schemaVersion = isRecord(config) ? config.schemaVersion : undefined;
-  const inputs = { reviewStage, schemaVersion, pin: pin.tag };
+  const inputs = { reviewStage, schemaVersion, pin: pin.tag ?? pin.commit };
   if (reviewStage === null || !REVIEW_IN_USE.includes(reviewStage))
     return { path: 'route', ...inputs };
   if (!reviewConfigured(schemaVersion))
@@ -548,7 +551,7 @@ export function choosePath(config: unknown, pin: Pin): Decision {
       'review_unconfigured',
       'the stage plan at the base names the review path; its configuration is older than version 5',
     );
-  if (Number(pin.tag.slice('pin-'.length)) <= LAST_ROUTE_ONLY_PIN)
+  if (pin.tag !== undefined && Number(pin.tag.slice('pin-'.length)) <= LAST_ROUTE_ONLY_PIN)
     throw new StarterRefusal('pin_without_review', `the tool of ${pin.tag} has no review path`);
   return { path: 'review', ...inputs };
 }
@@ -613,27 +616,20 @@ export function realDirectory(path: string, code: string): string {
   }
 }
 
-// The tag's commit at `origin`: the peeled line of an annotated tag, else the tag's own line.
-function remoteTagCommit(git: string, tool: string, tag: string): string | null {
-  const listed = gitText(git, tool, ['ls-remote', '--tags', 'origin']);
-  if (listed === null) throw new StarterRefusal('tag_unverified', 'origin could not be asked');
-  return tagCommitOf(listed, tag);
-}
-
-/**
- * The tag's commit in a tag advertisement of `git ls-remote --tags`: the peeled line of an
- * annotated tag, else the tag's own line. Every line is read exactly, and a ref named twice makes
- * the advertisement ambiguous: both refuse.
- */
-export function tagCommitOf(listed: string, tag: string): string | null {
-  const refs = new Map<string, string>();
-  for (const line of listed.split('\n').filter(Boolean)) {
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64})\t(refs\/tags\/\S+)$/u.exec(line);
-    if (match === null || refs.has(match[2]!))
-      throw new StarterRefusal('tag_unverified', 'origin answered a tag list that is not exact');
-    refs.set(match[2]!, match[1]!);
-  }
-  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
+/** Only a commit on the protected first-parent line can supply a judging tool.
+ * A commit introduced through a side parent is not a prior main state. */
+export function checkPinHistory(git: string, repository: string, base: string, pin: Pin): void {
+  const commits = gitText(git, repository, [
+    '--no-replace-objects',
+    'rev-list',
+    '--first-parent',
+    base,
+  ]);
+  if (!commits?.split('\n').includes(pin.commit))
+    throw new StarterRefusal(
+      'pin_not_on_main',
+      'the tool commit is outside the first-parent history of the base',
+    );
 }
 
 // Windows only: the keeper's pinned runtime is part of the clone's install procedure and is not in
@@ -654,12 +650,8 @@ function checkKeeperRuntime(tool: string, platform: NodeJS.Platform): void {
     );
 }
 
-/**
- * The pin checks every launcher of the pinned tool shares (the review starter and the gate
- * launcher): the tool checkout is clean and at the pinned commit, the pin tag names that commit here
- * and at `origin`, and on Windows the keeper runtime is installed. A failure refuses with the
- * check's code: the pin is unknown to this host.
- */
+/** Both launchers require a clean checkout at exactly the protected commit.
+ * On Windows the keeper runtime must be installed as well. */
 export function checkPinnedTool(
   git: string,
   tool: string,
@@ -702,16 +694,6 @@ export function checkPinnedTool(
       'tool_head_not_pinned',
       'the tool checkout is not at the pinned commit',
     );
-  const local = resolveCommit(git, tool, `refs/tags/${pin.tag}`);
-  if (local === null)
-    throw new StarterRefusal('tag_missing_local', 'the pin tag is missing locally');
-  if (local !== pin.commit)
-    throw new StarterRefusal('tag_moved_local', 'the local pin tag names another commit');
-  const remote = remoteTagCommit(git, tool, pin.tag);
-  if (remote === null)
-    throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
-  if (remote !== pin.commit)
-    throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
   checkKeeperRuntime(tool, platform);
 }
 
@@ -811,7 +793,7 @@ export function prepare(
   }
   const role = chooseRole(config, input.author, decision.path);
 
-  // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
+  checkPinHistory(git, repository, base, pin);
   checkPinnedTool(git, tool, pin, platform);
 
   const cli = join(tool, 'packages', 'cli', 'src', 'main.ts');

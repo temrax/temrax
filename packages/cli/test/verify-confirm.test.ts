@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { ContractHead } from '@temrax/schema/verify';
 import { readApproval } from '@temrax/verify';
 import { run } from '../src/cli.ts';
@@ -34,8 +35,41 @@ const confirmLine = (world: VerifyWorld, head: string, extra: readonly string[] 
   ...extra,
 ];
 
-test('confirm: the architect confirms the predicted merge; the approval names its subject, and the worktree is gone', async (t) => {
+function teamWorld(t: Parameters<typeof verifyWorld>[0]) {
+  const world = verifyWorld(t, { schemaVersion: 5, ...teamProject });
+  git(world, 'config', '--local', 'temrax.account', 'toy-owner');
+  return world;
+}
+
+test('single-user mode refuses confirmation before storing any record', async (t) => {
   const world = verifyWorld(t);
+  const head = headOf(world);
+  assert.equal(await run(confirmLine(world, head), world.host), EXIT.refused);
+  assert.equal(
+    await run(
+      [
+        'verify',
+        'confirmation',
+        '--repository',
+        world.repository,
+        '--base',
+        world.base,
+        '--head',
+        head,
+        '--contract',
+        world.contract,
+        '--git',
+        gitPath(),
+      ],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(git(world, 'for-each-ref', 'refs/temrax/approvals'), '');
+});
+
+test('confirm: the architect confirms the predicted merge; the approval names its subject, and the worktree is gone', async (t) => {
+  const world = teamWorld(t);
   const head = headOf(world);
   assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed);
   const line = world.line();
@@ -44,9 +78,13 @@ test('confirm: the architect confirms the predicted merge; the approval names it
   assert.deepEqual(line.subject, { base: world.base, head, tree });
   const approval = await readApproval(store(world), line.approval);
   assert.ok(approval !== null);
-  assert.equal(approval.schemaVersion, 2);
-  assert.deepEqual(approval.schemaVersion === 2 ? approval.subject : null, line.subject);
-  assert.deepEqual(approval.approver, { role: 'architect', profile: 'example-architect' });
+  assert.equal(approval.schemaVersion, 3);
+  assert.deepEqual(approval.schemaVersion === 3 ? approval.subject : null, line.subject);
+  assert.deepEqual(approval.approver, {
+    role: 'architect',
+    profile: 'example-architect',
+    account: 'toy-owner',
+  });
   assert.equal(approval.binding.base, world.base);
   assert.equal(approval.binding.tree, tree);
   // The binding names the predicted merge commit: the base and the head are its parents.
@@ -62,7 +100,7 @@ test('confirm: the architect confirms the predicted merge; the approval names it
 });
 
 test('confirm: an invalid head is refused before anything is stored; its twin above confirms', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   const without = confirmLine(world, head);
   without.splice(without.indexOf('--head'), 2);
@@ -79,7 +117,7 @@ test('confirm: an invalid head is refused before anything is stored; its twin ab
 });
 
 test('confirm: a head that does not merge cleanly into the base is refused', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   // Two branches off the base change the same line in two ways.
   const branch = (name: string, value: string) => {
     git(world, 'checkout', '--quiet', '-b', name, world.base);
@@ -107,7 +145,7 @@ test('confirm: a head that does not merge cleanly into the base is refused', asy
 });
 
 test("confirm: a changed path outside the contract's scope is refused; the whole repository's scope confirms", async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   const narrow = join(world.root, 'narrow-contract.json');
   writeFileSync(narrow, JSON.stringify({ ...CONTRACT, scope: ['docs/'] }));
@@ -122,7 +160,7 @@ test("confirm: a changed path outside the contract's scope is refused; the whole
 });
 
 test('confirmation: the stored confirmation is found for its subject and contract; another head or contract is unconfirmed', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   const status = (headValue: string, contract = world.contract) => [
     'verify',
@@ -196,7 +234,7 @@ const worktreeCount = (world: VerifyWorld) =>
     .filter((entry) => entry.startsWith('worktree ')).length;
 
 test('confirm: a replace object does not change what the worktree of the merge holds', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   const blob = git(world, 'rev-parse', `${head}:example.ts`);
   const real = git(world, 'cat-file', 'blob', blob);
@@ -218,7 +256,7 @@ test('confirm: a replace object does not change what the worktree of the merge h
 });
 
 test('confirm: a worktree a counted step locked is removed with its registration', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   let folder = '';
   const exit = await confirm(world.host, request(world, head), async (_host, checkout) => {
@@ -233,7 +271,7 @@ test('confirm: a worktree a counted step locked is removed with its registration
 });
 
 test("confirm and confirmation: the repository's own merge settings never decide the merge", async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const one = branchOff(world, 'one', '3');
   const two = branchOff(world, 'two', '4');
   const confirmOne = () => {
@@ -256,8 +294,7 @@ test("confirm and confirmation: the repository's own merge settings never decide
   git(world, 'config', 'merge.default', 'union');
   assert.equal(await run(confirmOne(), world.host), EXIT.refused);
   const refused = world.line();
-  assert.equal(refused.refusal, 'verify_refused');
-  assert.match(refused.message, /unsafe_git_configuration/u);
+  assert.equal(refused.refusal, 'unsafe_git_configuration');
   const query = [
     'verify',
     'confirmation',
@@ -282,7 +319,7 @@ test("confirm and confirmation: the repository's own merge settings never decide
 });
 
 test('confirmation: the query writes no object into the repository, for a clean merge or a conflict', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const one = branchOff(world, 'one', '3');
   const two = branchOff(world, 'two', '4');
   const clean = headOf(world);
@@ -313,7 +350,7 @@ test('confirmation: the query writes no object into the repository, for a clean 
 });
 
 test('confirmation: a store with a record the reader refuses is refused, never read past', async (t) => {
-  const world = verifyWorld(t);
+  const world = teamWorld(t);
   const head = headOf(world);
   assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed);
   const query = [

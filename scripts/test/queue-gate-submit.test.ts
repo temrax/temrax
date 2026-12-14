@@ -1,6 +1,6 @@
 // `pr submit` and the gate launcher wait for the pull request stage run of every workflow the
 // active rules of `main` require (scripts/checked-gh.ts, submitToQueue), and refuse without it.
-// Offline answers, including the job fields recorded for the version 4 switch.
+// Offline examples include the job fields of a live pull request.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -266,15 +266,15 @@ test('the recorded v4 jobs on the required path are green, all skipped stays pen
   assert.equal(requiredRunOf(runs, () => list('jobs', draft)).kind, 'pending');
 });
 
-test('submit takes the required run even beside a newer shadow with the same name', (t) => {
-  const shadow = requiredRun({
+test('submit takes the required run even beside a newer repository workflow with the same name', (t) => {
+  const ordinary = requiredRun({
     id: 201,
-    path: '.github/workflows/queue-gate-shadow.yml',
+    path: '.github/workflows/other.yml',
     workflow_id: 992,
     workflow_url: 'https://api.github.com/repos/o/r/actions/workflows/992',
   });
   const f = fixture(t, {
-    runs: [[shadow, requiredRun()]],
+    runs: [[ordinary, requiredRun()]],
     requiredJobs: (id) => {
       assert.equal(id, 200);
       return list('jobs', recordedJobs);
@@ -296,7 +296,7 @@ test('only the required run counts: a repository workflow at the same path, anot
     },
     { head_sha: 'b'.repeat(40) },
     { event: 'merge_group' },
-    { path: '.github/workflows/queue-gate-shadow.yml' },
+    { path: '.github/workflows/other.yml' },
     { pull_requests: [{ number: 8 }] },
     { head_branch: 'claude/other' },
   ]) {
@@ -372,13 +372,15 @@ test('an entry of another repository is refused before any run is read', (t) => 
 
 test('the active rules are read exactly; any other form blocks', () => {
   assert.deepEqual(requiredWorkflowEntries(rulesWith({ ...ENTRY, sha: null })), [
-    { path: REQUIRED, repositoryId: REPOSITORY_ID, ref: 'refs/heads/main', sha: null },
+    { path: REQUIRED, repositoryId: REPOSITORY_ID, ref: 'refs/heads/main' },
   ]);
   for (const answer of [
     '{}',
     '[{}]',
     '[{"type":"workflows","parameters":{}}]',
     rulesWith({ ...ENTRY, extra: 1 }),
+    rulesWith({ ...ENTRY, sha: HEAD }),
+    rulesWith({ ...ENTRY, ref: 'refs/heads/repair' }),
     rulesWith({ ...ENTRY, sha: 'short' }),
     '[{"type":"workflows","type":"x"}]',
   ])

@@ -2,7 +2,7 @@
 // checkout, installed from its lock file, and the start of its `temrax gate queue-run`.
 //
 // The tool is the pin's code, never the candidate's. The commit comes from the pin record at the
-// workflow's own commit; it is fetched by the pin's tag, which must name it, and checked out
+// workflow's protected base. It must be on the first-parent history of main and is checked out
 // detached into a folder of its own. A pinned commit without the queue command starts no gate.
 // The install runs without any token; the gate gets the job token as `GH_TOKEN` and nothing else
 // of the run's environment but `PATH` and `HOME`.
@@ -17,8 +17,6 @@ import { regularFileOf } from './tree.ts';
 
 /** The file of the pinned tool that holds `temrax gate queue-run`; a pin without it starts no gate. */
 export const QUEUE_COMMAND_PATH = 'packages/cli/src/gate-queue-run.ts';
-/** The ref of the wrapper's own checkout that the pin's tag is fetched into. */
-export const PIN_REF = 'refs/queue-gate/pin';
 export const INSTALL_TIMEOUT_MS = 5 * 60_000;
 export const GATE_TIMEOUT_MS = 10 * 60_000;
 /** V runs the obligations, the tests included: the job's own limit is the bound that matters. */
@@ -29,7 +27,7 @@ export const VERIFY_DOMAIN_BLOCKED = 1;
 export type ToolStep = 'fetch' | 'executables' | 'folders' | 'checkout' | 'install';
 
 export interface Pin {
-  readonly tag: string;
+  readonly tag?: string;
   readonly commit: string;
 }
 
@@ -89,8 +87,7 @@ export function pick(
 }
 
 /**
- * The tool checkout of the pin in `folder`, step by step: the pin's tag fetched and naming the
- * pinned commit; the commit holding the queue command (else `unsupported`); the executables found;
+ * The pinned commit must hold the queue command. Check the executables,
  * the tool folder and the gate's working folder both new; the detached checkout at that commit,
  * clean; the install from the lock file. The first step that fails names the tool unavailable.
  */
@@ -103,16 +100,6 @@ export function prepareTool(
 ): Tool {
   const unavailable = (step: ToolStep): Tool => ({ kind: 'unavailable', step });
 
-  const fetched = sources.git([
-    'fetch',
-    '--no-tags',
-    '--quiet',
-    'origin',
-    `+refs/tags/${pin.tag}:${PIN_REF}`,
-  ]);
-  if (fetched.status !== 0) return unavailable('fetch');
-  const peeled = sources.git(['rev-parse', '--verify', '--quiet', `${PIN_REF}^{commit}`]);
-  if (peeled.status !== 0 || text(peeled) !== pin.commit) return unavailable('fetch');
   const entry = sources.git(['ls-tree', '-z', pin.commit, '--', QUEUE_COMMAND_PATH]);
   if (entry.status !== 0) return unavailable('fetch');
   if (regularFileOf(entry.stdout.toString('utf8'), QUEUE_COMMAND_PATH) === null)
@@ -174,8 +161,7 @@ const stageOneBArguments = (stage: StageOneB): string[] => [
   stage.workflowRef,
   '--workflow-sha',
   stage.workflowSha,
-  '--pin-tag',
-  stage.pin.tag,
+  ...(stage.pin.tag === undefined ? [] : ['--pin-tag', stage.pin.tag]),
   '--pin-commit',
   stage.pin.commit,
 ];

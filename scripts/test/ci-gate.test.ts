@@ -32,7 +32,7 @@ const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 const BASE = 'c'.repeat(40);
 const REPOSITORY_ID = 1101;
-const AUDIT = { repositoryId: REPOSITORY_ID, stage: 'observing', use: 'audit' } as const;
+const AUDIT = { repositoryId: REPOSITORY_ID, stage: 'observing' } as const;
 
 const QUEUE_RULES = [
   { type: 'pull_request', parameters: {} },

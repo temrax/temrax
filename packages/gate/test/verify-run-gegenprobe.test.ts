@@ -19,7 +19,8 @@ import {
   type Dispatch,
   type GreenRecord,
   type GroupDecision,
-  type PlanApprovalV2,
+  type PlanApprovalV3,
+  type PlanSubject,
   type PlanBinding,
   type PlanScaffold,
   type StepRecord,
@@ -73,6 +74,9 @@ function reversedKeys(value: unknown): unknown {
 // ---------------------------------------------------------------------------------------------
 // The invented world: B, H, Q, T of the run, the confirmed subject, the steps and the contract.
 
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+type TeamConfirmation = PlanApprovalV3 & { readonly subject: PlanSubject };
+const actor = { role: 'architect', profile: 'toy-architect', account: 'toy-owner' } as const;
 const repository = 'toy-owner/toy-repo';
 const B = oid('base B');
 const H = oid('pull request head H');
@@ -181,9 +185,9 @@ interface WorldOptions {
   readonly planAttempt?: number;
   readonly mode?: 'observing' | 'required';
   /** The confirmation's growth, given the confirmed scaffold's digest. */
-  readonly growth?: (confirmedScaffold: string) => CaseGrowth;
+  readonly growth?: (confirmedScaffold: string) => CaseGrowth<typeof actor>;
   /** Changes the confirmation before it is sealed (its scaffold digest is set afterwards). */
-  readonly confirmation?: (approval: PlanApprovalV2) => PlanApprovalV2;
+  readonly confirmation?: (approval: TeamConfirmation) => TeamConfirmation;
   /** The contract head the confirmed scaffold is bound to; the server's by default. */
   readonly confirmedContract?: ContractHeadV2;
   /** The configuration digest the confirmed base plan names; the server's by default. */
@@ -197,7 +201,7 @@ interface World {
   readonly binding: PlanBinding;
   readonly confirmedPlan: BasePlan;
   readonly confirmedScaffold: PlanScaffold;
-  readonly confirmation: PlanApprovalV2;
+  readonly confirmation: TeamConfirmation;
   /** P's manifest and the records P's artifact carries, by digest. */
   readonly plan: CiVerifyPlan;
   readonly records: ReadonlyMap<string, string>;
@@ -257,7 +261,7 @@ function world(options: WorldOptions = {}): World {
           evidence,
         },
   );
-  const growth: CaseGrowth =
+  const growth: CaseGrowth<PlanApprovalV3['approver']> =
     options.growth?.(scaffoldDigest) ??
     (path === 'correspondence'
       ? {
@@ -270,15 +274,15 @@ function world(options: WorldOptions = {}): World {
           initial: scaffoldDigest,
           previous: null,
           decision: 'approved',
-          approver: { role: 'owner', profile: null },
+          approver: actor,
         });
-  const drafted: PlanApprovalV2 = {
-    schemaVersion: 2,
+  const drafted: TeamConfirmation = {
+    schemaVersion: 3,
     kind: 'plan-approval',
     binding: confirmedBinding,
     scaffold: scaffoldDigest,
-    mode: 'single-user',
-    approver: { role: 'architect', profile: 'toy-architect' },
+    mode: 'team',
+    approver: actor,
     decisions,
     growth,
     approvedAt: '2026-12-09T17:40:00Z',
@@ -340,7 +344,7 @@ function world(options: WorldOptions = {}): World {
 interface Derived {
   readonly scaffold: PlanScaffold;
   readonly scaffoldDigest: string;
-  readonly approval: PlanApprovalV2;
+  readonly approval: TeamConfirmation;
   readonly approvalDigest: string;
 }
 
@@ -349,7 +353,7 @@ function derive(w: World, inventory: CiCaseInventory): Derived {
   const scaffoldDigest = digestOf(scaffold);
   const confirmed = w.confirmation;
   // Build the expected server approval from this run's scaffold alone.
-  const growth: CaseGrowth =
+  const growth: CaseGrowth<PlanApprovalV3['approver']> =
     confirmed.growth.decision === 'within'
       ? { initial: scaffoldDigest, previous: null, decision: 'within', approver: null }
       : {
@@ -358,8 +362,8 @@ function derive(w: World, inventory: CiCaseInventory): Derived {
           decision: 'approved',
           approver: confirmed.growth.approver,
         };
-  const approval: PlanApprovalV2 = {
-    schemaVersion: 2,
+  const approval: TeamConfirmation = {
+    schemaVersion: 3,
     kind: 'plan-approval',
     // A version-2 approval of the server scaffold: its binding and digest.
     binding: w.binding,
@@ -584,7 +588,7 @@ function admit(w: World, options: VerifyOptions = {}, edit?: Edit): VerifyRunAdm
   return admitVerifyRun(w.context, expectedPlan(w), [verifyArtifact(w, options, edit)]);
 }
 
-const config = resolveConfig();
+const config = resolveConfig({ project: JSON.stringify({ schemaVersion: 5, ...teamProject }) });
 
 function judge(
   w: World,
@@ -637,7 +641,7 @@ test('the consistent world: V is verified under the server approval the spec der
   const parts = verifyParts(w);
   // The oracle's server approval, field by field, against the confirmation and P's plan.
   const approval = parts.derived.approval;
-  assert.equal(approval.schemaVersion, 2);
+  assert.equal(approval.schemaVersion, 3);
   assert.equal(approval.kind, 'plan-approval');
   assert.deepEqual(approval.binding, {
     head: Q,
@@ -649,8 +653,8 @@ test('the consistent world: V is verified under the server approval the spec der
     basePlan: digestOf(planAt(B)),
   });
   assert.equal(approval.scaffold, digestOf(parts.derived.scaffold));
-  assert.equal(approval.mode, 'single-user');
-  assert.deepEqual(approval.approver, { role: 'architect', profile: 'toy-architect' });
+  assert.equal(approval.mode, 'team');
+  assert.deepEqual(approval.approver, actor);
   assert.deepEqual(approval.subject, { base: B, head: H, tree: T });
   assert.deepEqual(approval.decisions, w.confirmation.decisions);
   assert.deepEqual(approval.growth, {
@@ -1410,7 +1414,7 @@ test('a forged copy of P manifest with a changed record never yields a judgement
   const judgement = judge(w, verify, [forged.artifact, genuine.artifact], genuine.digest);
   assertVerified(w, judgement, parts);
   if (judgement.status === 'verified')
-    assert.deepEqual(judgement.serverApproval.decisions, w.confirmation.decisions);
+    assert.deepEqual(judgement.serverApproval!.decisions, w.confirmation.decisions);
   assertRefused(judge(w, verify, [forged.artifact], genuine.digest), ['plan_missing'], 'alone');
   // V's artifact made for the changed plan is judged against the genuine one and refused.
   const forVerify = [verifyArtifact(forgedWorld)];
@@ -1473,7 +1477,7 @@ test("the confirmed tree corresponds whatever inventory and profile the architec
   if (judgement.status !== 'verified') return;
   // The server approval names the scaffold of V's inventory and the server's own profile.
   assert.equal(
-    judgement.serverApproval.scaffold,
+    judgement.serverApproval!.scaffold,
     digestOf(
       planScaffold({
         binding: w.binding,
@@ -1482,7 +1486,7 @@ test("the confirmed tree corresponds whatever inventory and profile the architec
       }),
     ),
   );
-  assert.equal(judgement.serverApproval.binding.profile, serverProfile);
+  assert.equal(judgement.serverApproval!.binding.profile, serverProfile);
   // A green record made under the confirmed inventory's derivation is not V's.
   const confirmedDerivation = derive(w, inventoryOf(confirmedCases));
   const stale = verifyArtifact(w, {}, (changed) => {
@@ -1528,11 +1532,11 @@ test('the transfer path: a moved base transfers, with V inventory and the server
     initial: parts.derived.scaffoldDigest,
     previous: null,
     decision: 'approved',
-    approver: { role: 'owner', profile: null },
+    approver: actor,
   });
-  assert.equal(approval.mode, 'single-user');
+  assert.equal(approval.mode, 'team');
   // The derived approval names the server's base and tree: the confirmation's subject (B0, T0)
-  // beside the server's binding (B, T) is no version-2 record.
+  // beside the server's binding (B, T) is no valid team confirmation.
   assert.deepEqual(approval.subject, { base: B, head: H, tree: T });
   parseVerifyRecord(canonical(approval), 'plan-approval');
   assert.throws(() =>

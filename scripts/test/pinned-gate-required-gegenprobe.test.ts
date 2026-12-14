@@ -795,7 +795,6 @@ function launchScenario(
     repository: world.records,
     contract: join(world.root, 'contract.json'),
     tool: world.tools[scenario.pin],
-    precedingTool: null,
     git: GIT,
     gh: join(world.root, 'gh-stand-in'),
   };

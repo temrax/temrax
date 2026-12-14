@@ -3,6 +3,7 @@
 // its configuration must be the base's, and the stored approval is checked against it. A stale or
 // unbound plan, an invalid approval, a checker or configuration not from outside the candidate or an
 // unknown selection under the `block` policy starts nothing.
+import { operationSettings } from '@temrax/core/config';
 import type {
   BasePlan,
   CaseInventory,
@@ -42,6 +43,8 @@ export interface AdmissionInput {
   readonly store: ApprovalStore;
   /** The digest of the approval the caller names, or `null` without one. */
   readonly approval: string | null;
+  /** The queue job binds every step to its reconstructed scaffold. No CLI flag sets this. */
+  readonly fullSelection?: true;
   /** The expected base commit. */
   readonly base: string;
   readonly contract: ContractHead;
@@ -156,6 +159,19 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
     basePlan,
   });
   const scaffold = planScaffold({ binding, basePlan, inventory: input.inventory });
+  if (input.fullSelection) {
+    if (operationSettings(configuration.config).mode !== 'single-user')
+      return { outcome: 'refused', reason: 'unsupported_mode' };
+    const digest = recordDigest(scaffold);
+    if (input.approval !== digest) return { outcome: 'refused', reason: 'unbound_plan' };
+    return {
+      outcome: 'admitted',
+      binding,
+      scaffold: digest,
+      approval: digest,
+      steps: basePlan.steps,
+    };
+  }
   const approval = input.approval === null ? null : await readApproval(input.store, input.approval);
   if (approval === null) return { outcome: 'refused', reason: 'unbound_plan' };
   const verdict = await checkApproval(approval, {

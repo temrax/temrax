@@ -110,9 +110,17 @@ export type ServerRun =
  * inventory. `head` is the pull request head H.
  */
 export function planServerRun(
-  confirmed: Confirmed,
+  confirmed: Confirmed | null,
   server: { readonly binding: PlanBinding; readonly basePlan: BasePlan; readonly head: string },
 ): ServerRun {
+  if (confirmed === null) {
+    return {
+      outcome: 'run',
+      path: 'correspondence',
+      groups: server.basePlan.groups.map((g) => g.group).sort(),
+      obligations: server.basePlan.steps.map((step) => step.id).sort(),
+    };
+  }
   const { approval } = confirmed;
   const sameTree =
     approval.subject.base === server.binding.base && approval.subject.tree === server.binding.tree;

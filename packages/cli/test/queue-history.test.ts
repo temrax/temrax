@@ -192,9 +192,7 @@ test('G detects a removed ref and writes only observed tips for the next require
   });
 
   // Match even the path and source. Only the required-workflow identity is missing.
-  const shadow = '.github/workflows/queue-gate-shadow.yml';
-  archives.set('4712', archive(manifest.replace(workflow, shadow), files));
-  assert.deepEqual(await next(shadow, required.replace('required_workflows', 'workflows')), {
+  assert.deepEqual(await next(workflow, required.replace('required_workflows', 'workflows')), {
     outcome: 'none',
     reason: 'no_run',
   });

@@ -44,6 +44,8 @@ export {
 export {
   authorizedContract,
   checkContract,
+  repositoryHead,
+  usesRepositoryHead,
   contractStoreMessage,
   installCarriedChain,
   isAddendum,
