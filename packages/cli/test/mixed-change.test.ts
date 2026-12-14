@@ -2,6 +2,9 @@
 // independently of the adapter's classes and of either implementation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { gitPath } from './support/world.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { resolveConfig } from '@temrax/core/config';
 import { classifyChange } from '@temrax/gate';
 import { classifyPath } from '@temrax/stack-node';
@@ -19,7 +22,7 @@ const settings = '.claude/settings.json';
 const source = 'packages/cli/src/example.ts';
 const caseVariant = 'Packages/cli/src/verify.ts';
 const workflow = '.github/workflows/ci.yml';
-const script = 'scripts/queue-gate/v4/enforcing.ts';
+const script = 'scripts/queue-gate/v5/enforcing.ts';
 const base = {
   schemaVersion: 5,
   review: { required: [{ role: 'review', paths: ['packages/cli/src/', 'scripts/queue-gate/'] }] },
@@ -72,15 +75,24 @@ test('the guard and queue gate agree with the expected kind and sides of each ch
 
 test('confirmation and run admission reject the last row even when the head drops both lists', async (t) => {
   // No explicit prefixes here. The installed wrapper must supply the rule path.
-  const world = queueWorld(t, base, candidate);
+  const world = queueWorld(t, { ...base, ...teamProject }, candidate);
+  execFileSync(gitPath(), [
+    '-C',
+    world.repository,
+    'config',
+    '--local',
+    'temrax.account',
+    'toy-owner',
+  ]);
   const { rule: rules, product } = selfQualification;
   const refusal = { outcome: 'refused', reason: 'mixed_change', rules, product };
   const confirm = ['verify', 'confirm', ...world.shared(), '--head', world.candidate, ...APPROVE];
-  assert.equal(await run(confirm, world.host), EXIT.domainBlocked);
+  assert.equal(await run(confirm, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
   assert.deepEqual(world.line().admission, refusal);
   // Admission checks the paths before it looks up the approval. Job V takes this same run path.
-  const verify = ['verify', 'run', ...world.shared(), '--approval', 'e'.repeat(64)];
-  await run(verify, world.host);
-  assert.equal(world.line().stopped, 'admission');
-  assert.deepEqual(world.line().admission, refusal);
+  for (const active of [world, queueWorld(t, base, candidate)]) {
+    await run(['verify', 'run', ...active.shared(), '--approval', 'e'.repeat(64)], active.host);
+    assert.equal(active.line().stopped, 'admission');
+    assert.deepEqual(active.line().admission, refusal);
+  }
 });

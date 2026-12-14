@@ -1,13 +1,11 @@
 // One verification run end to end (REQ-VERIFY-016, REQ-VERIFY-022): the case count, admission,
-// case growth before the start, execution, case growth after the run, the green record and the
-// verify result. The effect level decides only whether the result blocks; observing and required
+// execution, green record and result. The effect level only decides whether the result blocks. Both
 // runs are the same run with the same verdict, and both record their result.
 import {
   closeSync,
   fsyncSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeSync,
@@ -17,13 +15,8 @@ import {
 import { join } from 'node:path';
 import type { CiVerifyPlanV2 } from '@temrax/schema/ci';
 import { ConfigRefusal } from '@temrax/core/config';
-import {
-  EvidenceRefusal,
-  readEvidence,
-  type EvidenceStore,
-  type StackResult,
-} from '@temrax/core/evidence';
-import type { BasePlan, GreenRecord, PlanApproval, PlanScaffold } from '@temrax/schema/verify';
+import { EvidenceRefusal, type EvidenceStore, type StackResult } from '@temrax/core/evidence';
+import type { GreenRecord } from '@temrax/schema/verify';
 import {
   parseVerifyResult,
   type BlockedReason,
@@ -31,13 +24,7 @@ import {
 } from '@temrax/schema/verify-result';
 import { admitPlan, type Admission, type AdmissionInput } from './admission.ts';
 import { readApproval, readStoredRecord } from './approval-store.ts';
-import {
-  canonicalJson,
-  checkedRecord,
-  readCanonicalRecord,
-  recordDigest,
-  sha256,
-} from './canonical.ts';
+import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.ts';
 import {
   executePlan,
   type ExecutionInput,
@@ -45,18 +32,8 @@ import {
   type ObligationResult,
   type Obligation,
 } from './execution.ts';
-import {
-  countCases,
-  growthAfterRun,
-  growthBasis,
-  growthBeforeStart,
-  type BasisRun,
-  type GrowthCheck,
-  type RunCases,
-} from './growth.ts';
+import { countCases } from './growth.ts';
 import { resolveCommit, treeOf } from './git.ts';
-import type { GrowthHistory } from './history.ts';
-import { checkGreenRecord, readGreenRecord } from './green-record.ts';
 import { JournalRefusal } from './journal.ts';
 import { baseConfiguration } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -73,26 +50,20 @@ export interface VerificationInput {
   readonly execution: Omit<ExecutionInput, 'admission' | 'obligations'> & {
     readonly obligations: readonly Obligation[];
   };
-  /**
-   * The growth basis and its green runs from the merge queue run's history (stage 1b, row M7.6b),
-   * in place of the approval store and the journal, which on the server hold no earlier run.
-   */
-  readonly history?: GrowthHistory;
 }
 /** Where the run stopped when it did not reach a verdict of its own. */
 export type VerificationStage =
-  'configuration' | 'inventory' | 'admission' | 'growth' | 'execution' | 'recording';
+  'configuration' | 'inventory' | 'admission' | 'execution' | 'recording';
 export interface Verification {
   readonly result: VerifyResult;
   /** SHA-256 of the result's canonical text in the evidence store; `null` when it refused it. */
   readonly recorded: string | null;
   /** Whether the result stops the delivery: only a required run that did not pass. */
   readonly blocks: boolean;
-  /** The green record's digest, written only for a passed run whose growth passed. */
+  /** The digest of a passed run's green record. */
   readonly green: string | null;
   readonly admission: Admission | null;
   readonly execution: ExecutionRun | null;
-  readonly growth: GrowthCheck | null;
   /** Where a blocked run stopped before its own verdict, or `null`. */
   readonly stopped: VerificationStage | null;
 }
@@ -178,81 +149,14 @@ export function readGreenPointer(journal: string, run: string): string | null {
   return match[1]!;
 }
 
-/** The cases of a green run's test steps, from its step records (a reuse from its original's). */
-export async function greenRunCases(
-  store: EvidenceStore,
-  green: GreenRecord,
-  plan: BasePlan,
-): Promise<RunCases> {
-  const tests = new Set(plan.steps.filter((step) => step.class === 'test').map((step) => step.id));
-  const cases = new Map<string, number>();
-  const stepRecord = async (digest: string) => {
-    const bytes = await readEvidence(store, digest);
-    if (bytes === null) throw new VerifyRefusal('forged_record');
-    return readCanonicalRecord(
-      new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-      'step-record',
-    );
-  };
-  for (const entry of green.steps) {
-    if (!tests.has(entry.step)) continue;
-    let record = await stepRecord(entry.record);
-    if (record.origin === 'reused') record = await stepRecord(record.original.record);
-    if (record.origin !== 'fresh' || record.step !== entry.step || record.receipt.cases === null)
-      throw new VerifyRefusal('forged_record');
-    cases.set(entry.step, record.receipt.cases.total);
-  }
-  return cases;
-}
-
-/**
- * The newest green run of the plan whose scaffold is `scaffold`, among the runs of the journal
- * folder, with its base plan from the approval store; `null` when there is none. A pointer that
- * cannot be read refuses, so a hidden run is never passed over.
- */
-export async function basisRun(
-  journal: string,
-  store: EvidenceStore,
-  approvals: AdmissionInput['store'],
-  scaffold: string,
-): Promise<BasisRun | null> {
-  const runs = readdirSync(journal, { withFileTypes: true }).filter(
-    (entry) => entry.isDirectory() && runFolder.test(entry.name),
-  );
-  // Every pointer's record is checked before its scaffold or time is trusted: only a green record the
-  // run wrote, every receipt of it journalled and complete, is a basis, and a record or pointer that
-  // cannot stand refuses. It never lends its counts, and it never hides a basis by naming another
-  // scaffold.
-  let newest: { record: GreenRecord; plan: BasePlan; digest: string } | null = null;
-  for (const run of runs) {
-    const digest = readGreenPointer(journal, run.name);
-    if (digest === null) continue;
-    const checked = await checkGreenRecord({ store: approvals, evidence: store, journal }, digest);
-    if (checked.outcome !== 'valid' || checked.green.run !== run.name)
-      throw new JournalRefusal('invalid_journal');
-    const record = checked.green;
-    if (record.scaffold !== scaffold) continue;
-    if (
-      newest === null ||
-      record.finishedAt > newest.record.finishedAt ||
-      (record.finishedAt === newest.record.finishedAt && digest > newest.digest)
-    )
-      newest = { record, plan: checked.plan, digest };
-  }
-  if (newest === null) return null;
-  return { plan: newest.plan, cases: await greenRunCases(store, newest.record, newest.plan) };
-}
-
 type PartRefusal = {
   readonly outcome: 'refused';
   readonly reason:
     | 'plan_mismatch'
-    | 'history_missing'
     | 'case_count_failed'
     | 'unbound_obligations'
     | 'unbound_records'
     | Exclude<Admission, { outcome: 'admitted' }>['reason']
-    | Extract<GrowthCheck, { outcome: 'blocked' }>['reason']
     | Refusal['code'];
 };
 
@@ -263,11 +167,10 @@ export async function runVerificationPart(
   plan: CiVerifyPlanV2,
   index: number,
 ): Promise<ExecutionRun | PartRefusal> {
-  const { admission: admit, execution, history } = input;
+  const { admission: admit, execution } = input;
   const part = plan.parts[index - 1];
   if (!part || plan.parts.length < 2 || recordDigest(admit.basePlan) !== plan.executionPlan)
     return { outcome: 'refused', reason: 'plan_mismatch' };
-  if (!history) return { outcome: 'refused', reason: 'history_missing' };
   const count = countCases(admit.basePlan, input.inventory);
   if (count.outcome !== 'counted') return { outcome: 'refused', reason: 'case_count_failed' };
   if (count.notListable.length !== plan.parts.length)
@@ -278,17 +181,11 @@ export async function runVerificationPart(
     const expected = plan.parts.flatMap((entry) => entry.obligations).sort();
     if (canonicalJson(admission.steps.map((step) => step.id).sort()) !== canonicalJson(expected))
       return { outcome: 'refused', reason: 'unbound_obligations' };
-    const approval = await readApproval(admit.store, admission.approval);
-    const scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
-    if (!approval || !scaffold) return { outcome: 'refused', reason: 'unbound_records' };
-    const base = await baseConfiguration(admit.candidate, admit.basePlan.base);
-    const before = growthBeforeStart(
-      approval,
-      scaffold,
-      history.basis,
-      base.settings.verify.growthApproval,
-    );
-    if (before.outcome === 'blocked') return { outcome: 'refused', reason: before.reason };
+    if (
+      !admit.fullSelection &&
+      !(await hasStoredPlan(admit.store, admission.approval, admission.scaffold))
+    )
+      return { outcome: 'refused', reason: 'unbound_records' };
     const assigned = new Set(part.obligations);
     return await executePlan({
       ...execution,
@@ -301,6 +198,17 @@ export async function runVerificationPart(
   }
 }
 
+async function hasStoredPlan(
+  store: Parameters<typeof readApproval>[0],
+  approval: string,
+  scaffold: string,
+) {
+  return (
+    Boolean(await readApproval(store, approval)) &&
+    Boolean(await readStoredRecord(store, scaffold, 'plan-scaffold'))
+  );
+}
+
 interface Outcome {
   readonly verdict: VerifyResult['verdict'];
   readonly reason: VerifyResult['reason'];
@@ -308,8 +216,7 @@ interface Outcome {
 }
 
 /**
- * Runs one verification: the base's configuration, the case count, admission, growth before the
- * start, execution, growth after the run, the green record and the recorded result.
+ * Counts the current inventory, admits the plan and records the result of its obligations.
  */
 export async function runVerification(input: VerificationInput): Promise<Verification> {
   const { admission: admit, execution } = input;
@@ -317,12 +224,9 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   const startedAt = now().toISOString();
   const candidate = admit.candidate;
   let mode: VerifyResult['mode'] = 'required';
-  let threshold = 0;
   let admission: Admission | null = null;
   let run: ExecutionRun | null = null;
-  let growth: GrowthCheck | null = null;
   let green: string | null = null;
-  let scaffold: PlanScaffold | null = null;
   let stopped: VerificationStage | null = null;
   let outcome: Outcome;
   let cases: number | null = null;
@@ -396,7 +300,6 @@ export async function runVerification(input: VerificationInput): Promise<Verific
       green,
       admission,
       execution: run,
-      growth,
       stopped,
     };
   };
@@ -410,7 +313,6 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   try {
     const base = await baseConfiguration(candidate, admit.basePlan.base);
     mode = base.settings.verify.effectLevel;
-    threshold = base.settings.verify.growthApproval;
   } catch (error) {
     if (!isRefusal(error)) throw error;
     return block('configuration', 'unbound_plan');
@@ -418,21 +320,14 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   const count = countCases(admit.basePlan, input.inventory);
   if (count.outcome === 'missing') return block('inventory', 'inventory_missing');
 
-  let approval: PlanApproval | null;
   try {
     admission = await admitPlan({ ...admit, inventory: count.inventory });
     if (admission.outcome !== 'admitted') return block('admission', admissionReason(admission));
-    approval = await readApproval(admit.store, admission.approval);
-    scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
-    if (approval === null || scaffold === null) return block('admission', 'unbound_plan');
-    // Growth before the start, on the listed cases (REQ-VERIFY-016).
-    growth = growthBeforeStart(
-      approval,
-      scaffold,
-      input.history?.basis ?? (await growthBasis(admit.store, approval)),
-      threshold,
-    );
-    if (growth.outcome === 'blocked') return block('growth', growth.reason, true);
+    if (
+      !admit.fullSelection &&
+      !(await hasStoredPlan(admit.store, admission.approval, admission.scaffold))
+    )
+      return block('admission', 'unbound_plan');
   } catch (error) {
     if (!isRefusal(error)) throw error;
     return block('admission', 'unbound_plan');
@@ -459,29 +354,6 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     outcome = { verdict: run.verdict, reason: run.reason, bound: true } as Outcome;
     return finish();
   }
-
-  // Growth after the run, before any green result, for steps without a list mode.
-  try {
-    const basis: (BasisRun | null)[] = [];
-    if (count.notListable.length > 0 && approval.growth.decision === 'within' && input.history)
-      basis.push(...input.history.runs);
-    else if (count.notListable.length > 0 && approval.growth.decision === 'within')
-      for (const digest of new Set(
-        [approval.growth.initial, approval.growth.previous].filter(
-          (entry): entry is string => entry !== null,
-        ),
-      )) {
-        // The plan's own scaffold is compared with its own earlier green run; only its first run
-        // has none (it sets the basis). Any other basis plan must have one.
-        const found = await basisRun(execution.journal, execution.store, admit.store, digest);
-        if (found !== null || digest !== admission.scaffold) basis.push(found);
-      }
-    growth = growthAfterRun(approval, admit.basePlan, count.notListable, ran, basis, threshold);
-  } catch (error) {
-    if (!isRefusal(error)) throw error;
-    return block('growth', 'inventory_missing', true);
-  }
-  if (growth.outcome === 'blocked') return block('growth', growth.reason, true);
 
   const record: GreenRecord = {
     schemaVersion: 1,
@@ -510,7 +382,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   const passed = resultOf();
   const recorded = await storeText(execution.store, canonicalJson(passed));
   if (recorded === null) return block('recording', 'interrupted', true);
-  // The pointer last: only a green run whose record and result are stored is a basis.
+  // The pointer last: the run becomes visible once its record and result are stored.
   try {
     writeGreenPointer(execution.journal, execution.run, written);
   } catch {
@@ -524,7 +396,6 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     green,
     admission,
     execution: run,
-    growth,
     stopped,
   };
 }

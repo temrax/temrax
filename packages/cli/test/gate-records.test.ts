@@ -12,7 +12,7 @@ import { canonicalText, gitGovernanceStore, sha256, storeContract } from '@temra
 import { GATE_RECORDS_OPTIONS } from '../src/gate-records.ts';
 import { EXIT } from '../src/outcome.ts';
 import { contractHead, screens, verdict } from '../../gate/test/support/world.ts';
-import { APPROVER, gateWorld, git, NAME, PULL } from './support/gate-world.ts';
+import { APPROVER, teamGateConfig, gateWorld, git, NAME, PULL } from './support/gate-world.ts';
 import type { GateWorld } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
@@ -73,6 +73,24 @@ test('no option of gate records skips a check: there is no force switch', async 
     assert.equal(world.last().refusal, 'invalid_option');
   }
   assert.equal(world.tip(CHOICES), null);
+});
+
+test('without a contract only a single-user base publishes, with no choice written', async (t) => {
+  for (const team of [true, false]) {
+    const world = await gateWorld(t, team ? { config: teamGateConfig } : {});
+    const args = recordsArgs(world);
+    args.splice(args.indexOf('--contract'), 2);
+    assert.equal(
+      await world.run(args),
+      team ? EXIT.refused : EXIT.passed,
+      JSON.stringify(world.last()),
+    );
+    if (!team) {
+      assert.equal(world.last().choice, null);
+      assert.equal(world.last().contract.package, 'REPOSITORY');
+    }
+    assert.equal(world.tip(CHOICES), null);
+  }
 });
 
 test('the choice is written and every published ref answered with its tip; again changes nothing', async (t) => {

@@ -183,40 +183,23 @@ runner; the Ubicloud sizes other than the default are for measuring and set only
 
 ## Submitting a pull request
 
-```sh
-node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
-```
+Run [the launcher](../../scripts/pinned-gate.ts) from a clean main checkout against the
+base, expected head and detached tool. Follow the [pin instructions](self-hosting.md#the-pin).
+The launcher calls the checked GitHub client with the exact head. Publishing records or
+marking the PR ready does not enqueue it.
 
-It marks a draft ready, waits for the admission run, and puts exactly that head into the queue
-(`enqueuePullRequest` with `expectedHeadOid`) only when its admission `ci-gate` is green. The
-admission is the one `ci-gate` job in the latest attempt of the newest `pull_request` run of
-`ci.yml` for the pull request's head commit, branch and repository: an older green run never covers
-a newer red or running one. The command polls up to five minutes for a running or not yet started
-run (a draft run, whose `ci-gate` is skipped, does not count) and refuses a red one with its link;
-nothing is enqueued then. Submitting a head that is already queued changes nothing; another head on
-the pull request or in the queue is refused. There is no `--admin`.
+The client selects the latest matching admission attempts for the head, its branch
+and repository. It checks `ci-gate` and the [required workflow](../design/queue-gate.md#the-pull-request-stage).
+A draft, a different workflow with the same job name or a successful earlier attempt
+cannot satisfy admission. The enqueue mutation binds the expected head. A changed
+head needs fresh checks and any applicable reviews.
 
-## Cutover
+## Required checks on main
 
-The owner switched `main` to the merge queue on 2026-12-06: "Require merge queue" (squash, build
-concurrency 1, group size 1, all green, status check timeout 25 minutes), `ci-gate` as the required
-check, no bypass. `.github/repository-settings.json` holds the read-back. There is no legacy mode
-any more: going back to direct merges is a change of `ci.yml` and of the ruleset together, and
-`main-audit.yml` is red on every push while the rules and `ci.yml` disagree.
-
-Since 2026-12-09 the organisation ruleset also requires the workflow
-`.github/workflows/queue-gate.yml` from `main` for this repository, besides `ci-gate`. Version 3
-judges the switch in row M7.6d2. From the next group onward that same path runs
-[version 4](../design/queue-gate.md#the-wrapper-version-4-row-m76c). The shadow is gone.
-
-On a ready pull request G (`queue-gate`) runs the static checks. P and V skip. The submit
-selects the required path and workflow URL, then checks
-[the jobs of that run](../design/queue-gate.md#the-pull-request-stage). G must succeed, and
-every other job must succeed or skip. A draft skips all jobs and leaves the submit waiting.
-
-In a merge group P plans verification with the pinned tool, V runs the planned parts in
-separate jobs without a repository token and G judges the results. Since
-[M7.11](self-hosting.md#the-raise-of-the-queue-gate-m711) the queue gate and server verification
-are `required` at `pin-21`. A refusal blocks the merge.
-A failed job or a reason from the would-run check still turns the required run red. See
-[returning to version 3](self-hosting.md#returning-the-required-workflow-to-version-3).
+The [rulesets](../../.github/repository-settings.json) require squash, one entry per
+group, all checks green, a 25-minute response timeout and empty bypass lists.
+The required status check is `ci-gate` from GitHub Actions. The organisation also
+requires `.github/workflows/queue-gate.yml` from this repository's main branch.
+The [version 5 wrapper](../design/queue-gate.md) plans, verifies and judges the group.
+At the required stage every reason blocks. A [single-user repair](recovery.md#repairing-the-pin-or-wrapper)
+keeps the required workflow and CI. The push audit checks the effective rules again.

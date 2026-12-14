@@ -172,7 +172,6 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       const problem = queueProblem(await sources.rulesOfMain(), {
         repositoryId: input.repositoryId,
         stage,
-        use: 'admission',
       });
       if (problem !== undefined)
         throw new PlanRefused(

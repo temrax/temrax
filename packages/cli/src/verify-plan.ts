@@ -20,6 +20,8 @@ import {
   canonicalJson,
   changedPaths,
   checkContract,
+  recordDigest,
+  usesRepositoryHead,
   planChange,
   resolveCommit,
   treeOf,
@@ -259,6 +261,7 @@ async function checkBoundContract(
   configuration: BaseConfiguration,
   contract: ContractHead,
 ): Promise<void> {
+  if (usesRepositoryHead(configuration.config, recordDigest(contract))) return;
   const ref = configuration.settings.git.contractRef;
   const store = ref === undefined ? null : { ...candidate, ref };
   const { approvers } = mergeGovernanceSettings(configuration.config);

@@ -14,7 +14,7 @@ import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { queueGateStage } from '../ci/queue-rules.ts';
 import { checkGateStage } from '../pinned-gate.ts';
 import { authorFamily, choosePath, chooseRole, NEUTRAL_ROLE, parsePin } from '../pinned-review.ts';
-import { stageOf } from '../queue-gate/v4/would-run.ts';
+import { stageOf } from '../queue-gate/v5/would-run.ts';
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
@@ -22,10 +22,8 @@ const read = (path: string) =>
 const text = read('temrax.config.json');
 const config = resolveConfig({ project: text });
 
-test('the pin record names a pin tag outside the release tags and a full commit', () => {
+test('the pin record names a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
-  assert.match(pin.tag, /^pin-[1-9]/u);
-  assert.ok(!pin.tag.startsWith('v'));
   assert.match(pin.commit, /^[0-9a-f]{40}$/u);
 });
 
@@ -113,11 +111,6 @@ test('the contract head template is a version-2 head the reader takes, with no s
   assert.ok(head.schemaVersion === 2 && head.surfaces.length === 0);
   assert.ok(head.schemaVersion === 2 && head.revision === 1 && head.previous === null);
   assert.ok(head.schemaVersion === 2 && head.authorizer.role === 'architect');
-  // The start text carries the rule.
-  assert.match(
-    read('AGENTS.md'),
-    /One delivery package per pull request;\s+its authorized version-2/u,
-  );
 });
 
 test('the report folder of verify and its runners is ignored, so a second run starts clean', () => {

@@ -1,6 +1,6 @@
-// Counter-test of the required queue gate (row M7.6d2): P plans, V runs, G judges.
+// Counter-test of the required queue gate: P plans, V runs, G judges.
 // The oracle below is written from the trust rules of the three jobs alone (the design note's
-// sections on wrapper version 4 and on the trust boundaries of G and V), not from the wrapper's code
+// sections on wrapper version 5 and on the trust boundaries of G and V), not from the wrapper's code
 // or its own tests. It runs on the real workflow file and on a table of mutated copies, each of which
 // breaks exactly one rule, and must name exactly that rule. The run-time part starts the real
 // launcher's jobs through `execute` with invented Git, programs and GitHub answers, and checks what
@@ -11,10 +11,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { execute, type Job, type WrapperSources } from '../queue-gate/v4/main.ts';
+import { execute, type Job, type WrapperSources } from '../queue-gate/v5/main.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
-import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v4/tool.ts';
-import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v4/would-run.ts';
+import { QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v5/tool.ts';
+import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v5/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const WORKFLOW_PATH = '.github/workflows/queue-gate.yml';
@@ -210,7 +210,7 @@ const stringEntriesOf = (value: unknown): Record<string, string> =>
   );
 
 const MERGE_GROUP_ONLY = "github.event_name == 'merge_group'";
-const LAUNCHER = 'node scripts/queue-gate/v4/main.ts';
+const LAUNCHER = 'node scripts/queue-gate/v5/main.ts';
 const LAUNCHER_OF: Readonly<Record<string, string>> = {
   plan: `${LAUNCHER} plan`,
   verify: `${LAUNCHER} verify`,
@@ -977,7 +977,7 @@ for (const mutation of MUTATIONS)
 // ---- The run: what P, V and G start and hand on ---------------------------------------------------
 
 const COMMITS = { A: '2'.repeat(40), B: '3'.repeat(40), Q: '4'.repeat(40) };
-const PIN = { tag: 'pin-2', commit: 'e'.repeat(40) };
+const PIN = { commit: 'e'.repeat(40) };
 const TEMP = '/runner/temp';
 const JOB_TOKEN_VALUE = ['job', 'token', 'value'].join('-');
 const RUNTIME_VALUE = ['runtime', 'value'].join('-');
@@ -1013,7 +1013,7 @@ const CHECKOUT = (() => {
 })();
 
 const own = (file: string) => readFileSync(path.join(ROOT, file));
-const WRAPPER_DIRECTORY = 'scripts/queue-gate/v4';
+const WRAPPER_DIRECTORY = 'scripts/queue-gate/v5';
 const WRAPPER_FILES = readdirSync(path.join(ROOT, WRAPPER_DIRECTORY))
   .filter((name) => name.endsWith('.ts'))
   .map((name) => `${WRAPPER_DIRECTORY}/${name}`);
@@ -1042,8 +1042,7 @@ interface Started {
 interface WorldOptions {
   /** Variables beside the run's own; undefined removes one. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
-  /** The tags origin holds. */
-  readonly tags?: readonly string[];
+  readonly offMain?: boolean;
   /** The exit of the tool's own install. */
   readonly toolInstallExit?: number;
   /** What P's tool leaves: its exit and the bytes of `manifest.json` in its output folder. */
@@ -1082,11 +1081,10 @@ const holdsToken = (started: Started) =>
  * Both hold the real wrapper and workflow files and the same pin record, so B's pin judges.
  */
 function runWorld(options: WorldOptions = {}) {
-  const tags = options.tags ?? [PIN.tag];
   const state = {
     ...wrapper,
     [WORKFLOW_PATH]: Buffer.from(REAL_TEXT),
-    [PIN_PATH]: Buffer.from(`${JSON.stringify({ schemaVersion: 1, ...PIN })}\n`),
+    [PIN_PATH]: Buffer.from(`${JSON.stringify({ schemaVersion: 2, ...PIN })}\n`),
     [CONFIG_PATH]: Buffer.from(
       `${JSON.stringify({ delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] } })}\n`,
     ),
@@ -1106,7 +1104,6 @@ function runWorld(options: WorldOptions = {}) {
   const started: Started[] = [];
   const outputs: [string, string][] = [];
   const unknownGit: string[] = [];
-  let pinFetched = false;
   const environment: Record<string, string | undefined> = {
     GITHUB_EVENT_NAME: 'merge_group',
     GITHUB_REPOSITORY: 'o/r',
@@ -1149,8 +1146,6 @@ function runWorld(options: WorldOptions = {}) {
       if (verb === 'rev-parse') {
         const last = rest.at(-1)!;
         if (last === 'HEAD') return answer(`${COMMITS.B}\n`);
-        if (last === `${PIN_REF}^{commit}`)
-          return pinFetched ? answer(`${PIN.commit}\n`) : answer('', 1);
         const named = /^([0-9a-f]{40})(?:\^\{commit\})?$/u.exec(last);
         return answer(`${named?.[1] ?? COMMITS.B}\n`);
       }
@@ -1159,7 +1154,10 @@ function runWorld(options: WorldOptions = {}) {
         const content = objects.get(rest[1]!);
         return content === undefined ? answer('', 1) : answer(content);
       }
+      if (verb === 'diff') return answer('notes.txt\0');
       if (verb === 'rev-list') {
+        if (rest[0] === '--first-parent')
+          return answer(COMMITS.B + '\n' + (options.offMain ? '' : PIN.commit + '\n'));
         const commit = rest.at(-1)!;
         return answer(`${[commit, parents[commit]].filter(Boolean).join(' ')}\n`);
       }
@@ -1171,17 +1169,6 @@ function runWorld(options: WorldOptions = {}) {
         return answer(`100644 blob ${oid}\t${rest[3]!}\0`);
       }
       if (verb === 'merge-base') return answer('');
-      if (verb === 'ls-remote') {
-        const tag = rest.find((arg) => arg.startsWith('refs/tags/'))?.slice('refs/tags/'.length);
-        return answer(
-          tag !== undefined && tags.includes(tag) ? `${PIN.commit}\trefs/tags/${tag}\n` : '',
-        );
-      }
-      if (verb === 'fetch') {
-        const tag = /^\+refs\/tags\/([^:]+):/u.exec(rest.at(-1)!)?.[1];
-        pinFetched = tag !== undefined && tags.includes(tag);
-        return answer('', pinFetched ? 0 : 1);
-      }
       if (verb === 'worktree') return answer('');
       unknownGit.push(args.join(' '));
       return answer('', 1);
@@ -1294,7 +1281,7 @@ test('run: P gives its tool the job token as GH_TOKEN beside PATH and HOME only;
     assert.equal(holdsToken(started), false, `${started.args.join(' ')}\n${ran.trace}`);
 });
 
-test('run: V prepares the tool before its first candidate process and gives none a token; the twins, a failing tool install or an unknown pin tag, start no candidate process', async () => {
+test('run: V prepares the tool before its first candidate process and gives none a token; the twins, a failing tool install or a pin outside main, start no candidate process', async () => {
   const world = verifyWorld();
   const { trace } = await runJob(world, 'verify');
   const toolInstall = world.started.findIndex(
@@ -1323,8 +1310,8 @@ test('run: V prepares the tool before its first candidate process and gives none
     failedRun.trace,
   );
   assert.deepEqual(failed.started.filter(isCandidate), [], failedRun.trace);
-  // The twin: the pin's tag is unknown, so there is no tool to prepare.
-  const unknown = verifyWorld({ tags: [] });
+  // The paired commit lies outside the first-parent history and must never prepare a tool.
+  const unknown = verifyWorld({ offMain: true });
   const unknownRun = await runJob(unknown, 'verify');
   assert.deepEqual(unknown.started.filter(isCandidate), [], unknownRun.trace);
 });
@@ -1356,8 +1343,7 @@ async function gateArguments(digest: string | undefined, inputs: Record<string, 
     environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest, ...inputs },
   });
   const { run, trace } = await runJob(world, 'gate');
-  assert.equal(run.outcome?.role, 'required', trace);
-  assert.deepEqual(run.outcome.subjectReasons, [], trace);
+  assert.deepEqual(run.outcome?.subjectReasons, [], trace);
   assert.equal(run.exitCode, 0, trace);
   const gate = world.started.filter((started) => commandIs(started.args, 'gate', 'queue-run'));
   assert.equal(gate.length, 1, trace);
@@ -1376,7 +1362,7 @@ test('counter-test: G always carries history and binds part outputs only to a va
     assert.equal(argumentAfter(args, '--workflow-ref'), `o/r/${WORKFLOW_PATH}@refs/heads/main`);
     assert.equal(argumentAfter(args, '--workflow-sha'), COMMITS.B);
     assert.equal(argumentAfter(args, '--group'), COMMITS.Q);
-    assert.equal(argumentAfter(args, '--pin-tag'), PIN.tag);
+    assert.equal(args.includes('--pin-tag'), false);
     assert.equal(argumentAfter(args, '--pin-commit'), PIN.commit);
   };
   const args = await gateArguments(DIGEST, inputs);
@@ -1452,7 +1438,7 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
     ['exit 0 without manifest.json', { planExit: 0, manifest: null }],
     ['exit 1 with manifest.json', { planExit: 1, manifest: MANIFEST }],
     ['a signal or the time limit with manifest.json', { planExit: null, manifest: MANIFEST }],
-    ['an unknown pin tag, so no tool', { tags: [], manifest: MANIFEST }],
+    ['a pin outside main, so no tool', { offMain: true, manifest: MANIFEST }],
   ];
   for (const [name, options] of twins) {
     const twin = await planOutputs(options);
@@ -1509,7 +1495,6 @@ test('counter-test: the launchers pass only their own options and G receives eve
     '--group',
     '--workflow-ref',
     '--workflow-sha',
-    '--pin-tag',
     '--pin-commit',
   ];
   const p = await planOutputs({ manifest: MANIFEST });

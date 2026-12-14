@@ -54,7 +54,7 @@ configuration. Refuse a malformed record, unknown version, different run base, u
 reason. A candidate file or a bare step ID cannot authorize an omission.
 
 Pass `--known-failing <digest>` to `verify run` or `verify aggregate` to select a record. The
-CLI uses the same inventory for growth checks and case matching. This path disables receipt
+CLI matches cases against the current inventory. This path disables receipt
 reuse and retries. Fixed steps and mandatory groups also run. A broad decision on an
 unprotected group can allow omission. The CLI's own approval path conservatively marks
 nonmandatory runs as affected.

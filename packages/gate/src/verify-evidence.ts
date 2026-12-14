@@ -1,4 +1,4 @@
-// The same run, receipt and growth checks apply to a single job and to the join.
+// The same run, and receipt checks apply to a single job and to the join.
 import { createHash } from 'node:crypto';
 import { CiRecordRefusal, parseCiRecord, type CiVerifyRun } from '@temrax/schema/ci';
 import {
@@ -7,19 +7,10 @@ import {
   type Dispatch,
   type PlanBinding,
   type StepClass,
-  type Confirmation,
-  type PlanScaffold,
   type StepRecord,
-  type BasePlan,
 } from '@temrax/schema/verify';
-import {
-  canonicalJson,
-  growthAfterRun,
-  growthBeforeStart,
-  growthHistory,
-  type ServerBasis,
-} from '@temrax/verify';
-import type { RunArtifact, RunContext, VerifyRunRefusalCode, ServerGrowth } from './verify-run.ts';
+import { canonicalJson } from '@temrax/verify';
+import type { RunArtifact, RunContext, VerifyRunRefusalCode } from './verify-run.ts';
 
 export class Refused extends Error {
   readonly code: VerifyRunRefusalCode;
@@ -119,29 +110,4 @@ export function passedStep(
     refuse('receipt_unbound');
 
   return step;
-}
-
-export function blockedGrowth(
-  growth: ServerGrowth,
-  basis: ServerBasis,
-  approval: Confirmation,
-  scaffold: PlanScaffold,
-  basePlan: BasePlan,
-  steps: readonly StepRecord[] | null,
-) {
-  const grown = growthHistory(growth.history, basis);
-  const before = growthBeforeStart(approval, scaffold, grown.basis, growth.threshold);
-  if (before.outcome === 'blocked') return before.reason;
-  if (steps === null) return null;
-  const ranTests = steps
-    .filter((step) => step.class === 'test' && step.receipt !== null)
-    .map((step) => step.step);
-  const cases = new Map(
-    steps
-      .filter((step) => step.receipt !== null && step.receipt.cases !== null)
-      .map((step) => [step.step, step.receipt!.cases!.total]),
-  );
-  const after = growthAfterRun(approval, basePlan, ranTests, cases, grown.runs, growth.threshold);
-  if (after.outcome === 'blocked') return after.reason;
-  return null;
 }

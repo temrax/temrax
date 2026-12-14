@@ -1,7 +1,7 @@
 // The records of CI: the two of a dispatch (REQ-VCS-008), the dispatch the adapter sends and the
 // caller keeps and the result each shard of the CI run writes into its artifact; and the manifest
 // job V of the queue run writes into its artifact (stage 1b, row M7.6a), which G admits only bound
-// to its own run, attempt and group commit; and the manifest G writes beside the history index
+// to its own run, attempt and group commit; and the manifest G writes beside the record tips
 // (row M7.6b), which a later run admits only from its donor. All cross a process and file
 // boundary, so they are read exactly against their versioned schemas.
 import dispatchV1 from '../ci-dispatch-v1.schema.json' with { type: 'json' };
@@ -80,7 +80,8 @@ export interface CiVerifyRunV1 {
     readonly tree: string;
     readonly pullRequest: number;
   };
-  readonly pin: { readonly tag: string; readonly commit: string };
+  /** The legacy wire label is required in v1 and optional on partitioned records. */
+  readonly pin: { readonly tag?: string; readonly commit: string };
   readonly plan: {
     readonly basePlan: string;
     readonly serverApproval: string;
@@ -110,7 +111,8 @@ export interface CiVerifyPlanV1 {
   readonly run: { readonly id: string; readonly attempt: number };
   readonly workflow: { readonly ref: string; readonly sha: string };
   readonly subject: CiVerifyRun['subject'];
-  readonly pin: { readonly tag: string; readonly commit: string };
+  /** The legacy wire label is required in v1 and optional on partitioned records. */
+  readonly pin: { readonly tag?: string; readonly commit: string };
   readonly plannedAt: string;
   readonly binding: {
     readonly head: string;
@@ -128,10 +130,8 @@ export interface CiVerifyPlanV1 {
   readonly records: readonly string[];
 }
 /**
- * What G of a queue run writes beside the history index, as `manifest.json` of its history artifact
- * (stage 1b, row M7.6b): the run, attempt and workflow it belongs to, the run's base B and group
- * commit Q, the index's digest and every record file the artifact carries. A later run takes the
- * index only from a donor whose manifest agrees with the run object on every field.
+ * G writes one snapshot of the published refs beside this manifest. The next group
+ * checks the repository, workflow, run and subject before using the snapshot.
  */
 export interface CiHistoryRun {
   readonly schemaVersion: 1;
@@ -141,7 +141,7 @@ export interface CiHistoryRun {
   /** `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA` of the run. */
   readonly workflow: { readonly ref: string; readonly sha: string };
   readonly subject: { readonly base: string; readonly group: string };
-  /** SHA-256 of the history index; one of `records`. */
+  /** SHA-256 of the snapshot, or the previous format's index during a pin transition. */
   readonly index: string;
   /** SHA-256 of every record file the artifact carries, sorted, each once. */
   readonly records: readonly string[];
@@ -321,7 +321,7 @@ function checkVerifyPlan(record: CiVerifyPlan): void {
 function checkHistoryRun(record: CiHistoryRun): void {
   invalidUnless(Number.isSafeInteger(Number(record.run.id)));
   invalidUnless(ascending(record.records));
-  // The history index is a record the artifact carries.
+  // The snapshot must be one of the files listed by the manifest.
   invalidUnless(record.records.includes(record.index));
 }
 

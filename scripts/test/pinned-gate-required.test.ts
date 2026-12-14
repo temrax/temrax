@@ -112,13 +112,14 @@ interface World {
 }
 
 interface PinFiles {
+  readonly commitPin?: boolean;
   /** The preliminary judgement's file: a regular file, a folder at its path, or none. */
   readonly preliminary?: 'file' | 'folder' | 'none';
   readonly records?: boolean;
   readonly confirmation?: boolean;
 }
 
-// origin holds the pinned commit A (tag pin-1) and the base B on main, B's first parent A. The
+// origin holds the pinned commit A and the base B on main, B's first parent A. The
 // records repository is a clone whose hooks path is its own `.githooks` with a passing `pre-push`;
 // the tool clone stands at A with its keeper runtime.
 function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): World {
@@ -145,15 +146,14 @@ function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): Wor
   write(
     source,
     PIN_PATH,
-    `${JSON.stringify({ schemaVersion: 1, tag: 'pin-1', commit: pinned })}\n`,
+    `${JSON.stringify(files.commitPin ? { schemaVersion: 2, commit: pinned } : { schemaVersion: 1, tag: 'pin-1', commit: pinned })}\n`,
   );
   write(source, CONFIG_PATH, baseConfig);
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'base');
   const base = git(source, 'rev-parse', 'HEAD');
-  git(source, 'tag', '-a', 'pin-1', '-m', 'first pin', pinned);
   git(source, 'remote', 'add', 'origin', remote);
-  git(source, 'push', '-q', 'origin', 'main', 'refs/tags/pin-1');
+  git(source, 'push', '-q', 'origin', 'main');
   const records = join(root, 'records');
   git(root, 'clone', '-q', remote, records);
   write(records, '.githooks/pre-push', '#!/bin/sh\ncat > /dev/null\nexit 0\n');
@@ -177,7 +177,6 @@ function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): Wor
       repository: records,
       contract: join(root, 'contract.json'),
       tool,
-      precedingTool: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
       ...fields,
@@ -750,3 +749,59 @@ test(
     );
   },
 );
+
+test('a single-user commit pin enqueues without a contract file or a confirmation query', (t) => {
+  const w = world(
+    t,
+    JSON.stringify({ ...JSON.parse(config()), operation: { mode: 'single-user' } }),
+    { commitPin: true },
+  );
+  const d = desk(t, w);
+  assert.equal(
+    launch(w.input({ contract: null }), searchList(t), d.seams, OWN),
+    0,
+    JSON.stringify(d.lines),
+  );
+  assert.deepEqual(children(d), ['preliminary', 'records']);
+  for (const call of d.calls) assert.equal(call.argv.includes('--contract'), false);
+  assert.equal(enqueues(d).length, 1);
+});
+
+test('the launcher can submit a pin-only repair with a missing tool and still needs a bound green head', (t) => {
+  const w = world(
+    t,
+    JSON.stringify({ ...JSON.parse(config()), operation: { mode: 'single-user' } }),
+    { commitPin: true },
+  );
+  write(w.records, PIN_PATH, JSON.stringify({ schemaVersion: 2, commit: w.base }));
+  git(w.records, 'add', '--', PIN_PATH);
+  git(w.records, 'commit', '-q', '-m', 'Restore tool');
+  const repair = git(w.records, 'rev-parse', 'HEAD');
+  write(w.records, 'notes.txt', 'unrelated');
+  git(w.records, 'commit', '-q', '-m', 'Change product', '--', 'notes.txt');
+  const mixed = git(w.records, 'rev-parse', 'HEAD');
+  for (const [head, green] of [
+    [repair, true],
+    [repair, false],
+    [mixed, true],
+  ] as const) {
+    const d = desk(t, w);
+    const seams = {
+      ...d.seams,
+      readSubmitState: () => submitAnswer(w.base).replaceAll(HEAD, head),
+      readAdmissionRuns: () => GREEN_RUNS.replaceAll(HEAD, head),
+      readRunJobs: () => (green ? GREEN_JOBS : GREEN_JOBS.replace('success', 'failure')),
+    };
+    const status = launch(
+      w.input({ expectedHead: head, tool: join(w.root, 'absent'), contract: null }),
+      searchList(t),
+      seams,
+      OWN,
+    );
+    const permitted = head === repair && green;
+    assert.equal(status === 0, permitted, JSON.stringify(d.lines));
+    assert.equal(enqueues(d).length, permitted ? 1 : 0);
+    assert.deepEqual(children(d), []);
+    if (permitted) assert.equal(d.lines[0]!.repair, true);
+  }
+});

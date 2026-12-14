@@ -1,31 +1,7 @@
-// The queue gate wrapper, version 4: the launcher that `.github/workflows/queue-gate-shadow.yml`
-// starts, and after the switch `.github/workflows/queue-gate.yml`. `docs/design/queue-gate.md` is
-// the design ("The wrapper, version 2", and "The way back with a working wrapper and a broken
-// gate" for what version 3 adds).
-//
-//   node scripts/queue-gate/v4/main.ts [plan | verify]
-//
-// It runs from a checkout of S, the workflow's own commit (`GITHUB_WORKFLOW_SHA`), with the commit
-// under test X (`GITHUB_SHA`) fetched as Git objects only. Version 1's checks stay as they were: the
-// subject, the would-run check on X and the pin at S. In a queue run it then starts the pinned gate
-// (tool.ts): `temrax gate queue-run` judges the group commit from the published records, its report
-// goes into the job summary, and its output folder stays for the run's artifact. Version 3 adds the
-// recovery class (recovery.ts): a group commit that returns `main` to the state before B's pin, with
-// the wrapper unchanged, is judged by the preceding pin's gate instead of B's.
-//
-// Red or green depends on the run's role, read from the workflow path the run names:
-// - as the required workflow, red when the wrapper fails, when the would-run check finds a reason,
-//   or when the queue gate is `required` at S and any reason is found, the gate's included; while it
-//   observes, nothing the gate answers turns the run red;
-// - as the shadow, a repository workflow that runs the candidate's own files, red when the wrapper
-//   fails, when the would-run check finds a reason, or when a queue run reports no decision. Its
-//   green run on a group commit is the evidence the switch reads: this version runs to a judgement.
-//
-// Trust boundaries: the run's environment, the event file, GitHub's answers (rules, runs), the
-// answer of `git ls-remote`, the Git objects of S, X and the base, the tool checkout's state and the
-// exit status of every program are external and read exactly; the pinned gate's answer and the
-// values between these modules are internal. The job token goes to the wrapper's own REST reads and
-// to the pinned gate only: no Git process and no install sees it.
+// Queue-gate wrapper version 5. Read the proposed tree as Git data. P plans, V runs the
+// assigned work without credentials and G judges the exact group. A single-user repair
+// still needs CI, valid queue subjects and a runnable next workflow. It never launches
+// the potentially broken pin that it replaces.
 
 import { spawnSync } from 'node:child_process';
 import {
@@ -44,7 +20,7 @@ import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
-import { judgeOf, type Entry, type Judge } from './recovery.ts';
+import { repairOnly } from './repair.ts';
 import {
   mergeGroupOf,
   pullRequestBaseOf,
@@ -85,16 +61,15 @@ import {
   type WouldRunReason,
   type WouldRunSources,
 } from './would-run.ts';
-import { REQUIRED_PATH, SHADOW_PATH } from './workflow.ts';
+import { REQUIRED_PATH } from './workflow.ts';
 
 /** This launcher, as the workflow step names it. */
-export const SELF = 'scripts/queue-gate/v4/main.ts';
-export const VERSION = 'v4';
+export const SELF = 'scripts/queue-gate/v5/main.ts';
+export const VERSION = 'v5';
 const API_TIMEOUT_MS = 20_000;
 const PAGE = 100;
 const COMMIT = /^[0-9a-f]{40}$/u;
 
-export type Role = 'required' | 'shadow';
 export type PinReason = 'pin_unknown' | 'pin_unsupported';
 export type GateReason =
   | 'tool_unavailable'
@@ -118,7 +93,6 @@ export type GateResult =
 /** The wrapper's outcome: the would-decision, and whether the run is red. */
 export interface Outcome {
   readonly mode: 'queue' | 'pull_request';
-  readonly role: Role;
   readonly stage: Stage;
   readonly subjectReasons: readonly SubjectReason[];
   readonly pinReasons: readonly PinReason[];
@@ -128,30 +102,7 @@ export interface Outcome {
   readonly decided: boolean;
   readonly decision: 'would-pass' | 'would-block';
   readonly red: boolean;
-  /** The preceding pin when the recovery class chose it as the judge; null when B's pin judged. */
-  readonly recovery: Recovery | null;
-}
-
-/** The preceding pin that judged a group commit of the recovery class. */
-export interface Recovery {
-  readonly tag: string;
-  readonly commit: string;
-  /** C: where B's pin record took effect. */
-  readonly changed: string;
-  /** P: the state before it. */
-  readonly state: string;
-}
-
-/**
- * The run's role from the workflow path in `GITHUB_WORKFLOW_REF` (`<repository>/<path>@<ref>`):
- * the shadow when it is exactly the shadow's path, the required workflow for any other value.
- */
-export function roleOf(workflowRef: string, repository: string): Role {
-  const prefix = `${repository}/`;
-  if (!workflowRef.startsWith(prefix)) return 'required';
-  const rest = workflowRef.slice(prefix.length);
-  const at = rest.indexOf('@');
-  return at >= 0 && rest.slice(0, at) === SHADOW_PATH ? 'shadow' : 'required';
+  readonly repair: boolean;
 }
 
 /** The gate's reason by its result: none for a gate not started or passed. */
@@ -160,7 +111,7 @@ export function gateReasonOf(gate: GateResult): GateReason | null {
   if (gate.kind === 'tool_unavailable') return 'tool_unavailable';
   switch (gate.exit) {
     case 0:
-      return null;
+      return gate.decided ? null : 'queue_run_failed';
     case 1:
       return 'queue_run_blocked';
     case 2:
@@ -181,20 +132,15 @@ export function decidedBy(gate: GateResult): boolean {
 
 export interface DecideInput {
   readonly mode: Outcome['mode'];
-  readonly role: Role;
   readonly stage: Stage;
   readonly subjectReasons: readonly SubjectReason[];
   readonly pinReasons: readonly PinReason[];
   readonly wouldRunReasons: readonly WouldRunReason[];
   readonly gate: GateResult;
-  readonly recovery?: Recovery | null;
+  readonly repair: boolean;
 }
 
-/**
- * The decision over the reasons. The would-run check is red in every role. The required workflow is
- * red for any other reason only when the queue gate is required; the shadow is red only when a
- * queue run reports no decision.
- */
+/** An unreadable successor always blocks. At the required stage any reason blocks. */
 export function decide(input: DecideInput): Outcome {
   const gateReason = gateReasonOf(input.gate);
   const gateReasons = gateReason === null ? [] : [gateReason];
@@ -205,13 +151,8 @@ export function decide(input: DecideInput): Outcome {
       input.wouldRunReasons.length +
       gateReasons.length >
     0;
-  const roleRed =
-    input.role === 'shadow'
-      ? input.mode === 'queue' && !decided
-      : input.stage === 'required' && any;
   return {
     mode: input.mode,
-    role: input.role,
     stage: input.stage,
     subjectReasons: input.subjectReasons,
     pinReasons: input.pinReasons,
@@ -219,79 +160,9 @@ export function decide(input: DecideInput): Outcome {
     gateReasons,
     decided,
     decision: any ? 'would-block' : 'would-pass',
-    red: input.wouldRunReasons.length > 0 || roleRed,
-    recovery: input.recovery ?? null,
+    red: input.wouldRunReasons.length > 0 || (input.stage === 'required' && any),
+    repair: input.repair,
   };
-}
-
-/** The pin at S whose tag names its commit at origin, or null (`pin_unknown`). */
-export function knownPin(
-  pinRecord: Uint8Array | null,
-  tagCommit: (tag: string) => string | null | 'unreadable',
-): Pin | null {
-  const pin = pinOf(exactJsonOf(pinRecord));
-  return pin === undefined || tagCommit(pin.tag) !== pin.commit ? null : pin;
-}
-
-/**
- * The commit a tag names in the answer of `git ls-remote origin refs/tags/<tag> refs/tags/<tag>^{}`:
- * the peeled line of an annotated tag, else the tag's own line. A line of another form or ref, a
- * ref named twice, or a peeled line without its tag is unreadable; no line means no such tag.
- */
-export function tagCommitOf(answer: string, tag: string): string | null | 'unreadable' {
-  const own = `refs/tags/${tag}`;
-  const peeled = `${own}^{}`;
-  const named = new Map<string, string>();
-  for (const line of answer.split('\n').filter((text) => text !== '')) {
-    const [commit, ref, ...rest] = line.split('\t');
-    if (
-      commit === undefined ||
-      ref === undefined ||
-      rest.length > 0 ||
-      !COMMIT.test(commit) ||
-      (ref !== own && ref !== peeled) ||
-      named.has(ref)
-    )
-      return 'unreadable';
-    named.set(ref, commit);
-  }
-  if (named.has(peeled) && !named.has(own)) return 'unreadable';
-  return named.get(peeled) ?? named.get(own) ?? null;
-}
-
-/**
- * Whether the newest run of the shadow as a repository workflow, on `merge_group` with head
- * `commit`, succeeded in its latest attempt. The list must be complete on one page and every run in
- * it readable before any is chosen; any doubt answers no.
- */
-export function shadowRunGreenOf(answer: unknown, commit: string, workflowsUrl: string): boolean {
-  if (!isRecord(answer)) return false;
-  const runs = answer.workflow_runs;
-  if (!Array.isArray(runs) || answer.total_count !== runs.length || runs.length >= PAGE)
-    return false;
-  for (const run of runs)
-    if (
-      !isRecord(run) ||
-      !Number.isSafeInteger(run.id) ||
-      !Number.isSafeInteger(run.workflow_id) ||
-      typeof run.workflow_url !== 'string' ||
-      typeof run.path !== 'string' ||
-      typeof run.event !== 'string' ||
-      typeof run.head_sha !== 'string' ||
-      !COMMIT.test(run.head_sha) ||
-      typeof run.status !== 'string' ||
-      (run.conclusion !== null && typeof run.conclusion !== 'string')
-    )
-      return false;
-  const matching = (runs as Record<string, unknown>[]).filter(
-    (run) =>
-      run.path === SHADOW_PATH &&
-      run.event === 'merge_group' &&
-      run.head_sha === commit &&
-      run.workflow_url === `${workflowsUrl}/${String(run.workflow_id)}`,
-  );
-  const newest = matching.sort((a, b) => (b.id as number) - (a.id as number))[0];
-  return newest !== undefined && newest.status === 'completed' && newest.conclusion === 'success';
 }
 
 /** The rules of `main` in one line per rule: type, source, and each workflows entry. */
@@ -472,18 +343,6 @@ export function readRun(sources: WrapperSources) {
     if (content.status !== 0) throw new Error(`git cat-file failed for ${path}`);
     return content.stdout;
   };
-  /** What a path holds at a commit, for the recovery class: only true absence is null. */
-  const entry = (commit: string, path: string): Entry => {
-    const listed = sources.git(['ls-tree', '-z', commit, '--', path]);
-    if (listed.status !== 0) throw new Error(`git ls-tree failed for ${commit}`);
-    const text = listed.stdout.toString('utf8');
-    if (text === '') return null;
-    return regularFileOf(text, path) === null ? 'other' : blob(commit, path);
-  };
-  const tagCommit = (tag: string): string | null | 'unreadable' => {
-    const result = sources.git(['ls-remote', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
-    return result.status === 0 ? tagCommitOf(result.stdout.toString('utf8'), tag) : 'unreadable';
-  };
   const rulesOfMain = async (): Promise<unknown> => {
     try {
       const answer = await sources.api(`/rules/branches/main?per_page=${PAGE}`);
@@ -507,7 +366,6 @@ export function readRun(sources: WrapperSources) {
     throw new Error("the checkout is not the workflow's own commit");
   gitText(['cat-file', '-e', `${run.sha}^{commit}`]);
   const event = parseExactJson(sources.eventText());
-  const role = roleOf(run.workflowRef, run.repository);
 
   // The running wrapper must read itself whole at S; otherwise it is broken.
   const atSource = (path: string) => blob(run.workflowSha, path);
@@ -523,15 +381,32 @@ export function readRun(sources: WrapperSources) {
       sources.git(['merge-base', '--is-ancestor', older, newer]).status === 0,
     mainTip: gitText(['rev-parse', 'refs/remotes/origin/main^{commit}']),
   };
+  let history: Set<string> | undefined;
+  function onMain(commit: string) {
+    history ??= new Set(gitText(['rev-list', '--first-parent', subjectGit.mainTip]).split('\n'));
+    return history.has(commit);
+  }
+  function repair() {
+    if (run.eventName !== 'merge_group') return false;
+    const base = mergeGroupOf(event).baseSha;
+    if (base !== subjectGit.mainTip || base !== run.workflowSha) return false;
+    const diff = sources.git(['diff', '--no-renames', '--name-only', '-z', base, run.sha, '--']);
+    if (diff.status !== 0) return false;
+    const raw = utf8(diff.stdout);
+    return (
+      raw !== undefined &&
+      raw.endsWith('\0') &&
+      repairOnly(exactJsonOf(blob(base, CONFIG_PATH)), raw.slice(0, -1).split('\0'))
+    );
+  }
   return {
     required,
     blob,
-    entry,
-    tagCommit,
+    onMain,
+    repair,
     rulesOfMain,
     run,
     event,
-    role,
     atSource,
     ownStage,
     subjectGit,
@@ -540,26 +415,10 @@ export function readRun(sources: WrapperSources) {
 
 export type RunRead = ReturnType<typeof readRun>;
 
-/**
- * The pin whose tool judges the group commit: the pin at S, or the preceding pin when the group
- * returns main to the state before B's pin (the recovery class). P, V and G take the same one, so
- * the plan, the run and the judgement name one pin.
- */
-export function pinOfRun(
-  sources: WrapperSources,
-  read: RunRead,
-): { judge: Judge; pin: Pin | null } {
-  const group = mergeGroupOf(read.event);
-  const judgeAnswer = judgeOf(group.baseSha, read.run.sha, {
-    firstParent: (commit) => read.subjectGit.parents(commit)[0] ?? null,
-    blob: read.entry,
-    readModule: sources.readModule,
-  });
-  const pinRecord =
-    judgeAnswer.kind === 'preceding'
-      ? read.blob(judgeAnswer.preceding.state, PIN_PATH)
-      : read.atSource(PIN_PATH);
-  return { judge: judgeAnswer, pin: knownPin(pinRecord, read.tagCommit) };
+/** P, V and G all select the same commit from the trusted workflow checkout. */
+function pinOfRun(read: RunRead): Pin | null {
+  const pin = pinOf(exactJsonOf(read.atSource(PIN_PATH)));
+  return pin && read.onMain(pin.commit) ? pin : null;
 }
 
 /** The group commit of a merge group run and the run that plans, runs and judges it. */
@@ -586,11 +445,11 @@ function toolOf(
   read: RunRead,
   places: ReturnType<typeof placesOf>,
 ): { tool: Extract<Tool, { kind: 'ready' }>; pin: Pin } | string {
-  const { pin } = pinOfRun(sources, read);
+  const pin = pinOfRun(read);
   if (pin === null) return '- pin: pin_unknown';
   const tool = prepareTool(pin, places, sources.node, sources.env, sources);
-  if (tool.kind === 'unsupported') return `- pin ${pin.tag}: pin_unsupported`;
-  if (tool.kind === 'unavailable') return `- pin ${pin.tag}: tool_unavailable (${tool.step})`;
+  if (tool.kind === 'unsupported') return `- pin ${pin.commit}: pin_unsupported`;
+  if (tool.kind === 'unavailable') return `- pin ${pin.commit}: tool_unavailable (${tool.step})`;
   return { tool, pin };
 }
 
@@ -608,7 +467,9 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
   const lines = [`- job P; group commit ${target.group}; base ${target.base}`];
   let manifest = '';
   let include: ReturnType<typeof matrixOf> = [];
-  const chosen = toolOf(sources, read, places);
+  const chosen = read.repair()
+    ? '- single-user repair, no pinned plan'
+    : toolOf(sources, read, places);
   if (typeof chosen === 'string') lines.push(chosen);
   else {
     const { tool, pin } = chosen;
@@ -629,15 +490,12 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
       ran.exit === 0 ? sources.readFile(posix.join(places.plan, 'manifest.json')) : null;
     if (bytes !== null) {
       include = matrixOf(bytes);
-      checkPythonAction(
-        include,
-        read.atSource(read.role === 'shadow' ? SHADOW_PATH : REQUIRED_PATH),
-      );
+      checkPythonAction(include, read.atSource(REQUIRED_PATH));
       manifest = sha256(bytes);
       lines.push(`- planned V jobs: ${include.length}`);
     }
     lines.push(
-      `- pin ${pin.tag} at ${pin.commit}; P exit ${ran.exit ?? 'none'}; planned: ${manifest === '' ? 'no' : `yes, manifest ${manifest}`}`,
+      `- pin ${pin.commit}; P exit ${ran.exit ?? 'none'}; planned: ${manifest === '' ? 'no' : `yes, manifest ${manifest}`}`,
     );
   }
   // The artifact's name as this attempt uploads it: a rerun of V alone keeps P's attempt.
@@ -683,7 +541,8 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
       timeoutMs: INSTALL_TIMEOUT_MS,
     },
   );
-  if (installed.status !== 0) throw new Error(`pin ${pin.tag}: the install of Q failed before V`);
+  if (installed.status !== 0)
+    throw new Error(`pin ${pin.commit}: the install of Q failed before V`);
   const ran = runTool(
     tool,
     verifyRunArguments(
@@ -698,9 +557,7 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
     sources,
     VERIFY_TIMEOUT_MS,
   );
-  lines.push(
-    `- pin ${pin.tag} at ${pin.commit}; V ${part.index} of ${part.count} exit ${ran.exit ?? 'none'}`,
-  );
+  lines.push(`- pin ${pin.commit}; V ${part.index} of ${part.count} exit ${ran.exit ?? 'none'}`);
   const bytes = sources.readFile(posix.join(places.verify, 'manifest.json'));
   if ((ran.exit !== 0 && ran.exit !== VERIFY_DOMAIN_BLOCKED) || bytes === null)
     throw new Error(`part ${part.index} has no usable manifest (exit ${ran.exit ?? 'none'})`);
@@ -710,18 +567,7 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
 
 async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
   const read = readRun(sources);
-  const {
-    required,
-    blob,
-    tagCommit,
-    rulesOfMain,
-    run,
-    event,
-    role,
-    atSource,
-    ownStage,
-    subjectGit,
-  } = read;
+  const { required, blob, onMain, rulesOfMain, run, event, atSource, ownStage, subjectGit } = read;
   const mode = run.eventName === 'merge_group' ? 'queue' : 'pull_request';
   const readSubject = (rules: RulesRead): SubjectReason[] => {
     if (run.eventName === 'merge_group')
@@ -732,38 +578,12 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   };
   const subjectFirst = readSubject(workflowEntries(await rulesOfMain()));
 
-  // The one shadow run the check may ask for is the run on S; it is read before the check.
-  const shadowName = SHADOW_PATH.slice(SHADOW_PATH.lastIndexOf('/') + 1);
-  let shadowGreen = false;
-  try {
-    const answer = await sources.api(
-      `/actions/workflows/${shadowName}/runs?event=merge_group&head_sha=${run.workflowSha}&per_page=${PAGE}`,
-    );
-    const apiUrl = sources.env('GITHUB_API_URL') || 'https://api.github.com';
-    shadowGreen =
-      answer.status === 200 &&
-      shadowRunGreenOf(
-        parseExactJson(answer.text),
-        run.workflowSha,
-        `${apiUrl}/repos/${run.repository}/actions/workflows`,
-      );
-  } catch {
-    shadowGreen = false;
-  }
   const wouldRunReasons = wouldRun(
-    { source: run.workflowSha, subject: run.sha, launcher: SELF },
-    {
-      blob,
-      readModule: sources.readModule,
-      tagCommit,
-      shadowRunGreen: (commit) => commit === run.workflowSha && shadowGreen,
-    },
+    { subject: run.sha },
+    { blob, readModule: sources.readModule, onMain },
   );
-
-  // A queue run: the judge (the pin at S, or the preceding pin for the recovery class), and its gate
-  // on the group commit.
+  const repair = subjectFirst.length === 0 && wouldRunReasons.length === 0 && read.repair();
   const pins: PinReason[] = [];
-  let judgeAnswer: Judge | null = null;
   let gate: GateResult = { kind: 'not_started' };
   let tool: Tool | null = null;
   let gateRun: GateRun | null = null;
@@ -773,28 +593,27 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     // A fresh runner has none of the wrapper's folders; one found there holds something unknown.
     if (!sources.makeNewFolder(places.artifact))
       throw new Error("the wrapper's output folder exists before the run");
-    const group = mergeGroupOf(event);
-    const chosen = pinOfRun(sources, read);
-    judgeAnswer = chosen.judge;
-    const { pin } = chosen;
-    if (pin === null) pins.push('pin_unknown');
-    else {
-      tool = prepareTool(pin, places, sources.node, sources.env, sources);
-      if (tool.kind === 'unsupported') pins.push('pin_unsupported');
-      else if (tool.kind === 'unavailable') gate = { kind: 'tool_unavailable' };
+    if (!repair) {
+      const pin = pinOfRun(read);
+      if (pin === null) pins.push('pin_unknown');
       else {
-        gateRun = runGate(
-          tool,
-          targetOf(sources, read),
-          ENFORCING,
-          places,
-          required('GITHUB_TOKEN'),
-          sources.env,
-          sources,
-          stageOf1b(sources, run, pin, places.history),
-        );
-        gate = { kind: 'ran', exit: gateRun.exit, decided: gateRun.decision !== null };
-        report = gateRun.report === null ? null : (utf8(gateRun.report) ?? null);
+        tool = prepareTool(pin, places, sources.node, sources.env, sources);
+        if (tool.kind === 'unsupported') pins.push('pin_unsupported');
+        else if (tool.kind === 'unavailable') gate = { kind: 'tool_unavailable' };
+        else {
+          gateRun = runGate(
+            tool,
+            targetOf(sources, read),
+            ENFORCING,
+            places,
+            required('GITHUB_TOKEN'),
+            sources.env,
+            sources,
+            stageOf1b(sources, run, pin, places.history),
+          );
+          gate = { kind: 'ran', exit: gateRun.exit, decided: gateRun.decision !== null };
+          report = gateRun.report === null ? null : (utf8(gateRun.report) ?? null);
+        }
       }
     }
   }
@@ -804,27 +623,27 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   const subjectReasons = unique([...subjectFirst, ...readSubject(workflowEntries(lastRules))]);
   const outcome = decide({
     mode,
-    role,
     stage: ownStage.stage,
     subjectReasons,
     pinReasons: pins,
     wouldRunReasons,
     gate,
-    recovery: recoveryOf(judgeAnswer),
+    repair,
   });
   const base = mode === 'queue' ? mergeGroupOf(event).baseSha : '(none)';
   const lines = [
-    `- role: ${outcome.role}; mode: ${mode}; stage of the queue gate at the workflow's commit: ${outcome.stage}`,
+    `- mode: ${mode}, queue gate stage at the workflow commit: ${outcome.stage}`,
     `- workflow commit S ${run.workflowSha}; commit under test ${run.sha}; base ${base}`,
     `- workflow ref ${run.workflowRef}; run ${sources.env('GITHUB_RUN_ID') ?? '?'} attempt ${sources.env('GITHUB_RUN_ATTEMPT') ?? '?'}`,
     `- would-decision: **${outcome.decision}**`,
     `- subject: ${subjectReasons.join(', ') || 'bound'}`,
-    `- pin: ${pins.join(', ') || pinSummary(tool)}`,
-    judgeSummary(judgeAnswer),
+    repair
+      ? '- single-user repair: CI decides after subject and workflow validation'
+      : `- pin: ${pins.join(', ') || pinSummary(tool)}`,
     gateSummary(gate, tool, gateRun),
     `- gate reasons: ${outcome.gateReasons.join(', ') || 'none'}; decision reported: ${outcome.decided ? 'yes' : 'no'}`,
     `- would-run: ${wouldRunReasons.join(', ') || 'holds'}`,
-    `- result: ${outcome.red ? 'red' : 'green'}; observing-no-merge-guarantee`,
+    `- result: ${outcome.red ? 'red' : 'green'}`,
     '',
     '### Active rules of main, as the job token reads them',
     ...rulesSummary(lastRules),
@@ -833,22 +652,6 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   if (places !== null)
     sources.writeFile(places.wrapper, `${JSON.stringify({ wrapper: VERSION, outcome })}\n`);
   return { lines, outcome };
-}
-
-/** The preceding pin the recovery class chose, or null. */
-export function recoveryOf(judge: Judge | null): Recovery | null {
-  if (judge === null || judge.kind === 'base') return null;
-  const { pin, changed, state } = judge.preceding;
-  return { tag: pin.tag, commit: pin.commit, changed, state };
-}
-
-/** One line on the judge for the summary: which pin judged, and why. */
-export function judgeSummary(judge: Judge | null): string {
-  if (judge === null) return '- judge: not chosen in a pull request run';
-  if (judge.kind === 'base')
-    return `- judge: the pin at the workflow's commit; not the recovery class: ${judge.reasons.join(', ')}`;
-  const { pin, changed, state } = judge.preceding;
-  return `- judge: the preceding pin ${pin.tag} (${pin.commit}), for the recovery class: B's pin record took effect at ${changed}, the state before it is ${state}`;
 }
 
 function pinSummary(tool: Tool | null): string {

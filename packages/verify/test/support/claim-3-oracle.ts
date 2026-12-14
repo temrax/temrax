@@ -35,7 +35,7 @@ import {
   type AdapterGroup,
   type StepDraft,
 } from '../../src/index.ts';
-import { decisions, toyWorld, type ToyWorld } from './approved.ts';
+import { decisions, toyWorld, withTeamApprovals, type ToyWorld } from './approved.ts';
 import { buildStep, temporaryFolder, testStep } from './world.ts';
 
 export type ExecutionInput = Parameters<typeof executePlan>[0];
@@ -603,7 +603,7 @@ export async function scenario(
     one: environmentProfileDigest(environments.one, toolMap),
     two: environmentProfileDigest(environments.two, toolMap),
   };
-  const world = await toyWorld(t, { profile: profiles.one, groups });
+  const world = await toyWorld(t, { ...withTeamApprovals, profile: profiles.one, groups });
   const repository = world.toy.repository;
   const storeFolder = temporaryFolder(t, 'store');
   const journalRoot = temporaryFolder(t, 'journal');

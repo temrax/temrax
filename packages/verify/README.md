@@ -3,7 +3,7 @@
 Verification in the Evidence context: the base plan, impact selection over the stack adapter's
 answers and a test graph, the binding of a verification plan, plan approval as a Git object, the
 start rule for an approved plan, checker provenance, the mixed-change guard and the execution of an
-admitted plan with its journal, reuse, case growth, whole verification runs with their green record
+admitted plan with its journal, reuse, case counts, whole verification runs with their green record
 and result, the recheck, the marker store and the aggregate run. Dependency table row 8: it depends
 on `@temrax/schema`, `@temrax/core`, `@temrax/supervisor` and `@temrax/slots` (processes and slots
 only through their public entries). The `verify` command builds on it.
@@ -352,9 +352,8 @@ decides:
 
 An admitted plan carries the binding, the scaffold and approval digests and the steps of the groups
 the approval runs, sorted by identity. Anything thrown (a failed Git call, a broken store, a forged
-record, a refused configuration) starts nothing either. Case growth against earlier approvals
-(REQ-VERIFY-016) is not judged here; the approval's `growth` field is only bound, and
-`runVerification` judges it.
+record, a refused configuration) starts nothing either. The approval format retains its
+`growth` field to keep existing records readable.
 
 ## Provenance (claim 11)
 
@@ -596,7 +595,7 @@ red, and the run is decided by the other obligations.
 SHA-256 below an absolute folder, written under a temporary name and renamed into place, never
 updated; an entry changed on disk is refused on reading (`readEvidence`) and never written over.
 
-## Case growth (REQ-VERIFY-016)
+## Case counts (REQ-VERIFY-016)
 
 `countCases(plan, answer)` reads the stack adapter's `inventory` answer for the plan's test steps
 (`inventorySteps`, in that order). An answer that is refused, unreadable, names other steps or
@@ -605,38 +604,16 @@ nothing starts). Otherwise it is `counted`: the scaffold's inventory of the list
 step counts the cases of its files once in the total and its test kind, and in every group that
 holds it; a `not_listable` step counts 0 there) and the steps whose runner has no list mode.
 
-A count `c` grew past its basis `b` (`grewPast`) when `b = 0 < c`, or `100 · c > (100 + g) · b`
-with `g` = `verify.growthApproval` of the base's configuration, in exact integer arithmetic;
-exactly at the threshold it did not (the approving architect decides there). `growthOf` judges the
-total, each test kind and each group found on either side.
-
-The approval names the basis: `growth.initial` and `growth.previous` (scaffold digests).
-`growthBasis` reads each from the approval store exactly; one equal to the plan's own scaffold is no
-growth and is left out; a missing one is `missing`, one of another package `foreign`. An approval
-whose growth decision is `approved` names its approver (the record reader requires one) and passes
-at both moments; `within` is checked:
-
-1. **Before the start** (`growthBeforeStart`): the scaffold's inventory against each basis
-   scaffold's inventory. A missing basis is `inventory_missing`, a foreign one or any growth
-   `growth_unapproved`: nothing starts.
-2. **After the run, before any green result** (`growthAfterRun`), when the plan has steps without a
-   list mode: in each dimension that holds such a step (the total, their test kinds, the groups
-   holding them), the cases the run's own reports showed (every test step of the dimension, a reused
-   one with its original's count) against the newest green run of each basis plan (`basisRun`:
-   the green records the run folders' pointers name, with the basis scaffold, newest `finishedAt`
-   first). The plan's own scaffold is a basis too: a rerun under the same approval is
-   compared with its own earlier green run; only its first run, which has none, sets the basis. Any
-   other basis plan without a green run is `inventory_missing`; then only growth `approved` passes.
-   A basis green record counts only when it is a green record of its run (`checkGreenRecord`,
-   below); a pointer or record that is not refuses (`inventory_missing`), it never lends its
-   counts. Growth is `growth_unapproved`. Either way no green record is written.
+Case counts describe the current run. The inventory supplies listed counts. For runners
+without list mode the receipts supply the totals. The result reports executed and reused
+cases. A change in count or a missing comparison never requires a separate approval.
+Missing current inventory, failed tests and incomplete receipts still prevent a green record.
 
 ## Verification runs and observing mode (REQ-VERIFY-022)
 
-`runVerification(input)` runs one verification: the base's configuration, read from Git at the
-base plan's base (never from the candidate), gives `verify.growthApproval` and `verify.effectLevel`;
-then `countCases`, `admitPlan` with the counted inventory, growth before the start, `executePlan`
-over the obligations of the admitted steps, growth after the run, the green record and the verify
+`runVerification(input)` reads `verify.effectLevel` from the base configuration, counts
+cases, admits the plan with the current inventory and executes its obligations. A passed
+run yields a green record and the verify
 result. A configuration that cannot be read blocks as `required` (`unbound_plan`); a missing
 inventory blocks `inventory_missing`; admission refusals block `stale_plan` (a stale plan, a dirty
 tree, a base that is no ancestor), `selection_unknown` or `unbound_plan` (anything else, and a
@@ -651,7 +628,7 @@ same verdict, reason, counts and dispatches: `observing` records `gateValid` `nu
 blocks (`blocks` false); `required` records `gateValid` true exactly for `passed` and blocks
 otherwise.
 
-**Green record.** Written only after a passed run whose growth passed (in either mode): the
+**Green record.** A passed run in either mode records the
 binding, scaffold and approval digests, the run, the mode, and for every passed obligation its step
 record (the reused one for a reuse), sorted by step, in the evidence store. Then the passed result,
 then the pointer: the one canonical line `{"green":"<digest>"}` of `<journal folder>/<run>/green`,
@@ -665,7 +642,7 @@ records the blocked result instead when the store takes it (`recorded` is `null`
 ## Green records
 
 `checkGreenRecord({ store, evidence, journal }, digest)` is the one authority wherever a green
-record is trusted: the recheck, the end of an aggregate run and the basis of case growth. It answers
+record is trusted during recheck or at the end of an aggregate run. It answers
 `valid` (the record, its approval and base plan) or `invalid` with the first rule that fails:
 `green_missing` (no green record of that digest; bytes that are not its canonical text throw
 `forged_record`); `unbound_record` (its approval, scaffold, base plan or contract head is not in

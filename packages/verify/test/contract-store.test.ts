@@ -4,6 +4,8 @@
 // readers would not take (claim 8), and verify and the plan binding share one digest.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { ContractHeadV2 } from '@temrax/schema/verify';
 import {
   authorizedContract,
@@ -11,6 +13,8 @@ import {
   checkContract,
   planBinding,
   recordDigest,
+  repositoryHead,
+  usesRepositoryHead,
   resolveChain,
   sha256,
   storeContract,
@@ -22,6 +26,31 @@ import { toyContract, toyRepository, type ToyRepository } from './support/world.
 const refusedWith = (code: string) => (error: unknown) =>
   error instanceof VerifyRefusal && error.code === code;
 const approvers = ['toy-owner'];
+
+test('only the exact repository scope on a single-user base needs no stored chain', () => {
+  const expected: ContractHeadV2 = {
+    schemaVersion: 2,
+    kind: 'contract-head',
+    package: 'REPOSITORY',
+    scope: 'repository',
+    risks: [],
+    criteria: [],
+    protective: false,
+    surfaces: [],
+    revision: 1,
+    previous: null,
+    authorizer: { role: 'architect', profile: null },
+  };
+  assert.deepEqual(repositoryHead(), expected);
+  const team = resolveConfig({ project: JSON.stringify({ schemaVersion: 5, ...teamProject }) });
+  const digest = recordDigest(expected);
+  assert.equal(usesRepositoryHead(team, digest), false);
+  assert.equal(usesRepositoryHead(resolveConfig(), digest), true);
+  assert.equal(
+    usesRepositoryHead(resolveConfig(), recordDigest({ ...expected, scope: ['toy/'] })),
+    false,
+  );
+});
 
 function first(overrides: Partial<ContractHeadV2> = {}): ContractHeadV2 {
   return {

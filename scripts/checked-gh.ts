@@ -1100,7 +1100,6 @@ export interface RequiredWorkflowEntry {
   readonly path: string;
   readonly repositoryId: number;
   readonly ref: string;
-  readonly sha: string | null;
 }
 
 const WORKFLOW_ENTRY_KEYS = ['path', 'ref', 'repository_id', 'sha'];
@@ -1108,8 +1107,7 @@ const QUEUE_GATE_JOB = 'queue-gate';
 
 /**
  * The `workflows` entries of the active rules of `main`, read exactly: a list on one page, every
- * rule with a type, every entry with exactly `path`, `repository_id`, `ref` and, when pinned to a
- * commit, `sha` (absent or null when not). Anything else blocks.
+ * rule with a type and each workflow taken from the protected main branch.
  */
 export function requiredWorkflowEntries(answer: string): RequiredWorkflowEntry[] {
   const rules = parsed(answer, 'rules');
@@ -1133,11 +1131,11 @@ export function requiredWorkflowEntries(answer: string): RequiredWorkflowEntry[]
         typeof path !== 'string' ||
         typeof repositoryId !== 'number' ||
         !Number.isSafeInteger(repositoryId) ||
-        typeof ref !== 'string' ||
-        (sha !== null && (typeof sha !== 'string' || !COMMIT.test(sha)))
+        ref !== 'refs/heads/main' ||
+        sha !== null
       )
         throw unexpected('rules');
-      entries.push({ path, repositoryId, ref, sha: sha as string | null });
+      entries.push({ path, repositoryId, ref });
     }
   }
   return entries;
