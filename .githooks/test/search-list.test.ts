@@ -85,7 +85,10 @@ test('a file template holds no account path until the drive or server is present
   assert.deepEqual(scanText(list, template, 'text'), []);
   for (const root of ['file:///T:', 'file://server', '//files']) {
     const path = root + '/' + profile;
-    assert.ok(scanText(list, path, 'text').some((hit) => hit.ruleClass === 'Z5'), path);
+    assert.ok(
+      scanText(list, path, 'text').some((hit) => hit.ruleClass === 'Z5'),
+      path,
+    );
   }
 });
 
