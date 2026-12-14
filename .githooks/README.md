@@ -52,16 +52,8 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
   commit without a parent, so a walk Git cuts short (a shallow boundary) refuses the update instead
   of hiding a commit. On every other ref that identity stays refused like any address that is no
   `noreply` address;
-- every record blob is checked like any file: its name and content against the search list and
-  gitleaks, with one exemption. A verdict or role result names its router job by a UUID Temrax
-  makes itself (`job.id`), which is no session or thread identifier. So on `refs/temrax/verdicts`
-  and `refs/temrax/results`, when a blob is exactly a record of that store's kind (exact UTF-8, read
-  by the record reader, its canonical text), a match of the UUID class (Z12) that lies wholly inside
-  the value of `job.id` is not a hit, for the general and the private part alike. The same UUID
-  anywhere else in the blob, a blob that is not exactly such a record, another ref, every other
-  rule class and gitleaks are checked as before. For this the hook loads the record reader from
-  `packages/schema/src/`: a change there changes the hook too, which is why `packages/schema` is
-  in the review paths of the configuration.
+- the hook checks the name and full content of every record blob with the search list and
+  gitleaks, just as it checks ordinary files.
 
 For every ref, the record refs included, the pushed object must be a commit, or for a branch or tag
 an annotated tag of one (`object-not-commit`): a ref to a blob or a tree would bring content no
@@ -77,8 +69,7 @@ on down to the commit. Each tag object is checked whether or not the destination
 and in addition to the commits the push brings, which are checked as before:
 
 - the message, everything after the headers (a signature appended to it included), against the
-  search list (general and private part) and gitleaks; the squash suffix exemption of commit
-  messages does not apply to it;
+  search list (general and private part) and gitleaks;
 - the tag's own name in its `tag` header (place `name in tag <id>`), and every header line beyond
   `object`, `type`, `tag` and the `tagger` line directly after `tag` (place `header of tag <id>`),
   against the search list and gitleaks; a `tagger` line anywhere else is such a further header;
@@ -116,19 +107,17 @@ commit, unchanged.
 push to an empty destination would, without the tag objects (Annotated tags); CI runs it over the
 whole history with the general part.
 
-GitHub ends the subject of a squash merge with ` (#<number>)`. In a commit message, the pull
-request number class (Z10) skips exactly that suffix, once, at the end of line 1; every other rule
-still reads it, and the same text anywhere else is a hit.
-
 ## Search list
+
+The shared rules cover secret patterns, host and home paths, and private addresses. Put project
+names and internal ticket prefixes in the private list. Pull request numbers and UUIDs alone
+are ordinary text. All fields of a record and all lines of a message receive the same checks.
 
 - `lists/general.txt`: the general part, patterns only, one rule per line:
   `<class> <flags> <pattern>` with flags `i` or `-` and a JavaScript regular expression.
-- `lists/exceptions.txt`: literal words with a reason; a general match whose full text is listed
-  is not a hit. A ticket-class (Z8) match inside a full requirement ID (`REQ-`, a prefix of two to
-  five capitals, three digits) is not a hit either; the bare form still is.
 - A private part is read when the local Git key `temrax.privateCheck` names a file in the same
-  format. Its folder may also hold a `general.txt` and an `exceptions.txt`. With the key unset
+  format. Its folder may also hold extra general rules in `general.txt` and exact exceptions
+  to general matches in `exceptions.txt`, one word and reason per line. With the key unset
   only the general part runs; with the key set and its file missing, every hook blocks. Private
   rules never take exceptions. Output names the private files by fixed labels (`private list`,
   `private general list`, `private exceptions`), never by their file names.
