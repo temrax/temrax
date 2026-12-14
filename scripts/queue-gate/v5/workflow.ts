@@ -1,4 +1,4 @@
-// The required workflow file and its shadow, read in their one accepted form: the line
+// The required workflow has one accepted form. The line
 // `# prettier-ignore`, then the whole workflow as exact JSON. JSON is YAML, so GitHub reads the file
 // as a workflow, and the wrapper reads it with JSON alone: anything else is unreadable. The comment
 // keeps the formatter from rewriting the JSON into YAML.
@@ -6,7 +6,6 @@
 import { isRecord, parseExactJson, utf8 } from './json.ts';
 
 export const REQUIRED_PATH = '.github/workflows/queue-gate.yml';
-export const SHADOW_PATH = '.github/workflows/queue-gate-shadow.yml';
 export const FORM_LINE = '# prettier-ignore\n';
 /** The one step that starts a wrapper's launcher; the version names its folder. */
 export const LAUNCHER_STEP = /^node (scripts\/queue-gate\/v[1-9][0-9]{0,3}\/main\.ts)$/u;

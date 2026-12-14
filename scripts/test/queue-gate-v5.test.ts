@@ -534,7 +534,6 @@ test('G on a pull request checks the pin without starting the tool or writing qu
       'gate',
     );
     assert.equal(result.outcome?.mode, 'pull_request');
-    assert.equal(result.outcome.role, 'required');
     assert.deepEqual(result.outcome.subjectReasons, []);
     assert.deepEqual(result.outcome.wouldRunReasons, ancestor ? [] : ['pin_not_on_main']);
     assert.equal(result.exitCode, ancestor ? 0 : 1);

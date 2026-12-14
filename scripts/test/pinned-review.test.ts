@@ -34,6 +34,8 @@ import {
   CONFIG_PATH,
   KEEPER_RUNTIME_PATH,
   LAST_ROUTE_ONLY_PIN,
+  checkPinHistory,
+  parsePin,
   NEUTRAL_ROLE,
   parseOptions,
   PIN_PATH,
@@ -201,7 +203,7 @@ interface Fixture {
 }
 
 // origin holds main with the pinned commit A and the base B (starter, pin record naming A,
-// configuration) and the annotated tag pin-1 at A. The candidate C changes pin and configuration;
+// configuration) and a pin naming A. The candidate C changes pin and configuration;
 // the tool clone stands at A, with the given files.
 function fixture(
   t: TestContext,
@@ -236,9 +238,8 @@ function fixture(
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'base');
   const base = git(source, 'rev-parse', 'HEAD');
-  git(source, 'tag', '-a', tag, '-m', 'the pin', pinned);
   git(source, 'remote', 'add', 'origin', remote);
-  git(source, 'push', '-q', 'origin', 'main', `refs/tags/${tag}`);
+  git(source, 'push', '-q', 'origin', 'main');
 
   const candidate = join(root, 'candidate');
   git(root, 'clone', '-q', remote, candidate);
@@ -305,6 +306,8 @@ function fixture(
       tool,
       '--git',
       GIT,
+      '--gh',
+      join(root, 'gh-stand-in'),
       ...extra,
     ],
   };
@@ -514,40 +517,27 @@ test('a starter or base taken from the pull request is refused', (t) => {
   );
 });
 
-test('a moved, deleted or missing pin tag is refused, locally and at origin', (t) => {
+test('a pin needs no tag but cannot select a commit outside first-parent history', (t) => {
   const f = fixture(t);
   assert.equal(
     refusal(() => prepare(f.input(), STARTER)),
     'accepted',
   );
-
-  // Moved at origin only: the clone still names the pinned commit.
-  git(f.source, 'tag', '-f', '-a', 'pin-1', '-m', 'moved', f.base);
-  git(f.source, 'push', '-q', '--force', 'origin', 'refs/tags/pin-1');
+  const pin = parsePin({ schemaVersion: 2, commit: f.pinned });
+  assert.deepEqual(pin, { commit: f.pinned });
+  const gitFile = f.input().git;
+  checkPinHistory(gitFile, f.source, f.base, pin);
+  const tree = git(f.source, 'rev-parse', f.base + '^{tree}');
+  const side = git(f.source, 'commit-tree', tree, '-p', f.pinned, '-m', 'side');
+  const merge = git(f.source, 'commit-tree', tree, '-p', f.base, '-p', side, '-m', 'merge');
   assert.equal(
-    refusal(() => prepare(f.input(), STARTER)),
-    'tag_moved_remote',
+    refusal(() => checkPinHistory(gitFile, f.source, merge, { commit: side })),
+    'pin_not_on_main',
   );
-
-  // Deleted at origin.
-  git(f.source, 'push', '-q', 'origin', ':refs/tags/pin-1');
+  checkPinHistory(gitFile, f.source, merge, pin);
   assert.equal(
-    refusal(() => prepare(f.input(), STARTER)),
-    'tag_missing_remote',
-  );
-
-  // Moved in the clone.
-  git(f.tool, 'tag', '-f', '-a', 'pin-1', '-m', 'moved here', f.base);
-  assert.equal(
-    refusal(() => prepare(f.input(), STARTER)),
-    'tag_moved_local',
-  );
-
-  // Missing in the clone.
-  git(f.tool, 'tag', '-d', 'pin-1');
-  assert.equal(
-    refusal(() => prepare(f.input(), STARTER)),
-    'tag_missing_local',
+    refusal(() => parsePin({ schemaVersion: 2, commit: f.pinned, tag: 'pin-1' })),
+    'pin_invalid',
   );
 });
 

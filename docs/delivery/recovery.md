@@ -2,14 +2,14 @@
 
 **Stop the affected delivery.** On the pull request (PR), record the base and head commits,
 the expected result and the run or refusal that contradicts it. Check the
-[stage plan](self-hosting.md#stage-plan) at the base. Today the gate records what it would
-block. GitHub still requires [the workflow](../../.github/workflows/queue-gate.yml) to pass.
+[stage plan](self-hosting.md#stage-plan) at the base. The required gate blocks on every reason.
+Check the [workflow](../../.github/workflows/queue-gate.yml) and CI separately.
 
 The [owner](../../AGENTS.md#owner-reservations) decides whether to use the emergency path.
-Record the decision and reason on **one repair PR only**. Keep its [contract](contract-heads.md),
-hooks, unaffected checks and [review obligations](../../AGENTS.md#delivery). Keep product changes
-out of a rule or tool PR. Use the [merge queue](merge-queue.md) throughout. If GitHub is down,
-prepare locally and wait. Never extend the exception to a second PR.
+Record the decision and reason on **one repair PR only**. Keep applicable contracts,
+hooks, unaffected checks and [reviews](../../AGENTS.md#delivery). Keep product changes
+out of a rule or tool PR. Use the [merge queue](merge-queue.md) throughout. If GitHub
+is down, prepare locally and wait. Never extend an exception to a second PR.
 
 ## Where to start
 
@@ -26,10 +26,11 @@ prepare locally and wait. Never extend the exception to a second PR.
   ([Delivery](../../AGENTS.md#delivery)). Isolate the faulty control as above. A real test
   failure is never grounds to lift a CI check.
 - **The pin does not start.** If [the starter](../../scripts/pinned-review.ts) refuses before
-  review, compare the base's [pin record](../../temrax.pin.json) with its tag at `origin` and
-  the clean, detached tool clone. Recreate a damaged [clone and runtime](self-hosting.md#the-pin)
-  and repeat the starter's `--check`. If the pin itself is unusable, follow
-  [the return procedure](#returning-to-the-preceding-pin). Never move or delete a tag.
+  review, compare the [pin record](../../temrax.pin.json) at the base with the clean,
+  detached checkout. Recreate a damaged [clone and runtime](self-hosting.md#the-pin)
+  and repeat the starter's `--check`. If the tool itself is unusable, isolate
+  [the replacement](#repairing-the-pin-or-wrapper).
+
 - **CI itself is broken.** A ready head or merge group gets no usable `ci-gate` because the
   workflow, planner or runner failed. Inspect [CI](../../.github/workflows/ci.yml) and its
   `plan` job first. Retry a transient failure. A dropped group needs a fresh enqueue
@@ -48,12 +49,8 @@ The repository ruleset `main` requires the **status check** `ci-gate` from GitHu
 **workflow** `.github/workflows/queue-gate.yml` from `refs/heads/main`. Both have empty
 `bypass_actors` lists.
 
-If the required wrapper on `main` is broken, use the
-[owner-only repair](../design/queue-gate.md#the-pin-and-the-way-back). With the queue empty the
-owner pins the organisation workflow entry to the repaired branch and commit. Push a fresh head
-with the same wrapper files and land the repair through the queue. With the queue empty again,
-the owner restores the entry to `refs/heads/main` without a SHA. Refresh other PR heads after
-the switch back. Leave `ci-gate` in place.
+Keep the required workflow on main. If the workflow cannot run its own static checks,
+stop and tell the owner. A passing status check alone cannot replace that workflow.
 
 For a failure of **CI** itself, only the owner or an agent expressly authorized for this PR by
 the owner or an appointed deputy may lift the check. The operator also needs permission to edit
@@ -84,7 +81,7 @@ the ruleset. Appointment of a Temrax deputy is **open**. Until then only the own
 5. **Queue only the recorded head.** Confirm the required workflow passed on that head.
    A new [admission run](../../scripts/ci/queue-rules.ts) fails without the check, and
    [the submit command](../../scripts/checked-gh.ts) still demands green admission. If the
-   launcher cannot submit, only the owner may [enqueue on GitHub](self-hosting.md#the-way-back)
+   launcher cannot submit, only the owner may enqueue on GitHub
    after verifying the PR and head. If the queue refuses, stop. Never merge directly.
 6. **Restore immediately on landing or abort.** Reinstate the saved `required_status_checks`
    rule with `ci-gate` bound to `15368`. Compare the saved and live rulesets and check the
@@ -103,37 +100,30 @@ has no push or manual trigger, and a PR run proves admission only. If no group r
 restarted at the landed commit, the method of obtaining that missing run is **open** for the
 owner. Keep merges stopped. Neither local output nor a run at a different SHA closes the gap.
 
-## Returning to the preceding pin
+## Repairing the pin or wrapper
 
-Use the return instructions for the raise recorded in [self-hosting](self-hosting.md#the-pin).
-For [the return to `pin-13`](self-hosting.md#the-way-back-to-pin-13), the same rule PR must
-restore `temrax.pin.json` and a compatible version 5 of `temrax.config.json`. The older router
-cannot enforce `security.providerData`. Preserve the owner's data limits on every route.
+Use one rule PR. When the trusted base selects single-user mode, a nonempty diff can
+change the pin, the required queue workflow or direct modules of the active wrapper
+under [the repair predicate](../../scripts/queue-gate/v5/repair.ts). Nothing else may
+change. A renamed file counts at both paths. Keep docs and configuration changes
+separate. Use a known working commit on the first-parent history of main.
 
-Check the [recovery class](../design/queue-gate.md#binding-to-the-active-rule-entry) before
-submitting. The pin, configuration and three launcher files must match the parent of the last
-pin change byte for byte, and the required workflow and wrapper must match the base. For this
-class, pass `--preceding-tool` with the previous clone to [pinned-gate.ts](../../scripts/pinned-gate.ts).
-Otherwise the base pin judges. This option does not select the reviewer. If the launcher
-still refuses, follow the
-[owner's queue procedure](self-hosting.md#the-way-back).
-
-Check later changes before restoring old files. For example, [PR 236](https://github.com/temrax/temrax/pull/236)
-added a protected schema path after the raise. Keeping that addition puts the return outside
-the recovery class.
-[The self-hosting tests](../../scripts/test/self-hosting.test.ts) also expect version 6 and the
-data release. Account for those assertions in the rule PR. A failing assertion still blocks.
+Run the normal launcher. The installed workflow checks the subject and the proposed
+successor before accepting CI as the repair evidence. It can do this without launching
+a broken tool. An ordinary product change, a change of stage or a team base cannot
+use this path. Check the repair notice in the main audit and test the replacement
+on the next ordinary group. If a required check cannot start, stop. Do not redirect the
+organisation workflow to a candidate branch.
 
 ## When no router can review the repair
 
 1. Keep ordinary PRs needing review on hold. Follow the [stage plan](self-hosting.md#stage-plan)
    for a retry after the cause clears or another subscription route of the same router.
-2. Only for the owner's dedicated pin return or stage reduction, try the base pin first, then
-   the preceding good pin, then another working router approved by the owner. Check configuration
-   compatibility and the permitted data view before sending. Skip any route that cannot honour
-   them. Keep the review contract and commit pair fixed. The reviewer's family must differ
-   from every author's. Record the failed routes, actual route, findings and verdict under
-   **Evidence**. Resolve blockers and majors.
+2. Try the base pin first. For a dedicated emergency repair, use only a working route
+   the owner has approved. Check the data release, author independence, review contract
+   and exact commit pair. Record failures, verdict and findings under **Evidence**.
+   Resolve blockers and majors.
+
 3. If none can run, only the owner's explicit risk acceptance for that repair and commit pair
    can stand in for the missing review. Under **Owner words** quote the owner's statement
    verbatim, with an English translation giving both **“Risk accepted” and the specific reason**.
@@ -174,5 +164,4 @@ untouched.
 3. **Measure and close.** Record time to detect each failure and to obtain substitute evidence,
    time without the check, time to green, commit IDs, run links, rules before and after, and the
    number of other PRs admitted (expected zero). Verify the queue is empty and protections match
-   before retiring the branch. Record any failed step. The [earlier pin exercise](self-hosting.md#the-way-back)
-   covered a different case.
+   before retiring the branch. Record any failed step.

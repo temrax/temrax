@@ -20,10 +20,10 @@ test('only a nonempty single-user repair can proceed without the pinned tool', (
     'temrax.config.json',
     '.github/workflows/ci.yml',
     'scripts/pinned-gate.ts',
-    'scripts/queue-gate/v4/main.ts',
+    'scripts/queue-gate/v50/main.ts',
     'scripts/queue-gate/v5/test.ts\n',
     'scripts/queue-gate/v5/../other.ts',
-    '.github/workflows/queue-gate-shadow.yml',
+    '.github/workflows/other.yml',
     '',
   ]) {
     assert.equal(repairOnly(single, [...allowed, path]), false, path);

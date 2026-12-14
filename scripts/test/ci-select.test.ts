@@ -538,7 +538,7 @@ test('real tree: the settings and delivery table run the preflight and the whole
     'packages/router/test/own-view.test.ts',
     // Named in parts, so that this file does not read as a reader of those tests.
     `${['scripts/test/config-version-oracle', 'test'].join('.')}.ts`,
-    `${['scripts/test/queue-gate-v3', 'test'].join('.')}.ts`,
+    `${['scripts/test/queue-gate-wrapper', 'test'].join('.')}.ts`,
   ]);
 });
 

@@ -61,7 +61,7 @@ import {
   type WouldRunReason,
   type WouldRunSources,
 } from './would-run.ts';
-import { REQUIRED_PATH, SHADOW_PATH } from './workflow.ts';
+import { REQUIRED_PATH } from './workflow.ts';
 
 /** This launcher, as the workflow step names it. */
 export const SELF = 'scripts/queue-gate/v5/main.ts';
@@ -70,7 +70,6 @@ const API_TIMEOUT_MS = 20_000;
 const PAGE = 100;
 const COMMIT = /^[0-9a-f]{40}$/u;
 
-export type Role = 'required' | 'shadow';
 export type PinReason = 'pin_unknown' | 'pin_unsupported';
 export type GateReason =
   | 'tool_unavailable'
@@ -94,7 +93,6 @@ export type GateResult =
 /** The wrapper's outcome: the would-decision, and whether the run is red. */
 export interface Outcome {
   readonly mode: 'queue' | 'pull_request';
-  readonly role: Role;
   readonly stage: Stage;
   readonly subjectReasons: readonly SubjectReason[];
   readonly pinReasons: readonly PinReason[];
@@ -105,18 +103,6 @@ export interface Outcome {
   readonly decision: 'would-pass' | 'would-block';
   readonly red: boolean;
   readonly repair: boolean;
-}
-
-/**
- * The run's role from the workflow path in `GITHUB_WORKFLOW_REF` (`<repository>/<path>@<ref>`):
- * the shadow when it is exactly the shadow's path, the required workflow for any other value.
- */
-export function roleOf(workflowRef: string, repository: string): Role {
-  const prefix = `${repository}/`;
-  if (!workflowRef.startsWith(prefix)) return 'required';
-  const rest = workflowRef.slice(prefix.length);
-  const at = rest.indexOf('@');
-  return at >= 0 && rest.slice(0, at) === SHADOW_PATH ? 'shadow' : 'required';
 }
 
 /** The gate's reason by its result: none for a gate not started or passed. */
@@ -146,7 +132,6 @@ export function decidedBy(gate: GateResult): boolean {
 
 export interface DecideInput {
   readonly mode: Outcome['mode'];
-  readonly role: Role;
   readonly stage: Stage;
   readonly subjectReasons: readonly SubjectReason[];
   readonly pinReasons: readonly PinReason[];
@@ -155,11 +140,7 @@ export interface DecideInput {
   readonly repair: boolean;
 }
 
-/**
- * The decision over the reasons. The would-run check is red in every role. The required workflow is
- * red for any other reason only when the queue gate is required; the shadow is red only when a
- * queue run reports no decision.
- */
+/** An unreadable successor always blocks. At the required stage any reason blocks. */
 export function decide(input: DecideInput): Outcome {
   const gateReason = gateReasonOf(input.gate);
   const gateReasons = gateReason === null ? [] : [gateReason];
@@ -170,13 +151,8 @@ export function decide(input: DecideInput): Outcome {
       input.wouldRunReasons.length +
       gateReasons.length >
     0;
-  const roleRed =
-    input.role === 'shadow'
-      ? input.mode === 'queue' && !decided
-      : input.stage === 'required' && any;
   return {
     mode: input.mode,
-    role: input.role,
     stage: input.stage,
     subjectReasons: input.subjectReasons,
     pinReasons: input.pinReasons,
@@ -184,7 +160,7 @@ export function decide(input: DecideInput): Outcome {
     gateReasons,
     decided,
     decision: any ? 'would-block' : 'would-pass',
-    red: input.wouldRunReasons.length > 0 || roleRed,
+    red: input.wouldRunReasons.length > 0 || (input.stage === 'required' && any),
     repair: input.repair,
   };
 }
@@ -390,7 +366,6 @@ export function readRun(sources: WrapperSources) {
     throw new Error("the checkout is not the workflow's own commit");
   gitText(['cat-file', '-e', `${run.sha}^{commit}`]);
   const event = parseExactJson(sources.eventText());
-  const role = roleOf(run.workflowRef, run.repository);
 
   // The running wrapper must read itself whole at S; otherwise it is broken.
   const atSource = (path: string) => blob(run.workflowSha, path);
@@ -412,7 +387,7 @@ export function readRun(sources: WrapperSources) {
     return history.has(commit);
   }
   function repair() {
-    if (run.eventName !== 'merge_group' || role !== 'required') return false;
+    if (run.eventName !== 'merge_group') return false;
     const base = mergeGroupOf(event).baseSha;
     if (base !== subjectGit.mainTip || base !== run.workflowSha) return false;
     const diff = sources.git(['diff', '--no-renames', '--name-only', '-z', base, run.sha, '--']);
@@ -432,7 +407,6 @@ export function readRun(sources: WrapperSources) {
     rulesOfMain,
     run,
     event,
-    role,
     atSource,
     ownStage,
     subjectGit,
@@ -516,10 +490,7 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
       ran.exit === 0 ? sources.readFile(posix.join(places.plan, 'manifest.json')) : null;
     if (bytes !== null) {
       include = matrixOf(bytes);
-      checkPythonAction(
-        include,
-        read.atSource(read.role === 'shadow' ? SHADOW_PATH : REQUIRED_PATH),
-      );
+      checkPythonAction(include, read.atSource(REQUIRED_PATH));
       manifest = sha256(bytes);
       lines.push(`- planned V jobs: ${include.length}`);
     }
@@ -596,8 +567,7 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
 
 async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
   const read = readRun(sources);
-  const { required, blob, onMain, rulesOfMain, run, event, role, atSource, ownStage, subjectGit } =
-    read;
+  const { required, blob, onMain, rulesOfMain, run, event, atSource, ownStage, subjectGit } = read;
   const mode = run.eventName === 'merge_group' ? 'queue' : 'pull_request';
   const readSubject = (rules: RulesRead): SubjectReason[] => {
     if (run.eventName === 'merge_group')
@@ -653,7 +623,6 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   const subjectReasons = unique([...subjectFirst, ...readSubject(workflowEntries(lastRules))]);
   const outcome = decide({
     mode,
-    role,
     stage: ownStage.stage,
     subjectReasons,
     pinReasons: pins,
@@ -663,7 +632,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   });
   const base = mode === 'queue' ? mergeGroupOf(event).baseSha : '(none)';
   const lines = [
-    `- role: ${outcome.role}; mode: ${mode}; stage of the queue gate at the workflow's commit: ${outcome.stage}`,
+    `- mode: ${mode}, queue gate stage at the workflow commit: ${outcome.stage}`,
     `- workflow commit S ${run.workflowSha}; commit under test ${run.sha}; base ${base}`,
     `- workflow ref ${run.workflowRef}; run ${sources.env('GITHUB_RUN_ID') ?? '?'} attempt ${sources.env('GITHUB_RUN_ATTEMPT') ?? '?'}`,
     `- would-decision: **${outcome.decision}**`,

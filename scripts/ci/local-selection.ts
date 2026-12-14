@@ -26,8 +26,6 @@ const IN_PROCESS = new Set([
   'scripts/test/config-version-guard.test.ts',
   'scripts/test/local-selection.test.ts',
   'scripts/test/local-selection-oracle.test.ts',
-  'scripts/test/queue-gate-gegenprobe.test.ts',
-  'scripts/test/queue-gate-recovery-gegenprobe.test.ts',
   'scripts/test/queue-gate-rules.test.ts',
   'scripts/test/queue-gate-submit.test.ts',
   'scripts/test/records-answer-gegenprobe.test.ts',

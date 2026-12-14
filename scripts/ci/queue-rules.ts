@@ -11,14 +11,14 @@
 // and `ci-gate` bound to GitHub Actions as the only required check, and then either no `workflows`
 // rule (S0) or one with exactly one entry, the queue gate's required workflow of this repository on
 // `refs/heads/main` without a commit (S1). The stage plan record `queue-gate` chooses: absent or
-// `observing` accepts both, `required` only S1. The same entry pinned to a commit is the repaired
-// state the owner sets for a broken wrapper: admission accepts it in every stage, so the repair can
-// be admitted, and `main-audit` reports it until the entry returns to the branch pin. Admission
-// reads the record in the configuration of the commit it checks, `main-audit` in that of `main`.
+// Observing accepts both sets. Required accepts only the workflow on main. A ruleset
+// redirect would let another workflow judge a change without the protected base.
 //
 // Threat model: the external boundary is the rules answer of the GitHub API and the configuration
 // file; each is read exactly, and anything unexpected is a problem. The token only reads.
 
+import { execFileSync } from 'node:child_process';
+import { repairOnly } from '../queue-gate/v5/repair.ts';
 import { readFileSync } from 'node:fs';
 
 import { parseExactJson } from './exact-json.ts';
@@ -34,17 +34,15 @@ export const CONFIG_FILE = 'temrax.config.json';
 export const RULES_PAGE = 100;
 export const RULES_OF_MAIN = `/rules/branches/${MAIN_BRANCH}?per_page=${RULES_PAGE}`;
 const API_TIMEOUT_MS = 20_000;
-const COMMIT = /^[0-9a-f]{40}$/;
 const ENTRY_KEYS = ['path', 'ref', 'repository_id', 'sha'];
 
 /** The stage of the queue gate, from the stage plan record `queue-gate`. */
 export type QueueGateStage = 'observing' | 'required';
 
-/** Who asks: the admission of a pull request, or the audit of `main`. */
+/** Admission and audit apply the same rule to the configuration they read. */
 export interface QueueContext {
   readonly repositoryId: number;
   readonly stage: QueueGateStage;
-  readonly use: 'admission' | 'audit';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,7 +59,7 @@ function textAt(record: unknown, ...path: string[]): string | undefined {
 }
 
 /** Which required-workflow set the `workflows` rules of `main` form, or why none. */
-type WorkflowSet = 'S0' | 'S1' | 'repaired' | { readonly problem: string };
+type WorkflowSet = 'S0' | 'S1' | { readonly problem: string };
 
 function workflowSet(rules: readonly unknown[], repositoryId: number): WorkflowSet {
   const workflows = rules.filter((rule) => textAt(rule, 'type') === 'workflows');
@@ -83,14 +81,9 @@ function workflowSet(rules: readonly unknown[], repositoryId: number): WorkflowS
     return {
       problem: `the workflows entry of main is not ${REQUIRED_WORKFLOW} of this repository`,
     };
-  if (sha === null) {
-    if (entry.ref !== MAIN_REF)
-      return { problem: `the required workflow is not taken from ${MAIN_REF}` };
-    return 'S1';
-  }
-  if (typeof sha !== 'string' || !COMMIT.test(sha))
-    return { problem: 'the workflows entry of main names no full commit' };
-  return 'repaired';
+  if (sha !== null || entry.ref !== MAIN_REF)
+    return { problem: `the required workflow must follow ${MAIN_REF}` };
+  return 'S1';
 }
 
 /**
@@ -127,8 +120,6 @@ export function queueProblem(rules: unknown, context: QueueContext): string | un
   if (typeof set === 'object') return set.problem;
   if (set === 'S0' && context.stage === 'required')
     return `main requires no ${REQUIRED_WORKFLOW} although the queue gate is required`;
-  if (set === 'repaired' && context.use === 'audit')
-    return `${REQUIRED_WORKFLOW} is pinned to a repair commit; the entry must return to ${MAIN_REF}`;
   return undefined;
 }
 
@@ -188,12 +179,32 @@ export async function readRepository(path: string): Promise<unknown> {
   return parseExactJson(await response.text());
 }
 
+/** Name a repair in the push audit even when the pinned tool could not start. */
+export function auditRepair(git: (args: string[]) => string): boolean {
+  const names = git([
+    'diff-tree',
+    '--no-commit-id',
+    '--no-renames',
+    '--name-only',
+    '-r',
+    '-z',
+    'HEAD',
+    '--',
+  ]);
+  if (!names.endsWith('\0')) return false;
+  const previous = git(['show', 'HEAD^1:' + CONFIG_FILE]);
+  return repairOnly(parseExactJson(previous), names.slice(0, -1).split('\0'));
+}
+
 async function main(): Promise<void> {
   try {
+    if (auditRepair((args) => execFileSync('git', args, { encoding: 'utf8' })))
+      process.stdout.write(
+        '::notice::Single-user repair. CI checked the replacement without running the pinned gate.\n',
+      );
     const context: QueueContext = {
       repositoryId: repositoryIdOf(requiredEnvironment('GITHUB_REPOSITORY_ID')),
       stage: queueGateStage(readFileSync(CONFIG_FILE, 'utf8')),
-      use: 'audit',
     };
     const problem = queueProblem(await readRepository(RULES_OF_MAIN), context);
     if (problem !== undefined) {

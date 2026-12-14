@@ -499,7 +499,7 @@ test('the team preset takes the required server path and refuses an ineffective 
 
 test('the app launcher requires a bound preliminary judgement before enqueue', async () => {
   const input = parseOptions([...launcher, ...app]);
-  const prepared = { base, tool: root, pin: { tag: 'pin-1', commit: head }, recovery: null };
+  const prepared = { base, tool: root, pin: { tag: 'pin-1', commit: head } };
   assert.throws(() => gateArguments(input, prepared, repository), LauncherRefusal);
   const args = preliminaryArguments(input, prepared, repository);
   assert.ok(!args.includes('--gh') && args.slice(-4).every((word, i) => word === app[i]));
@@ -508,7 +508,7 @@ test('the app launcher requires a bound preliminary judgement before enqueue', a
   const gate: typeof import('../pinned-gate.ts') = await variant('pinned-gate', 'recorded', [
     [
       'prepared = prepare(input, state, self, platform);',
-      "prepared = {base:state.baseTip,tool:input.tool,queueGate:state.baseConfig?'required':'observing',pin:{tag:'pin-1',commit:state.head},recovery:null};",
+      "prepared = {base:state.baseTip,tool:input.tool,queueGate:state.baseConfig?'required':'observing',pin:{tag:'pin-1',commit:state.head}};",
     ],
     [
       'const published = publishRecords(',

@@ -1343,8 +1343,7 @@ async function gateArguments(digest: string | undefined, inputs: Record<string, 
     environment: { ...GATE_ENVIRONMENT, [DIGEST_VARIABLE]: digest, ...inputs },
   });
   const { run, trace } = await runJob(world, 'gate');
-  assert.equal(run.outcome?.role, 'required', trace);
-  assert.deepEqual(run.outcome.subjectReasons, [], trace);
+  assert.deepEqual(run.outcome?.subjectReasons, [], trace);
   assert.equal(run.exitCode, 0, trace);
   const gate = world.started.filter((started) => commandIs(started.args, 'gate', 'queue-run'));
   assert.equal(gate.length, 1, trace);
