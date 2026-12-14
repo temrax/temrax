@@ -661,8 +661,7 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // The architect confirms on a host whose checkout has no node_modules either; without a donor
-  // the growth basis is missing, so the confirmation carries the growth word (row M7.6b).
+  // The confirming host has no installed workspace dependencies.
   const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
   assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   const planFolder = join(world.root, 'plan');

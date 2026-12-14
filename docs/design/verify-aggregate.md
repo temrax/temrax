@@ -1,4 +1,4 @@
-# Design note: recheck, case growth, aggregate run and marker
+# Recheck, case counts, aggregate run and marker
 
 Scope: REQ-VERIFY-009, REQ-VERIFY-014, REQ-VERIFY-015 (single-user part), REQ-VERIFY-016,
 REQ-VERIFY-022, REQ-VERIFY-023 and REQ-VCS-007, in `@temrax/verify`. The records of
@@ -6,41 +6,21 @@ REQ-VERIFY-022, REQ-VERIFY-023 and REQ-VCS-007, in `@temrax/verify`. The records
 Not here: the CI adapter, the `verify` command and the P4 evidence, the move of this repository's
 configuration, and the known-failing refresh of REQ-VERIFY-012.
 
-## Case growth (REQ-VERIFY-016)
+## Case counts (REQ-VERIFY-016)
 
-- **Counting.** `countCases` reads the stack adapter's `inventory` answer for every test step of the
-  base plan: a `listed` step counts the cases of its files, a `not_listable` step is counted only
-  after the run, and a `failed` step, a refused or an invalid answer is `inventory_missing`: nothing
-  starts. The scaffold's inventory holds the listed cases: in total, per test kind and per group (a
-  step counts once in the total and its kind, and in every group that holds it).
-- **Threshold.** A count `c` grew past its basis `b` when `b = 0 < c`, or `100 · c > (100 + g) · b`
-  with `g` = `verify.growthApproval` of the base's configuration; exactly at the threshold it did
-  not (the approving architect decides). Dimensions: the total, each test kind and each group found
-  on either side.
-- **Basis.** The approval names it: `growth.initial` and `growth.previous` (scaffold digests). A
-  basis equal to the plan's own scaffold is no growth; a named basis is read exactly from the
-  approval store and must be of the same package; a missing one is `inventory_missing`, a foreign
-  one `growth_unapproved`. Growth `approved` names its approver (the record reader requires one)
-  and passes; growth `within` is checked.
-- **Before the start** (listable runners): the scaffold's inventory against each basis scaffold's.
-- **After the run, before any green result** (`not_listable` runners): in every dimension that holds
-  a `not_listable` step, the cases the run's own reports show (every test step of the dimension)
-  against the newest green run of each basis plan, the plan's own scaffold included (a rerun under
-  the same approval is compared with its own earlier green run; only the first run sets the basis).
-  Any other basis plan without a green run is `inventory_missing`; then only growth `approved`
-  passes. Unapproved growth at either moment is
-  `blocked` `growth_unapproved` and writes no green record.
+Case counts describe the current run. The inventory supplies listed counts. For runners
+without list mode the receipts supply the totals. The result reports executed and reused
+cases. A change in count or a missing comparison never requires a separate approval.
+Missing current inventory, failed tests and incomplete receipts still prevent a green record.
 
 ## Verification run and observing mode (REQ-VERIFY-022)
 
-`runVerification` composes the start: the base's configuration (read from Git at the base, never
-from the candidate) gives `growthApproval` and `effectLevel`; then `countCases`, `admitPlan`, growth
-before the start, `executePlan`, growth after the run, the green record and the verify result
-(format version 1) in the evidence store. Observing and required runs are the same run with the same
+`runVerification` reads `effectLevel` from the base. It counts cases, admits the plan,
+executes it and stores the result with the green record for a passed run. Both modes use the same
 verdict and counts; observing records `mode` `observing`, `gateValid` `null` and never blocks,
 required records `gateValid` true only for `passed` and blocks otherwise. Both record their result.
 
-**Green record.** Only after a passed run whose growth passed: binding, scaffold, approval, run,
+**Green record.** A passed run records its binding, scaffold, approval, run,
 mode and every obligation's step record, in the evidence store; then the passed result, then the
 pointer `<journal folder>/<run>/green` (one canonical line). Every write is checked; a refused one
 blocks the run `interrupted` and leaves no pointer.
@@ -100,7 +80,7 @@ and stops the run (`interrupted`); its hold is released or kept as for any inter
 External boundary, read exactly: marker refs and their Git objects, journals, green pointers and
 receipts on disk, runner reports and listings, configuration. In scope: a recheck that executes; an
 aggregate run that skips work since the marker or runs concurrently; a marker moved without
-compare-and-set or past an unfinished run; unapproved case growth counted green; a `not_listable`
-run green before its growth check; a measurement outside the exclusive window; observing mode that
+compare-and-set or past an unfinished run, a missing case inventory, a measurement
+outside the exclusive window, observing mode that
 blocks or changes a result. Internal boundary, trusted: values between Temrax modules. Out of scope:
 performance, the team server.

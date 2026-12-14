@@ -573,11 +573,9 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
 temrax verify plan    --repository <dir> --base <commit> --contract <file> [tools]
 temrax verify approve --repository <dir> --base <commit> --contract <file> [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
-                      [--growth-initial <digest>] [--growth-previous <digest>] [--growth-approved]
 temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
                       [tools] --approver-profile <id> --evidence <path>:<line>...
-                      [--exclude <group>]... [--growth-initial <digest>]
-                      [--growth-previous <digest>] [--growth-approved]
+                      [--exclude <group>]...
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
 temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
@@ -647,7 +645,7 @@ where it stopped, how each project tool of the plan bound to the launcher V's in
 
 Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
-level, the growth threshold, the store, the approval ref and the slot settings. The candidate's own
+level, the store, the approval ref and the slot settings. The candidate's own
 configuration plays no part, and a candidate that changes it together with product code is refused
 at admission (`mixed_change`). Required check kinds of an adapter that has no build and static parts (any but `node`) stop
 the plan (`checks_unsupported`), and so do conflicting facts the adapter gives for one step that
@@ -671,10 +669,9 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    group decided `run` (reason `fixed`, `risk`, `broad` or `affected`) except those
    `--exclude` names (`unaffected`); a group the plan does not have or a mandatory group is
    refused. Every decision names the `--evidence` lines, which admission checks at the bound head.
-   The growth basis is the scaffold itself unless `--growth-initial` and `--growth-previous` name
-   earlier scaffolds; `--growth-approved` records the approver's word on growth. The approval is
-   stored under the approval ref with the records it names and its digest is printed.
-3. **Run**: `runVerification` under `--approval`: admission, case growth, execution of every
+   The approval retains the `within` value required by its format. The command stores the
+   approval and its inputs under the approval ref and prints the digest.
+3. **Run** uses `--approval` to admit the plan and execute every
    obligation in a slot hold of this host's slot state (the one `temrax slot` uses), the green
    record and the verify result. Reuse is asked for without a grant: the result names
    `tier_unqualified` and every obligation runs fresh. The output names the verdict, reason, mode,

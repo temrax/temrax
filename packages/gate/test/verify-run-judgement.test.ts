@@ -40,7 +40,7 @@ const teamConfiguration = { schemaVersion: 5, ...teamProject };
 
 /**
  * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
- * sets the basis and G's own growth check passes. The judgements below use it.
+ * sets the basis for the server plan. The judgements below use it.
  */
 const firstRun: ServerGrowth = {
   config: resolveConfig({ project: JSON.stringify(teamConfiguration) }),
