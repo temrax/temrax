@@ -12,6 +12,7 @@ import test, { before, type TestContext } from 'node:test';
 import { writeContractChoice } from '@temrax/gate';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { parseVerifyRecord, type ContractHeadV2 } from '@temrax/schema/verify';
+import { operationSettings } from '@temrax/core/config';
 import { baseConfiguration, recordDigest, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
@@ -119,6 +120,7 @@ async function ciWorld(t: TestContext) {
   const bound = await storeContract({ ...records, ref: CONTRACTS }, two, ['Owner-One']);
   const contractFile = world.file('contract-two.json', JSON.stringify(two));
   const config = (await baseConfiguration(records, base)).config;
+  assert.equal(operationSettings(config).mode, 'team');
   const chosen = await writeContractChoice(records, config, {
     repository: REPOSITORY,
     pullRequest: PULL,
