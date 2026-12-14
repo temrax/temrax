@@ -75,7 +75,7 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 // the option is not used.
 //
 //   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
-//        --contract <file> --green <digest> --tool <dir> [--preceding-tool <dir>] [--git <file>]
+//        --contract <file> --tool <dir> [--preceding-tool <dir>] [--git <file>]
 //        [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 //
 // The confirmation (stage 1b, REQ-VERIFY-024): the architect confirms the merge predicted for the
@@ -113,7 +113,6 @@ const OPTIONS = {
   '--expected-head': 'value',
   '--repository': 'value',
   '--contract': 'value',
-  '--green': 'value',
   '--tool': 'value',
   '--preceding-tool': 'value',
   '--git': 'value',
@@ -143,7 +142,6 @@ export interface LauncherInput {
   readonly expectedHead: string;
   readonly repository: string;
   readonly contract: string;
-  readonly green: string;
   readonly tool: string;
   /** The clone of the preceding pin, used only for a head of the recovery class. */
   readonly precedingTool: string | null;
@@ -203,7 +201,6 @@ export function parseOptions(
     expectedHead: required('--expected-head', COMMIT),
     repository: path('--repository'),
     contract: path('--contract'),
-    green: required('--green', DIGEST),
     tool: path('--tool'),
     precedingTool: values.has('--preceding-tool') ? path('--preceding-tool') : null,
     git: path('--git', windows ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'),
@@ -556,7 +553,8 @@ export function gateArguments(
     '--contract',
     input.contract,
     '--green',
-    input.green,
+    // The legacy observing gate requires a digest. No local record means verify_missing.
+    '0'.repeat(64),
     '--git',
     input.git,
     '--gh',

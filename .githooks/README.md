@@ -157,6 +157,7 @@ node scripts/checked-gh.ts pr edit <number> [--title "<title>"] [--body-file <fi
 node scripts/checked-gh.ts pr comment <number> --body-file <file>
 node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes [--body-file <file>]
 node scripts/checked-gh.ts pr ready <number>
+node scripts/checked-gh.ts pr close <number>
 node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
 node scripts/checked-gh.ts issue comment <number> --body-file <file>

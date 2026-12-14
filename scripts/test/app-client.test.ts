@@ -1,5 +1,5 @@
 // Offline GitHub answers. The oracle observes requests at the HTTP and personal CLI boundaries.
-// Only the external secret scanner is stubbed. Both raw and rendered inputs use the real list.
+// Only the external secret scanner is stubbed. The text check uses the real list.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,7 +49,10 @@ const pem = generateKeyPairSync('rsa', { modulusLength: 2048 })
   .toString();
 writeFileSync(signing, pem);
 const body = join(root, 'body.md');
-writeFileSync(body, 'Small change.');
+const table = '| File | State |\r\n| --- | --- |\r\n| notes.md | reviewed |\r\n';
+writeFileSync(body, table);
+const blocked = join(root, 'blocked.md');
+writeFileSync(blocked, table + LISTED_WORD);
 const app = ['--github-app-id', '31', '--github-app-key', signing];
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -75,8 +78,6 @@ const launcher = [
   root,
   '--contract',
   body,
-  '--green',
-  'c'.repeat(64),
   '--tool',
   root,
 ];
@@ -105,7 +106,6 @@ interface Scenario {
   issued?: object;
   viewer?: string;
   recheck?: string;
-  rendered?: string;
   draft?: boolean;
   head?: string;
   gated?: boolean;
@@ -191,11 +191,6 @@ function fixture(scenario: Scenario = {}) {
         });
       case '/user':
         return Response.json({ login: actor });
-      case '/markdown':
-        if (data.mode !== 'gfm' || data.context !== repository) faults.push('render context');
-        return new Response('<p>' + (scenario.rendered ?? data.text) + '</p>', {
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        });
       case '/repos/org/project/pulls':
         writes.push('draft');
         if (
@@ -203,7 +198,7 @@ function fixture(scenario: Scenario = {}) {
           data.title !== 'One change' ||
           data.head !== 'topic' ||
           data.base !== 'main' ||
-          data.body !== 'Small change.'
+          data.body !== table
         )
           faults.push('wrong draft');
         return Response.json({ number: 7, draft: true, message: poison }, { status: 201 });
@@ -302,14 +297,12 @@ function fixture(scenario: Scenario = {}) {
     workingFolder: root,
     transport,
     readTarget: () => ({ host: 'github.com', repository }),
-    renderMarkdown: (text) => '<p>' + (scenario.rendered ?? text) + '</p>',
     runGh(args) {
       inspect(args.join(' '));
       if (!args.includes('--repo=github.com/org/project')) faults.push('personal target');
       if (args.includes('--draft')) {
         const file = args.find((word) => word.startsWith('--body-file='))!.split('=')[1]!;
-        if (readFileSync(join(root, file), 'utf8') !== 'Small change.')
-          faults.push('personal body');
+        if (readFileSync(join(root, file), 'utf8') !== table) faults.push('personal body');
       }
       writes.push('gh ' + args[1]);
       return scenario.ghExit ?? 0;
@@ -351,12 +344,12 @@ function fixture(scenario: Scenario = {}) {
     check: (args: string[], command = checkedCommand) => run(() => command(args, list, seams)),
   };
 }
-test('draft and ready use the selected actor, with raw and rendered refusals before posting', async () => {
+test('draft and ready use the selected actor and refuse private text before sending', async () => {
   for (const options of [[], app]) {
     const person = options.length === 0;
     for (const [args, scenario, status, writes] of [
       [draft, {}, 0, [person ? 'gh create' : 'draft']],
-      [draft, { rendered: LISTED_WORD }, 1, []],
+      [draft.map((word) => (word === body ? blocked : word)), {}, 1, []],
       [draft.map((word) => (word === 'One change' ? LISTED_WORD : word)), {}, 1, []],
       [ready, { draft: true }, 0, [person ? 'gh ready' : 'ready']],
       [ready, { draft: false, ghExit: 1 }, person ? 1 : -1, person ? ['gh ready'] : []],
@@ -366,8 +359,7 @@ test('draft and ready use the selected actor, with raw and rendered refusals bef
       assert.deepEqual(f.faults, []);
       assert.deepEqual(f.writes, writes);
       if (person) assert.deepEqual(f.calls, []);
-      else if (args === draft && status === 0)
-        assert.equal(f.calls.filter((call) => call === '/markdown').length, 3);
+      else assert.ok(!f.calls.includes('/markdown'));
     }
   }
 });
@@ -431,7 +423,7 @@ test('only a live installation and matching viewer can ready or enqueue the chec
   assert.deepEqual(f.faults, []);
 });
 
-test('installation, rendering, admission and write failures never echo credentials', async () => {
+test('installation, admission and write failures never echo credentials', async () => {
   for (const [args, scenario] of [
     [submit, { red: true }],
     [submit, { requiredRed: true }],
@@ -440,7 +432,6 @@ test('installation, rendering, admission and write failures never echo credentia
     [submit, { failAt: 'viewer' }],
     [submit, { failAt: 'pullRequest' }],
     [submit, { failAt: 'enqueuePullRequest' }],
-    [draft, { failAt: '/markdown' }],
     [draft, { failAt: '/repos/org/project/pulls' }],
     [ready, { draft: true, failAt: 'markPullRequestReadyForReview' }],
   ] as const) {
@@ -464,10 +455,10 @@ test('the wire oracle rejects the user endpoint, an unchecked publication and an
     ],
     [
       'text',
-      'if (hits.length) return reportFindings',
-      'if (!app && hits.length) return reportFindings',
-      draft,
-      { rendered: LISTED_WORD },
+      'if (findings.length) return reportFindings',
+      'if (!plan.app && findings.length) return reportFindings',
+      draft.map((word) => (word === 'One change' ? LISTED_WORD : word)),
+      {},
     ],
     ['head', ', expectedHeadOid: $head', '', submit, {}],
   ] as const) {
