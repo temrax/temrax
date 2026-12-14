@@ -93,6 +93,11 @@ test('Windows profile paths disclose a user even without a drive letter or a dat
     'root="\\' + windows + '"',
     '\\\\host\\c$\\' + windows,
     '//host/C$/' + unix,
+    '\\\\host\\' + windows,
+    '//host/' + unix,
+    '\\Device\\HarddiskVolume4\\' + windows,
+    '/Device/HarddiskVolume4/' + unix,
+    '\\\\?\\Volume{sample}\\' + windows,
     ('D:\\' + windows).replaceAll('\\', '\\\\'),
     ['Users', 'someone', data, 'Local'].join('/'),
   ]) {
