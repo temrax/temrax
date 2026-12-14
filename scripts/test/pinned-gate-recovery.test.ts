@@ -33,7 +33,9 @@ import {
   type LauncherInput,
 } from '../pinned-gate.ts';
 import { CONFIG_PATH, KEEPER_RUNTIME_PATH, PIN_PATH } from '../pinned-review.ts';
-import { REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
+import { launcherGraph } from '../queue-gate/v5/imports.ts';
+import { readModule } from '../queue-gate/v5/module.ts';
+import { checkWorkflow, REQUIRED_PATH } from '../queue-gate/v5/workflow.ts';
 
 const GIT =
   process.platform === 'win32'
@@ -42,23 +44,12 @@ const GIT =
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
 /** The queue gate's required file and the wrapper it starts, unchanged in every commit. */
-const WRAPPER = [
-  REQUIRED_PATH,
-  ...[
-    'enforcing',
-    'imports',
-    'json',
-    'main',
-    'module',
-    'parts',
-    'recovery',
-    'subject',
-    'tool',
-    'tree',
-    'workflow',
-    'would-run',
-  ].map((name) => `scripts/queue-gate/v4/${name}.ts`),
-];
+const { launcher, reasons } = checkWorkflow(readFileSync(join(ROOT, REQUIRED_PATH)));
+assert.deepEqual(reasons, []);
+assert.ok(launcher);
+const graph = launcherGraph(launcher, (path) => readFileSync(join(ROOT, path)), readModule, true);
+assert.deepEqual(graph.reasons, []);
+const WRAPPER = [REQUIRED_PATH, ...graph.files];
 
 function git(directory: string, ...args: string[]): string {
   const environment: NodeJS.ProcessEnv = {};
@@ -362,7 +353,7 @@ test('launcher: where the state before held no launcher file, an executable one 
   assert.equal(repair.recovery?.tag, 'pin-1');
 });
 
-test('launcher: with the v4 workflow the judging pin must hold the preliminary check for each head', (t) => {
+test('launcher: with the required workflow the judging pin must hold the preliminary check for each head', (t) => {
   const both = world(
     t,
     { precedingTag: true, baseTag: true },
