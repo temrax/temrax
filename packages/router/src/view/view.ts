@@ -8,7 +8,7 @@ import {
   readVerified,
   treeEntries,
 } from './git-objects.ts';
-import type { GitObjects, TreeEntry } from './git-objects.ts';
+import type { GitObjects } from './git-objects.ts';
 import { importedPackages } from './imports.ts';
 import { unifiedDiff } from './line-diff.ts';
 import {
@@ -32,12 +32,6 @@ export type UnitState = 'released' | WithheldReason;
 const MAX_ENTRIES = 50_000;
 const MAX_DEPTH = 64;
 const MAX_RELEASED_BYTES = 64 * 1024 * 1024;
-// A line of a withheld blob with at least this many non-space characters, and a token (a run of
-// letters, digits and `_+/-`, with trailing `=`) with at least this many characters, must not appear in a request.
-// Shorter fragments are as common as ordinary words and tell nothing.
-export const WITHHELD_LINE_CHARACTERS = 8;
-export const WITHHELD_TOKEN_CHARACTERS = 16;
-const TOKEN = /[A-Za-z0-9_+/-]+=*/gu;
 
 export interface ReleasedFile {
   readonly path: string;
@@ -94,8 +88,6 @@ interface Unit {
 }
 
 const views = new WeakSet<ReviewView>();
-// Lines of withheld blobs, kept for the request check only; never part of the view object.
-const withheldLines = new WeakMap<ReviewView, ReadonlySet<string>>();
 // The release rules a view was built with; its request is checked against the same rules.
 const viewRules = new WeakMap<ReviewView, ReleaseRules>();
 
@@ -126,17 +118,6 @@ function releasedSides(security: SecurityRules): Side[] {
   return SIDES.filter((side) => named.includes(side));
 }
 
-// The lines and tokens of a withheld text that a request must not carry.
-function keepWithheldText(withheld: Set<string>, text: string | null): void {
-  if (text === null) return;
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    if (trimmed.replace(/\s/gu, '').length >= WITHHELD_LINE_CHARACTERS) withheld.add(trimmed);
-    for (const [token] of line.matchAll(TOKEN))
-      if (token.length >= WITHHELD_TOKEN_CHARACTERS) withheld.add(token);
-  }
-}
-
 const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // A label for a name that must not appear itself: not UTF-8, or secret-like.
@@ -147,30 +128,12 @@ async function sideUnits(
   objects: GitObjects,
   commit: string,
   rules: ReleaseRules,
-  withheld: Set<string>,
 ): Promise<Map<string, Unit>> {
   const length = commit.length as 40 | 64;
   const units = new Map<string, Unit>();
   const add = (unit: Unit) => {
     if (units.size >= MAX_ENTRIES) throw new ViewRefusal(`more than ${MAX_ENTRIES} entries`);
     units.set(unit.path, unit);
-  };
-  const keepWithheld = (text: string | null) => keepWithheldText(withheld, text);
-  // The content of a withheld entry (a blob, or every blob below a withheld directory) is read
-  // only to refuse a request that carries it; none of it is released.
-  let withheldReads = 0;
-  const keepWithheldBelow = async (entry: TreeEntry, depth: number): Promise<void> => {
-    if (entry.mode === MODES.submodule) return;
-    withheldReads += 1;
-    if (withheldReads > MAX_ENTRIES)
-      throw new ViewRefusal(`more than ${MAX_ENTRIES} withheld entries`);
-    if (entry.mode !== MODES.tree) {
-      keepWithheld(blobText(await readVerified(objects, entry.id, 'blob')));
-      return;
-    }
-    if (depth > MAX_DEPTH) throw new ViewRefusal('tree too deep');
-    for (const child of treeEntries(await readVerified(objects, entry.id, 'tree'), length))
-      await keepWithheldBelow(child, depth + 1);
   };
   const walk = async (tree: string, prefix: string, depth: number): Promise<void> => {
     if (depth > MAX_DEPTH) throw new ViewRefusal('tree too deep');
@@ -179,28 +142,21 @@ async function sideUnits(
       const slash = directory ? '/' : '';
       const unit = (path: string, state: UnitState, text: string | null = null) =>
         add({ path, id: entry.id, mode: entry.mode, state, text });
-      const withhold = async (path: string, state: WithheldReason) => {
-        unit(path, state);
-        await keepWithheldBelow(entry, depth + 1);
-      };
       const name = entryName(entry.name);
       if (name === null) {
-        await withhold(
-          `${prefix}${hiddenName('name not UTF-8', entry.name)}${slash}`,
-          'unreadable',
-        );
+        unit(`${prefix}${hiddenName('name not UTF-8', entry.name)}${slash}`, 'unreadable');
         continue;
       }
       const path = `${prefix}${name}`;
       if (rules.secret(path)) {
-        await withhold(`${prefix}${hiddenName('secret-like name', path)}${slash}`, 'redacted');
+        unit(`${prefix}${hiddenName('secret-like name', path)}${slash}`, 'redacted');
         continue;
       }
       if (rules.excluded(path)) {
-        await withhold(`${path}${slash}`, 'excluded');
+        unit(`${path}${slash}`, 'excluded');
         continue;
       }
-      if (!isSafeName(name)) await withhold(`${path}${slash}`, 'unreadable');
+      if (!isSafeName(name)) unit(`${path}${slash}`, 'unreadable');
       else if (directory) await walk(entry.id, `${path}/`, depth + 1);
       else if (entry.mode === MODES.link || entry.mode === MODES.submodule)
         unit(path, 'unreadable');
@@ -209,10 +165,8 @@ async function sideUnits(
         const text = blobText(bytes);
         if (bytes.length > MAX_BLOB_BYTES || text === null || hasOverlongLine(text))
           unit(path, 'unreadable');
-        else if (rules.secret(text)) {
-          keepWithheld(text);
-          unit(path, 'redacted');
-        } else unit(path, 'released', text);
+        else if (rules.secret(text)) unit(path, 'redacted');
+        else unit(path, 'released', text);
       }
     }
   };
@@ -397,12 +351,11 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   } catch {
     throw new ViewRefusal('invalid exclusion or secret pattern');
   }
-  const withheld = new Set<string>();
   let sides: Record<Side, Map<string, Unit>>;
   try {
     sides = {
-      base: await sideUnits(objects, base, rules, withheld),
-      candidate: await sideUnits(objects, candidate, rules, withheld),
+      base: await sideUnits(objects, base, rules),
+      candidate: await sideUnits(objects, candidate, rules),
     };
   } catch (error) {
     if (error instanceof ViewRefusal) throw error;
@@ -411,12 +364,10 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   }
   // The provider's release, on what the global rules released (after their case-collision check,
   // so it never releases more): a side it leaves out, and a file its own exclusions name, are
-  // withheld as excluded, with no diff that would show their lines; their content is kept only to
-  // refuse a request that carries it.
+  // withheld as excluded so their lines cannot appear in a diff.
   for (const side of SIDES)
     for (const unit of sides[side].values())
       if (unit.state === 'released' && (!released.includes(side) || providerExcluded(unit.path))) {
-        keepWithheldText(withheld, unit.text);
         unit.state = 'excluded';
       }
   const changes = changeList(sides.base, sides.candidate);
@@ -444,7 +395,6 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   const manifest = viewManifest(content);
   const view = deepFreeze({ ...content, manifest, sha256: sha256(manifest) });
   views.add(view);
-  withheldLines.set(view, withheld);
   viewRules.set(view, rules);
   return view;
 }
@@ -456,10 +406,6 @@ export function isIntactView(view: unknown): view is ReviewView {
   const candidate = view as ReviewView;
   const manifest = viewManifest(candidate);
   return manifest === candidate.manifest && sha256(manifest) === candidate.sha256;
-}
-
-export function withheldLinesOf(view: ReviewView): ReadonlySet<string> {
-  return withheldLines.get(view) ?? new Set();
 }
 
 export function rulesOf(view: ReviewView): ReleaseRules {
