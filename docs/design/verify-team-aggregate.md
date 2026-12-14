@@ -94,7 +94,7 @@ Missing proof for an existing assignment returns `assignment_invalid`.
    and a test reading only those directories with no other outputs. Adding a read
    of `src-extra/a.ts` blocks the entire run before any listing or step. Never
    trim a plan to fit. Bind the checked plan to the window, contract and server
-   profile. The standing assignment leaves plan approval and growth checks intact.
+   profile. A standing assignment still requires approval of the plan.
 
 ## Serialization and completion
 

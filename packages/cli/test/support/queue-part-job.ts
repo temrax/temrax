@@ -68,10 +68,9 @@ export async function partCommand(): Promise<typeof import('../../src/verify.ts'
   }
 }
 
-export type PartChange = 'noHistory' | 'refusedInventory' | 'listed';
+export type PartChange = 'refusedInventory' | 'listed';
 
 function partInput(input: VerificationInput): VerificationInput {
-  if (job.partChange === 'noHistory') return { ...input, history: undefined };
   if (job.partChange === 'refusedInventory')
     return { ...input, inventory: { outcome: 'refused', reason: 'tool_failed' } };
   if (job.partChange === 'listed')
@@ -82,6 +81,7 @@ function partInput(input: VerificationInput): VerificationInput {
 interface Checkout {
   config: EffectiveConfig;
   group: string;
+  tree: string;
   replan: BasePlan;
   incomplete: boolean;
   dirty: boolean;
@@ -153,15 +153,24 @@ export const readApproval = () => job.stored?.approval;
 export const readStoredRecord = () => job.stored?.scaffold;
 
 export function admitPlan(input: AdmissionInput) {
-  const { approval } = job.stored!;
+  const approval = job.stored?.approval;
+  if (!approval && !input.fullSelection) throw new Error('No confirmation for the team job');
   const steps = input.basePlan.steps;
   job.submitted = steps;
   if (job.dirty) return { outcome: 'refused', reason: 'dirty_tree' };
   return {
     outcome: 'admitted',
-    binding: approval.binding,
+    binding: approval?.binding ?? {
+      head: job.group,
+      tree: job.tree,
+      base: input.base,
+      package: input.contract.package,
+      contract: recordDigest(input.contract),
+      profile: input.profile,
+      basePlan: recordDigest(input.basePlan),
+    },
     approval: input.approval,
-    scaffold: approval.scaffold,
+    scaffold: approval?.scaffold ?? input.approval,
     steps: job.incomplete ? steps.filter((step) => step.label !== 'format') : steps,
   };
 }

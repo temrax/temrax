@@ -147,6 +147,23 @@ test('version 2 binds an ordered partition and names failed files without partia
   };
   assert.deepEqual(parseCiRecord(JSON.stringify(plan), 'ci-verify-plan'), plan);
   assert.deepEqual(parseCiRecord(JSON.stringify(run), 'ci-verify-run'), run);
+  for (const [kind, record] of [
+    ['ci-verify-plan', plan],
+    ['ci-verify-run', run],
+  ] as const) {
+    const untagged = { ...record, pin: { commit: hex('f', 40) } };
+    assert.deepEqual(parseCiRecord(JSON.stringify(untagged), kind), untagged);
+    for (const pin of [
+      {},
+      { commit: hex('f', 39) },
+      { commit: hex('f', 40), tag: 'not-a-label' },
+      { tag: 'pin-12' },
+    ]) {
+      refused(JSON.stringify({ ...record, pin }), kind, 'invalid_document');
+    }
+    const legacy = kind === 'ci-verify-plan' ? verifyPlan() : verifyRun();
+    refused(JSON.stringify({ ...legacy, pin: untagged.pin }), kind, 'invalid_document');
+  }
   for (const parts of [
     [plan.parts[0], plan.parts[0]],
     [plan.parts[1], plan.parts[0]],

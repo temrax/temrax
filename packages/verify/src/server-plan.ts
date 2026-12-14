@@ -5,7 +5,6 @@
 import type { BasePlan, Confirmation, PlanBinding, PlanScaffold } from '@temrax/schema/verify';
 import { recordDigest } from './canonical.ts';
 import { planScaffold } from './plan.ts';
-import type { ServerBasis } from './history.ts';
 import { VerifyRefusal } from './refusal.ts';
 import {
   correspondence,
@@ -63,36 +62,20 @@ export function chooseConfirmation(
   );
 }
 
-/**
- * The server's own approval of `scaffold` (its plan for the group commit, with V's case inventory)
- * under the confirmation `confirmed`: a plan approval in the confirmation's mode (the
- * base's own operation mode) by its approver, with its decisions and growth decision, its subject
- * the server's base and tree with the pull request head, and `approvedAt` the time P planned. Its
- * growth basis is the server's (`chooseBasis`, row M7.6b): the package's oldest and newest kept
- * entries of the queue run's history; with none (`first`, `missing`, `expired`) the scaffold
- * itself, as for any first run. The confirmation's named `initial` and `previous` are host
- * scaffolds and are not used. It is an artifact record, never stored (decision 4); the same inputs
- * give the same record, so G can derive it and compare its digest with V's.
- */
+/** Derive the same approval in V and G from the current scaffold, the confirmation and P's time. */
 export function serverApproval<T extends Confirmation>(
   confirmed: T,
   scaffold: PlanScaffold,
-  run: { readonly head: string; readonly plannedAt: string; readonly basis: ServerBasis },
+  run: { readonly head: string; readonly plannedAt: string },
 ): Confirmation {
   const groups = scaffold.groups.map((group) => group.group).sort();
   const decided = confirmed.decisions.map((decision) => decision.group).sort();
   if (JSON.stringify(groups) !== JSON.stringify(decided)) throw new VerifyRefusal('invalid_plan');
   const own = recordDigest(scaffold);
-  const { basis } = run;
-  const chosen = basis.case === 'found' || basis.case === 'foreign';
-  const growthBasis = {
-    initial: chosen ? basis.initial! : own,
-    previous: chosen ? basis.previous : null,
-  };
   // Preserve the confirmation's version and both actor bindings on transfer.
   const derived = {
     ...confirmed,
-    growth: { ...confirmed.growth, ...growthBasis },
+    growth: { ...confirmed.growth, initial: own, previous: null },
     binding: scaffold.binding,
     scaffold: own,
     approvedAt: run.plannedAt,
@@ -127,9 +110,17 @@ export type ServerRun =
  * inventory. `head` is the pull request head H.
  */
 export function planServerRun(
-  confirmed: Confirmed,
+  confirmed: Confirmed | null,
   server: { readonly binding: PlanBinding; readonly basePlan: BasePlan; readonly head: string },
 ): ServerRun {
+  if (confirmed === null) {
+    return {
+      outcome: 'run',
+      path: 'correspondence',
+      groups: server.basePlan.groups.map((g) => g.group).sort(),
+      obligations: server.basePlan.steps.map((step) => step.id).sort(),
+    };
+  }
   const { approval } = confirmed;
   const sameTree =
     approval.subject.base === server.binding.base && approval.subject.tree === server.binding.tree;

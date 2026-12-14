@@ -1,79 +1,14 @@
-// Case growth after the run, before any green result, for runners without a list mode
-// (REQ-VERIFY-016), and the green pointers it reads (claim 8). Fixtures are invented.
-// This file holds the comparison after the run and the pointer cases up to the unreadable pointer;
-// the earlier green run, the written record and the scaffold pointer are in growth-after-2.test.ts.
+// A run without a listing reports its own count. Only a passed run has a green pointer.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { basisRun, readGreenPointer } from '../src/index.ts';
+import { readGreenPointer } from '../src/index.ts';
 import { ends, toyReport } from './support/execution.ts';
 import { inventoryAnswer, newRun, passing, verificationWorld } from './support/verification.ts';
-import { architect, nextCandidate } from './support/growth-after-cases.ts';
+import { nextCandidate } from './support/growth-after-cases.ts';
 
-test('a not_listable run is compared after the run, before any green result', async (t) => {
-  const world = await verificationWorld(t, { verify: { growthApproval: 20 } });
-  const unlisted = (plan = world.world.plan) =>
-    inventoryAnswer(plan, { alpha: 'not_listable', beta: 'not_listable' });
-  // The first run of the package: its own scaffold is the basis, so it is green.
-  const first = await world.approveCounted(unlisted());
-  const run1 = await world.verify(unlisted(), first.digest, passing({ alpha: 5, beta: 5 }));
-  assert.equal(run1.result.verdict, 'passed');
-  assert.ok(run1.green !== null);
-  const growth = {
-    initial: first.scaffoldDigest,
-    previous: first.scaffoldDigest,
-    decision: 'within' as const,
-    approver: null,
-  };
-
-  // Above the threshold on the run's own reports: blocked, no green record, no pointer.
-  const plan2 = await nextCandidate(world, '5');
-  const second = await world.approveCounted(unlisted(plan2), { growth }, plan2);
-  const run2 = newRun();
-  const grown = await world.verify(
-    unlisted(plan2),
-    second.digest,
-    passing({ alpha: 7, beta: 5 }),
-    plan2,
-    run2,
-  );
-  assert.equal(grown.execution?.outcome, 'executed');
-  assert.equal(grown.execution?.outcome === 'executed' && grown.execution.verdict, 'passed');
-  assert.equal(grown.result.verdict, 'blocked');
-  assert.equal(grown.result.reason, 'growth_unapproved');
-  assert.equal(grown.green, null);
-  assert.equal(readGreenPointer(world.journalRoot, run2), null);
-  assert.deepEqual(
-    grown.growth?.growth.map((entry) => [entry.dimension, entry.name, entry.basis, entry.current]),
-    [['group', 'toy-alpha', 5, 7]],
-  );
-
-  // Within the threshold on the reports: green.
-  const within = await world.verify(
-    unlisted(plan2),
-    second.digest,
-    passing({ alpha: 6, beta: 6 }),
-    plan2,
-  );
-  assert.equal(within.result.verdict, 'passed');
-  assert.ok(within.green !== null);
-  // The same growth approved: green.
-  const approved = await world.approveCounted(
-    unlisted(plan2),
-    { growth: { ...growth, decision: 'approved', approver: architect } },
-    plan2,
-  );
-  const allowed = await world.verify(
-    unlisted(plan2),
-    approved.digest,
-    passing({ alpha: 7, beta: 5 }),
-    plan2,
-  );
-  assert.equal(allowed.result.verdict, 'passed');
-});
-
-test('after the run, a basis plan without a green run is a missing inventory', async (t) => {
+test('a failed step stays red and a later successful run needs no green history', async (t) => {
   const world = await verificationWorld(t);
   const unlisted = (plan = world.world.plan) =>
     inventoryAnswer(plan, { alpha: 'not_listable', beta: 'not_listable' });
@@ -93,29 +28,13 @@ test('after the run, a basis plan without a green run is a missing inventory', a
     approver: null,
   };
   const second = await world.approveCounted(unlisted(plan2), { growth }, plan2);
-  const blocked = await world.verify(unlisted(plan2), second.digest, passing(), plan2);
-  assert.equal(blocked.result.reason, 'inventory_missing');
-  assert.equal(blocked.green, null);
-  // Listed steps are judged before the start and need no run of the basis.
-  const listed = await world.approveCounted(
-    inventoryAnswer(plan2),
-    {
-      growth: {
-        initial: (await world.approveCounted(inventoryAnswer(plan2))).scaffoldDigest,
-        previous: null,
-        decision: 'within',
-        approver: null,
-      },
-    },
-    plan2,
-  );
-  assert.equal(
-    (await world.verify(inventoryAnswer(plan2), listed.digest, passing(), plan2)).result.verdict,
-    'passed',
-  );
+  const passed = await world.verify(unlisted(plan2), second.digest, passing(), plan2);
+  assert.equal(passed.result.verdict, 'passed');
+  assert.ok(passed.green);
+  assert.equal(passed.result.counts.cases, 6);
 });
 
-test('a green pointer that cannot be read exactly hides no basis run (claim 8)', async (t) => {
+test('a malformed green pointer is refused', async (t) => {
   const world = await verificationWorld(t);
   const unlisted = inventoryAnswer(world.world.plan, {
     alpha: 'not_listable',
@@ -125,14 +44,6 @@ test('a green pointer that cannot be read exactly hides no basis run (claim 8)',
   const run1 = newRun();
   await world.verify(unlisted, first.digest, passing(), undefined, run1);
   assert.ok(readGreenPointer(world.journalRoot, run1) !== null);
-  const found = await basisRun(
-    world.journalRoot,
-    world.store,
-    world.world.store,
-    first.scaffoldDigest,
-  );
-  assert.ok(found !== null);
-  assert.deepEqual([...found.cases.values()].sort(), [3, 3]);
   for (const text of [
     '{"green":"' + 'a'.repeat(64) + '"}',
     '{"green": "' + 'a'.repeat(64) + '"}\n',
@@ -145,10 +56,5 @@ test('a green pointer that cannot be read exactly hides no basis run (claim 8)',
     await import('node:fs').then((fs) => fs.mkdirSync(folder, { recursive: true }));
     writeFileSync(join(folder, 'green'), text);
     assert.throws(() => readGreenPointer(world.journalRoot, other), { name: 'JournalRefusal' });
-    await assert.rejects(
-      basisRun(world.journalRoot, world.store, world.world.store, first.scaffoldDigest),
-      { name: 'JournalRefusal' },
-    );
-    await import('node:fs').then((fs) => fs.rmSync(folder, { recursive: true }));
   }
 });

@@ -40,9 +40,9 @@ export {
   type CollectedArtifact,
 } from './run-artifacts.ts';
 export {
-  chooseDonor,
+  previousGroupOutput,
   ownWorkflowUrl,
   historyArtifactName,
-  type DonorChoice,
-  type DonorRule,
-} from './history-donor.ts';
+  type PreviousGroup,
+  type PreviousGroupRule,
+} from './previous-group.ts';

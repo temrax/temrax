@@ -51,6 +51,7 @@ import {
   planBinding,
   planScaffold,
   recordDigest,
+  repositoryHead,
   resolveCommit,
   runTeamAggregate,
   runVerification,
@@ -65,7 +66,6 @@ import {
   type ToolCommand,
   type PredictedMerge,
   type Verification,
-  type GrowthHistory,
   baseConfiguration,
   mergeTree,
   storedConfirmations,
@@ -121,9 +121,6 @@ const APPROVING: OptionSpec = {
   '--approver-profile': 'value',
   '--evidence': 'list',
   '--exclude': 'list',
-  '--growth-initial': 'value',
-  '--growth-previous': 'value',
-  '--growth-approved': 'flag',
 };
 
 /** The read-only operation that answers whether a confirmation is stored. */
@@ -206,9 +203,6 @@ interface Approving {
   readonly profile: string;
   readonly evidence: readonly { readonly path: string; readonly line: number }[];
   readonly exclude: readonly string[];
-  readonly initial: string | null;
-  readonly previous: string | null;
-  readonly approved: boolean;
 }
 interface VerifyRequest {
   readonly operation: Operation;
@@ -222,12 +216,11 @@ interface VerifyRequest {
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approving: Approving | null;
   readonly approval: string | null;
+  readonly fullSelection?: true;
   /** The candidate of the owner's assignment of an aggregate run; `null` for other operations. */
   readonly assigned: string | null;
   /** The pull request head a confirmation names; `null` for other operations. */
   readonly head: string | null;
-  /** The growth history of the merge queue run (job V, row M7.6b); absent everywhere else. */
-  readonly history?: GrowthHistory;
 }
 
 function matching(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
@@ -340,9 +333,6 @@ function verifyRequest(
       profile,
       evidence,
       exclude,
-      initial: matching(options, '--growth-initial', DIGEST, 'a scaffold digest'),
-      previous: matching(options, '--growth-previous', DIGEST, 'a scaffold digest'),
-      approved: options.flag('--growth-approved'),
     };
   }
   const runs = operation === 'run' || operation === 'aggregate';
@@ -355,7 +345,12 @@ function verifyRequest(
   const head = operation === 'confirm' ? requiredValue(options, '--head') : null;
   if (head !== null && !OBJECT_ID.test(head))
     throw new CliRefusal('invalid_option', 'option --head takes a full object ID');
-  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const contract =
+    options.value('--contract') === undefined &&
+    operation !== 'confirm' &&
+    operation !== 'aggregate'
+      ? repositoryHead()
+      : readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     operation,
     known: matching(options, '--known-failing', DIGEST, 'an approved list digest'),
@@ -416,7 +411,7 @@ function approvalStore(planned: PlannedChange): ApprovalStore {
   return { ...planned.candidate, ref: planned.configuration.settings.git.approvalRef };
 }
 
-/** The two operations share the selection and growth basis. Only confirm has a subject. */
+/** Only a confirmation binds the selection to a predicted merge. */
 async function approvalOf(
   host: Host,
   planned: PlannedChange,
@@ -459,13 +454,8 @@ async function approvalOf(
     approvedAt: new Date().toISOString(),
   };
   const subject = merge && { base: merge.base, head: merge.head, tree: merge.tree };
-  const growth = <T extends typeof approver>(actor: T) => ({
-    initial: approving.initial ?? digest,
-    previous: approving.previous,
-    ...(approving.approved
-      ? ({ decision: 'approved', approver: actor } as const)
-      : ({ decision: 'within', approver: null } as const)),
-  });
+  // The frozen approval format includes a decision for every plan.
+  const growth = { initial: digest, previous: null, decision: 'within', approver: null } as const;
   const config = planned.configuration.config;
   if (operationSettings(config).mode === 'team') {
     const account = await actingAccount(
@@ -480,14 +470,15 @@ async function approvalOf(
       mode: 'team',
       subject,
       approver: actor,
-      growth: growth(actor),
+      growth,
     };
     if (!approvalAccountAllowed(approval, config))
-      throw new CliRefusal('approval_refused', 'case growth requires a listed approver');
+      throw new CliRefusal('approval_refused', 'plan approval requires a valid account');
     return approval;
   }
-  const single = { ...common, mode: 'single-user' as const, approver, growth: growth(approver) };
-  return subject ? { ...single, schemaVersion: 2, subject } : { ...single, schemaVersion: 1 };
+  if (subject || approving.exclude.length)
+    throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
+  return { ...common, mode: 'single-user', approver, growth, schemaVersion: 1 };
 }
 
 function executionHost(host: Host, stateRoot: string, stateDir: string): ExecutionHost {
@@ -658,9 +649,9 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             tools: request.tools,
             approving: null,
             approval: request.approval,
+            ...(request.fullSelection ? { fullSelection: true as const } : {}),
             assigned: null,
             head: null,
-            history: request.history,
           },
           null,
         );
@@ -713,10 +704,15 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const ci = ciChoice(options);
   const request = verifyRequest(host, operation, options, enforcing);
   // Confirmation creates a merge and worktree before normal planning reads the base.
-  if (ci === 'none') {
+  if (ci === 'none' || operation === 'confirm' || request.approving?.exclude.length) {
     try {
       const { config } = await readBase(request, request.base);
       checkCi(ci, config);
+      if (
+        operationSettings(config).mode !== 'team' &&
+        (operation === 'confirm' || request.approving?.exclude.length)
+      )
+        throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
         throw new CliRefusal(error.stop, 'the verification base was refused');
@@ -877,6 +873,8 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
   const line = { command: 'verify', operation: CONFIRMATION };
   try {
     const configuration = await baseConfiguration(target, base);
+    if (operationSettings(configuration.config).mode !== 'team')
+      throw new CliRefusal('invalid_option', 'confirmation requires team mode');
     const tree = await mergeTree(target, base, head);
     if (tree === null) {
       host.write(
@@ -1216,7 +1214,7 @@ async function verifyOperation(
 
 function verificationInput(
   host: Host,
-  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'history'>,
+  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'fullSelection'>,
   planned: PlannedChange,
   profile: Profile,
   profileDigest: string,
@@ -1237,6 +1235,7 @@ function verificationInput(
       candidate,
       store: approvals,
       approval: request.approval,
+      ...(request.fullSelection ? { fullSelection: true as const } : {}),
       base: planned.base,
       contract: request.contract,
       profile: profileDigest,
@@ -1260,9 +1259,8 @@ function verificationInput(
       host: executionHost(host, stateRoot, settings.slots.stateDir),
       records: { basePlan: planned.basePlan, contract: request.contract, approvals },
       // No grant: the installation has no protected grant configuration, so nothing is reused.
-      reuse: { grant: null, resume: null },
+      ...(request.fullSelection ? {} : { reuse: { grant: null, resume: null } }),
     },
-    ...(request.history === undefined ? {} : { history: request.history }),
   };
 }
 
