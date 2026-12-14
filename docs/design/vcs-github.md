@@ -224,7 +224,7 @@ Team projects always use the launcher, including those with only a required
 `queue-gate` record. Both actors follow the [same procedure](../delivery/github-team.md).
 The app path uses the installation adapter for signing, repository selection, viewer
 checks and GraphQL. Its HTTP transport retains the same installation headers in memory
-for GitHub's Markdown renderer, draft creation and admission reads. Only the checked
+for draft creation and admission reads. Only the checked
 body goes to the draft endpoint. The ready mutation uses the pull request node read
 from the origin repository. Before submission the checked client reads the viewer
 again and checks the full bot login against the search list. Both paths bind the
@@ -234,7 +234,7 @@ enqueue to the expected head.
 
 ```text
 node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <records>
-     --contract <file> --green <digest> --tool <pinned clone> [--git <file>]
+     --contract <file> --tool <pinned clone> [--git <file>]
      [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 ```
 
@@ -284,7 +284,7 @@ Confirmation, record publication through Git and observation receive no app opti
 5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
    gate never blocks, so the enqueue follows whatever it answered, a gate that could not start
    included. **Under `required`** the plain gate never runs: the pinned `temrax gate --preliminary`
-   runs instead, with the same arguments without `--green`, and only its answer bound to this pull
+   runs without a local verification digest. Only its answer bound to this pull
    request, base and head with exit 0 and `evidence_pending` goes on. Then the confirmation query
    runs as on the other path; its answer is recorded and stops nothing. Each stop ends with `launcher: stopped`, a
    `stop` naming the step, exit 2, nothing published after it and nothing enqueued.

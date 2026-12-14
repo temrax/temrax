@@ -24,7 +24,6 @@ import {
   isConfirmation,
   countCases,
   environmentProfileDigest,
-  growthHistory,
   HistoryRefusal,
   installCarriedChain,
   localEvidenceStore,
@@ -39,7 +38,6 @@ import {
   serverApproval,
   storeApproval,
   type BaseConfiguration,
-  type GrowthHistory,
   type History,
   type GitRepository,
   type ToolCommand,
@@ -75,8 +73,6 @@ export interface QueueRunRequest {
   readonly contract: ContractHead;
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approval: string;
-  /** The growth basis and its green runs from the history P carried (row M7.6b). */
-  readonly history: GrowthHistory;
 }
 /** The existing `verify run` path; its answer line read back. */
 export type RunVerify = (
@@ -390,7 +386,6 @@ export async function verifyQueueRun(
       contract,
       tools: input.tools,
       approval: approvalDigest,
-      history: growthHistory(history, basis),
     };
     if (plan.schemaVersion === 2) {
       const result = await runPart!(request, {

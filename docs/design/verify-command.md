@@ -24,17 +24,15 @@ object ID), `--contract` (a contract head file, read exactly: a regular file of 
 UTF-8, read with the record reader of `@temrax/schema/verify`), `--git`, `--node`, `--python`,
 `--playwright` (tools, each a fully qualified path; Git and tools are never searched on `PATH`;
 `node` defaults to the Node that runs the CLI, the others are absent unless given). `approve` adds
-`--approver-profile`, `--evidence <path>:<line>` (one or more, named by every decision),
-`--exclude <group>` (a list; a mandatory group is refused before anything is stored),
-`--growth-initial`, `--growth-previous` (scaffold digests; the initial basis defaults to the
-scaffold itself) and `--growth-approved`. `run` adds `--approval`.
+`--approver-profile`, at least one `--evidence <path>:<line>` and optional `--exclude <group>`
+entries. A mandatory group cannot be excluded. `run` adds `--approval`.
 
 `confirm`, `run`, `aggregate` and `queue-run` accept the same repeated `--enforcing <prefix>` as
 the gate. The caller supplies its full list. With no option the packaged CLI has no additional
 paths and the source CLI uses the [installed queue wrapper's list](queue-gate.md#the-enforcing-paths-behind-ci-gate).
 
 **Rules from the base, never from the candidate (claim 11).** The stack adapter, the required check
-kinds (`evidence.stack.checks`), the unknown policy, the effect level, the growth threshold, the
+kinds (`evidence.stack.checks`), the unknown policy, the effect level, the
 store destination, the approval ref and the slot settings all come from `temrax.config.json` at
 the base commit (`baseConfiguration`). The installed adapter runs out of process through the
 supervisor with the fixed argument vector of `supervisedStackTransport`, which carries the base's

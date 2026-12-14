@@ -5,7 +5,6 @@
 // fixed order and the first that fails names the refusal; a refusal is a reason of G's decision.
 // Pure: G's collection lists and reads the artifacts and hands them here.
 import {
-  blockedGrowth,
   boundManifest,
   checkFiles,
   passedStep,
@@ -224,21 +223,12 @@ export type VerifyRunJudgement =
   | {
       readonly status: 'confirmation_stale';
       readonly detail: string;
-    }
-  /** V's artifact is bound, but G's own growth check does not pass: G's decision is binding. */
-  | {
-      readonly status: 'growth_blocked';
-      readonly reason: 'inventory_missing' | 'growth_unapproved';
     };
 
-/**
- * What G judges growth with (stage 1b, row M7.6b): the history of its own donor (`null` without
- * one) and the growth threshold of the base's configuration.
- */
+/** Inputs from the protected base and the record history used to bind the server plan. */
 export interface ServerGrowth {
   readonly config: EffectiveConfig;
   readonly history: History | null;
-  readonly threshold: number;
 }
 
 /** A record P's artifact carries, read by its exact reader; `plan_unreadable` otherwise. */
@@ -338,11 +328,6 @@ export function judgeVerifyRun(
         detail: answer.outcome === 'configuration_changed' ? answer.outcome : answer.condition,
       };
   }
-  // G's own growth check, the binding one (V is untrusted, residual H-9): before the start on the
-  // inventory V reported, then after the run on the cases V's step records show, for every test
-  // step V ran, against the basis from G's own donor.
-  const reason = blockedGrowth(growth, basis, approval, scaffold, basePlan, admission.steps);
-  if (reason) return { status: 'growth_blocked', reason };
   return {
     status: 'verified',
     digest: admission.manifest.green!,

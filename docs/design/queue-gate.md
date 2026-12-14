@@ -614,9 +614,8 @@ else.
 **Tool changes for pin-18 (M7.6h).** When a part stops before dispatch, V names the reason
 on its answer line and keeps its exit code. The version 2 manifest still has `complete: false`,
 the inventory V counted and no steps. G checks the same bindings and file digests as for a
-passing part, including the server approval derived from G's donor. G checks growth on the
-bound inventory even if no step ran. If growth blocks, G reports `growth_blocked` with the
-reason. Otherwise it reports `failed` with the first incomplete part's index. Both leave
+passing part, including the server approval for the bound plan. G reports `failed` with the
+first incomplete part's index. This leaves
 `verify_missing`. Only a complete join can supply the final case counts and a green record.
 
 **Preparing the switch (row M7.6d1).** On a ready pull request P and V skip. G uses `always()`
@@ -775,8 +774,8 @@ base and builds the half of steps 1 to 3 that is not the command's
   recovery class the judging pin is the preceding pin, which must carry the file as well (the raise
   needs two pins with the full check).
 - **The preliminary answer decides.** After today's submit checks (step 4 of the launcher's note),
-  the pinned `temrax gate --preliminary --vcs github` runs with an argument list the launcher
-  builds: the same as the plain gate's without `--green`. The plain gate never runs under
+  the launcher runs the pinned `temrax gate --preliminary --vcs github` without a local
+  verification digest. The plain gate never runs under
   `required`. The last line of its output counts only as the canonical JSON text of its value, as
   the CLI writes it, and only as the answer to this question: `command` is `gate`, `mode` is
   `preliminary`, the exit it names is the process's, and the pull request, base, head and
@@ -1058,46 +1057,12 @@ step, the cases its receipt shows. It is the record `history-index`, which also 
 tips the writing run read. It is not "the base's
 artifact" and not "the nearest ancestor", either of which can be another package's run.
 
-**The basis by package** (the architect's decision of 2026-12-11). A server scaffold binds the group
-commit Q, so no confirmation can name it in advance: on the server the basis is chosen **by package**
-from the donor's index, never by a named digest. The register's "last comparable plan approval and
-the initial plan" (REQ-VERIFY-016) read, on the server, as the package's newest and oldest kept
-entries, by finish time. The confirmation's named `initial` and `previous` are host scaffolds and are
-not used on the server: the host's own growth check against them ran before the architect
-confirmed. Each place checks against its own history. The residual: growth between the host's
-confirmed run and a package's first server run is not compared; it is bounded by correspondence
-(the same selection on the same tree, or a transfer without test impact) and by V's inventory
-residual (H-9). The cases:
-
-| Case    | Meaning                                                | Decided as                                              |
-| ------- | ------------------------------------------------------ | ------------------------------------------------------- |
-| found   | the donor's index holds kept entries of the package    | the oldest is `initial`, the newest `previous`          |
-| first   | the donor's index holds no entry of the package        | this run sets the basis, as the first run of a scaffold |
-| missing | there is no donor                                      | `missing`, decided by the approval's growth decision    |
-| foreign | a chosen entry's scaffold binds another package        | `foreign`, as today                                     |
-| expired | every entry of the package is older than the retention | as `missing`                                            |
-
-A missing or expired basis is a fail-closed restart: after the index starts again (no donor, or a
-gap longer than the retention) a growth decision `within` blocks, so the first run needs the
-architect's growth word once. No other gap needs a new word.
-
-**Growth before the start** (REQ-VERIFY-016), split as the code splits it:
-
-- **P** chooses the donor and the basis and carries the basis in its plan artifact, never the
-  donor's whole history: an index of the chosen entries only, with each entry's scaffold and base
-  plan (`found`, `foreign`); an index without entries (`first`); nothing (`missing`, `expired`,
-  which decide alike). The cases travel in the index, so at most five records travel whatever the
-  plans' size, within the 64 records of P's manifest. P's answer names the donor and the case.
-- **V** takes the same basis from what P carried; its server approval names it (`initial` and
-  `previous` the chosen entries, or the scaffold itself with none). Its verify run checks growth
-  before the first obligation on the listed cases and after the run for runners without a list mode
-  (`node --test`). A growth the confirmation does not cover stops V before it runs anything.
-- **G** chooses its donor again on its own and derives the same basis; another basis in V's approval
-  is `artifact_plan_mismatch`. G then decides growth itself, the binding decision since V is
-  untrusted: on V's reported inventory before the start, and on the cases V's step records show for
-  every test step V ran after it. Zero to positive, the threshold, and the approval's decision at
-  exactly the threshold hold as in the code; a missing basis refuses unless the decision is
-  `approved`. A blocked growth is `growth_blocked`, which leaves `verify_missing`.
+**Case counts (REQ-VERIFY-016).** P and G independently derive the historical references
+in the server approval. A different approval still fails the plan binding check.
+Case counts describe the current run. The inventory supplies listed counts. For runners
+without list mode the receipts supply the totals. The result reports executed and reused
+cases. A change in count or a missing comparison never requires a separate approval.
+Missing current inventory, failed tests and incomplete receipts still prevent a green record.
 
 **Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
 artifact `temrax-history-<attempt>` of its own run. G carries the donor's entries still within
@@ -1214,7 +1179,7 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   standard output follows it:
   - one JSON line on standard output, and the same line in `<out>/queue-run.json`; in stage 1b
     its `verify` names G's judgement of V (`verified` with the green record, `failed` with the
-    part index for a version 2 run, `growth_blocked` with the reason,
+    part index for a version 2 run,
     `refused` with the code, or `confirmation_stale` with the condition), `null` without one;
   - the report for the job summary in `<out>/report.md`;
   - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.

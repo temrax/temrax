@@ -139,7 +139,6 @@ async function ciWorld(t: TestContext) {
     head,
     ...ENFORCING,
     ...APPROVE,
-    '--growth-approved',
   ];
   assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   const queue = queuePlatform(() =>

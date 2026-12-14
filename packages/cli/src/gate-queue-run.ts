@@ -316,7 +316,6 @@ function stageChecks(
       stage.judgement = judgeServerVerify(context, planDigest, plans, artifacts, {
         history,
         config: configuration.config,
-        threshold: settings.growthApproval,
       });
       return stage.judgement;
     } catch (error) {
@@ -526,7 +525,6 @@ function verifyText(verify: QueueRunAnswer['verify']): string {
   if (verify.status === 'refused') return `refused: ${shown(verify.code)}`;
   if (verify.status === 'confirmation_stale')
     return `the confirmation does not hold: ${shown(verify.detail)}`;
-  if (verify.status === 'growth_blocked') return `growth blocked: ${shown(verify.reason)}`;
   if (verify.part !== undefined) return `part ${verify.part} failed: no green record`;
   return 'failed: no green record';
 }

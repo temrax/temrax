@@ -74,14 +74,13 @@ A missing required tool stops the part. Skips stay separate from passes.
 
 V checks the contract chain and replans Q. The server approval binds the scaffold of the
 expanded plan. All parts admit that full plan with the same pre-run inventory. Node is
-`not_listable`. Each V checks growth before dispatch. From the admitted steps it takes exactly
+`not_listable`. From the admitted steps each V takes exactly
 the IDs in its part and runs them through the supervisor. A foreign member, an unqualified
 command or a report missing a member fails the part. Keep failing paths and counts even on red.
 
 For several parts, derive one verify run ID from P's manifest digest and the current run ID and
 attempt (first 32 hex digits of SHA-256 over the canonical JSON tuple). Each job keeps its own
-journal. V stops at receipts, before the after-run growth check, a passed verify result or any
-green record. One part retains the existing `verify run` path and both growth checks.
+journal. V stops at receipts for a multipart run. A single part retains the `verify run` path.
 
 ## G joins before green
 
@@ -98,11 +97,8 @@ green record. One part retains the existing `verify run` path and both growth ch
    Compare reported paths with each subset, recompute the file digests and check the disjoint
    union against the original selection. Reconcile file totals with receipts. Reject overflow,
    failed cases and test steps without a passed case.
-4. Recheck pre-run growth. Sum the final receipts once per execution step and call
-   `growthAfterRun` on the whole execution plan. Compare each group, test kind and total with
-   both the initial and previous [server basis](queue-gate.md#history-retention-and-evidence-import).
-   Growth strictly above B's threshold or from zero to positive needs approval. The existing
-   missing-basis rule applies. Approval cannot replace missing case evidence (REQ-VERIFY-016).
+4. Sum the final receipts once per execution step. The current case counts must be complete
+   and their sum a safe integer. Larger counts can pass without a historical comparison.
 5. Only then does G write one `green-record` for a multipart run, naming the actual execution
    steps and their receipts. For one part G validates V's green record as before.
    The existing history index keeps the execution plan and its counts.
@@ -142,16 +138,16 @@ Take two passing parts with files `[a, b]` and `[c, d]`, both fixed checks in th
 60 cases each, a basis of 100 cases in both comparisons and a 20% threshold.
 Each row changes only the stated input.
 
-| Input                                             | G's result                    | Permitted twin                                  |
-| ------------------------------------------------- | ----------------------------- | ----------------------------------------------- |
-| Part 2 missing                                    | Refuse incomplete set         | Supply part 2 from this attempt                 |
-| Part 1 twice                                      | Refuse duplicate index        | Supply part 1 once                              |
-| Extra part 3                                      | Refuse extra index            | Supply only 1 and 2                             |
-| `b` also in part 2                                | Refuse overlap                | Keep `b` only in part 1                         |
-| `d` in neither part                               | Refuse gap                    | Restore `d` in part 2                           |
-| Part 2 from another plan or attempt               | Refuse foreign evidence       | Same plan digest and current attempt            |
-| Part 2 names a different file with the same count | Refuse foreign file           | Use the planned file and its receipt            |
-| Format receipt missing                            | Refuse incomplete obligations | One bound format receipt in part 1              |
-| Part 2 has a failed test                          | No green record               | Both parts pass with usable reports             |
-| 60 + 61 cases, growth unapproved                  | Block growth at 121           | 60 + 60 at the threshold, or 121 with approval  |
-| All bindings hold and both parts pass             | Verify once with 120 cases    | Same result with the artifacts in reverse order |
+| Input                                             | G's result                    | Permitted twin                                   |
+| ------------------------------------------------- | ----------------------------- | ------------------------------------------------ |
+| Part 2 missing                                    | Refuse incomplete set         | Supply part 2 from this attempt                  |
+| Part 1 twice                                      | Refuse duplicate index        | Supply part 1 once                               |
+| Extra part 3                                      | Refuse extra index            | Supply only 1 and 2                              |
+| `b` also in part 2                                | Refuse overlap                | Keep `b` only in part 1                          |
+| `d` in neither part                               | Refuse gap                    | Restore `d` in part 2                            |
+| Part 2 from another plan or attempt               | Refuse foreign evidence       | Same plan digest and current attempt             |
+| Part 2 names a different file with the same count | Refuse foreign file           | Use the planned file and its receipt             |
+| Format receipt missing                            | Refuse incomplete obligations | One bound format receipt in part 1               |
+| Part 2 has a failed test                          | No green record               | Both parts pass with usable reports              |
+| Higher case count                                 | Report the total              | A failed test step still prevents a green record |
+| All bindings hold and both parts pass             | Verify once with 120 cases    | Same result with the artifacts in reverse order  |

@@ -65,7 +65,6 @@ import {
   type ToolCommand,
   type PredictedMerge,
   type Verification,
-  type GrowthHistory,
   baseConfiguration,
   mergeTree,
   storedConfirmations,
@@ -121,9 +120,6 @@ const APPROVING: OptionSpec = {
   '--approver-profile': 'value',
   '--evidence': 'list',
   '--exclude': 'list',
-  '--growth-initial': 'value',
-  '--growth-previous': 'value',
-  '--growth-approved': 'flag',
 };
 
 /** The read-only operation that answers whether a confirmation is stored. */
@@ -206,9 +202,6 @@ interface Approving {
   readonly profile: string;
   readonly evidence: readonly { readonly path: string; readonly line: number }[];
   readonly exclude: readonly string[];
-  readonly initial: string | null;
-  readonly previous: string | null;
-  readonly approved: boolean;
 }
 interface VerifyRequest {
   readonly operation: Operation;
@@ -226,8 +219,6 @@ interface VerifyRequest {
   readonly assigned: string | null;
   /** The pull request head a confirmation names; `null` for other operations. */
   readonly head: string | null;
-  /** The growth history of the merge queue run (job V, row M7.6b); absent everywhere else. */
-  readonly history?: GrowthHistory;
 }
 
 function matching(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
@@ -340,9 +331,6 @@ function verifyRequest(
       profile,
       evidence,
       exclude,
-      initial: matching(options, '--growth-initial', DIGEST, 'a scaffold digest'),
-      previous: matching(options, '--growth-previous', DIGEST, 'a scaffold digest'),
-      approved: options.flag('--growth-approved'),
     };
   }
   const runs = operation === 'run' || operation === 'aggregate';
@@ -416,7 +404,7 @@ function approvalStore(planned: PlannedChange): ApprovalStore {
   return { ...planned.candidate, ref: planned.configuration.settings.git.approvalRef };
 }
 
-/** The two operations share the selection and growth basis. Only confirm has a subject. */
+/** Only a confirmation binds the selection to a predicted merge. */
 async function approvalOf(
   host: Host,
   planned: PlannedChange,
@@ -459,13 +447,8 @@ async function approvalOf(
     approvedAt: new Date().toISOString(),
   };
   const subject = merge && { base: merge.base, head: merge.head, tree: merge.tree };
-  const growth = <T extends typeof approver>(actor: T) => ({
-    initial: approving.initial ?? digest,
-    previous: approving.previous,
-    ...(approving.approved
-      ? ({ decision: 'approved', approver: actor } as const)
-      : ({ decision: 'within', approver: null } as const)),
-  });
+  // The frozen approval format includes a decision for every plan.
+  const growth = { initial: digest, previous: null, decision: 'within', approver: null } as const;
   const config = planned.configuration.config;
   if (operationSettings(config).mode === 'team') {
     const account = await actingAccount(
@@ -480,13 +463,13 @@ async function approvalOf(
       mode: 'team',
       subject,
       approver: actor,
-      growth: growth(actor),
+      growth,
     };
     if (!approvalAccountAllowed(approval, config))
-      throw new CliRefusal('approval_refused', 'case growth requires a listed approver');
+      throw new CliRefusal('approval_refused', 'plan approval requires a valid account');
     return approval;
   }
-  const single = { ...common, mode: 'single-user' as const, approver, growth: growth(approver) };
+  const single = { ...common, mode: 'single-user' as const, approver, growth };
   return subject ? { ...single, schemaVersion: 2, subject } : { ...single, schemaVersion: 1 };
 }
 
@@ -660,7 +643,6 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             approval: request.approval,
             assigned: null,
             head: null,
-            history: request.history,
           },
           null,
         );
@@ -1216,7 +1198,7 @@ async function verifyOperation(
 
 function verificationInput(
   host: Host,
-  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'history'>,
+  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools'>,
   planned: PlannedChange,
   profile: Profile,
   profileDigest: string,
@@ -1262,7 +1244,6 @@ function verificationInput(
       // No grant: the installation has no protected grant configuration, so nothing is reused.
       reuse: { grant: null, resume: null },
     },
-    ...(request.history === undefined ? {} : { history: request.history }),
   };
 }
 

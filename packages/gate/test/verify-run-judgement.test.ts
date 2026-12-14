@@ -40,7 +40,7 @@ const teamConfiguration = { schemaVersion: 5, ...teamProject };
 
 /**
  * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
- * sets the basis and G's own growth check passes. The judgements below use it.
+ * sets the basis for the server plan. The judgements below use it.
  */
 const firstRun: ServerGrowth = {
   config: resolveConfig({ project: JSON.stringify(teamConfiguration) }),
@@ -59,7 +59,6 @@ const firstRun: ServerGrowth = {
     greens: new Map(),
     steps: new Map(),
   },
-  threshold: 0,
 };
 const judgeVerifyRun = (
   context: RunContext,
@@ -411,7 +410,7 @@ test('server verify: only a verified judgement gives the gate a verify input', a
     assert.equal(verifyInputOf(judgement), null);
 });
 
-test('growth: G decides from its own donor; zero to positive, above and at the threshold, a missing inventory', async (t) => {
+test('G verifies a first run and a larger suite, but still binds the plan', async (t) => {
   const entry = (inventoryCases: number) =>
     readHistory(
       ...(Object.values(
@@ -420,36 +419,18 @@ test('growth: G decides from its own donor; zero to positive, above and at the t
         ]),
       ) as [string, Map<string, Uint8Array>]),
     );
-  const judged = (
-    setup: Awaited<ReturnType<typeof runWorld>>,
-    history: History | null,
-    threshold: number,
-  ) =>
+  const judged = (setup: Awaited<ReturnType<typeof runWorld>>, history: History | null) =>
     judgeVerifyRunWith(
       setup.context,
       setup.plan,
       setup.records,
       [artifactFor(setup, setup.world.inventory, { history })],
-      { ...firstRun, history, threshold },
+      { ...firstRun, history },
     );
   const within = await runWorld(t);
-  const approved = await runWorld(t, [], 'approved');
-  // The run counts 3 cases per group against the basis entry's inventory.
-  const rows: [string, History | null, number, string][] = [
-    ['zero to positive', entry(0), 0, 'growth_unapproved'],
-    ['above the threshold', entry(1), 50, 'growth_unapproved'],
-    ['exactly at the threshold', entry(2), 50, 'verified'],
-    ['a missing inventory (no donor)', null, 0, 'inventory_missing'],
-  ];
-  for (const [label, history, threshold, expected] of rows) {
-    const answer = judged(within, history, threshold);
-    const got = answer.status === 'growth_blocked' ? answer.reason : answer.status;
-    assert.equal(got, expected, label);
-    // Its twin: the approval's growth decision 'approved' passes every one of them.
-    assert.equal(judged(approved, history, threshold).status, 'verified', `${label}, approved`);
+  for (const history of [null, entry(0), entry(1), entry(3)]) {
+    assert.equal(judged(within, history).status, 'verified');
   }
-  // The same history without growth: the basis entry counts what the run counts.
-  assert.equal(judged(within, entry(3), 0).status, 'verified');
   // A basis chosen from another history than V's: V's approval names another basis.
   const other = within;
   assert.deepEqual(
@@ -458,7 +439,7 @@ test('growth: G decides from its own donor; zero to positive, above and at the t
       other.plan,
       other.records,
       [artifactFor(other, other.world.inventory, { history: entry(3) })],
-      { ...firstRun, history: null, threshold: 0 },
+      { ...firstRun, history: null },
     ),
     { status: 'refused', code: 'artifact_plan_mismatch' },
   );

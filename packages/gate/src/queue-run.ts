@@ -100,16 +100,13 @@ export type ServerVerifyView =
   | { readonly status: 'verified'; readonly green: string }
   | { readonly status: 'failed'; readonly part?: number }
   | { readonly status: 'refused'; readonly code: string }
-  | { readonly status: 'confirmation_stale'; readonly detail: string }
-  | { readonly status: 'growth_blocked'; readonly reason: string };
+  | { readonly status: 'confirmation_stale'; readonly detail: string };
 
 function serverVerifyView(judgement: VerifyRunJudgement): ServerVerifyView {
   if (judgement.status === 'verified') return { status: 'verified', green: judgement.digest };
   if (judgement.status === 'refused') return { status: 'refused', code: judgement.code };
   if (judgement.status === 'confirmation_stale')
     return { status: 'confirmation_stale', detail: judgement.detail };
-  if (judgement.status === 'growth_blocked')
-    return { status: 'growth_blocked', reason: judgement.reason };
   return judgement.part === undefined
     ? { status: 'failed' }
     : { status: 'failed', part: judgement.part };

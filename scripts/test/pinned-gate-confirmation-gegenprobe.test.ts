@@ -664,9 +664,6 @@ function launchWith(
       };
     },
     readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-    renderMarkdown: () => {
-      throw new Error('nothing is rendered');
-    },
     readSubmitState: submitState,
     readAdmissionRuns: () =>
       JSON.stringify({
@@ -722,7 +719,6 @@ function launchWith(
     expectedHead: head,
     repository: world.records,
     contract: world.contract,
-    green: 'c'.repeat(64),
     tool: place.tool,
     precedingTool: null,
     git: GIT,
