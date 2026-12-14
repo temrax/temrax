@@ -80,7 +80,8 @@ export interface CiVerifyRunV1 {
     readonly tree: string;
     readonly pullRequest: number;
   };
-  readonly pin: { readonly tag: string; readonly commit: string };
+  /** The legacy wire label is required in v1 and optional on partitioned records. */
+  readonly pin: { readonly tag?: string; readonly commit: string };
   readonly plan: {
     readonly basePlan: string;
     readonly serverApproval: string;
@@ -110,7 +111,8 @@ export interface CiVerifyPlanV1 {
   readonly run: { readonly id: string; readonly attempt: number };
   readonly workflow: { readonly ref: string; readonly sha: string };
   readonly subject: CiVerifyRun['subject'];
-  readonly pin: { readonly tag: string; readonly commit: string };
+  /** The legacy wire label is required in v1 and optional on partitioned records. */
+  readonly pin: { readonly tag?: string; readonly commit: string };
   readonly plannedAt: string;
   readonly binding: {
     readonly head: string;

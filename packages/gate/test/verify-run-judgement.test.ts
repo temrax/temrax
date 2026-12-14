@@ -226,7 +226,7 @@ test('judge: V on the confirmed tree, bound to the derived server approval, is v
     artifactFor(setup, setup.world.inventory),
   ]);
   assert.equal(answer.status, 'verified', JSON.stringify(answer));
-  assert.equal(answer.status === 'verified' && answer.serverApproval.mode, 'team');
+  assert.equal(answer.status === 'verified' && answer.serverApproval?.mode, 'team');
   // The confirmation excluded a group: V ran the other groups, and the run still corresponds.
   const narrow = await runWorld(t, ['toy-beta']);
   assert.ok(!narrow.plan.groups.includes('toy-beta'));
@@ -322,6 +322,11 @@ test('server verify: P’s artifact is the one whose manifest P’s job output n
     judgeServerVerify(setup.context, digest, [{ name: artifact.name, content: 'unreadable' }], [v]),
     { status: 'refused', code: 'plan_missing' },
   );
+  const changedPin = { ...setup.context, pin: { ...setup.context.pin, commit: '1'.repeat(40) } };
+  assert.deepEqual(judgeServerVerify(changedPin, digest, [artifact], [v]), {
+    status: 'refused',
+    code: 'plan_foreign',
+  });
   // P's plan of another subject is foreign to the run, even under the named digest.
   const other = planArtifactOf(setup, planArtifactName(1), {
     ...setup.plan,

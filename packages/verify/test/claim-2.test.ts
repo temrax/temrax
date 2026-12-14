@@ -6,7 +6,14 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import test from 'node:test';
 import { approvalOf, decisions, toyWorld } from './support/approved.ts';
-import { admitPlan, basePlan, planBinding, planScaffold, type Admission } from '../src/index.ts';
+import {
+  admitPlan,
+  basePlan,
+  recordDigest,
+  planBinding,
+  planScaffold,
+  type Admission,
+} from '../src/index.ts';
 import {
   temporaryFolder,
   toyContract,
@@ -33,6 +40,15 @@ test('the correctly bound and approved plan starts with every group it runs', as
   const admission = await admitPlan(world.admission());
   assert.equal(admittedSteps(admission), 3);
   assert.equal(admission.outcome === 'admitted' && admission.binding.head, world.head);
+});
+
+test('the queue binds every single-user step to this scaffold and refuses another digest', async (t) => {
+  const world = await toyWorld(t);
+  const approval = recordDigest(world.scaffold);
+  const input = { ...world.admission({ approval }), fullSelection: true as const };
+  assert.equal(admittedSteps(await admitPlan(input)), 3);
+  assertRefused(await admitPlan({ ...input, approval: 'f'.repeat(64) }), 'unbound_plan');
+  await assert.rejects(admitPlan(world.admission({ approval })), { code: 'forged_record' });
 });
 
 test('a candidate changed after approval is stale; re-approved, it starts', async (t) => {
@@ -152,18 +168,11 @@ test('a fixed obligation cannot be deselected; the twin that runs it starts', as
       groups: [{ group: 'toy-build', mandatory: 'fixed' }],
     },
   );
-  const twin = await world.approve({
-    decisions: decisions(world.scaffold, { 'toy-beta': 'exclude' }),
-  });
-  const admission = await admitPlan(world.admission({ approval: twin }));
-  assert.equal(admittedSteps(admission), 2);
-  assert.deepEqual(
-    admission.outcome === 'admitted' && admission.steps.map((step) => step.label).sort(),
-    ['toy-build', 'toy-test'],
-  );
+  const twin = await world.approve();
+  assert.equal(admittedSteps(await admitPlan(world.admission({ approval: twin }))), 3);
 });
 
-test('a risk class of the contract cannot be deselected; without the risk the group may go', async (t) => {
+test('a single-user selection keeps every group, even without a risk tag', async (t) => {
   const world = await toyWorld(t);
   const deselected = await world.approve({
     decisions: decisions(world.scaffold, { 'toy-alpha': 'exclude' }),
@@ -179,7 +188,7 @@ test('a risk class of the contract cannot be deselected; without the risk the gr
   const twin = await noRisk.approve({
     decisions: decisions(noRisk.scaffold, { 'toy-alpha': 'exclude' }),
   });
-  assert.equal(admittedSteps(await admitPlan(noRisk.admission({ approval: twin }))), 2);
+  assertRefused(await admitPlan(noRisk.admission({ approval: twin })), 'unsupported_mode');
 });
 
 test('an unknown mapping keeps every group mandatory (broad); the full run starts', async (t) => {

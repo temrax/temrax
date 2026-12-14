@@ -101,11 +101,10 @@ test('documents and tests are neutral: a rule change with them is a rule pull re
   );
 });
 
-test('the required file, the shadow, the wrapper, the pin record and the stage plan are all on the rule side', () => {
+test('the required workflow, its wrapper, the pin and the stage plan are rule paths', () => {
   const protectedFiles = [
     '.github/workflows/queue-gate.yml',
-    '.github/workflows/queue-gate-shadow.yml',
-    'scripts/queue-gate/v3/main.ts',
+    'scripts/queue-gate/v5/main.ts',
     'temrax.pin.json',
     'temrax.config.json',
   ];

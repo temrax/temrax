@@ -5,12 +5,14 @@
 // subject that does not hold, or a record set that cannot be read reports no decision. The caller
 // passes the platform, the transport and the views in, so the gate imports no adapter.
 import type { EffectiveConfig } from '@temrax/core/config';
-import { ConfigRefusal } from '@temrax/core/config';
+import { ConfigRefusal, operationSettings } from '@temrax/core/config';
 import type { GateDecision } from '@temrax/schema/governance';
 import {
   baseConfiguration,
   changedPaths,
   gitGovernanceStore,
+  repositoryHead,
+  recordDigest,
   resolveCommit,
   treeOf,
   VerifyRefusal,
@@ -557,6 +559,10 @@ async function readRecords(
       stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
   }
   const choices = [...new Set(await reads.choices(state.pullRequest!, state.head!))];
+  if (choices.length === 0 && operationSettings(config).mode === 'single-user') {
+    state.contract = recordDigest(repositoryHead());
+    return { fetched, checked };
+  }
   if (choices.length === 0) stop('contract_unchosen');
   if (choices.length > 1) stop('contract_ambiguous', { choices: choices.sort() });
   state.contract = choices[0]!;

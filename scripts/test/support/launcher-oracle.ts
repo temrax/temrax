@@ -8,7 +8,7 @@ export interface LaunchScenario {
   /** The launcher's own files against their copies at the base. */
   readonly ownFiles: 'equal' | 'launcher-differs' | 'shared-differs';
   /** The pin record at the base: a known pin, a pin whose tag this host and origin do not know, or a record without the pin form. */
-  readonly pin: 'known' | 'unknown-tag' | 'malformed-record';
+  readonly pin: 'known' | 'off-history' | 'malformed-record';
   /** The stage of the last `gate` record of the stage plan at the base; 'none': no gate record. */
   readonly stage: 'observing' | 'required' | 'none' | 'accepted';
   /** `mergeGovernance.gate.effectLevel` at the base. */
@@ -181,7 +181,7 @@ const passingLaunch: LaunchScenario = {
 const beforeSubmitDomains: Domains<LaunchScenario> = {
   tip: ['present', 'not-in-records', 'none'],
   ownFiles: ['equal', 'launcher-differs', 'shared-differs'],
-  pin: ['known', 'unknown-tag', 'malformed-record'],
+  pin: ['known', 'off-history', 'malformed-record'],
   stage: ['observing', 'required', 'none', 'accepted'],
   effect: ['observing', 'required', 'absent'],
 };

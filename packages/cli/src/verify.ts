@@ -51,6 +51,7 @@ import {
   planBinding,
   planScaffold,
   recordDigest,
+  repositoryHead,
   resolveCommit,
   runTeamAggregate,
   runVerification,
@@ -215,6 +216,7 @@ interface VerifyRequest {
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approving: Approving | null;
   readonly approval: string | null;
+  readonly fullSelection?: true;
   /** The candidate of the owner's assignment of an aggregate run; `null` for other operations. */
   readonly assigned: string | null;
   /** The pull request head a confirmation names; `null` for other operations. */
@@ -343,7 +345,12 @@ function verifyRequest(
   const head = operation === 'confirm' ? requiredValue(options, '--head') : null;
   if (head !== null && !OBJECT_ID.test(head))
     throw new CliRefusal('invalid_option', 'option --head takes a full object ID');
-  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const contract =
+    options.value('--contract') === undefined &&
+    operation !== 'confirm' &&
+    operation !== 'aggregate'
+      ? repositoryHead()
+      : readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     operation,
     known: matching(options, '--known-failing', DIGEST, 'an approved list digest'),
@@ -469,8 +476,9 @@ async function approvalOf(
       throw new CliRefusal('approval_refused', 'plan approval requires a valid account');
     return approval;
   }
-  const single = { ...common, mode: 'single-user' as const, approver, growth };
-  return subject ? { ...single, schemaVersion: 2, subject } : { ...single, schemaVersion: 1 };
+  if (subject || approving.exclude.length)
+    throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
+  return { ...common, mode: 'single-user', approver, growth, schemaVersion: 1 };
 }
 
 function executionHost(host: Host, stateRoot: string, stateDir: string): ExecutionHost {
@@ -641,6 +649,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             tools: request.tools,
             approving: null,
             approval: request.approval,
+            ...(request.fullSelection ? { fullSelection: true as const } : {}),
             assigned: null,
             head: null,
           },
@@ -695,10 +704,15 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const ci = ciChoice(options);
   const request = verifyRequest(host, operation, options, enforcing);
   // Confirmation creates a merge and worktree before normal planning reads the base.
-  if (ci === 'none') {
+  if (ci === 'none' || operation === 'confirm' || request.approving?.exclude.length) {
     try {
       const { config } = await readBase(request, request.base);
       checkCi(ci, config);
+      if (
+        operationSettings(config).mode !== 'team' &&
+        (operation === 'confirm' || request.approving?.exclude.length)
+      )
+        throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
         throw new CliRefusal(error.stop, 'the verification base was refused');
@@ -859,6 +873,8 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
   const line = { command: 'verify', operation: CONFIRMATION };
   try {
     const configuration = await baseConfiguration(target, base);
+    if (operationSettings(configuration.config).mode !== 'team')
+      throw new CliRefusal('invalid_option', 'confirmation requires team mode');
     const tree = await mergeTree(target, base, head);
     if (tree === null) {
       host.write(
@@ -1198,7 +1214,7 @@ async function verifyOperation(
 
 function verificationInput(
   host: Host,
-  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools'>,
+  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'fullSelection'>,
   planned: PlannedChange,
   profile: Profile,
   profileDigest: string,
@@ -1219,6 +1235,7 @@ function verificationInput(
       candidate,
       store: approvals,
       approval: request.approval,
+      ...(request.fullSelection ? { fullSelection: true as const } : {}),
       base: planned.base,
       contract: request.contract,
       profile: profileDigest,
@@ -1242,7 +1259,7 @@ function verificationInput(
       host: executionHost(host, stateRoot, settings.slots.stateDir),
       records: { basePlan: planned.basePlan, contract: request.contract, approvals },
       // No grant: the installation has no protected grant configuration, so nothing is reused.
-      reuse: { grant: null, resume: null },
+      ...(request.fullSelection ? {} : { reuse: { grant: null, resume: null } }),
     },
   };
 }

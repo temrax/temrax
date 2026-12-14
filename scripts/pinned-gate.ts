@@ -39,6 +39,7 @@ import {
 import {
   blobAtBase,
   checkPinnedTool,
+  checkPinHistory,
   CONFIG_PATH,
   inside,
   jsonAtBase,
@@ -51,9 +52,8 @@ import {
   afterSubmit,
   type Pin,
 } from './pinned-review.ts';
-import { readModule } from './queue-gate/v3/module.ts';
-import { judgeOf, type Judge, type RecoverySources } from './queue-gate/v3/recovery.ts';
-import { regularFileOf } from './queue-gate/v3/tree.ts';
+import { repairOnly } from './queue-gate/v5/repair.ts';
+import { regularFileOf } from './queue-gate/v5/tree.ts';
 
 // The launcher of Temrax's own gate: submits a pull request into the merge queue through the gate
 // of the tool checkout at the pin (record 0016, decisions 4 and 8). Pin record, stage plan and
@@ -66,23 +66,15 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 // and checks the stores, and the launcher pushes exactly the tips it answered, through the
 // repository's pre-push hook. A pin without that command publishes nothing.
 //
-// The recovery class (`docs/design/queue-gate.md`, "The way back with a working wrapper and a
-// broken gate"): a head whose merge with the base returns the pin record, the configuration and
-// these launcher files to the state before the base's pin, with the queue gate's wrapper unchanged,
-// is judged by the preceding pin, as the queue run judges it. The launcher derives that pin from
-// `main`'s first parents itself and runs the gate from the clone `--preceding-tool` names, which
-// must stand at that pin with its tag; the option names a place, never which pin. For any other head
-// the option is not used.
+// A single-user repair can replace a broken tool without launching it. It still
+// has to pass both admission checks, CI and the server wrapper's independent classification.
 //
 //   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
-//        --contract <file> --tool <dir> [--preceding-tool <dir>] [--git <file>]
+//        [--contract <file>] --tool <dir> [--git <file>]
 //        [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 //
-// The confirmation (stage 1b, REQ-VERIFY-024): the architect confirms the merge predicted for the
-// head with `temrax verify confirm` in the architect's own session; the launcher only asks the pinned
-// `temrax verify confirmation` whether one is stored for the base tip, the expected head, their
-// merge's tree and the contract, and records the answer. While the gate observes, a missing
-// confirmation is a reason in the line and stops nothing.
+// Team installations and legacy pins use the confirmation query. A single-user
+// commit pin needs neither a contract file nor an advance confirmation.
 //
 // The queue path under `required` (row M7.7b; `docs/design/queue-gate.md`, "The launcher under
 // `required`"): the last `queue-gate` record of the base's stage plan chooses the path. Absent or
@@ -106,6 +98,8 @@ export const LAUNCHER_FILES = [
   LAUNCHER_PATH,
   'scripts/pinned-review.ts',
   'scripts/checked-gh.ts',
+  'scripts/queue-gate/v5/repair.ts',
+  'scripts/queue-gate/v5/tree.ts',
 ] as const;
 
 const OPTIONS = {
@@ -114,7 +108,6 @@ const OPTIONS = {
   '--repository': 'value',
   '--contract': 'value',
   '--tool': 'value',
-  '--preceding-tool': 'value',
   '--git': 'value',
   '--gh': 'value',
   '--github-app-id': 'value',
@@ -141,10 +134,8 @@ export interface LauncherInput {
   readonly number: string;
   readonly expectedHead: string;
   readonly repository: string;
-  readonly contract: string;
+  readonly contract: string | null;
   readonly tool: string;
-  /** The clone of the preceding pin, used only for a head of the recovery class. */
-  readonly precedingTool: string | null;
   readonly git: string;
   readonly gh: string;
   readonly app?: AppCredentials;
@@ -200,9 +191,8 @@ export function parseOptions(
     number: required('--pull-request', NUMBER),
     expectedHead: required('--expected-head', COMMIT),
     repository: path('--repository'),
-    contract: path('--contract'),
+    contract: values.has('--contract') ? path('--contract') : null,
     tool: path('--tool'),
-    precedingTool: values.has('--preceding-tool') ? path('--preceding-tool') : null,
     git: path('--git', windows ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'),
     gh: path('--gh', windows ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh'),
   };
@@ -221,24 +211,14 @@ export interface Prepared {
   readonly base: string;
   readonly pin: Pin;
   readonly tool: string;
-  /** The preceding pin's place in `main`'s history when the recovery class chose it; else null. */
-  readonly recovery: Recovery | null;
+  readonly repair?: true;
+  readonly team?: true;
 }
 
 /** What `prepare` checked, with the stage that chooses the path. */
 export interface PreparedLaunch extends Prepared {
   /** The last `queue-gate` record of the base's stage plan. */
   readonly queueGate: QueueGateStage;
-}
-
-/** The preceding pin that judges a head of the recovery class. */
-export interface Recovery {
-  readonly tag: string;
-  readonly commit: string;
-  /** Where the base's pin record took effect. */
-  readonly changed: string;
-  /** The state before it. */
-  readonly state: string;
 }
 
 /** Git's standard output in `directory`, with its configuration isolated; null when Git fails. */
@@ -257,34 +237,6 @@ function gitAnswer(git: string, directory: string, args: readonly string[]): Buf
     windowsHide: true,
   });
   return result.error || result.status !== 0 ? null : result.stdout;
-}
-
-/**
- * The records repository's history and files for the recovery class. A failed read of a commit or
- * tree that exists refuses: the class is never chosen from what could not be read.
- */
-export function recoverySources(git: string, repository: string): RecoverySources {
-  return {
-    firstParent: (commit) => {
-      const answer = gitAnswer(git, repository, ['rev-list', '--parents', '-n', '1', commit]);
-      if (answer === null)
-        throw new LauncherRefusal('git_failed', `the parents of ${commit} could not be read`);
-      return answer.toString('utf8').trim().split(' ')[1] ?? null;
-    },
-    blob: (treeish, path) => {
-      const entry = gitAnswer(git, repository, ['ls-tree', '-z', treeish, '--', path]);
-      if (entry === null)
-        throw new LauncherRefusal('git_failed', `the tree of ${treeish} could not be read`);
-      if (entry.length === 0) return null;
-      // An executable, a link, a folder or a submodule at the path is no regular file.
-      const object = regularFileOf(entry.toString('utf8'), path);
-      if (object === null) return 'other';
-      const content = gitAnswer(git, repository, ['cat-file', 'blob', object]);
-      if (content === null) throw new LauncherRefusal('git_failed', `${path} could not be read`);
-      return content;
-    },
-    readModule,
-  };
 }
 
 /**
@@ -310,10 +262,21 @@ export function mergeTreeOf(
   return COMMIT.test(tree) ? tree : null;
 }
 
-/** The judge of a head: the recovery class over the merge of the head into the base. */
-export function judgeHead(input: LauncherInput, base: string): Judge {
-  const subject = mergeTreeOf(input.git, input.repository, base, input.expectedHead);
-  return judgeOf(base, subject, recoverySources(input.git, input.repository));
+function repairHead(input: LauncherInput, base: string, config: unknown): boolean {
+  if (!isRecord(config) || !isRecord(config.operation) || config.operation.mode !== 'single-user')
+    return false;
+  const tree = mergeTreeOf(input.git, input.repository, base, input.expectedHead);
+  if (!tree) return false;
+  const names = gitAnswer(input.git, input.repository, [
+    'diff',
+    '--no-renames',
+    '--name-only',
+    '-z',
+    base,
+    tree,
+    '--',
+  ])?.toString('utf8');
+  return !!names?.endsWith('\0') && repairOnly(config, names.slice(0, -1).split('\0'));
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -416,7 +379,7 @@ function pinHoldsFile(git: string, tool: string, pin: Pin, file: string): boolea
   if (answer === null)
     throw new LauncherRefusal(
       'pin_unknown',
-      `the tree of ${pin.tag} could not be read`,
+      `the tree of ${pin.commit} could not be read`,
       'git_failed',
     );
   return regularFileOf(answer.toString('utf8'), file) !== null;
@@ -463,26 +426,25 @@ export function prepare(
         `${path} differs from its copy at the base`,
       );
   }
-  // The judge: the preceding pin for a head of the recovery class, else the base's pin.
-  const judge = judgeHead(input, base);
+  let config: unknown;
+  try {
+    config = jsonAtBase(git, repository, base, CONFIG_PATH);
+  } catch (error) {
+    if (!(error instanceof StarterRefusal)) throw error;
+    throw new LauncherRefusal('config_unreadable', error.message, error.code);
+  }
+  let queueGate: QueueGateStage;
+  const team = isRecord(config) && isRecord(config.operation) && config.operation.mode === 'team';
   let pin: Pin;
   let tool: string;
-  let recovery: Recovery | null = null;
   try {
-    if (judge.kind === 'preceding') {
-      if (input.precedingTool === null)
-        throw new LauncherRefusal(
-          'preceding_tool_missing',
-          'the head returns main to the state before its pin: the preceding pin judges it, and --preceding-tool names its clone',
-        );
-      const { pin: preceding, changed, state } = judge.preceding;
-      pin = preceding;
-      tool = realDirectory(input.precedingTool, 'tool_missing');
-      recovery = { tag: preceding.tag, commit: preceding.commit, changed, state };
-    } else {
-      pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
-      tool = realDirectory(input.tool, 'tool_missing');
-    }
+    pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
+    checkPinHistory(git, repository, base, pin);
+    checkGateStage(config);
+    queueGate = queueGateStageOf(config);
+    if (queueGate === 'required' && repairHead(input, base, config))
+      return { base, pin, tool: input.tool, queueGate, repair: true };
+    tool = realDirectory(input.tool, 'tool_missing');
     checkPinnedTool(git, tool, pin, platform);
   } catch (error) {
     if (!(error instanceof StarterRefusal)) throw error;
@@ -494,41 +456,16 @@ export function prepare(
       'tool_inside_repository',
       'the tool checkout must be a separate folder',
     );
-  // The configuration of the judging state: the base's, or for the recovery class the preceding
-  // state's, which the head returns to.
-  const configAt = (commit: string): unknown => {
-    try {
-      return jsonAtBase(git, repository, commit, CONFIG_PATH);
-    } catch (error) {
-      if (!(error instanceof StarterRefusal)) throw error;
-      throw new LauncherRefusal('config_unreadable', error.message, error.code);
-    }
-  };
-  const config = configAt(recovery === null ? base : recovery.state);
-  checkGateStage(config);
-  // The path comes from the base's stage plan, for a head of the recovery class too (record 0016,
-  // decision 4: the stage plan is read from the base, never from the head).
-  const baseConfig = recovery === null ? config : configAt(base);
-  const queueGate = queueGateStageOf(baseConfig);
-  if (
-    recovery &&
-    [config, baseConfig].some(
-      (value) => isRecord(value) && isRecord(value.operation) && value.operation.mode === 'team',
-    ) &&
-    queueGate !== 'required'
-  )
-    throw new LauncherRefusal(
-      'queue_gate_stage_refused',
-      'team recovery needs a required queue gate',
-    );
+  if ((team || pin.tag !== undefined) && input.contract === null)
+    throw new LauncherRefusal('missing_option', 'this base requires a contract file');
   if (queueGate === 'required' && !pinHoldsPreliminary(git, tool, pin))
     throw new LauncherRefusal(
       'pin_unsupported',
-      `the queue gate is required at the base and ${pin.tag} has no preliminary judgement`,
+      `the queue gate is required at the base and ${pin.commit} has no preliminary judgement`,
     );
   if (input.app && !pinHoldsFile(git, tool, pin, 'packages/vcs-github/src/installation.ts'))
     throw new LauncherRefusal('pin_unsupported', 'the judging pin lacks GitHub App support');
-  return { base, pin, tool, recovery, queueGate };
+  return { base, pin, tool, queueGate, ...(team ? { team: true as const } : {}) };
 }
 
 /** The argument list of the pinned `temrax gate`, built here from checked values only. */
@@ -550,8 +487,7 @@ export function gateArguments(
     repositoryName,
     '--pull-request',
     input.number,
-    '--contract',
-    input.contract,
+    ...(input.contract === null ? [] : ['--contract', input.contract]),
     '--green',
     // The legacy observing gate requires a digest. No local record means verify_missing.
     '0'.repeat(64),
@@ -676,8 +612,7 @@ export function recordsArguments(
     prepared.base,
     '--head',
     input.expectedHead,
-    '--contract',
-    input.contract,
+    ...(input.contract === null ? [] : ['--contract', input.contract]),
     '--git',
     input.git,
   ];
@@ -981,8 +916,7 @@ export function confirmationArguments(input: LauncherInput, prepared: Prepared):
     prepared.base,
     '--head',
     input.expectedHead,
-    '--contract',
-    input.contract,
+    ...(input.contract === null ? [] : ['--contract', input.contract]),
     '--git',
     input.git,
   ];
@@ -1124,8 +1058,7 @@ export function preliminaryArguments(
     repositoryName,
     '--pull-request',
     input.number,
-    '--contract',
-    input.contract,
+    ...(input.contract === null ? [] : ['--contract', input.contract]),
     '--git',
     input.git,
     ...(input.app
@@ -1355,7 +1288,7 @@ function* submitOnPath(
   const record = {
     pin: prepared.pin,
     base: prepared.base,
-    ...(prepared.recovery === null ? {} : { recovery: prepared.recovery }),
+    ...(prepared.repair ? { repair: true } : {}),
   };
   // The line under `required` names the stage and the preliminary answer; under `observing` it is
   // today's line.
@@ -1394,13 +1327,15 @@ function* submitOnPath(
     attempts = published.runs;
     return published.publication;
   };
-  const confirm = () =>
-    (confirmation = checkConfirmation(
-      input,
-      prepared,
-      seams.runConfirmation ?? runPinnedConfirmation,
-      environment,
-    ));
+  const confirm = () => {
+    if (prepared.team || prepared.pin.tag !== undefined)
+      confirmation = checkConfirmation(
+        input,
+        prepared,
+        seams.runConfirmation ?? runPinnedConfirmation,
+        environment,
+      );
+  };
   let submit: number;
   try {
     submit = yield* submitSteps(
@@ -1412,6 +1347,7 @@ function* submitOnPath(
       {
         base: prepared.base,
         run: () => {
+          if (prepared.repair) return;
           if (!required) {
             gate = seams.runGate(
               gateArguments(input, prepared, target.repository),

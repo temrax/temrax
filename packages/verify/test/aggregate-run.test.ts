@@ -163,7 +163,7 @@ test('a green run over the whole window moves the marker to its candidate', asyn
   assert.deepEqual([status.since, status.merges, status.recommended], [head, [], false]);
 });
 
-test('a green run whose approval excluded a group checked less than the window: the marker stays', async (t) => {
+test('a single-user aggregate refuses an exclusion before execution and leaves the marker', async (t) => {
   const { world, markers, start } = await aggregateWorld(t);
   const answer = inventoryAnswer(world.world.plan);
   const { scaffold } = await world.approveCounted(answer);
@@ -176,7 +176,11 @@ test('a green run whose approval excluded a group checked less than the window: 
   assert.equal(started.outcome, 'started');
   if (started.outcome !== 'started') return;
   const verification = await world.verify(answer, narrowed, passing(), undefined, run);
-  assert.equal(verification.result.verdict, 'passed');
+  assert.equal(verification.result.verdict, 'blocked');
+  assert.deepEqual(verification.admission, { outcome: 'refused', reason: 'unsupported_mode' });
+  assert.equal(verification.execution, null);
+  assert.equal(verification.green, null);
+  assert.equal(readGreenPointer(world.journalRoot, run), null);
   const end = await finishAggregate({
     markers,
     store: world.store,
@@ -187,7 +191,7 @@ test('a green run whose approval excluded a group checked less than the window: 
     token: started.token,
     green: verification.green,
   });
-  assert.deepEqual(end, { outcome: 'kept', reason: 'narrowed' });
+  assert.deepEqual(end, { outcome: 'kept', reason: 'not_green' });
   const marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
 });

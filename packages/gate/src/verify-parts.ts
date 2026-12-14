@@ -34,7 +34,7 @@ interface Join {
   readonly matrix: NonNullable<RunContext['matrix']>;
   readonly plan: CiVerifyPlanV2;
   readonly planDigest: string;
-  readonly confirmed: Confirmed;
+  readonly confirmed: Confirmed | null;
   readonly original: BasePlan;
   readonly execution: BasePlan;
   readonly artifacts: readonly RunArtifact[];
@@ -119,16 +119,19 @@ export function judgeParts(join: Join): VerifyRunJudgement {
   const inventory = multi ? unlistedInventory(execution) : parts[0]!.manifest.inventory;
   const binding = { ...plan.binding, basePlan: plan.executionPlan };
   const scaffold = planScaffold({ binding, basePlan: execution, inventory });
-  const approval = serverApproval(confirmed.approval, scaffold, {
-    head: context.subject.head,
-    plannedAt: plan.plannedAt,
-  });
+  const approval =
+    confirmed === null
+      ? null
+      : serverApproval(confirmed.approval, scaffold, {
+          head: context.subject.head,
+          plannedAt: plan.plannedAt,
+        });
   const expected = {
     basePlan: binding.basePlan,
     profile: binding.profile,
     contract: binding.contract,
     confirmation: plan.confirmation,
-    serverApproval: recordDigest(approval),
+    serverApproval: recordDigest(approval ?? scaffold),
   };
   const run = partRunId(planDigest, context.run);
   const files = new Map<string, Uint8Array>();

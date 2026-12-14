@@ -142,9 +142,9 @@ function matrix(change: Change = {}, config = singleUser) {
     ...common,
     groups: [{ group: 'suite', steps: [...fixed, ...tests] }],
   });
-  const confirmed = change.confirmation ?? confirmation;
+  const confirmed = change.confirmation;
   const records = new Map(
-    [original, execution, contract, scaffold, confirmed].map((record) => [
+    [original, execution, contract, ...(confirmed ? [scaffold, confirmed] : [])].map((record) => [
       recordDigest(record),
       bytes(record),
     ]),
@@ -163,7 +163,7 @@ function matrix(change: Change = {}, config = singleUser) {
     run: { ...run, attempt: 1 },
     plannedAt: at,
     binding,
-    confirmation: recordDigest(confirmed),
+    confirmation: confirmed ? recordDigest(confirmed) : binding.basePlan,
     path: 'correspondence',
     groups: ['suite'],
     obligations: ids,
@@ -177,10 +177,9 @@ function matrix(change: Change = {}, config = singleUser) {
   const bound = { ...binding, basePlan: plan.executionPlan };
   const inventory = unlistedInventory(execution);
   const expanded = planScaffold({ binding: bound, basePlan: execution, inventory });
-  const approval = serverApproval(confirmed, expanded, {
-    head,
-    plannedAt: at,
-  });
+  const approval = confirmed
+    ? serverApproval(confirmed, expanded, { head, plannedAt: at })
+    : expanded;
   const verify = sha256(JSON.stringify([digest, run.id, run.attempt])).slice(0, 32);
   const approvalId = recordDigest(approval);
   const artifacts = parts.map(({ obligations, ...part }) => {
@@ -309,7 +308,7 @@ test('G checks a parted plan against the operation mode of its own base', () => 
 });
 
 test('a single v2 job must supply exactly the green record G reconstructs', () => {
-  const single = { lists: [members], confirmation: approved };
+  const single = { lists: [members] };
   assert.equal(matrix(single).judge().status, 'verified');
   const changes: Record<string, (record: GreenRecord) => GreenRecord> = {
     steps: (green) => ({ ...green, steps: green.steps.slice(1) }),
@@ -380,8 +379,8 @@ test('the join requires both jobs once and counts both before green', () => {
 
 test('G binds every stopped part and never counts a refusal as green', () => {
   // Recompute the output after removing receipts so a stale digest cannot explain the refusal.
-  function stopped(confirmation: Confirmation, change: Partial<CiVerifyRunV2> = {}) {
-    const { judge, artifacts } = matrix({ confirmation });
+  function stopped(confirmation: Confirmation | undefined, change: Partial<CiVerifyRunV2> = {}) {
+    const { judge, artifacts } = matrix({ confirmation }, confirmation ? team : singleUser);
     const second = artifacts[1]!;
     const manifest = canonicalJson({
       ...JSON.parse(second.content.manifest),
@@ -398,8 +397,8 @@ test('G binds every stopped part and never counts a refusal as green', () => {
     assert.equal(verifyInputOf(result), null);
     return result;
   }
-  assert.deepEqual(stopped(confirmation), { status: 'failed', part: 2 });
-  assert.deepEqual(stopped(approved), { status: 'failed', part: 2 });
+  assert.deepEqual(stopped(undefined), { status: 'failed', part: 2 });
+  assert.deepEqual(stopped(teamConfirmation), { status: 'failed', part: 2 });
   for (const [change, code] of [
     [{ run: { ...run, id: '4713' } }, 'artifact_foreign_run'],
     [{ run: { ...run, attempt: 1 } }, 'artifact_foreign_attempt'],
@@ -407,7 +406,7 @@ test('G binds every stopped part and never counts a refusal as green', () => {
     [{ manifest: toyProfile }, 'artifact_plan_mismatch'],
     [{ complete: true }, 'manifest_unreadable'],
   ] as const)
-    assert.deepEqual(stopped(confirmation, change), { status: 'refused', code });
+    assert.deepEqual(stopped(undefined, change), { status: 'refused', code });
 });
 
 test('V admits the full selection and dispatches just its part without green', async (t) => {
@@ -420,7 +419,7 @@ test('V admits the full selection and dispatches just its part without green', a
     new Map([['node', { executable: tool, args: [] }]]),
   );
   const command = await partCommand();
-  function prepare(confirmation: Confirmation) {
+  function prepare(confirmation?: Confirmation) {
     const { plan, records } = matrix({ confirmation });
     const planFolder = join(root, plan.confirmation);
     const evidence = join(planFolder, 'evidence');
@@ -429,8 +428,8 @@ test('V admits the full selection and dispatches just its part without green', a
     return { plan, planFolder };
   }
   const plans = {
-    approved: prepare(approved),
-    within: prepare(confirmation),
+    full: prepare(),
+    legacy: prepare(approved),
     team: prepare(teamConfirmation),
   };
 
@@ -467,14 +466,14 @@ test('V admits the full selection and dispatches just its part without green', a
     [{ partChange: 'listed' }, 2, 'plan_mismatch', []],
     [{ dirty: true }, 2, 'dirty_tree', []],
     [{ omitFormat: true }, 2, 'unbound_obligations', []],
-    [{ plan: 'within' }, 2, 'ran', second],
+    [{ plan: 'legacy' }, 2, 'plan_unreadable', []],
     [{}, 1, 'ran', first],
     [{}, 2, 'ran', second],
     [{ attempt: 3 }, 2, 'ran', second],
   ];
   for (const [row, [change, index, expected, dispatched]] of rows.entries()) {
     const name = JSON.stringify({ index, ...change });
-    const { plan, planFolder } = plans[change.plan ?? 'approved'];
+    const { plan, planFolder } = plans[change.plan ?? 'full'];
     const parts = plan.parts.map((part) =>
       change.foreignPartition && part.index === index ? { ...part, files: '0'.repeat(64) } : part,
     );
@@ -508,6 +507,7 @@ test('V admits the full selection and dispatches just its part without green', a
     const job = checkout({
       config: change.teamBase ? team : singleUser,
       group: subject.group,
+      tree: subject.tree,
       replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
       failedListing: change.failedListing,
       partChange: change.partChange,
@@ -562,9 +562,9 @@ test('V admits the full selection and dispatches just its part without green', a
         name,
       );
     }
-    if (expected === 'ran')
-      assert.equal(job.stored?.approval.binding.basePlan, plan.executionPlan, name);
+    if (expected === 'ran' && change.plan !== 'team') assert.ok(!job.stored, name);
     if (change.plan === 'team' && expected === 'ran') {
+      assert.equal(job.stored?.approval.binding.basePlan, plan.executionPlan, name);
       assert.equal(job.stored?.approval.schemaVersion, 3);
       assert.deepEqual(job.stored?.approval.approver, actor);
       assert.deepEqual(job.stored?.approval.growth.approver, actor);

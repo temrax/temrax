@@ -1,12 +1,8 @@
 # Design note: the published records
 
-Scope: the records a run of the gate in the merge queue judges from ([queue gate](queue-gate.md),
-"Records in the run"), never the local decision. REQ-GATE-013 and REQ-TEAM-005 in the part row M7.2
-of cut 1 names; claim 8 at every new boundary. Here: which stores are published, the check they pass
-before they are published and after a run fetched them, the contract choice of stage 1a, the reader
-in the run, and the record tips that show whether a store only grew. Not here: the push (the
-launcher of the own gate, with the pre-push hook covering it, REQ-SEC-008), the gate's queue-run
-mode that reads these records, and the check of the previous group when it becomes the base.
+The [queue gate](queue-gate.md) judges evidence from published stores. It validates
+them locally before publication and again after fetching them for the run. Its own
+decision stays local. A snapshot of record tips detects a rewind between groups.
 
 ## The allow-list
 
@@ -86,9 +82,9 @@ several faults at once the first refusal answers; which one is first is not part
 
 ## The contract choice
 
-In stage 1a the operator names the contract ([queue gate](queue-gate.md), "One contract per pull
-request"); the run can learn it only from a published record. The governance record kind
-`contract-choice`, version 1:
+The single-user default needs no contract choice. When the operator supplies an
+explicit contract, the published choice still binds that PR head. Teams require a
+choice. The governance record has this form.
 
 | Field           | Form                                           |
 | --------------- | ---------------------------------------------- |
@@ -99,36 +95,21 @@ request"); the run can learn it only from a published record. The governance rec
 | `head`          | object ID: the pull request head it is for     |
 | `contract`      | digest of the contract head the operator names |
 
-It names no account, no model and no free text. Its schema is compiled from
-`packages/schema/src/published-schemas.ts`; a schema file of its own would need an entry in the
-repository's review paths, which only a rule pull request sets. `writeContractChoice` adds it to
-`refs/temrax/choices` by compare-and-set. The contract must be a revision of the configuration's
-contract store (`contract_unstored` otherwise), or no run could read it; whether it is the package's
-latest authorized revision stays the gate's judgement, so a superseded choice is
-`contract_unauthorized` there, locally and in the run alike. A head has one choice: another contract
-for a head that has one refuses `choice_conflict`, and the operator pushes a new head. The same
-choice again changes nothing. The confirmation of stage 1b replaces the choice.
+The record contains no account or free text. An explicit contract must exist in the
+configured store. A conflicting choice for the same head fails with `choice_conflict`.
+Choosing it again is idempotent. A superseded choice cannot authorise a merge.
 
 ## `temrax gate records`
 
-The command the launcher runs from the pinned tool before the enqueue
-([CLI](../../packages/cli/README.md)). With the configuration at the base it writes the choice for
-the head and runs the projection check. It answers `checked` with every published ref and its tip,
-or the refusal; it never pushes. The launcher publishes exactly the answered tips, by commit and not
-by ref name, through the repository's pre-push hook. A pin without the command (`pin-8`) publishes
-nothing; the first pin with it is `pin-9`.
+The [launcher](../../scripts/pinned-gate.ts) runs this command from the pin. The base
+determines the project mode. With the default single-user scope the command answers
+`choice: null`. The projection check still applies to the stores. The command returns
+the checked tips and never pushes. The launcher publishes the exact commits through
+the pre-push hook.
 
-**The approval store (stage 1b).** It is published so that the run can read the architect's
-confirmation of a pull request's predicted merge ([verify contracts](verify-contracts.md), "The plan
-approval, version 2"). Row M7.5b1 lists it for the hook and the launcher. A pinned records command
-that predates it answers the other four refs in the same order; the launcher publishes those and
-leaves the approval store for a pin whose command answers it too. Row M7.5b2 puts it in the
-projection: the base's `evidence.git.approvalRef` is in the allow-list, and `readPublishedApprovals` of
-`@temrax/verify` reads it as published: the store form with the message `temrax plan approval`, a
-history that only grew, and every entry a canonical record of a kind the store holds (base plan,
-contract head, plan approval, plan scaffold), named by its digest; anything else refuses the whole
-store. So `temrax gate records` answers it, and a run fetches and checks it, from the first pin
-that carries row M7.5b2. The run's use of the confirmation comes with row M7.6.
+The team approval store holds the confirmation of the predicted merge. The reader
+checks the commit chain and the canonical records named by their digest. A malformed
+entry refuses the store. See [verification contracts](verify-contracts.md).
 
 The hook checks every record blob against the search
 list; its one exemption is the router job ID of a verdict or role result (`job.id`, a UUID Temrax
@@ -186,9 +167,8 @@ The snapshot belongs to one group. It contains no prior plans, case counts or te
 ## Residuals
 
 - Any account with write access can push, delete or replace a ref below `refs/temrax/`, and no
-  ruleset covers them ([queue gate](queue-gate.md), fact 12). The run detects a chain that dropped an
-  entry at once, and a rewound store only against recorded tips, so between two runs before row
-  M7.6b a rewind and its restoration stay unseen.
+  ruleset covers them. A dropped entry fails the projection check. A rewind can only be
+  detected against a known snapshot. A rewind undone between reads can go unseen.
 - The commit times of the published chains are public.
 - A record's truth (for instance a verdict's declared authors) stays what its note says it is.
 

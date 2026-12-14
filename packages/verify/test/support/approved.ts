@@ -1,5 +1,6 @@
 // A toy candidate with its base plan, scaffold and a stored approval, and the call that admits it.
 import type { TestContext } from 'node:test';
+import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type {
   BasePlan,
   CaseInventory,
@@ -116,6 +117,19 @@ export interface WorldOptions {
   /** Adapt the toy approval before it is stored and its digest enters admission. */
   readonly approval?: (record: PlanApprovalV1) => PlanApproval;
 }
+
+/** Only teams can admit a plan that leaves out a group. Keep both runs on the same base. */
+export const withTeamApprovals: WorldOptions = {
+  configuration: { schemaVersion: 5, ...teamProject },
+  approval: (record) => ({
+    ...record,
+    schemaVersion: 3,
+    mode: 'team',
+    approver: { role: 'architect', profile: 'toy-architect', account: 'toy-owner' },
+    subject: null,
+    growth: { initial: record.scaffold, previous: null, decision: 'within', approver: null },
+  }),
+};
 
 /** Base, a candidate commit on top of it, the base plan, its scaffold and the stored approval. */
 export async function toyWorld(

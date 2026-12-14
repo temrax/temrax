@@ -67,7 +67,8 @@ any dispatch; the approval binds it through the scaffold digest and records the 
 (`initial` and `previous` scaffold digests) and whether growth needed and got an approver
 (REQ-VERIFY-016).
 
-**The plan approval, version 2: the confirmation (stage 1b, REQ-VERIFY-024).** Version 2 is
+**Team confirmation (REQ-VERIFY-024).** Only a team uses confirmation or exclusions in a queue.
+A single-user queue takes all selected work. The historical version 2 approval is
 version 1 plus `subject`: the `base`, `head` and `tree` of a pull request's predicted merge. The
 `binding` names the merge commit the confirming command formed; the base and the pull request's
 head are its parents. Beyond version 1's rules:
@@ -176,9 +177,8 @@ Refs are `refs/` and 1 to 16 lowercase segments of letters and digits joined by 
 at most 255 characters, never below `heads/`, `tags/`, `remotes/` or `notes/`, never ending a segment
 in `.lock`; approval ref, marker ref and the observation namespace's ref root never equal or contain
 one another (REQ-VERIFY-021), checked where a layer states them and always in the effective result.
-Version 5 and above are `unsupported_version`. **This repository's file is version 4 since `pin-6`** (M4.12): the
-`pin-5` reader refuses version 4, so a return to `pin-5` needs the file back at version 3 first; a
-test asserts the file's evidence values.
+The [configuration reader](../../packages/core/CONFIGURATION.md) defines the supported
+project versions. The selected tool must understand the base configuration.
 
 ## Stack-adapter protocol (`temrax-stack`, version 1)
 

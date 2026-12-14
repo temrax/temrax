@@ -720,7 +720,6 @@ function launchWith(
     repository: world.records,
     contract: world.contract,
     tool: place.tool,
-    precedingTool: null,
     git: GIT,
     gh: join(world.root, 'gh-stand-in'),
   };

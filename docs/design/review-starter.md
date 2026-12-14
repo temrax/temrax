@@ -1,41 +1,20 @@
-# Design note: the review starter onto the review path
+# The review starter
 
-Temrax's own reviews move from `temrax route` to `temrax review run` so that the gate can read
-the verdict record (REQ-REVIEW-005). Agents use `scripts/checked-gh.ts` for public GitHub texts.
-Not here: the switch of the pin and the configuration (a rule change of its own) and the first own
-pull request with the gate in use. Since `pin-8` the review path passes one role for every author,
-`review` ([the role](#the-role)), so that the configuration's required set holds whoever wrote the
-change.
-
-`scripts/pinned-review.ts` ([self-hosting](../delivery/self-hosting.md#running-a-pinned-review))
-keeps its own rule: it must equal its copy at the base, so a review whose base predates this change
-needs `main` merged first.
+[The starter](../../scripts/pinned-review.ts) launches `temrax review run` so that the
+gate can read the verdict (REQ-REVIEW-005). The launcher must match the copy at the
+base. Use a clean main checkout and a separate detached tool at the [pin](../delivery/self-hosting.md#the-pin).
 
 ## One decision, from the base only
 
-The inputs are read at `--base`, exactly, as before: the pin tag of `temrax.pin.json`, the
-`schemaVersion` of `temrax.config.json`, and the last `review` record of its stage plan
-(`delivery.stages`), as the gate launcher reads the last `gate` record.
+Read the pin and configuration at `--base`. Check the full tool commit against the
+first-parent history of main. A version 2 pin needs only this commit. The version 1
+reader also accepts the label for an older tool.
 
-| `review` stage at the base             | configuration        | pin tag           | path                                          |
-| -------------------------------------- | -------------------- | ----------------- | --------------------------------------------- |
-| none, `built`, `accepted`, `suspended` | any                  | any               | route: the checks and argument list as before |
-| `observing` or `required`              | older than version 5 | any               | refused `review_unconfigured`                 |
-| `observing` or `required`              | version 5 or later   | `pin-1` … `pin-7` | refused `pin_without_review`                  |
-| `observing` or `required`              | version 5 or later   | `pin-8` or later  | review                                        |
-
-The rows are read in this order. A `review` record is an object of the list whose `component` is
-`review`. "None" also covers a configuration or `delivery` that is no object, a stage plan that is
-no list, a last `review` record whose `stage` is no text, and any text other than `observing` and
-`required`: only those two exact texts name the review path. Records of other components and
-earlier `review` records do not count. "Version 5 or later" is a whole number from 5, with no upper bound (a text `"5"` is not; a version
-the pin cannot read is refused later by the pin's own reader).
-The pin tag has the pin form (`pin-` and a number from 1, checked before); its number decides.
-
-Both paths keep the router-stage check, the slots stage and every check of the tool checkout. The
-cross-family allow-list judges the role each path passes ([the role](#the-role)). The candidate and
-working trees are never read for the decision. The first pin of the review path must contain this
-change, since its tool runs `temrax review run --vcs github`.
+The last `review` stage in `delivery.stages` selects the path. With `observing` or
+`required`, a configuration before version 5 fails with `review_unconfigured` and an
+old route-only pin fails with `pin_without_review`. A usable pin runs the review.
+Other stages select the route path. Both paths enforce the router, slot, tool checkout
+and [reviewer independence](#the-role) checks. The candidate has no say in this choice.
 
 ## The review path
 

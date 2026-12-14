@@ -38,11 +38,8 @@ Anything else is `invalid_document`; a provider needing more fields asks for ver
 Versions 1 and 2 stay byte-identical (both schema files pinned by hash) and mean what they meant:
 the effective result of a version-1 or version-2 project has no `execution` key. Version 3 keeps
 every version-2 rule (observation section, `TEMRAX_OBS_` prefix). The project layer decides the
-effective version. The pinned router reads `temrax.config.json` at the review base with the reader
-of its pin; `pin-3` and `pin-4` refuse version 3, so this repository's file stays version 2 until
-a pin whose reader knows version 3 is set (M3.5); a test asserts it. (Status: since `pin-5` the
-file is version 3 with the slot settings of pinned reviews; the test asserts them.) `executionSettings(config)`
-gives version 1 and 2 projects the defaults.
+effective version. The pinned router reads `temrax.config.json` at the review base.
+`executionSettings(config)` supplies the defaults for version 1 and 2 projects.
 
 ## Slot-state record, version 1
 

@@ -148,11 +148,65 @@ export function loadSearchListFromGit(cwd?: string): SearchList {
   });
 }
 
-function ruleHitsLine(rule: SearchRule, line: string, exceptions: ReadonlySet<string>): boolean {
+interface PublicField {
+  line: number;
+  start: number;
+  end: number;
+}
+
+/** Locate only the literal public login in the root approver field. Replacing that token
+ * must change the parsed field, so a nested value or ignored duplicate cannot stand in for it. */
+function ownApprover(text: string): PublicField | undefined {
+  const address = gitConfigValue('user.email') ?? '';
+  const login = /^(?:[0-9]+\+)?([a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com$/iu.exec(
+    address,
+  )?.[1];
+  if (!login) return undefined;
+  const sole = (raw: string): unknown => {
+    const list: unknown = JSON.parse(raw)?.mergeGovernance?.approvers;
+    return Array.isArray(list) && list.length === 1 ? list[0] : undefined;
+  };
+  try {
+    const account = sole(text);
+    if (
+      typeof account !== 'string' ||
+      !/^[a-zA-Z0-9-]+$/u.test(account) ||
+      account.toLowerCase() !== login.toLowerCase()
+    )
+      return undefined;
+    const token = JSON.stringify(account);
+    const at = text.indexOf(token);
+    if (
+      at < 0 ||
+      at !== text.lastIndexOf(token) ||
+      sole(text.slice(0, at) + 'null' + text.slice(at + token.length)) !== null
+    )
+      return undefined;
+    const start = at - text.lastIndexOf('\n', at);
+    return { line: text.slice(0, at).split('\n').length - 1, start, end: start + account.length };
+  } catch {
+    return undefined;
+  }
+}
+
+function ruleHitsLine(
+  rule: SearchRule,
+  line: string,
+  exceptions: ReadonlySet<string>,
+  field?: PublicField,
+): boolean {
   rule.pattern.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = rule.pattern.exec(line)) !== null) {
     const word = match[0];
+    if (
+      rule.kind === 'private' &&
+      field &&
+      word &&
+      match.index >= field.start &&
+      match.index + word.length <= field.end
+    )
+      continue;
     if (rule.kind === 'private' || !word || !exceptions.has(word)) return true;
   }
   return false;
@@ -165,10 +219,38 @@ export function scanText(
   place: string,
   name?: string,
 ): Finding[] {
+  return scanLines(searchList, text, place, name);
+}
+
+/** Only Git blobs can use the public field. Text supplied to a platform command never qualifies. */
+export function scanBlob(
+  searchList: SearchList,
+  text: string,
+  place: string,
+  name: string,
+  mode: string,
+): Finding[] {
+  const field =
+    searchList.privatePartActive && mode === '100644' && name === 'temrax.config.json'
+      ? ownApprover(text)
+      : undefined;
+  return scanLines(searchList, text, place, name, field);
+}
+
+function scanLines(
+  searchList: SearchList,
+  text: string,
+  place: string,
+  name?: string,
+  field?: PublicField,
+): Finding[] {
   const findings: Finding[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
     for (const rule of searchList.rules) {
-      if (!ruleHitsLine(rule, line, searchList.exceptions)) continue;
+      if (
+        !ruleHitsLine(rule, line, searchList.exceptions, field?.line === index ? field : undefined)
+      )
+        continue;
       findings.push({
         list: rule.list,
         rule: `rule line ${rule.line}`,

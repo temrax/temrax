@@ -24,12 +24,10 @@ export type SubjectReason =
   | 'source_ref'
   | 'source_sha';
 
-/** One entry of a `workflows` rule: the file, its repository, its ref and, if pinned, a commit. */
+/** A workflow entry binds this repository to the workflow on main. */
 export interface WorkflowEntry {
   readonly repositoryId: number;
   readonly path: string;
-  readonly ref: string;
-  readonly sha: string | null;
 }
 
 /** The read of the active rules of `main`: their `workflows` entries, or unreadable. */
@@ -40,8 +38,7 @@ export type RulesRead =
 /**
  * The `workflows` entries of the active rules of `main`. A list that fills its page, a rule without
  * a type, or a `workflows` rule or entry of another form makes the rules unreadable. An entry has
- * exactly `path`, `repository_id`, `ref` and, when pinned to a commit, `sha` (absent or null when
- * not).
+ * exactly `path`, `repository_id`, `ref` and an absent or null `sha`.
  */
 export function workflowEntries(rules: unknown): RulesRead {
   const unreadable = { kind: 'unreadable' } as const;
@@ -61,11 +58,11 @@ export function workflowEntries(rules: unknown): RulesRead {
         typeof path !== 'string' ||
         typeof repositoryId !== 'number' ||
         !Number.isSafeInteger(repositoryId) ||
-        typeof ref !== 'string' ||
-        (sha !== null && (typeof sha !== 'string' || !COMMIT.test(sha)))
+        ref !== MAIN_REF ||
+        sha !== null
       )
         return unreadable;
-      entries.push({ repositoryId, path, ref, sha: sha as string | null });
+      entries.push({ repositoryId, path });
     }
   }
   return { kind: 'read', entries };
@@ -98,26 +95,21 @@ export interface SubjectGit {
 function sourceReasons(
   run: RunEnvironment,
   rules: RulesRead,
-  expectedSha: (pinned: string | null) => boolean,
+  expectedSha: boolean,
 ): SubjectReason[] {
-  let entry: { ref: string; sha: string | null };
   const reasons: SubjectReason[] = [];
-  if (rules.kind === 'unreadable') {
-    // The fallback binding: the fixed pair, `main` and no commit.
-    reasons.push('rules_unreadable');
-    entry = { ref: MAIN_REF, sha: null };
-  } else {
+  if (rules.kind === 'unreadable') reasons.push('rules_unreadable');
+  else {
     const own = rules.entries.filter(
       (candidate) =>
         String(candidate.repositoryId) === run.repositoryId && candidate.path === REQUIRED_PATH,
     );
     if (own.length === 0) return ['source_unbound'];
     if (own.length > 1) return ['source_ambiguous'];
-    entry = own[0]!;
   }
-  if (run.workflowRef !== `${run.repository}/${REQUIRED_PATH}@${entry.ref}`)
+  if (run.workflowRef !== `${run.repository}/${REQUIRED_PATH}@${MAIN_REF}`)
     reasons.push('source_ref');
-  if (!expectedSha(entry.sha)) reasons.push('source_sha');
+  if (!expectedSha) reasons.push('source_sha');
   return reasons;
 }
 
@@ -148,9 +140,7 @@ export function queueSubject(
 ): SubjectReason[] {
   const reasons: SubjectReason[] = [];
   if (run.eventName !== 'merge_group' || group.baseRef !== MAIN_REF) reasons.push('subject_event');
-  reasons.push(
-    ...sourceReasons(run, rules, (pinned) => run.workflowSha === (pinned ?? group.baseSha)),
-  );
+  reasons.push(...sourceReasons(run, rules, run.workflowSha === group.baseSha));
   if (run.sha !== group.headSha) reasons.push('subject_head');
   const parents = git.parents(run.sha);
   if (parents.length !== 1 || parents[0] !== group.baseSha) reasons.push('subject_parents');
@@ -164,10 +154,7 @@ export function pullRequestBaseOf(event: unknown): unknown {
   return isRecord(pullRequest.base) ? pullRequest.base.ref : undefined;
 }
 
-/**
- * The checks of a pull request run: the event, the base branch `main`, and the source. Under a pin
- * to a commit the workflow commit is that commit; under the branch pin it is a commit of `main`.
- */
+/** Admission checks the target branch and workflow source on main. */
 export function pullRequestSubject(
   run: RunEnvironment,
   base: unknown,
@@ -177,10 +164,6 @@ export function pullRequestSubject(
   const reasons: SubjectReason[] = [];
   if (run.eventName !== 'pull_request') reasons.push('subject_event');
   if (base !== 'main') reasons.push('subject_base');
-  reasons.push(
-    ...sourceReasons(run, rules, (pinned) =>
-      pinned !== null ? run.workflowSha === pinned : git.isAncestor(run.workflowSha, git.mainTip),
-    ),
-  );
+  reasons.push(...sourceReasons(run, rules, git.isAncestor(run.workflowSha, git.mainTip)));
   return reasons;
 }
