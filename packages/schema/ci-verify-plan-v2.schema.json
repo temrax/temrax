@@ -77,7 +77,7 @@
           "$ref": "#/$defs/commit"
         }
       },
-      "required": ["tag", "commit"],
+      "required": ["commit"],
       "additionalProperties": false
     },
     "plannedAt": {

@@ -4,6 +4,7 @@
 // authorizer; the package's contract is the last revision of a whole chain. A revision that narrows
 // its predecessor counts only with a listed approver, so a candidate cannot silently drop a risk tag
 // or a surface, and verify and the gate share one digest for the bound head.
+import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { isListedPerson } from '@temrax/core/vcs';
 import type { ContractHead, ContractHeadV2 } from '@temrax/schema/verify';
 import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
@@ -26,6 +27,30 @@ import {
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
 import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
+
+/** A single-user delivery gets its scope from the protected base. The subject and
+ * evidence still identify the exact pull request, commits and tree. Nothing is stored. */
+export function repositoryHead(): ContractHeadV2 {
+  return {
+    schemaVersion: 2,
+    kind: 'contract-head',
+    package: 'REPOSITORY',
+    scope: 'repository',
+    risks: [],
+    criteria: [],
+    protective: false,
+    surfaces: [],
+    revision: 1,
+    previous: null,
+    authorizer: { role: 'architect', profile: null },
+  };
+}
+
+export function usesRepositoryHead(config: EffectiveConfig, digest: string): boolean {
+  return (
+    operationSettings(config).mode === 'single-user' && digest === recordDigest(repositoryHead())
+  );
+}
 
 /** The contract store; `ref` is `evidence.git.contractRef` of the base's configuration. */
 export type ContractStore = DigestStore;

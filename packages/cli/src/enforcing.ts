@@ -30,7 +30,7 @@ export function enforcingValues(options: ParsedOptions): readonly string[] {
 export async function verifyEnforcing(options: ParsedOptions): Promise<readonly string[]> {
   const prefixes = enforcingValues(options);
   if (prefixes.length > 0 || !import.meta.url.endsWith('.ts')) return prefixes;
-  const wrapper = new URL('../../../scripts/queue-gate/v4/enforcing.ts', import.meta.url);
+  const wrapper = new URL('../../../scripts/queue-gate/v5/enforcing.ts', import.meta.url);
   const { ENFORCING } = await import(wrapper.href);
   return ENFORCING;
 }

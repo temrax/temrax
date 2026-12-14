@@ -95,7 +95,6 @@ test('team admission and confirmation lookup require an account, including in a 
   const derived = serverApproval(confirmation, scaffold, {
     head: world.head,
     plannedAt: old.approvedAt,
-    basis: { case: 'first', initial: null, previous: null },
   });
   assert.equal(derived.schemaVersion, 3);
   assert.deepEqual(derived.approver, actor);

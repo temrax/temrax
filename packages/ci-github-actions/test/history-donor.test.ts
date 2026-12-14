@@ -6,11 +6,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CiRefusal } from '@temrax/core/ci';
 import {
-  chooseDonor,
+  previousGroupOutput,
   historyArtifactName,
   ownWorkflowUrl,
   type ActionsApi,
-  type DonorRule,
+  type PreviousGroupRule,
   type RunArtifact,
   type WorkflowRun,
 } from '../src/index.ts';
@@ -20,7 +20,7 @@ import { historyArtifact } from '../../verify/test/support/history.ts';
 const B = 'e'.repeat(40);
 const PARENT = 'b'.repeat(40);
 const REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
-const rule: DonorRule = {
+const rule: PreviousGroupRule = {
   repository: 'toy-owner/toy-repo',
   base: B,
   baseParent: PARENT,
@@ -48,9 +48,9 @@ function donorRun(overrides: Partial<WorkflowRun> = {}): WorkflowRun {
 
 /** The donor's history artifact as an archive; `manifest` changes its manifest's fields. */
 function archive(
-  manifest: NonNullable<Parameters<typeof historyArtifact>[1]>['manifest'] = {},
+  manifest: NonNullable<Parameters<typeof historyArtifact>[0]>['manifest'] = {},
 ): Uint8Array {
-  const built = historyArtifact([], { manifest });
+  const built = historyArtifact({ manifest });
   return writeZip([
     { name: 'manifest.json', bytes: new TextEncoder().encode(built.manifest) },
     ...[...built.files].map(([digest, bytes]) => ({ name: `evidence/${digest}`, bytes })),
@@ -93,18 +93,18 @@ const choose = (
   runs: readonly WorkflowRun[],
   artifacts: readonly RunArtifact[] = [artifact()],
   archives: Readonly<Record<string, Uint8Array>> = { '91': archive() },
-  given: DonorRule = rule,
-) => chooseDonor(api(runs, artifacts, archives), given);
+  given: PreviousGroupRule = rule,
+) => previousGroupOutput(api(runs, artifacts, archives), given);
 const reason = async (answer: ReturnType<typeof choose>) => {
   const settled = await answer;
-  return settled.outcome === 'donor' ? 'donor' : settled.reason;
+  return settled.outcome === 'previous' ? 'previous' : settled.reason;
 };
 
 test('the donor: a required merge_group run at B on the required path, its latest attempt green', async () => {
   const answer = await choose([donorRun()]);
-  assert.equal(answer.outcome, 'donor');
-  assert.equal(answer.outcome === 'donor' && answer.run.id, '4711');
-  assert.ok(answer.outcome === 'donor' && answer.content.manifest.includes('ci-history-run'));
+  assert.equal(answer.outcome, 'previous');
+  assert.equal(answer.outcome === 'previous' && answer.run.id, '4711');
+  assert.ok(answer.outcome === 'previous' && answer.content.manifest.includes('ci-history-run'));
 });
 
 test('no run at B, or only runs that are no donor: a pull request stage run, a repository workflow, a shadow, another required workflow', async () => {
@@ -132,7 +132,7 @@ test('no run at B, or only runs that are no donor: a pull request stage run, a r
   // The twin beside the others: the donor among them is still found.
   assert.equal(
     await reason(choose([donorRun({ event: 'pull_request', id: '4700' }), donorRun()])),
-    'donor',
+    'previous',
   );
 });
 
@@ -182,7 +182,7 @@ test('the manifest agrees with the run object and this run’s source on every f
       label,
     );
   // Under a pin to a commit the donor's workflow commit is that commit, not its base.
-  const pinned: DonorRule = { ...rule, workflow: { ref: REF, sha: 'a'.repeat(40) } };
+  const pinned: PreviousGroupRule = { ...rule, workflow: { ref: REF, sha: 'a'.repeat(40) } };
   assert.equal(
     await reason(choose([donorRun()], [artifact()], { '91': archive() }, pinned)),
     'manifest_mismatch',
@@ -196,7 +196,7 @@ test('the manifest agrees with the run object and this run’s source on every f
         pinned,
       ),
     ),
-    'donor',
+    'previous',
   );
 });
 
@@ -204,7 +204,7 @@ test('the donor runs the own required workflow of this run: another required wor
   const other = 'https://api.github.com/repos/toy-owner/toy-repo/actions/required_workflows/78';
   assert.equal(await reason(choose([donorRun({ workflowUrl: other })])), 'no_run');
   // Its twin: the same run with this run's own URL is the donor.
-  assert.equal(await reason(choose([donorRun()])), 'donor');
+  assert.equal(await reason(choose([donorRun()])), 'previous');
   // A run that is not ruleset-required itself (its own URL a repository workflow's) has no donor.
   const shadowOwn = {
     ...rule,

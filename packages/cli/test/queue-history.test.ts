@@ -1,15 +1,14 @@
-// G writes a real history folder. The independent expectations are the two original entries,
-// the tips we supply and the retention boundary. No checkout or candidate process is needed.
+// A real output folder and a stand-in for the platform let the next group check store tips.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { chooseDonor, type ActionsApi } from '@temrax/ci-github-actions';
+import { previousGroupOutput, type ActionsApi } from '@temrax/ci-github-actions';
 import type { QueueRunAnswer, QueueRunInput } from '@temrax/gate';
-import { chooseBasis, readHistory } from '@temrax/verify';
+import { readStoreTips } from '@temrax/verify';
 import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
-import { builtEntry, historyArtifact, REPOSITORY } from '../../verify/test/support/history.ts';
+import { historyArtifact, REPOSITORY } from '../../verify/test/support/history.ts';
 import { makeHost } from './support/world.ts';
 
 const now = '2026-12-12T12:00:00.000Z';
@@ -67,8 +66,13 @@ function platform(path: string, workflowUrl: string): ActionsApi {
   };
 }
 
-// Only fresh instances of G and its donor lookup see the recorded answers.
-export { collectPlanArtifacts, collectVerifyArtifacts } from '@temrax/ci-github-actions';
+// Only the gate under test sees these recorded answers.
+export {
+  collectPlanArtifacts,
+  collectVerifyArtifacts,
+  ownWorkflowUrl,
+  previousGroupOutput,
+} from '@temrax/ci-github-actions';
 export { judgeServerVerify, QueueRunSeamRefusal, recordTipsOf } from '@temrax/gate';
 export * from '@temrax/verify';
 export const actionsApi = () => platform(workflow, required);
@@ -82,7 +86,11 @@ export function execFile(_git: string, args: string[], _options: unknown, done: 
 }
 export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswer> {
   assert.equal(input.serverVerify, undefined);
-  assert.deepEqual(await input.storeTips?.(tips), { outcome: 'grown' });
+  assert.deepEqual(await input.storeTips?.([]), {
+    outcome: 'rewritten',
+    reason: 'tip_removed',
+    ref: tips[0]!.ref,
+  });
   return {
     outcome: 'void',
     repository: REPOSITORY,
@@ -104,16 +112,17 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
 
 async function command(): Promise<typeof import('../src/gate-queue-run.ts').gateQueueRun> {
   const gate = new URL('../src/gate-queue-run.ts?history', import.meta.url).href;
-  const plan = new URL('../src/gate-queue-plan.ts?history', import.meta.url).href;
   const hook = registerHooks({
     resolve(name, context, next) {
       const { parentURL } = context;
-      if (parentURL === gate && name === './gate-queue-plan.ts')
-        return { url: plan, shortCircuit: true };
       if (
-        (parentURL === gate &&
-          ['node:child_process', '@temrax/gate', '@temrax/ci-github-actions'].includes(name)) ||
-        (parentURL === plan && name === '@temrax/verify')
+        parentURL === gate &&
+        [
+          'node:child_process',
+          '@temrax/gate',
+          '@temrax/ci-github-actions',
+          '@temrax/verify',
+        ].includes(name)
       )
         return { url: import.meta.url, shortCircuit: true };
       return next(name, context);
@@ -126,20 +135,12 @@ async function command(): Promise<typeof import('../src/gate-queue-run.ts').gate
   }
 }
 
-test('without P, G carries both live packages and the tips into the next required run', async (t) => {
+test('G detects a removed ref and writes only observed tips for the next required group', async (t) => {
   const world = makeHost(t, null);
   const gateQueueRun = await command();
   const { root } = world;
-  const live = [
-    builtEntry({ pack: 'TOY-1', head: '1'.repeat(40), finishedAt: '2026-09-13T12:00:00.000Z' }),
-    builtEntry({ pack: 'TOY-2', head: '2'.repeat(40), finishedAt: '2026-12-11T12:00:00.000Z' }),
-  ];
-  const old = builtEntry({
-    pack: 'TOY-1',
-    head: '3'.repeat(40),
-    finishedAt: '2026-09-13T11:59:59.999Z',
-  });
-  const previous = historyArtifact([...live, old], {
+  const previous = historyArtifact({
+    tips: [{ ref: tips[0]!.ref, commit: '9'.repeat(40) }],
     manifest: { workflow: { ref, sha: parent }, subject: { base: parent, group: base } },
   });
   archives.set('4711', archive(previous.manifest, previous.files));
@@ -171,28 +172,27 @@ test('without P, G carries both live packages and the tips into the next require
   const manifest = readFileSync(join(folder, 'manifest.json'), 'utf8');
   archives.set('4712', archive(manifest, files));
   const next = (path: string, workflowUrl: string) =>
-    chooseDonor(platform(path, workflowUrl), {
+    previousGroupOutput(platform(path, workflowUrl), {
       repository: REPOSITORY,
       base: group,
       baseParent: base,
       workflow: { ref: ref.replace(workflow, path), sha: group },
       workflowUrl,
     });
-  const donor = await next(workflow, required);
-  assert.equal(donor.outcome, 'donor');
-  const history = readHistory(donor.content.manifest, donor.content.files);
-  assert.deepEqual(
-    history.index.entries,
-    live.map((item) => item.entry),
-  );
-  assert.deepEqual(history.index.recordTips, tips);
-  for (const pack of ['TOY-1', 'TOY-2'])
-    assert.equal(chooseBasis(history, pack, now).case, 'found');
+  const output = await next(workflow, required);
+  assert.equal(output.outcome, 'previous');
+  assert.equal(output.content.files.size, 1);
+  assert.deepEqual(readStoreTips(output.content.manifest, output.content.files), tips);
+  const [file] = output.content.files.values();
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(file)), {
+    schemaVersion: 1,
+    kind: 'record-tips',
+    repository: REPOSITORY,
+    tips,
+  });
 
   // Match even the path and source. Only the required-workflow identity is missing.
-  const shadow = '.github/workflows/queue-gate-shadow.yml';
-  archives.set('4712', archive(manifest.replace(workflow, shadow), files));
-  assert.deepEqual(await next(shadow, required.replace('required_workflows', 'workflows')), {
+  assert.deepEqual(await next(workflow, required.replace('required_workflows', 'workflows')), {
     outcome: 'none',
     reason: 'no_run',
   });

@@ -20,6 +20,31 @@ function reads(first: EntryRead, last: EntryRead): QueueRunInput['entry'] {
   return async (expected) => (expected === undefined ? first : last);
 }
 
+test('without a stored head the single-user gate still requires the path review', async (t) => {
+  const w = await queueWorld(t, { singleUser: true, choose: false });
+  const initial = await w.run();
+  assert.deepEqual(initial.reasons, []);
+  assert.deepEqual(decisionCodes(initial), [
+    ['assignment_missing', 'review'],
+    ['verify_missing', null],
+  ]);
+  await w.addVerdict();
+  const current = await w.run();
+  assert.deepEqual(decisionCodes(current), [['verify_missing', null]]);
+  assert.equal(current.contract, initial.contract);
+});
+
+test('an explicit single-user choice keeps the review required by its risk tag', async (t) => {
+  const world = await queueWorld(t, { singleUser: true });
+  await world.addVerdict();
+  const answer = await world.run();
+  assert.equal(answer.contract, world.contract);
+  assert.deepEqual(decisionCodes(answer), [
+    ['assignment_missing', 'second-review'],
+    ['verify_missing', null],
+  ]);
+});
+
 test('a current group is judged from the published records: B, H and Q bound, only verify_missing left', async (t) => {
   const world = await queueWorld(t);
   const counted = await bothReviews(world);
@@ -34,7 +59,7 @@ test('a current group is judged from the published records: B, H and Q bound, on
   assert.deepEqual(answer.reasons, []);
   assert.deepEqual(decisionCodes(answer), [['verify_missing', null]]);
   const record = answer.decision!.record;
-  assert.equal(record.decision, 'would-block');
+  assert.equal(record.decision, 'block');
   assert.deepEqual(record.subject, {
     repository: NAME,
     pullRequest: PULL,
