@@ -51,6 +51,7 @@ import {
   planBinding,
   planScaffold,
   recordDigest,
+  repositoryHead,
   resolveCommit,
   runTeamAggregate,
   runVerification,
@@ -344,7 +345,12 @@ function verifyRequest(
   const head = operation === 'confirm' ? requiredValue(options, '--head') : null;
   if (head !== null && !OBJECT_ID.test(head))
     throw new CliRefusal('invalid_option', 'option --head takes a full object ID');
-  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const contract =
+    options.value('--contract') === undefined &&
+    operation !== 'confirm' &&
+    operation !== 'aggregate'
+      ? repositoryHead()
+      : readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     operation,
     known: matching(options, '--known-failing', DIGEST, 'an approved list digest'),

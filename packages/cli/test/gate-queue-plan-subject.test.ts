@@ -18,11 +18,12 @@ import { run } from '../src/cli.ts';
 import { GATE_QUEUE_PLAN_OPTIONS } from '../src/gate-queue-plan.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok, type Answer } from '../../vcs-github/test/support/world.ts';
 import { queueWorld } from './support/queue-world.ts';
-import type { VerifyWorld } from './support/verify.ts';
+import { APPROVE, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
@@ -56,15 +57,28 @@ interface Options {
   /** Write the operator's contract choice for H (default true). */
   readonly choose?: boolean;
   /** Confirm the predicted merge (default true). */
+  readonly confirm?: boolean;
 }
 
 /**
  * A toy repository on a version-5 configuration as the remote: B, H, the group commit Q under the
  * queue's branch, the contract head in the published contract store, the choice for H and the
- * GitHub queue holding Q as pull request 7 at H.
+ * architect's confirmation; a GitHub whose queue holds Q as pull request 7 at H.
  */
-async function remote(t: test.TestContext) {
-  const world = queueWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
+async function remote(t: test.TestContext, single = false) {
+  const world = queueWorld(
+    t,
+    JSON.parse(
+      projectText(
+        single
+          ? { gateEffect: 'required' }
+          : {
+              gateEffect: 'required',
+              extra: { operation: teamProject.operation, delivery: teamProject.delivery },
+            },
+      ),
+    ),
+  );
   const head = world.candidate;
   const base = world.base;
   const tree = git(world, 'merge-tree', '--write-tree', base, head).split('\n')[0]!;
@@ -83,6 +97,7 @@ async function remote(t: test.TestContext) {
   );
   git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-${PULL}-${base}`, group);
   git(world, 'update-ref', `refs/pull/${PULL}/head`, head);
+  if (single) return { world, head, base, group, tree, contract: '', contractFile: '' };
   const records = { repository: world.repository, git: gitPath() };
   const head2 = contractHead();
   const contract = await storeContract({ ...records, ref: CONTRACTS }, head2, ['Owner-One']);
@@ -96,6 +111,23 @@ async function remote(t: test.TestContext) {
     contract,
   });
   assert.equal(chosen.status, 'written');
+  git(world, 'config', '--local', 'temrax.account', 'toy-owner');
+  const confirm = [
+    'verify',
+    'confirm',
+    '--repository',
+    world.repository,
+    '--base',
+    base,
+    '--contract',
+    contractFile,
+    '--git',
+    gitPath(),
+    '--head',
+    head,
+    ...APPROVE,
+  ];
+  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
   return { world, head, base, group, tree, contract, contractFile };
 }
 
@@ -105,8 +137,8 @@ before(async (t) => {
   published = await remote(t);
 });
 
-function subjectWorld(options: Options = {}) {
-  const { world: source, head, base, group, tree, contract, contractFile } = published;
+function subjectWorld(options: Options = {}, remoteWorld = published) {
+  const { world: source, head, base, group, tree, contract, contractFile } = remoteWorld;
   const root = mkdtempSync(join(source.root, 'subject-'));
   const lines: string[] = [];
   const world = {
@@ -117,9 +149,10 @@ function subjectWorld(options: Options = {}) {
   };
   // Only the negative cases change the remote. Drop the corresponding published
   // refs in private copies so the other cases can keep reading the original.
-  if (options.choose === false) {
+  if (options.confirm === false || options.choose === false) {
     world.repository = join(root, 'remote');
     cpSync(source.repository, world.repository, { recursive: true });
+    if (options.confirm === false) git(world, 'update-ref', '-d', 'refs/temrax/approvals');
     if (options.choose === false) git(world, 'update-ref', '-d', governanceRefs['contract-choice']);
   }
   const current = () =>
@@ -207,6 +240,27 @@ test('queue-plan takes --remote: the options name no check to skip', () => {
   ]);
 });
 
+test('P needs no contract, choice or approval ref on a single-user base', async (t) => {
+  const clean = await remote(t, true);
+  const s = subjectWorld({}, clean);
+  const { host } = s.hostWith();
+  const out = s.out();
+  assert.equal(git(s.world, 'for-each-ref', 'refs/temrax/'), '');
+  assert.equal(await run(s.args(out), host), EXIT.passed, JSON.stringify(s.world.line()));
+  const manifest = parseCiRecord(
+    readFileSync(join(out, 'manifest.json'), 'utf8'),
+    'ci-verify-plan',
+  );
+  assert.deepEqual(manifest.subject, {
+    base: s.base,
+    head: s.head,
+    group: s.group,
+    tree: s.tree,
+    pullRequest: PULL,
+  });
+  assert.equal(git(s.world, 'for-each-ref', 'refs/temrax/'), '');
+});
+
 test('P resolves the pull request, H and the chosen contract from Q and B and plans the group commit', async () => {
   const s = subjectWorld();
   const { host, reads } = s.hostWith();
@@ -253,6 +307,18 @@ test('P resolves the pull request, H and the chosen contract from Q and B and pl
     return rest;
   };
   assert.deepEqual(withoutTime(explicit), withoutTime(out));
+});
+
+test('without the confirmation P names it; the subject it resolved stands in its line', async () => {
+  const s = subjectWorld({ confirm: false });
+  const out = s.out();
+  assert.equal(await run(s.args(out), s.hostWith().host), EXIT.domainBlocked);
+  const answer = s.world.line();
+  assert.equal(answer.outcome, 'unplanned');
+  assert.equal(answer.reason, 'confirmation_missing');
+  assert.equal(answer.pullRequest, PULL);
+  assert.equal(answer.head, s.head);
+  assert.equal(existsSync(out), false);
 });
 
 test('explicit options that agree plan; any that differs refuses subject_mismatch and plans nothing', async () => {
@@ -359,7 +425,7 @@ test('no choice for H refuses contract_unchosen; a choice whose contract the sto
 });
 
 test('the option forms: exactly one of --repository and --remote; --remote needs --gh; all three subject options or none', async () => {
-  const s = subjectWorld({ choose: false });
+  const s = subjectWorld({ confirm: false, choose: false });
   const { host } = s.hostWith();
   const refused = async (line: string[]) => {
     assert.equal(await run(line, host), EXIT.refused);

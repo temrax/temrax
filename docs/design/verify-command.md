@@ -19,11 +19,10 @@ program unparsed.
 | `confirmation` | In team mode, look up the approval for the given base, head, merge tree and contract                 |
 | `run`          | plans and counts again, then `runVerification` under the approval `--approval` names                 |
 
-Shared options: `--repository` (the candidate checkout, a fully qualified path), `--base` (a full
-object ID), `--contract` (a contract head file, read exactly: a regular file of at most 64 KiB of
-UTF-8, read with the record reader of `@temrax/schema/verify`), `--git`, `--node`, `--python`,
-`--playwright` (tools, each a fully qualified path; Git and tools are never searched on `PATH`;
-`node` defaults to the Node that runs the CLI, the others are absent unless given). `approve` adds
+Use `--repository` for the checkout and `--base` for the full base commit ID. In single-user
+mode `plan`, `approve` and `run` use repository scope when `--contract` is absent. Team
+operations use a contract head file. The reader accepts a regular UTF-8 file up to 64 KiB.
+Supply fully qualified tool paths. Node defaults to the CLI runtime. `approve` adds
 `--approver-profile` and at least one `--evidence <path>:<line>`. Only a team may add
 `--exclude <group>` entries, and a mandatory group always runs. `run` adds `--approval`.
 Single-user queues run the entire selected plan on the group commit. They need no advance approval.

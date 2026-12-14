@@ -21,6 +21,8 @@ import {
   readPublishedApprovals,
   readPublishedContracts,
   recordDigest,
+  repositoryHead,
+  usesRepositoryHead,
   resolveCommit,
   treeOf,
   VerifyRefusal,
@@ -169,24 +171,27 @@ async function subjectOf(input: {
   const entry = { pullRequest: subject.pullRequest, head: subject.head };
   // The chosen head from the published contract store at the configuration of B.
   const configuration = await readBase(target, input.base);
-  // Resolving refused before for a configuration without a contract store (`records_refused`).
-  const contractRef = configuration.settings.git.contractRef;
-  if (contractRef === undefined)
-    return { outcome: 'refused', reason: 'contract_unreadable', entry };
   let contract: ContractHead | undefined;
-  try {
-    contract = (await readPublishedContracts({ ...target, ref: contractRef })).revisions.find(
-      (revision) => revision.digest === subject.contract,
-    )?.head;
-  } catch (error) {
-    if (error instanceof PublishedStoreRefusal)
-      return {
-        outcome: 'refused',
-        reason: 'contract_unreadable',
-        detail: { reason: error.reason },
-        entry,
-      };
-    throw error;
+  if (usesRepositoryHead(configuration.config, subject.contract)) {
+    contract = repositoryHead();
+  } else {
+    const contractRef = configuration.settings.git.contractRef;
+    if (contractRef === undefined)
+      return { outcome: 'refused', reason: 'contract_unreadable', entry };
+    try {
+      contract = (await readPublishedContracts({ ...target, ref: contractRef })).revisions.find(
+        (revision) => revision.digest === subject.contract,
+      )?.head;
+    } catch (error) {
+      if (error instanceof PublishedStoreRefusal)
+        return {
+          outcome: 'refused',
+          reason: 'contract_unreadable',
+          detail: { reason: error.reason },
+          entry,
+        };
+      throw error;
+    }
   }
   if (contract === undefined)
     return {
@@ -256,8 +261,8 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     (name) => options.value(name) !== undefined,
   );
   if (remoteOption === undefined || explicit.length > 0) {
-    // Without --remote all three are required; with it, all three or none.
-    for (const name of ['--pull-request', '--head', '--contract']) requiredValue(options, name);
+    // Without a remote the caller supplies the pull request and head.
+    for (const name of ['--pull-request', '--head']) requiredValue(options, name);
   }
   // The forms of the explicit subject options; the contract file is read after every form check.
   const givenForm =
@@ -266,7 +271,10 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       : {
           pullRequest: Number(pullRequestNumber(requiredValue(options, '--pull-request'))),
           head: commitValue(requiredValue(options, '--head'), '--head'),
-          contract: hostPath(host, requiredValue(options, '--contract'), '--contract'),
+          contract:
+            options.value('--contract') === undefined
+              ? null
+              : hostPath(host, requiredValue(options, '--contract'), '--contract'),
         };
   const out = hostPath(host, requiredValue(options, '--out'), '--out');
   if (existsSync(out))
@@ -298,7 +306,13 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
   };
   // Every option form is checked; only now is the contract file read.
   const given: GivenSubject | null =
-    givenForm === null ? null : { ...givenForm, contract: readContract(givenForm.contract) };
+    givenForm === null
+      ? null
+      : {
+          ...givenForm,
+          contract:
+            givenForm.contract === null ? repositoryHead() : readContract(givenForm.contract),
+        };
   // What the answer line names of the subject: the explicit options, or what P read.
   const seen: { pullRequest: number | null; head: string | null } = {
     pullRequest: given?.pullRequest ?? null,
@@ -447,7 +461,11 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     // contract store at B, read exactly. V's checkout holds no record, and its checkContract
     // resolves the whole chain; no other record of the store travels.
     const contractRef = configuration.settings.git.contractRef;
-    if (contract.schemaVersion === 2 && contractRef !== undefined) {
+    if (
+      contract.schemaVersion === 2 &&
+      contractRef !== undefined &&
+      !usesRepositoryHead(configuration.config, binding.contract)
+    ) {
       let revisions: Awaited<ReturnType<typeof readPublishedContracts>>['revisions'];
       try {
         ({ revisions } = await readPublishedContracts({ ...target, ref: contractRef }));

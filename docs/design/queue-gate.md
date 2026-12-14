@@ -190,15 +190,14 @@ architect's host had; the server's approval and green record name the server's o
 correspondence compares the scaffolds without the merge commit, the profile and the inventory
 ([verify contracts](verify-contracts.md), "The server's reading of a confirmation").
 
-**One contract per pull request.** Plan binding, green record, gate input and decision each carry
-one package and one contract digest ([verify contracts](verify-contracts.md), [gate](gate.md)). So
-in cut 1 a pull request carries one delivery package; it may touch several code packages inside
-that contract's scope. The confirmation names exactly that package's latest authorized revision of
-version 2. A pull request with changed paths outside that scope is refused before the enqueue and
-in the run, and is split; the group with two contracts of REQ-VERIFY-019 is this refusal. With the
-scope `repository` the check is empty and the choice rests with the architect role, disclosed. The
-package ID in the squash title is a diagnostic only. In stage 1a, before the confirmation exists,
-the operator names the contract.
+**One delivery per pull request.** In single-user mode the pull request identifies the delivery.
+P, V and G use the same repository-wide default contract without storing or choosing a head.
+The protected base and the changed paths determine who must review it. The scope covers every
+path, so the absence of a contract cannot hide a required review.
+
+Teams choose one authorized version 2 head and confirm its scope before enqueue. The planner and
+gate verify the same choice against the published store. A change outside that scope requires a
+different contract or a separate delivery. See [verify contracts](verify-contracts.md).
 
 ## The pin and the way back
 
