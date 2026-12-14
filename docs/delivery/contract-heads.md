@@ -1,21 +1,16 @@
 # Claiming deliveries and setting team scope
 
-Each delivery has one pull request. In single-user mode its description records the order.
-The gate and verifier derive a repository-wide head for that pull request. Required reviews
-still follow the changed paths and the protected base. No stored revision is needed.
+Each delivery has one pull request. In single-user mode the gate and verifier derive a
+repository-wide head for that pull request. Required reviews still follow the changed
+paths and the protected base. No stored revision is needed.
 
 In team mode the architect authorizes a [version 2 head](../design/config-v5-contract-head-v2.md#contract-head-version-2)
 before work starts. The gate and verifier check the selected revision and its scope.
 
 ## Claiming a package
 
-Use the [pull request template](../../.github/pull_request_template.md) to claim the package
-in a draft PR. Start the title with the package ID because the observer reads it from the
-squash commit's subject.
-
-In the template's **Package head**, state the order, the requirements the package serves and
-the acceptance evidence. Say whether the change touches a protective function and list the
-open architecture points the package closes.
+Start the title with the package ID because the observer reads it from the squash
+commit's subject.
 
 ## Team contracts
 

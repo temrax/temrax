@@ -44,10 +44,9 @@ and 24.12 (minimum).
 
 ## Delivery
 
-1. **Claim.** Claim one delivery per draft pull request. Start the title with the package ID
-   and complete the [package head](docs/delivery/contract-heads.md#claiming-a-package).
-   In single-user mode the pull request records the order. Teams need an authorized version 2
-   contract before work starts. Admission checks run when the pull request is ready.
+1. **Claim.** Open a draft pull request. Start the title with the package ID.
+   In single-user mode the pull request is the order. Teams need an authorized version 2
+   [contract head](docs/delivery/contract-heads.md#team-contracts) before work starts.
 2. **Build** with tests.
 3. **Review and CI.** Use `review.required` at the base to decide which paths require review.
    For all other changes, CI and verification decide.
