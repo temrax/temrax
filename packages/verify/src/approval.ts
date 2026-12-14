@@ -107,6 +107,8 @@ export async function checkApproval(
     .map(([group, mandatory]) => ({ group, mandatory }));
   if (deselected.length > 0)
     return { valid: false, reason: 'deselected_mandatory', groups: deselected };
+  if (approval.mode === 'single-user' && approval.decisions.some((d) => d.decision === 'exclude'))
+    return { valid: false, reason: 'unsupported_mode' };
   // Each named line is checked once, however many decisions cite it.
   const evidence = new Map(
     approval.decisions

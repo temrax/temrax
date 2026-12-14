@@ -11,30 +11,29 @@ Every option comes from a fixed allow-list per operation (`parseOptions`): no po
 no `--name=value`, no unknown or repeated option; nothing of the command line reaches another
 program unparsed.
 
-| Operation      | Does                                                                                                      |
-| -------------- | --------------------------------------------------------------------------------------------------------- |
-| `plan`         | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing          |
-| `approve`      | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef`      |
-| `confirm`      | the architect's confirmation: plans the merge of `--head` into `--base`, then stores a version-2 approval |
-| `confirmation` | answers whether a confirmation is stored for a base, head, merge tree and contract; plans nothing         |
-| `run`          | plans and counts again, then `runVerification` under the approval `--approval` names                      |
+| Operation      | Does                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `plan`         | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing     |
+| `approve`      | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef` |
+| `confirm`      | In team mode, plan the merge of `--head` into `--base` and store an account-bound approval           |
+| `confirmation` | In team mode, look up the approval for the given base, head, merge tree and contract                 |
+| `run`          | plans and counts again, then `runVerification` under the approval `--approval` names                 |
 
 Shared options: `--repository` (the candidate checkout, a fully qualified path), `--base` (a full
 object ID), `--contract` (a contract head file, read exactly: a regular file of at most 64 KiB of
 UTF-8, read with the record reader of `@temrax/schema/verify`), `--git`, `--node`, `--python`,
 `--playwright` (tools, each a fully qualified path; Git and tools are never searched on `PATH`;
 `node` defaults to the Node that runs the CLI, the others are absent unless given). `approve` adds
-`--approver-profile`, `--evidence <path>:<line>` (one or more, named by every decision),
-`--exclude <group>` (a list; a mandatory group is refused before anything is stored),
-`--growth-initial`, `--growth-previous` (scaffold digests; the initial basis defaults to the
-scaffold itself) and `--growth-approved`. `run` adds `--approval`.
+`--approver-profile` and at least one `--evidence <path>:<line>`. Only a team may add
+`--exclude <group>` entries, and a mandatory group always runs. `run` adds `--approval`.
+Single-user queues run the entire selected plan on the group commit. They need no advance approval.
 
 `confirm`, `run`, `aggregate` and `queue-run` accept the same repeated `--enforcing <prefix>` as
 the gate. The caller supplies its full list. With no option the packaged CLI has no additional
 paths and the source CLI uses the [installed queue wrapper's list](queue-gate.md#the-enforcing-paths-behind-ci-gate).
 
 **Rules from the base, never from the candidate (claim 11).** The stack adapter, the required check
-kinds (`evidence.stack.checks`), the unknown policy, the effect level, the growth threshold, the
+kinds (`evidence.stack.checks`), the unknown policy, the effect level, the
 store destination, the approval ref and the slot settings all come from `temrax.config.json` at
 the base commit (`baseConfiguration`). The installed adapter runs out of process through the
 supervisor with the fixed argument vector of `supervisedStackTransport`, which carries the base's

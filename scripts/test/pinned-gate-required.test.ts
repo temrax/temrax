@@ -45,7 +45,6 @@ const GIT =
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
 const HEAD = 'a'.repeat(40);
-const GREEN = 'b'.repeat(64);
 
 const environment = (): NodeJS.ProcessEnv => {
   const clean: NodeJS.ProcessEnv = {};
@@ -177,7 +176,6 @@ function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): Wor
       expectedHead: HEAD,
       repository: records,
       contract: join(root, 'contract.json'),
-      green: GREEN,
       tool,
       precedingTool: null,
       git: GIT,
@@ -359,9 +357,6 @@ function desk(t: TestContext, w: World, answers: Answers = {}): Desk {
       };
     },
     readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-    renderMarkdown: () => {
-      throw new Error('nothing is rendered');
-    },
     readSubmitState: () => submitAnswer(w.base),
     readAdmissionRuns: () => GREEN_RUNS,
     readRunJobs: () => GREEN_JOBS,

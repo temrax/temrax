@@ -10,6 +10,7 @@
 //   node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes
 //                                        [--body-file <file>]
 //   node scripts/checked-gh.ts pr ready <number>
+//   node scripts/checked-gh.ts pr close <number>
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
 //   node scripts/checked-gh.ts pr update-branch <number>
@@ -26,11 +27,9 @@
 // decode (base64 file content) or merge without the account check. Each write agents need is a
 // verb of its own.
 //
-// All raw inputs pass the local checks before titles and bodies reach the repository's GFM
-// render endpoint. Extracted text and attributes pass the same checks before publication.
-// The checked bytes are copied below the
-// working folder and `gh` gets that copy by a short relative path, so it sends exactly what was
-// checked and never a host path. Every call targets the repository of the checkout's `origin` by
+// The command checks raw arguments and file contents before sending anything to GitHub.
+// The checked copy goes to `gh` by a short relative path. This keeps the bytes unchanged and
+// the host path private. Every call targets the repository of the checkout's `origin` by
 // name (`GH_REPO` and `GH_HOST` are refused). `gh` runs without a terminal on standard input, so it
 // never prompts; its output is passed on line by line, and a line that hits the search list is
 // withheld.
@@ -58,7 +57,6 @@ import {
 } from '../.githooks/lib/search-list.ts';
 
 import { parseExactJson } from './pinned-review.ts';
-import { renderedText, renderBody } from './rendered-markdown.ts';
 
 const TAG = 'checked-gh';
 const EXIT_FINDINGS = 1;
@@ -164,19 +162,17 @@ export async function appClient(
     throw appFailure();
   });
   const repository = '/repos/' + target.repository;
-  async function rest(endpoint: string, body?: object, html = false) {
+  async function rest(endpoint: string, body?: object) {
     try {
       if (!defaults) throw appFailure();
-      const headers = new Headers(defaults);
-      if (html) headers.set('Accept', 'text/html');
       const response = await transport(API + endpoint, {
         method: body ? 'POST' : 'GET',
-        headers,
+        headers: defaults,
         redirect: 'error',
         signal: AbortSignal.timeout(30_000),
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      if (response.status !== (body && !html ? 201 : 200) || !response.body) throw appFailure();
+      if (response.status !== (body ? 201 : 200) || !response.body) throw appFailure();
       const chunks: Uint8Array[] = [];
       let size = 0;
       for await (const chunk of response.body) {
@@ -184,12 +180,7 @@ export async function appClient(
         if (size > GH_OUTPUT_BYTES) throw appFailure();
         chunks.push(chunk);
       }
-      const text = checkedFileText(Buffer.concat(chunks));
-      return html
-        ? renderBody(
-            `HTTP/1.1 200\nContent-Type: ${response.headers.get('content-type')}\n\n${text}`,
-          )
-        : text;
+      return checkedFileText(Buffer.concat(chunks));
     } catch {
       throw appFailure();
     }
@@ -207,13 +198,10 @@ export async function appClient(
       session.currentAccount().catch(() => {
         throw appFailure();
       }),
-    render: (text: string) =>
-      rest('/markdown', { text, mode: 'gfm', context: target.repository }, true),
     async draft(plan: PlannedCall, body: string) {
-      const fields = Object.fromEntries(plan.renderArguments.map(({ name, text }) => [name, text]));
       const response = await rest(repository + '/pulls', {
         base: QUEUE_BRANCH,
-        ...fields,
+        ...plan.draftFields,
         body,
         draft: true,
       });
@@ -293,7 +281,6 @@ export interface GhSeams {
   runGhForAnswer(args: readonly string[]): { readonly status: number; readonly stdout: string };
   /** The repository of the checkout's `origin`, which every call targets. */
   readTarget(): Target;
-  renderMarkdown(text: string, target: Target): string;
   /** The GraphQL answer on the pull request and its merge queue entry (SUBMIT_QUERY), raw. */
   readSubmitState(number: string, target: Target): string;
   /** The `pull_request` runs of the CI workflow for one head commit (REST), raw. */
@@ -338,6 +325,19 @@ interface VerbSpec {
 const text = (ghOption: string): OptionSpec => ({ kind: 'text', ghOption });
 const file = (ghOption: string): OptionSpec => ({ kind: 'file', ghOption });
 const flag = (ghOption: string): OptionSpec => ({ kind: 'flag', ghOption });
+
+/** These operations take only a pull request number, with no comment or branch flags. */
+function numberedPull(action: 'ready' | 'close' | 'update-branch'): [string, VerbSpec] {
+  return [
+    'pr ' + action,
+    {
+      positionals: ['number'],
+      options: {},
+      required: [],
+      command: ([number]) => ['pr', action, number ?? ''],
+    },
+  ];
+}
 
 const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
   [
@@ -401,15 +401,8 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
       },
     },
   ],
-  [
-    'pr ready',
-    {
-      positionals: ['number'],
-      options: {},
-      required: [],
-      command: ([number]) => ['pr', 'ready', number ?? ''],
-    },
-  ],
+  numberedPull('ready'),
+  numberedPull('close'),
   [
     'issue create',
     {
@@ -438,16 +431,7 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
       command: ([number]) => ['pr', 'submit', number ?? ''],
     },
   ],
-  [
-    'pr update-branch',
-    {
-      positionals: ['number'],
-      options: {},
-      required: [],
-      // Merges the base branch into the pull request branch; never a rebase.
-      command: ([number]) => ['pr', 'update-branch', number ?? ''],
-    },
-  ],
+  numberedPull('update-branch'),
 ]);
 
 /** The call to send: `gh` arguments with placeholders for the checked files. */
@@ -458,7 +442,7 @@ export interface PlannedCall {
   readonly texts: readonly string[];
   readonly files: readonly { readonly option: string; readonly path: string }[];
   readonly ghArgs: readonly string[];
-  readonly renderArguments: readonly { name: string; text: string }[];
+  readonly draftFields: Readonly<Record<string, string>>;
   readonly submit: Submit | undefined;
 }
 
@@ -562,7 +546,7 @@ export function planCall(args: readonly string[]): PlannedCall {
   spec.validate?.(given);
   const texts = [...positionals];
   const files: { option: string; path: string }[] = [];
-  const renderArguments: { name: string; text: string }[] = [];
+  const draftFields: Record<string, string> = {};
   const ghArgs = spec.command(positionals);
   for (const [name, value] of given) {
     const option = spec.options[name];
@@ -570,7 +554,7 @@ export function planCall(args: readonly string[]): PlannedCall {
     if (value === true) ghArgs.push(option.ghOption);
     else if (option.kind === 'file') files.push({ option: option.ghOption, path: value });
     else {
-      if (option.kind === 'text') renderArguments.push({ name: name.slice(2), text: value });
+      if (app && option.kind === 'text') draftFields[name.slice(2)] = value;
       texts.push(value);
       ghArgs.push(`${option.ghOption}=${value}`);
     }
@@ -583,7 +567,7 @@ export function planCall(args: readonly string[]): PlannedCall {
     texts,
     files,
     ghArgs,
-    renderArguments,
+    draftFields,
     submit:
       verb === 'pr submit'
         ? { number: positionals[0] ?? '', expectedHead: String(given.get('--expected-head')) }
@@ -708,24 +692,16 @@ function checkInputs(plan: PlannedCall, searchList: SearchList, seams: GhSeams) 
   for (const field of fields) findings.push(...checkText(searchList, field.text, field.name));
   if (findings.length) return reportFindings(findings, searchList, seams, false);
 
-  fields.unshift(...plan.renderArguments);
-  return { plan, fields, contents };
+  return { plan, contents };
 }
 
 function* checkedSteps(
-  { plan, fields, contents }: Exclude<ReturnType<typeof checkInputs>, number>,
+  { plan, contents }: Exclude<ReturnType<typeof checkInputs>, number>,
   searchList: SearchList,
   seams: GhSeams,
   target: Target,
   app?: AppClient,
 ): Steps<number> {
-  for (const field of fields) {
-    const html = app ? yield app.render(field.text) : seams.renderMarkdown(field.text, target);
-    const extracted = renderedText(html, field.text);
-    const hits = checkText(searchList, extracted, `${field.name} (rendered)`);
-    if (hits.length) return reportFindings(hits, searchList, seams, false);
-  }
-
   if (plan.submit) return yield* submitSteps(plan.submit, target, searchList, seams, app);
   if (app) {
     if (plan.verb === 'pr ready') {
@@ -1587,9 +1563,8 @@ function runGhForAnswer(args: readonly string[]): { status: number; stdout: stri
   return { status: result.status ?? EXIT_REFUSED, stdout: result.stdout };
 }
 
-function readGh(args: readonly string[], what: string, input?: string): string {
+function readGh(args: readonly string[], what: string): string {
   const result = spawnSync('gh', args, {
-    input,
     maxBuffer: GH_OUTPUT_BYTES,
     encoding: 'utf8',
     env: GH_ENVIRONMENT,
@@ -1597,26 +1572,6 @@ function readGh(args: readonly string[], what: string, input?: string): string {
   });
   if (result.error || result.status !== 0) throw new HookBlocked(`${what} unknown (gh failed)`);
   return result.stdout;
-}
-
-function renderMarkdown(text: string, target: Target): string {
-  const response = readGh(
-    [
-      'api',
-      `--hostname=${target.host}`,
-      '--method',
-      'POST',
-      'markdown',
-      '--include',
-      '--header',
-      'Accept: text/html',
-      '--input',
-      '-',
-    ],
-    'Markdown render',
-    JSON.stringify({ text, mode: 'gfm', context: target.repository }),
-  );
-  return renderBody(response);
 }
 
 function readSubmitState(number: string, target: Target): string {
@@ -1750,7 +1705,6 @@ export function hostSeams(searchList: SearchList): GhSeams {
     runGhForAnswer,
     readTarget,
     readMergingAccount,
-    renderMarkdown,
     readSubmitState,
     readAdmissionRuns,
     readRunJobs,

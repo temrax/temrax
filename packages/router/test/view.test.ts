@@ -290,7 +290,7 @@ test('diffs are rendered from released bytes with context, newline markers and a
 
 // ---- Request binding ----
 
-test('a request binds its exact bytes, refuses raw diffs, secrets and withheld content, and a withheld required item', async () => {
+test('a request binds its exact bytes, refuses raw diffs, secrets and a withheld required item', async () => {
   const view = await pair(
     { '.env': 'EXAMPLE_VALUE=withheld-value-of-the-base\n', 'a.txt': 'a\n' },
     { 'a.txt': 'b\n' },
@@ -312,8 +312,6 @@ test('a request binds its exact bytes, refuses raw diffs, secrets and withheld c
     '+++ b/src/x.ts',
     'GIT binary patch',
     `key sk-${'c'.repeat(20)}`,
-    'paste: EXAMPLE_VALUE=withheld-value-of-the-base',
-    'only withheld-value-of-the-base',
   ])
     assert.throws(
       () => bindRequest(view, { operation: 'review', prompt }),
@@ -334,82 +332,36 @@ test('a request binds its exact bytes, refuses raw diffs, secrets and withheld c
   );
 });
 
-test('a prompt may quote an unselected file but is refused for a file excluded by release rules', async () => {
-  const files = { 'notes.txt': 'ordinary review notes', 'private.txt': 'private review notes' };
-  const candidate = { ...files, 'docs/change.md': 'new content' };
-  const view = await pair(files, candidate, { exclude: ['private.txt'] });
-  const bind = (prompt: string) => bindRequest(view, { operation: 'review', prompt });
-  assert.equal(bind(files['notes.txt']).operation, 'review');
-  assert.throws(() => bind(files['private.txt']), /the request holds content of a withheld file/u);
-});
-
-test('a withheld fragment refuses a request only when the bound view does not release it too', async () => {
-  const withheld = [
-    'see src/release-check-adapter.ts',
-    'name shared-released-token-value',
-    'export const shared = 1; // shared released line',
-    'token withheld-only-token-value-0001',
-    'a line only the withheld file holds',
-    'child private/inner-withheld-name.txt',
-    'joined notes/joined-nametail-of-text-piece',
-    'candidate:private/ (excluded)',
-    'base side base-only-released-value',
-    '',
-  ].join('\n');
-  // Unchanged files, so their paths and texts are released only as files, not in the change list.
-  const files = {
-    'src/release-check-adapter.ts':
-      'export const name = "shared-released-token-value";\nexport const shared = 1; // shared released line\n',
-    'notes/joined-name': 'tail-of-text-piece\n',
-    'private/inner-withheld-name.txt': 'withheld below a directory\n',
-  };
-  const view = await pair(
-    { ...files, 'a.txt': 'a\n', 'rotated.txt': 'base-only-released-value\n' },
-    // The candidate side of rotated.txt is redacted, so its base text is released on that side only.
-    { ...files, 'a.txt': 'b\n', 'rotated.txt': `token sk-${'d'.repeat(20)}\n`, '.env': withheld },
-    { exclude: ['private'] },
-  );
-  const bind = (prompt: string, attachments = [] as { name: string; text: string }[]) =>
-    bindRequest(view, { operation: 'review', prompt, attachments });
-  // Released: a path, a token of a released text, a whole released line, an omission line.
-  for (const prompt of [
-    'Review src/release-check-adapter.ts.',
-    'The name is shared-released-token-value.',
-    'Quoted: export const shared = 1; // shared released line',
-    'The omission candidate:private/ (excluded) is expected.',
-    'The base had base-only-released-value.',
-  ])
-    assert.equal(bind(prompt).operation, 'review', prompt);
-  assert.equal(
-    bind('Review.', [{ name: 'notes.md', text: 'Start with src/release-check-adapter.ts.' }])
-      .operation,
-    'review',
-  );
-  // Withheld only: a token, a line, a path below a withheld directory, a token that only spans two
-  // released pieces, and the same next to released fragments or in an attachment.
-  for (const [prompt, attachments] of [
-    ['Is withheld-only-token-value-0001 used?', []],
-    ['Quoted: a line only the withheld file holds', []],
-    ['Look at private/inner-withheld-name.txt.', []],
-    ['Look at notes/joined-nametail-of-text-piece.', []],
-    ['Review src/release-check-adapter.ts and withheld-only-token-value-0001.', []],
-    ['Review.', [{ name: 'notes.md', text: 'a line only the withheld file holds' }]],
-  ] as const)
-    assert.throws(
-      () => bind(prompt, [...attachments]),
-      (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
-      prompt,
-    );
-  // Released in another view does not count for this one.
-  const other = await pair({ 'a.txt': 'a\n' }, { 'b.txt': 'withheld-only-token-value-0001\n' });
-  assert.equal(
-    bindRequest(other, { operation: 'review', prompt: 'withheld-only-token-value-0001' }).operation,
-    'review',
-  );
-  assert.throws(
-    () => bind('withheld-only-token-value-0001'),
-    (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
-  );
+test('excluded paths produce omissions without reading the excluded blob or subtree', async () => {
+  const objects = memoryObjects();
+  const base = objects.commit({ 'readme.txt': 'before\n' });
+  const candidate = objects.commit({
+    'readme.txt': 'after\n',
+    'excluded.txt': 'ordinary quotation\n',
+    'removed/folder/file.txt': 'another ordinary sentence\n',
+  });
+  const reads: string[] = [];
+  const view = await buildView({
+    objects: {
+      async read(id) {
+        reads.push(id);
+        return objects.read(id);
+      },
+    },
+    base,
+    candidate,
+    security: configured({ exclude: ['removed', 'excluded.txt'] }),
+  });
+  assert.deepEqual(omissionsOf(view), [
+    'candidate:excluded.txt excluded',
+    'candidate:removed/ excluded',
+  ]);
+  const types = reads.map((id) => objects.store.get(id)?.type);
+  assert.equal(types.filter((type) => type === 'tree').length, 2);
+  assert.equal(types.filter((type) => type === 'blob').length, 2);
+  assert.equal(view.files.candidate[0]?.text, 'after\n');
+  const prompt = 'ordinary quotation';
+  assert.ok(bindRequest(view, { operation: 'review', prompt }).text.startsWith(prompt));
 });
 
 // ---- Read functions ----

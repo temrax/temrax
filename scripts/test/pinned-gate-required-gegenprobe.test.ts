@@ -47,7 +47,6 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
 const EXPECTED_HEAD = 'a'.repeat(40);
 const OTHER_HEAD = 'b'.repeat(40);
-const GREEN = 'c'.repeat(64);
 const TREE = 'e'.repeat(40);
 /** A refusal code of the records command that is not `stores_moved`. */
 const OTHER_REFUSAL = 'store_broken';
@@ -754,9 +753,6 @@ function launchScenario(
       };
     },
     readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-    renderMarkdown: () => {
-      throw new Error('nothing is rendered');
-    },
     readSubmitState: () => submitAnswer(base, scenario.stage),
     readAdmissionRuns: () => GREEN_RUNS,
     readRunJobs: () => GREEN_JOBS,
@@ -798,7 +794,6 @@ function launchScenario(
     expectedHead: EXPECTED_HEAD,
     repository: world.records,
     contract: join(world.root, 'contract.json'),
-    green: GREEN,
     tool: world.tools[scenario.pin],
     precedingTool: null,
     git: GIT,
@@ -952,7 +947,7 @@ test('the launcher under a required queue gate answers every oracle scenario as 
     assert.ok(preliminaryArguments.length > 0);
     for (const [pin, argv] of preliminaryArguments) {
       assert.equal(argv.filter((argument) => argument === '--preliminary').length, 1);
-      assert.ok(!argv.includes('--green') && !argv.includes(GREEN));
+      assert.ok(!argv.includes('--green') && !argv.includes('0'.repeat(64)));
       const gate = gateArguments.get(pin);
       assert.ok(gate !== undefined, `no plain gate ran at ${pin}`);
       assert.deepEqual(

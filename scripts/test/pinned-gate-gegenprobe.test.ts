@@ -195,9 +195,6 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
         };
       },
       readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-      renderMarkdown: () => {
-        throw new Error('nothing is rendered');
-      },
       readSubmitState: () => answer((reads += 1) === 1 ? firstTip : laterTip),
       readAdmissionRuns: () =>
         JSON.stringify({
@@ -261,7 +258,6 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       expectedHead: EXPECTED_HEAD,
       repository: records,
       contract: join(root, 'contract.json'),
-      green: 'c'.repeat(64),
       tool,
       precedingTool: null,
       git: GIT,

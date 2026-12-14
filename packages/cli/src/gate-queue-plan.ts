@@ -1,38 +1,22 @@
-// `temrax gate queue-plan`: job P of the queue run (stage 1b, row M7.6a; the M7.6 design note,
-// section 2). Trusted like G, it plans the server's side before V: it takes the architect's
-// confirmation for the pull request head from the approval store, writes a read-only work tree of the
-// group commit Q (its files read, none executed), plans the server's base plan there with the base's
-// configuration, decides the path and the obligations, and writes P's artifact folder for V:
-// `manifest.json` (`ci-verify-plan`) and the records it carries as `evidence/<sha256>`. Without a
-// confirmation that can hold it writes nothing and answers why.
+// P plans on the read-only group tree from the protected base. A team confirmation can
+// exclude optional groups. Single-user plans carry the complete selection.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  actionsApi,
-  chooseDonor,
-  ownWorkflowUrl,
-  type ActionsApi,
-  type DonorChoice,
-} from '@temrax/ci-github-actions';
 import { ghCommand } from '@temrax/core';
-import { CiRefusal } from '@temrax/core/ci';
+import { operationSettings } from '@temrax/core/config';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
-import type { ContractHead } from '@temrax/schema/verify';
+import type { ContractHead, BasePlan, PlanScaffold } from '@temrax/schema/verify';
 import {
   canonicalJson,
   canonicalText,
-  chooseBasis,
   chooseConfirmation,
   environmentProfileDigest,
-  HistoryRefusal,
   isAncestor,
   isConfirmation,
   planBinding,
   planServerRun,
-  readHistory,
-  carriedBasis,
   PublishedStoreRefusal,
   readPublishedApprovals,
   readPublishedContracts,
@@ -42,7 +26,6 @@ import {
   VerifyRefusal,
   writeReadOnlyTree,
   type GitRepository,
-  type History,
   type StoredConfirmation,
   type ToolCommand,
 } from '@temrax/verify';
@@ -89,8 +72,6 @@ export const GATE_QUEUE_PLAN_OPTIONS = {
   '--out': 'value',
   '--git': 'value',
   '--node': 'value',
-  // Stage 1b, row M7.6b: the GitHub CLI the donor of the run's history is found with. Without it
-  // the run has no donor, and every growth basis is `missing`.
   '--gh': 'value',
 } as const;
 
@@ -100,31 +81,6 @@ const commitValue = (value: string, name: string) => {
     throw new CliRefusal('invalid_option', `option ${name} takes a full commit ID`);
   return value;
 };
-
-/**
- * The donor of this run's history, through the run's own listing (`chooseDonor` of the CI
- * adapter). B's first parent comes from Git; the donor runs this run's own required workflow, whose
- * URL the run's own entry at its group commit names; a platform call that refuses means no donor.
- */
-export async function historyDonor(
-  api: ActionsApi,
-  repository: string,
-  target: GitRepository,
-  run: { readonly id: string; readonly base: string; readonly group: string },
-  workflow: { readonly ref: string; readonly sha: string },
-): Promise<DonorChoice> {
-  const { base } = run;
-  const baseParent = await resolveCommit(target, `${base}^1`);
-  if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
-  try {
-    const workflowUrl = await ownWorkflowUrl(api, run);
-    if (workflowUrl === null) return { outcome: 'none', reason: 'own_run_unknown' };
-    return await chooseDonor(api, { repository, base, baseParent, workflow, workflowUrl });
-  } catch (error) {
-    if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
-    throw error;
-  }
-}
 
 /** `--remote`, as G takes it: an https URL or a full path. */
 function remoteOf(remote: string): string {
@@ -407,34 +363,48 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const tree = await treeOf(target, group);
     if ((await resolveCommit(target, head)) !== head)
       throw new CliRefusal('commit_unknown', 'option --head names no commit of the repository');
-    // The confirmation: the base's approval ref, the chosen head and contract, the base's ancestry.
     const configuration = await readBase(target, base);
-    const approvals = await readPublishedApprovals({
-      ...target,
-      ref: configuration.settings.git.approvalRef,
-    });
-    const stored: StoredConfirmation[] = [];
-    const records = new Map<string, unknown>();
-    for (const entry of approvals.records) {
-      records.set(entry.digest, entry.record);
-      if (entry.kind === 'plan-approval' && isConfirmation(entry.record, configuration.config))
-        stored.push({ digest: entry.digest, approval: entry.record });
+    let confirmed: {
+      approval: StoredConfirmation['approval'];
+      scaffold: PlanScaffold;
+      basePlan: BasePlan;
+    } | null = null;
+    if (operationSettings(configuration.config).mode === 'team') {
+      const approvals = await readPublishedApprovals({
+        ...target,
+        ref: configuration.settings.git.approvalRef,
+      });
+      const stored: StoredConfirmation[] = [];
+      const records = new Map<string, unknown>();
+      for (const entry of approvals.records) {
+        records.set(entry.digest, entry.record);
+        if (entry.kind === 'plan-approval' && isConfirmation(entry.record, configuration.config))
+          stored.push({ digest: entry.digest, approval: entry.record });
+      }
+      const ancestors = new Set<string>();
+      for (const { approval } of stored)
+        if (
+          approval.subject.base !== base &&
+          (await isAncestor(target, approval.subject.base, base))
+        )
+          ancestors.add(approval.subject.base);
+      const chosen = chooseConfirmation(
+        stored,
+        { base, head, contract: recordDigest(contract) },
+        (older) => ancestors.has(older),
+      );
+      if (chosen === null)
+        return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_missing' });
+      const confirmedScaffold = records.get(chosen.approval.scaffold);
+      const confirmedBasePlan = records.get(chosen.approval.binding.basePlan);
+      if (confirmedScaffold === undefined || confirmedBasePlan === undefined)
+        return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_unbound' });
+      confirmed = {
+        approval: chosen.approval,
+        scaffold: confirmedScaffold as PlanScaffold,
+        basePlan: confirmedBasePlan as BasePlan,
+      };
     }
-    const ancestors = new Set<string>();
-    for (const { approval } of stored)
-      if (approval.subject.base !== base && (await isAncestor(target, approval.subject.base, base)))
-        ancestors.add(approval.subject.base);
-    const chosen = chooseConfirmation(
-      stored,
-      { base, head, contract: recordDigest(contract) },
-      (older) => ancestors.has(older),
-    );
-    if (chosen === null)
-      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_missing' });
-    const confirmedScaffold = records.get(chosen.approval.scaffold);
-    const confirmedBasePlan = records.get(chosen.approval.binding.basePlan);
-    if (confirmedScaffold === undefined || confirmedBasePlan === undefined)
-      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_unbound' });
 
     // The server's plan from a read-only work tree of Q: its files read, none executed.
     const folder = join(work, 'q');
@@ -458,14 +428,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       profile: profileDigest,
       basePlan: planned.basePlan,
     });
-    const decided = planServerRun(
-      {
-        approval: chosen.approval,
-        scaffold: confirmedScaffold as never,
-        basePlan: confirmedBasePlan as never,
-      },
-      { binding, basePlan: planned.basePlan, head },
-    );
+    const decided = planServerRun(confirmed, { binding, basePlan: planned.basePlan, head });
     if (decided.outcome !== 'run')
       return line(EXIT.domainBlocked, {
         outcome: 'unplanned',
@@ -473,43 +436,13 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
         ...(decided.outcome === 'confirmation_stale' ? { condition: decided.reason } : {}),
       });
 
-    // The history: the donor's index, chosen by the run's own listing, read exactly; V takes the
-    // growth basis from the same records, and G chooses the donor again on its own.
-    const donor =
-      gh === null
-        ? ({ outcome: 'none', reason: 'no_run' } as const)
-        : await historyDonor(
-            actionsApi(repository, host.github?.(gh) ?? ghCommand({ program: gh })),
-            repository,
-            target,
-            { id: context.run.id, base, group },
-            context.workflow,
-          );
-    let history: History | null = null;
-    if (donor.outcome === 'donor')
-      try {
-        history = readHistory(donor.content.manifest, donor.content.files);
-      } catch (error) {
-        if (!(error instanceof HistoryRefusal)) throw error;
-      }
-    const basis = chooseBasis(history, binding.package, plannedAt);
-
     // P's artifact: the manifest and the records V needs.
     const carried = [
       planned.basePlan,
       contract,
-      chosen.approval,
-      confirmedScaffold,
-      confirmedBasePlan,
+      ...(confirmed ? [confirmed.approval, confirmed.scaffold, confirmed.basePlan] : []),
     ];
-    const texts = new Map(
-      carried.map((record) => [recordDigest(record as never), canonicalText(record as never)]),
-    );
-    // The basis, never the donor's whole history: the chosen entries (at most two) and their
-    // records, an index without entries for `first`, nothing for `missing` and `expired`.
-    const carriedHistory = carriedBasis(history, basis);
-    if (carriedHistory !== null)
-      for (const [digest, text] of carriedHistory.texts) texts.set(digest, text);
+    const texts = new Map(carried.map((record) => [recordDigest(record), canonicalText(record)]));
     // The contract chain (row M7.6f): every revision of the bound head's package in the published
     // contract store at B, read exactly. V's checkout holds no record, and its checkContract
     // resolves the whole chain; no other record of the store travels.
@@ -554,7 +487,9 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
             ),
           }
         : binding,
-      confirmation: chosen.digest,
+      // The fixed wire field binds the source of the selection. In single-user
+      // mode that source is the base plan itself, already in the artifact.
+      confirmation: confirmed ? recordDigest(confirmed.approval) : binding.basePlan,
       path: decided.path,
       groups: decided.groups,
       obligations: decided.obligations,
@@ -579,17 +514,8 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       // The digest of the manifest's bytes: P's job output, by which G binds P's artifact.
       manifest: createHash('sha256').update(text, 'utf8').digest('hex'),
       path: decided.path,
-      confirmation: chosen.digest,
+      ...(confirmed ? { confirmation: recordDigest(confirmed.approval) } : { selection: 'full' }),
       obligations: decided.obligations.length,
-      history: {
-        donor: donor.outcome === 'donor' && history !== null ? donor.run.id : null,
-        ...(donor.outcome === 'none'
-          ? { reason: donor.reason }
-          : history === null
-            ? { reason: 'history_unreadable' }
-            : {}),
-        case: basis.case,
-      },
     });
   } catch (error) {
     if (error instanceof PlanStopped)

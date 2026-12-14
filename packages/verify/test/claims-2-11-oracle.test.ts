@@ -475,22 +475,22 @@ describe('claim 2: fixed and risk groups cannot be deselected', () => {
     });
   });
 
-  test('twin: plain group excluded with a complete selection -> admitted without its steps', async () => {
+  test('single-user: excluding an ordinary group is not allowed', async () => {
     const s = sit();
     const digest = await put(
       s,
       approvalOf(s, [run('build'), run('toy-alpha'), exclude('toy-beta')]),
     );
-    assertAdmitted(await admit(s, digest), s, digest, ['build', 'toy-alpha']);
+    assertRefused(await admit(s, digest), 'unsupported_mode');
   });
 
-  test('twin: risk group excluded when the contract names no risk class -> admitted', async () => {
+  test('single-user: removing the risk tag cannot enable exclusions', async () => {
     const s = sit({ contract: { ...CONTRACT, risks: [] } });
     const digest = await put(
       s,
       approvalOf(s, [run('build'), exclude('toy-alpha'), run('toy-beta')]),
     );
-    assertAdmitted(await admit(s, digest), s, digest, ['build', 'toy-beta']);
+    assertRefused(await admit(s, digest), 'unsupported_mode');
   });
 });
 
