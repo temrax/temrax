@@ -19,7 +19,7 @@ const settings = '.claude/settings.json';
 const source = 'packages/cli/src/example.ts';
 const caseVariant = 'Packages/cli/src/verify.ts';
 const workflow = '.github/workflows/ci.yml';
-const script = 'scripts/queue-gate/v4/enforcing.ts';
+const script = 'scripts/queue-gate/v5/enforcing.ts';
 const base = {
   schemaVersion: 5,
   review: { required: [{ role: 'review', paths: ['packages/cli/src/', 'scripts/queue-gate/'] }] },
