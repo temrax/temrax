@@ -98,10 +98,6 @@ export function fakeGithubToken(): string {
   return ['ghp', body].join('_');
 }
 
-export function hashAlgorithmName(): string {
-  return ['SHA', '256'].join('-');
-}
-
 /** A made-up private word and a private list in the host format that blocks it. */
 export const PRIVATE_WORD = 'quillfeather';
 
