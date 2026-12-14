@@ -78,52 +78,48 @@ test('the lists of this repository do not match themselves', () => {
   }
 });
 
-test('Z5 blocks Windows profile paths and lets the local app data variable pass only as a quoted name', () => {
-  // Built from parts, so this file holds none of the words the rules block.
-  const name = ['LOCAL', 'APP', 'DATA'].join('');
-  const folder = ['App', 'Data'].join('');
-  const z5 = (line: string) =>
-    scanText(publicOnly(), line, 'text').filter((finding) => finding.ruleClass === 'Z5');
-  for (const line of [
-    ['C:', 'Users', 'someone', 'Documents'].join('\\'),
-    ['C:', 'Users', 'someone', folder, 'Local'].join('/'),
-    `the ${folder} folder`,
-    `${folder.toLowerCase()}\\Roaming`,
-    `%${name}%\\Programs`,
-    `%${name.toLowerCase()}%`,
-    // cmd.exe substring, substitution and delayed expansions.
-    `%${name}:~0%\\Programs`,
-    `%${name}:x=y%`,
-    `!${name}!\\Programs`,
-    `!${name}:~3!`,
-    `$env:${name}`,
-    `\${env:${name}}\\Programs`,
-    // PowerShell: a backtick before a letter is no escape, so this still expands.
-    `\${env:\`${name}}\\Programs`,
-    `${name}\\Programs`,
-    `${name}/Programs`,
-    `'${name}\\\\Programs'`,
-    `"${name}\\Programs"`,
-    // A quoted name on a line that builds a path, before or after it; mismatched quotes.
-    `process.env["${name}"] + "\\\\Programs"`,
-    `"C:\\\\x\\\\" + env['${name}']`,
-    `join(env['${name}'], 'a/b')`,
-    `'${name}"`,
-    `"${name}'`,
-    // Any unquoted mention, in prose or code.
-    `the ${name} variable`,
-    `process.env.${name}`,
-    `\`${name}\``,
-    name.toLowerCase(),
-  ])
-    assert.notDeepEqual(z5(line), [], line);
-  for (const line of [
-    `'${name}',`,
-    `"${name}"`,
-    `env['${name}']`,
-    `const names = ['TEMP', '${name.toLowerCase()}'];`,
-  ])
-    assert.deepEqual(z5(line), [], line);
+test('a file template holds no account path until the drive or server is present', () => {
+  const list = publicOnly();
+  const profile = ['Users', 'example', 'notes.txt'].join('/');
+  const template = 'file:///' + '${volume}' + '/' + profile;
+  assert.deepEqual(scanText(list, template, 'text'), []);
+  for (const root of ['file:///T:', 'file://server', '//files']) {
+    const path = root + '/' + profile;
+    assert.ok(scanText(list, path, 'text').some((hit) => hit.ruleClass === 'Z5'), path);
+  }
+});
+
+test('Windows profile paths disclose a user even without a drive letter or a data folder', () => {
+  const list = publicOnly();
+  const data = ['App', 'Data'].join('');
+  const variable = 'LOCAL' + data.toUpperCase();
+  const windows = ['Users', 'someone', 'Documents'].join('\\');
+  const unix = windows.replaceAll('\\', '/');
+  for (const value of [
+    'C:\\' + windows,
+    'c:/' + unix,
+    '/c/' + unix,
+    '/cygdrive/C/' + unix,
+    '\\' + windows,
+    'root="\\' + windows + '"',
+    '\\\\host\\c$\\' + windows,
+    '//host/C$/' + unix,
+    '\\\\host\\' + windows,
+    '//host/' + unix,
+    '\\Device\\HarddiskVolume4\\' + windows,
+    '/Device/HarddiskVolume4/' + unix,
+    '\\\\?\\Volume{sample}\\' + windows,
+    ('D:\\' + windows).replaceAll('\\', '\\\\'),
+    ['Users', 'someone', data, 'Local'].join('/'),
+  ]) {
+    assert.ok(
+      scanText(list, value, 'text').some((hit) => hit.ruleClass === 'Z5'),
+      value,
+    );
+  }
+  for (const label of [data, variable, 'process.env.' + variable, '%' + variable + '%']) {
+    assert.deepEqual(scanText(list, label, 'text'), []);
+  }
 });
 
 test('a zero-length match is a hit and cannot be an exception', () => {
