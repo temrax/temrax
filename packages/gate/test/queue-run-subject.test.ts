@@ -34,6 +34,17 @@ test('without a stored head the single-user gate still requires the path review'
   assert.equal(current.contract, initial.contract);
 });
 
+test('an explicit single-user choice keeps the review required by its risk tag', async (t) => {
+  const world = await queueWorld(t, { singleUser: true });
+  await world.addVerdict();
+  const answer = await world.run();
+  assert.equal(answer.contract, world.contract);
+  assert.deepEqual(decisionCodes(answer), [
+    ['assignment_missing', 'second-review'],
+    ['verify_missing', null],
+  ]);
+});
+
 test('a current group is judged from the published records: B, H and Q bound, only verify_missing left', async (t) => {
   const world = await queueWorld(t);
   const counted = await bothReviews(world);

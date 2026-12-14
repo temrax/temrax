@@ -191,7 +191,8 @@ correspondence compares the scaffolds without the merge commit, the profile and 
 ([verify contracts](verify-contracts.md), "The server's reading of a confirmation").
 
 **One delivery per pull request.** In single-user mode the pull request identifies the delivery.
-P, V and G use the same repository-wide default contract without storing or choosing a head.
+Without a published choice P, V and G use the same repository-wide default contract.
+An explicit choice for that head still binds its scope, risks and required acceptances.
 The protected base and the changed paths determine who must review it. The scope covers every
 path, so the absence of a contract cannot hide a required review.
 

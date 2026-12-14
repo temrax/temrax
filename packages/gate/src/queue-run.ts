@@ -558,11 +558,11 @@ async function readRecords(
     if (grown.outcome === 'rewritten')
       stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
   }
-  if (operationSettings(config).mode === 'single-user') {
+  const choices = [...new Set(await reads.choices(state.pullRequest!, state.head!))];
+  if (choices.length === 0 && operationSettings(config).mode === 'single-user') {
     state.contract = recordDigest(repositoryHead());
     return { fetched, checked };
   }
-  const choices = [...new Set(await reads.choices(state.pullRequest!, state.head!))];
   if (choices.length === 0) stop('contract_unchosen');
   if (choices.length > 1) stop('contract_ambiguous', { choices: choices.sort() });
   state.contract = choices[0]!;
