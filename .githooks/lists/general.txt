@@ -14,7 +14,7 @@ Z2 - \bDESKTOP-[A-Z0-9]{5,}
 # Z5 Windows profiles. Network shares start with two slashes. A third slash
 # in a file URL introduces a local path, which needs an actual drive or volume.
 Z5 i (?:[a-z]:[\\/]+|/(?:cygdrive/)?[a-z]/+|[a-z][$][\\/]+)Users\b
-Z5 i (?:\\+|(?<!/)//[^\\/\s]+/+|/Device/[^/]+/+)Users[\\/]+(?!…(?:[\\/\s\x60]|$))[^\\/\s]
+Z5 i (?:\\+|(?:(?<!/)//|file:/{4,})[^\\/\s]+/+|/Device/[^/]+/+)Users[\\/]+(?!…(?:[\\/\s\x60]|$))[^\\/\s]
 Z5 i \bUsers[\\/]+[^\\/]+[\\/]+App[D]ata\b
 
 # Z6 WSL mounts and home paths
