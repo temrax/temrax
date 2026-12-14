@@ -17,6 +17,7 @@ import {
 import { join } from 'node:path';
 import test, { before } from 'node:test';
 import { parseCiRecord } from '@temrax/schema/ci';
+import { parseRecordTips } from '@temrax/schema/governance';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
@@ -177,12 +178,11 @@ test('queue-plan: no confirmation plans nothing; the confirmed head plans the gr
   assert.equal(await run(planLine(world, head, group, out), world.host), EXIT.refused);
 });
 
-test('queue run: P plans, V runs in its own checkout of the group commit, G judges V verified and carries the history', async (t) => {
+test('P and V use only the current plan and G keeps one snapshot across two groups', async (t) => {
   const world = queueWorld(t);
   const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // The first run has no donor.
   const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
   assert.equal(await run(confirm, world.host), EXIT.passed);
   // P.
@@ -370,7 +370,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // Its twin: a plan digest that is not P's binds no V.
   await run(gLine('f'.repeat(64), join(world.root, 'g-twin')), host);
   assert.deepEqual(world.line().verify, { status: 'refused', code: 'plan_missing' });
-  // G wrote its history: no donor, so only this run's own green run, with the manifest of the run.
+  // The artifact holds just the tips G observed.
   const firstHistory = join(world.root, 'g-history');
   const firstManifest = parseCiRecord(
     readFileSync(join(firstHistory, 'manifest.json'), 'utf8'),
@@ -378,18 +378,15 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   );
   assert.deepEqual(firstManifest.run, { id: '4711', attempt: 1 });
   assert.deepEqual(firstManifest.subject, { base: world.base, group });
-  const firstIndex = parseVerifyRecord(
+  const firstTips = parseRecordTips(
     readFileSync(join(firstHistory, 'evidence', firstManifest.index), 'utf8'),
-    'history-index',
   );
-  assert.deepEqual(
-    firstIndex.entries.map((one) => [one.package, one.green]),
-    [[plan.binding.package, green]],
-  );
+  assert.equal(firstTips.repository, REPOSITORY);
+  assert.deepEqual(firstManifest.records, [firstManifest.index]);
   assert.deepEqual(readdirSync(join(firstHistory, 'evidence')).sort(), firstManifest.records);
 
   // Run 2, after run 1 landed: its base is Q1, and the next pull request's head H2 changes a note
-  // on it. The second plan names the first run as its donor.
+  // on it. Only G needs the previous snapshot.
   const base2 = group;
   const head2 = commitOnto(world, base2, { 'notes.md': 'A note.\n' });
   const { group: group2 } = groupCommitOn(world, base2, head2);
@@ -468,7 +465,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
         });
         if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${base2}&per_page=100`))
           return json({ total_count: 1, workflow_runs: [runObject(4711, base2)] });
-        // Run 2's own entry at its group commit, still going: its workflow URL is the donor's.
+        // Both runs use the same required workflow.
         if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${group2}&per_page=100`))
           return json({
             total_count: 1,
@@ -507,14 +504,18 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   assert.equal(await run(p2, host2), EXIT.passed, JSON.stringify(world.line()));
   const planned2 = world.line();
   assert.equal(planned2.path, 'correspondence');
-  assert.deepEqual(planned2.history, { donor: '4711', case: 'found' });
-  // P carries the basis only: the index of the chosen entry with its scaffold and base plan, never
-  // a green record, step record or dispatch of the donor (review round 1: the plan's 64 records).
+  assert.equal('history' in planned2, false);
   const carriedKinds = readdirSync(join(plan2Folder, 'evidence'))
     .map((name) => JSON.parse(readFileSync(join(plan2Folder, 'evidence', name), 'utf8')).kind)
     .sort();
-  assert.equal(carriedKinds.filter((kind) => kind === 'history-index').length, 1);
-  for (const kind of ['green-record', 'step-record', 'dispatch', 'ci-history-run'])
+  for (const kind of [
+    'history-index',
+    'record-tips',
+    'green-record',
+    'step-record',
+    'dispatch',
+    'ci-history-run',
+  ])
     assert.ok(!carriedKinds.includes(kind), kind);
   cloneAt(world, checkout2, group2);
   assert.equal(
@@ -532,16 +533,15 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   g2[g2.indexOf('--workflow-sha') + 1] = base2;
   await run(g2, host2);
   assert.deepEqual(world.line().verify, { status: 'verified', green: green2 });
-  // The history carried forward: run 1's entry and run 2's, both of the package.
   const secondManifest = parseCiRecord(
     readFileSync(join(world.root, 'g2-history', 'manifest.json'), 'utf8'),
     'ci-history-run',
   );
-  const secondIndex = parseVerifyRecord(
+  const secondTips = parseRecordTips(
     readFileSync(join(world.root, 'g2-history', 'evidence', secondManifest.index), 'utf8'),
-    'history-index',
   );
-  assert.deepEqual(secondIndex.entries.map((one) => one.green).sort(), [green, green2].sort());
+  assert.equal(secondTips.repository, REPOSITORY);
+  assert.deepEqual(secondManifest.records, [secondManifest.index]);
 });
 
 let indexCount = 0;
@@ -761,9 +761,9 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   }
 });
 
-test('V verifies a first run without a donor or a separate decision about case counts', async () => {
+test('V verifies a first run without historical counts', async () => {
   const { world, group, out: planFolder, answer: plan } = planned;
-  assert.deepEqual(plan.history, { donor: null, reason: 'no_run', case: 'missing' });
+  assert.equal('history' in plan, false);
   const checkout = join(world.root, 'v');
   cloneAt(world, checkout, group);
   const out = join(world.root, 'v-artifact');

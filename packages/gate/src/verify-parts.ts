@@ -9,7 +9,6 @@ import {
 } from '@temrax/schema/verify';
 import {
   canonicalJson,
-  chooseBasis,
   matchesParts,
   partRunId,
   planScaffold,
@@ -28,7 +27,7 @@ import {
   same,
   sha256,
 } from './verify-evidence.ts';
-import type { RunArtifact, RunContext, ServerGrowth, VerifyRunJudgement } from './verify-run.ts';
+import type { RunArtifact, RunContext, VerifyRunJudgement } from './verify-run.ts';
 
 interface Join {
   readonly context: RunContext;
@@ -39,7 +38,6 @@ interface Join {
   readonly original: BasePlan;
   readonly execution: BasePlan;
   readonly artifacts: readonly RunArtifact[];
-  readonly growth: ServerGrowth;
 }
 
 const bytes = (text: string) => Buffer.from(text, 'utf8');
@@ -97,7 +95,7 @@ function checkCases(step: StepBody, record: StepRecord, row: CiPartStep): number
 }
 
 export function judgeParts(join: Join): VerifyRunJudgement {
-  const { context, matrix, plan, planDigest, confirmed, original, execution, growth } = join;
+  const { context, matrix, plan, planDigest, confirmed, original, execution } = join;
   const decision = planServerRun(confirmed, {
     binding: plan.binding,
     basePlan: original,
@@ -121,11 +119,9 @@ export function judgeParts(join: Join): VerifyRunJudgement {
   const inventory = multi ? unlistedInventory(execution) : parts[0]!.manifest.inventory;
   const binding = { ...plan.binding, basePlan: plan.executionPlan };
   const scaffold = planScaffold({ binding, basePlan: execution, inventory });
-  const basis = chooseBasis(growth.history, binding.package, plan.plannedAt);
   const approval = serverApproval(confirmed.approval, scaffold, {
     head: context.subject.head,
     plannedAt: plan.plannedAt,
-    basis,
   });
   const expected = {
     basePlan: binding.basePlan,

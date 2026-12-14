@@ -15,13 +15,9 @@ import {
   planBinding,
   planScaffold,
   planServerRun,
-  chooseBasis,
-  readHistory,
   recordDigest,
   serverApproval,
-  type History,
 } from '@temrax/verify';
-import { builtEntry, historyArtifact } from '../../verify/test/support/history.ts';
 import {
   judgeServerVerify as judgeServerVerifyWith,
   judgeVerifyRun as judgeVerifyRunWith,
@@ -31,47 +27,25 @@ import {
   type PlanRecords,
   type RunArtifact,
   type RunContext,
-  type ServerGrowth,
 } from '../src/index.ts';
 import { approvalOf, decisions, toyWorld } from '../../verify/test/support/approved.ts';
 import { toyProfile } from '../../verify/test/support/world.ts';
 
 const teamConfiguration = { schemaVersion: 5, ...teamProject };
 
-/**
- * A donor's history that holds no entry of the package (row M7.6b): the case `first`, so this run
- * sets the basis for the server plan. The judgements below use it.
- */
-const firstRun: ServerGrowth = {
-  config: resolveConfig({ project: JSON.stringify(teamConfiguration) }),
-  history: {
-    manifest: {} as History['manifest'],
-    index: {
-      schemaVersion: 1,
-      kind: 'history-index',
-      repository: 'toy-owner/toy-repo',
-      entries: [],
-      recordTips: [],
-    },
-    texts: new Map(),
-    scaffolds: new Map(),
-    plans: new Map(),
-    greens: new Map(),
-    steps: new Map(),
-  },
-};
+const config = resolveConfig({ project: JSON.stringify(teamConfiguration) });
 const judgeVerifyRun = (
   context: RunContext,
   plan: CiVerifyPlan,
   records: PlanRecords,
   artifacts: readonly RunArtifact[],
-) => judgeVerifyRunWith(context, plan, records, artifacts, firstRun);
+) => judgeVerifyRunWith(context, plan, records, artifacts, config);
 const judgeServerVerify = (
   context: RunContext,
   digest: string,
   plans: readonly RunArtifact[],
   artifacts: readonly RunArtifact[],
-) => judgeServerVerifyWith(context, digest, plans, artifacts, firstRun);
+) => judgeServerVerifyWith(context, digest, plans, artifacts, config);
 
 type Json = Record<string, any>;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -151,19 +125,13 @@ async function runWorld(
 function artifactFor(
   setup: Awaited<ReturnType<typeof runWorld>>,
   inventory: CaseInventory,
-  options: { readonly green?: boolean; readonly history?: History | null } = {},
+  options: { readonly green?: boolean } = {},
 ): RunArtifact {
   const { world, confirmation, binding, plan, context } = setup;
   const scaffold = planScaffold({ binding, basePlan: world.plan, inventory: world.inventory });
   const approval = serverApproval(confirmation, scaffold, {
     head: context.subject.head,
     plannedAt,
-    // V's basis, from the same history G judges with (P carries it).
-    basis: chooseBasis(
-      options.history === undefined ? firstRun.history : options.history,
-      binding.package,
-      plannedAt,
-    ),
   });
   const files = new Map<string, string>();
   const add = (record: Json) => {
@@ -408,39 +376,4 @@ test('server verify: only a verified judgement gives the gate a verify input', a
     { status: 'confirmation_stale', detail: 'tree' },
   ] as const)
     assert.equal(verifyInputOf(judgement), null);
-});
-
-test('G verifies a first run and a larger suite, but still binds the plan', async (t) => {
-  const entry = (inventoryCases: number) =>
-    readHistory(
-      ...(Object.values(
-        historyArtifact([
-          builtEntry({ head: 'a1'.repeat(20), finishedAt: '2026-12-01T00:00:00Z', inventoryCases }),
-        ]),
-      ) as [string, Map<string, Uint8Array>]),
-    );
-  const judged = (setup: Awaited<ReturnType<typeof runWorld>>, history: History | null) =>
-    judgeVerifyRunWith(
-      setup.context,
-      setup.plan,
-      setup.records,
-      [artifactFor(setup, setup.world.inventory, { history })],
-      { ...firstRun, history },
-    );
-  const within = await runWorld(t);
-  for (const history of [null, entry(0), entry(1), entry(3)]) {
-    assert.equal(judged(within, history).status, 'verified');
-  }
-  // A basis chosen from another history than V's: V's approval names another basis.
-  const other = within;
-  assert.deepEqual(
-    judgeVerifyRunWith(
-      other.context,
-      other.plan,
-      other.records,
-      [artifactFor(other, other.world.inventory, { history: entry(3) })],
-      { ...firstRun, history: null },
-    ),
-    { status: 'refused', code: 'artifact_plan_mismatch' },
-  );
 });

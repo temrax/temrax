@@ -20,11 +20,9 @@ import type { BasePlan, ContractHead, Confirmation } from '@temrax/schema/verify
 import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   canonicalJson,
-  chooseBasis,
   isConfirmation,
   countCases,
   environmentProfileDigest,
-  HistoryRefusal,
   installCarriedChain,
   localEvidenceStore,
   matchesParts,
@@ -33,12 +31,10 @@ import {
   type ExecutionRun,
   planScaffold,
   recordDigest,
-  readCarriedBasis,
   resolveCommit,
   serverApproval,
   storeApproval,
   type BaseConfiguration,
-  type History,
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
@@ -213,29 +209,6 @@ export async function verifyQueueRun(
   const basePlan = plan.schemaVersion === 2 ? record(plan.executionPlan, 'base-plan') : original;
   const contract: ContractHead = record(plan.binding.contract, 'contract-head');
   const confirmation = record(plan.confirmation, 'plan-approval');
-  // The basis P carried: the one history index among its records and the records its entries
-  // name, read exactly; none means a missing basis. V chooses the basis from it as P did.
-  let history: History | null = null;
-  const indexes = [...records].filter(([, text]) => {
-    try {
-      parseVerifyRecord(text, 'history-index');
-      return true;
-    } catch (error) {
-      if (error instanceof VerifyRecordRefusal) return false;
-      throw error;
-    }
-  });
-  if (indexes.length > 1)
-    throw new CliRefusal('plan_unreadable', 'the plan carries more than one history index');
-  if (indexes.length === 1)
-    try {
-      history = readCarriedBasis(indexes[0]![0], records);
-    } catch (error) {
-      if (error instanceof HistoryRefusal)
-        throw new CliRefusal('plan_unreadable', 'the plan carries a basis that does not read');
-      throw error;
-    }
-  const basis = chooseBasis(history, plan.binding.package, plan.plannedAt);
   const target: GitRepository = { repository: input.repository, git: input.git };
   const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(JSON.stringify({ command: 'verify', operation: 'queue-run', exit, ...fields }));
@@ -371,7 +344,6 @@ export async function verifyQueueRun(
     const approval: Confirmation = serverApproval(confirmation, scaffold, {
       head: plan.subject.head,
       plannedAt: plan.plannedAt,
-      basis,
     });
     approvalDigest = recordDigest(approval);
     // The throwaway approval store of V's own checkout.

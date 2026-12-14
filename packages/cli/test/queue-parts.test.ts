@@ -19,7 +19,6 @@ import {
 import {
   basePlan,
   canonicalJson,
-  chooseBasis,
   executionParts,
   environmentProfileDigest,
   planBinding,
@@ -28,7 +27,6 @@ import {
   serverApproval,
   sha256,
   unlistedInventory,
-  type History,
 } from '@temrax/verify';
 import { BASE, TREE, REPOSITORY } from '../../verify/test/support/history.ts';
 import { approvalOf } from '../../verify/test/support/approved.ts';
@@ -136,7 +134,7 @@ interface Change {
   changeGreen?: (record: GreenRecord) => GreenRecord;
 }
 
-function matrix(history: History | null, change: Change = {}, config = singleUser) {
+function matrix(change: Change = {}, config = singleUser) {
   const lists = change.lists ?? split;
   const single = lists.length === 1;
   const tests = lists.map((list, at) => (single ? node : nodePartStep(node, list, at + 1)!));
@@ -182,7 +180,6 @@ function matrix(history: History | null, change: Change = {}, config = singleUse
   const approval = serverApproval(confirmed, expanded, {
     head,
     plannedAt: at,
-    basis: chooseBasis(history, binding.package, at),
   });
   const verify = sha256(JSON.stringify([digest, run.id, run.attempt])).slice(0, 32);
   const approvalId = recordDigest(approval);
@@ -298,59 +295,22 @@ function matrix(history: History | null, change: Change = {}, config = singleUse
       digest,
       plans,
       jobs,
-      { history, config },
+      config,
     );
   }
   return { judge, artifacts, digests, plan, digest, records };
 }
 
-// The same earlier entry supplies both comparisons. The unlisted suite ran 100 cases.
-function donor(): History {
-  const scaffoldId = recordDigest(scaffold);
-  const entry = {
-    package: contract.package,
-    scaffold: scaffoldId,
-    basePlan: binding.basePlan,
-    green: 'f'.repeat(64),
-    finishedAt: '2026-12-10T10:00:00.000Z',
-    run: { id: '4700', attempt: 1 },
-    steps: ids.map((step) => ({
-      step,
-      record: sha256('record ' + step),
-      dispatch: sha256('dispatch ' + step),
-      cases: step === node.id ? 100 : null,
-    })),
-  };
-  return {
-    manifest: null,
-    index: {
-      schemaVersion: 1,
-      kind: 'history-index',
-      repository: REPOSITORY,
-      entries: [entry],
-      recordTips: [],
-    },
-    scaffolds: new Map([[scaffoldId, scaffold]]),
-    plans: new Map([[binding.basePlan, original]]),
-    texts: new Map(),
-    greens: new Map(),
-    steps: new Map(),
-  };
-}
-
 test('G checks a parted plan against the operation mode of its own base', () => {
   const change = { confirmation: teamConfirmation };
-  assert.equal(matrix(null, change, team).judge().status, 'verified');
-  for (const mismatch of [
-    matrix(null, change, singleUser),
-    matrix(null, { confirmation: approved }, team),
-  ])
+  assert.equal(matrix(change, team).judge().status, 'verified');
+  for (const mismatch of [matrix(change, singleUser), matrix({ confirmation: approved }, team)])
     assert.deepEqual(mismatch.judge(), { status: 'refused', code: 'plan_unreadable' });
 });
 
 test('a single v2 job must supply exactly the green record G reconstructs', () => {
   const single = { lists: [members], confirmation: approved };
-  assert.equal(matrix(null, single).judge().status, 'verified');
+  assert.equal(matrix(single).judge().status, 'verified');
   const changes: Record<string, (record: GreenRecord) => GreenRecord> = {
     steps: (green) => ({ ...green, steps: green.steps.slice(1) }),
     binding: (green) => ({ ...green, binding: { ...green.binding, tree: '9'.repeat(40) } }),
@@ -360,20 +320,19 @@ test('a single v2 job must supply exactly the green record G reconstructs', () =
   };
   for (const [field, changeGreen] of Object.entries(changes)) {
     assert.deepEqual(
-      matrix(null, { ...single, changeGreen }).judge(),
+      matrix({ ...single, changeGreen }).judge(),
       { status: 'refused', code: 'green_unbound' },
       field,
     );
   }
-  assert.deepEqual(matrix(null, { ...single, wrongPath: true }).judge(), {
+  assert.deepEqual(matrix({ ...single, wrongPath: true }).judge(), {
     status: 'refused',
     code: 'receipt_unbound',
   });
 });
 
 test('the join requires both jobs once and counts both before green', () => {
-  const history = donor();
-  const { judge, artifacts, digests } = matrix(history);
+  const { judge, artifacts, digests } = matrix();
   const one = artifacts[0]!;
   const two = artifacts[1]!;
   for (const jobs of [
@@ -414,16 +373,15 @@ test('the join requires both jobs once and counts both before green', () => {
     { wrongCount: true },
     { wrongDispatch: true },
   ])
-    assert.equal(matrix(history, change).judge().status, 'refused', JSON.stringify(change));
-  assert.equal(matrix(history, { red: true }).judge().status, 'failed');
-  assert.equal(matrix(history, { extraCase: true }).judge().status, 'verified');
-  assert.equal(matrix(null).judge().status, 'verified');
+    assert.equal(matrix(change).judge().status, 'refused', JSON.stringify(change));
+  assert.equal(matrix({ red: true }).judge().status, 'failed');
+  assert.equal(matrix({ extraCase: true }).judge().status, 'verified');
 });
 
 test('G binds every stopped part and never counts a refusal as green', () => {
   // Recompute the output after removing receipts so a stale digest cannot explain the refusal.
   function stopped(confirmation: Confirmation, change: Partial<CiVerifyRunV2> = {}) {
-    const { judge, artifacts } = matrix(null, { confirmation });
+    const { judge, artifacts } = matrix({ confirmation });
     const second = artifacts[1]!;
     const manifest = canonicalJson({
       ...JSON.parse(second.content.manifest),
@@ -463,7 +421,7 @@ test('V admits the full selection and dispatches just its part without green', a
   );
   const command = await partCommand();
   function prepare(confirmation: Confirmation) {
-    const { plan, records } = matrix(null, { confirmation });
+    const { plan, records } = matrix({ confirmation });
     const planFolder = join(root, plan.confirmation);
     const evidence = join(planFolder, 'evidence');
     mkdirSync(evidence, { recursive: true });
@@ -691,7 +649,7 @@ test('a failed execution retains its last receipt and the paths and counts from 
 
 test('the suite bin directory stands alone when PATH is absent or empty', () => {
   const part = {
-    ...matrix(null).plan.parts[0]!,
+    ...matrix().plan.parts[0]!,
     ...partRules.tools(['scripts/test/checked-gh.test.ts']),
   };
   const bin = join('home', '.temrax', 'suite', 'bin');
@@ -704,7 +662,7 @@ test('the suite bin directory stands alone when PATH is absent or empty', () => 
 });
 
 test('V checks its matrix entry and installed tools against the bound profile', () => {
-  const { plan, digest } = matrix(null);
+  const { plan, digest } = matrix();
   const tools = partRules.tools([
     'packages/cli/test/stack-adapter.test.ts',
     'scripts/test/pinned-review.test.ts',

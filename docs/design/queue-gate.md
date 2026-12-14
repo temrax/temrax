@@ -26,17 +26,13 @@ requires reports the check. This holds against the content of the candidate, not
   1b the contract is the one the operator names, so stage 1a is a transport and subject-binding
   trial and no evidence for claim 1. It yields platform behaviour, subject binding, latency and the
   count of base moves (row M7.4). Then the owner decides whether stage 1b starts.
-- **Stage 1b (`required` since M7.11).** The queue run uses the confirmation, server plan,
-  verification and history. The raise required two pins with the full check, the count and the
-  independent probes at the revision being raised. A change of pin, execution split or evidence
-  path after the count restarts it.
+- **Stage 1b (`required`).** P plans at the group commit, V runs that plan and G judges the evidence.
+  G checks published stores against the previous group.
 
 **Decided.** The invocation is an organisation ruleset rule "Require workflows to pass before
 merging" with the workflow file from this repository and a branch pin on `main`. There is no
-GitHub App, no key and no environment. History is indexed by package and scaffold digest. There is
-one contract per pull request. A confirmation carries over only as REQ-VERIFY-020 reads, with no
-relaxation. Own use stays in single-user mode with the gate placed in the queue run. The
-contract-to-delivery binding keeps its disclosed limit.
+GitHub App, no key and no environment. The last eligible group supplies a snapshot of published
+store tips. Each run reconstructs its own verification evidence. Own use stays in single-user mode.
 
 **Open for the owner, decided with the pull request of this note:** how stage 1a observes
 ([Observing in stage 1a](#observing-in-stage-1a)); publishing the records with the model-name
@@ -856,7 +852,7 @@ from B and blobs read by Temrax's readers. It uses no cache and reads artifacts 
 collection bound to run, attempt and Q, with their manifest. Its token holds only the read
 permissions the job declares (contents, actions, and what reading the queue needs), none that
 writes; it has no secret and no environment. It writes its check
-conclusion, its run summary and its artifacts (decision, history index), and nothing to the
+conclusion, its run summary and its artifacts (decision, record tips), and nothing to the
 repository.
 
 - External boundary, read exactly: the event payload and the run's environment; GitHub's answers
@@ -1035,10 +1031,8 @@ evidence, and the local and the server decision would no longer rest on identica
 with write access can push, delete and replace them, and no ruleset covers them. In own use every
 writer is the owner's account, so that the stores only grow rests on the writers' compare-and-set
 and the pre-push hook, a property of the client: a [residual](#residuals). The run can detect part
-of it (rows M7.2 and M7.6b): G records the store tips it read in its history, and a later run
-refuses a tip that does not descend from the recorded one or whose chain drops an entry, as the
-contract store's readers already do. Each judgement checks the tips it fetched against the donor's:
-a recorded tip that is gone, does not descend, or whose tree lacks a file of the recorded tree
+of it by comparing the current stores with the immediately preceding group's snapshot.
+A missing ref, a tip that is not a descendant, or a file whose original object is gone
 voids the run (`records_rewritten`). A namespace protected by a branch or tag ruleset is not open to
 the configured refs, which may not lie below `heads/` or `tags/`
 ([verify contracts](verify-contracts.md), "Configuration version 4"); it would be a format change of
@@ -1048,53 +1042,23 @@ the chosen invocation avoids, and it departs from REQ-TEAM-005: a requirement ch
 
 ## History, retention and evidence import
 
-**The index (stage 1b, row M7.6b).** For `node --test`, a scaffold's growth basis is its newest
-green run with record, base plan and every receipt stored and complete, and a plan approval names up
-to two basis scaffolds, `initial` and `previous` ([verify contracts](verify-contracts.md)). So the
-run keeps its history **by package and scaffold digest**: per kept green run the scaffold, the base
-plan, the green record and every step record with the dispatch its receipt names and, for a test
-step, the cases its receipt shows. It is the record `history-index`, which also holds the record
-tips the writing run read. It is not "the base's
-artifact" and not "the nearest ancestor", either of which can be another package's run.
+P derives the selection from the current subject. V executes it and G checks the evidence
+for that run. None of the three jobs imports test counts, approvals or plans from earlier runs.
 
-**Case counts (REQ-VERIFY-016).** P and G independently derive the historical references
-in the server approval. A different approval still fails the plan binding check.
-Case counts describe the current run. The inventory supplies listed counts. For runners
-without list mode the receipts supply the totals. The result reports executed and reused
-cases. A change in count or a missing comparison never requires a separate approval.
-Missing current inventory, failed tests and incomplete receipts still prevent a green record.
+G writes a snapshot of the published record tips into `temrax-history-<attempt>`. The
+`ci-history-run` manifest binds the repository, workflow, job attempt, base and group.
+Its `index` names the digest of the only file, a `record-tips` document. The previous
+format is readable for its tips when the pinned tool changes.
 
-**Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
-artifact `temrax-history-<attempt>` of its own run. G carries the donor's entries still within
-retention and the record tips it read, even without a plan or a verified join. With no donor the
-index starts empty. G adds its own entry only when it judged V verified. Its manifest,
-the record `ci-history-run`, names the run ID, the attempt, B and Q, the run's
-`GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, the index's digest and every record file, which
-travel as `evidence/<sha256>`. A run whose group does not land leaves an index nobody takes, since a
-donor's group commit must be the next run's B.
-The next run takes the index only from a **donor run** for which every one of these holds:
+Only a successful required workflow for the immediately preceding group can supply the
+comparison. G finds its own workflow URL in the platform listing and requires one matching
+run for B. Its latest attempt must have succeeded. The repository, path, workflow URL,
+workflow source, run ID, attempt, group B and its first parent must agree with the manifest.
+A shadow cannot supply the snapshot. The bytes must match the manifest's digests.
 
-- the event is `merge_group` and its head is the next run's own B;
-- the run is a required run of this run's own required workflow: its workflow URL under
-  `required_workflows` (fact 2) is the one this run's own entry at its group commit names;
-- it belongs to this repository, and its path is the required path the active entry names;
-- its source (workflow ref and commit, in the run object and the manifest alike) is what the active
-  entry names, applied to that run. Under the branch pin that is the required path at
-  `refs/heads/main` with the donor's own base, B's first parent; under a pin to a commit, that ref
-  and commit;
-- it is the latest attempt, and it succeeded;
-- the artifact belongs to that run and attempt, and its manifest agrees with the run object on
-  every field.
-
-Another required workflow, a pull request stage run, a repository workflow or a shadow is never a
-donor (fact 13). No identity transition is allowed: when the required path or the entry's source
-changes (a rename, or a repoint), or B has no donor run, the index starts again and every basis is
-`missing`.
-
-**Retention.** Artifacts and logs expire after at most 90 days; the repository may set less. The
-carry-forward keeps the index alive while landings come at least every 90 days; a longer gap makes
-every entry `expired`. Run decisions and logs expire as well, so row M7.9 copies the evidence the
-count needs into the evidence file, with run IDs, attempts and digests.
+Without an eligible previous artifact, for example on the first run or after expiry, G
+starts with the current tips. The comparison cannot detect a rewrite across that gap.
+Each group publishes only the tips it read. The aggregate marker remains independent.
 
 **From Q back to the delivery.** The pull request's `mergeCommit` is Q, and the queue entry read by
 group commit names H and the pull request. The group branch name and the squash title are
@@ -1166,7 +1130,7 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
 - Stage 1b takes the run's workflow ref, workflow commit, pin tag and pin commit together with
-  `--history-out`, a new folder for the history artifact. Without this set, G runs stage 1a.
+  `--history-out`, a new folder for the store snapshot. Without this set, G runs stage 1a.
   When P planned, add `--plan-digest` from P's job output and each `--part-digest` in index
   order for a version 2 plan. Without a plan digest, G refuses part digests, skips collection
   of P and V and leaves verify missing.
