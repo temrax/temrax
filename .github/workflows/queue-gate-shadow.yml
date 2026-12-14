@@ -1,0 +1,282 @@
+# prettier-ignore
+{
+  "name": "queue-gate",
+  "on": {
+    "pull_request": { "types": ["opened", "synchronize", "reopened", "ready_for_review"] },
+    "merge_group": { "types": ["checks_requested"] }
+  },
+  "permissions": {},
+  "jobs": {
+    "plan": {
+      "name": "queue-gate P",
+      "if": "${{ github.event_name == 'merge_group' }}",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 20,
+      "permissions": { "contents": "read", "actions": "read" },
+      "outputs": {
+        "artifact": "${{ steps.plan.outputs.artifact }}",
+        "manifest": "${{ steps.plan.outputs.manifest }}",
+        "planned": "${{ steps.plan.outputs.planned }}",
+        "count": "${{ steps.plan.outputs.count }}",
+        "matrix": "${{ steps.plan.outputs.matrix }}"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": { "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": false }
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
+        },
+        {
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "id": "plan",
+          "name": "Plan the group commit with the pinned tool",
+          "shell": "bash",
+          "env": { "GITHUB_TOKEN": "${{ github.token }}" },
+          "run": "node scripts/queue-gate/v5/main.ts plan"
+        },
+        {
+          "name": "Keep P's plan",
+          "if": "${{ !cancelled() }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-plan-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate-plan",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    },
+    "verify": {
+      "name": "queue-gate V ${{ matrix.index }} of ${{ needs.plan.outputs.count }}",
+      "needs": ["plan"],
+      "if": "${{ github.event_name == 'merge_group' && needs.plan.outputs.planned == 'true' }}",
+      "strategy": {
+        "fail-fast": false,
+        "matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}"
+      },
+      "outputs": {
+        "part1": "${{ matrix.index == 1 && steps.verify.outputs.digest || '' }}",
+        "part2": "${{ matrix.index == 2 && steps.verify.outputs.digest || '' }}",
+        "part3": "${{ matrix.index == 3 && steps.verify.outputs.digest || '' }}",
+        "part4": "${{ matrix.index == 4 && steps.verify.outputs.digest || '' }}",
+        "part5": "${{ matrix.index == 5 && steps.verify.outputs.digest || '' }}",
+        "part6": "${{ matrix.index == 6 && steps.verify.outputs.digest || '' }}",
+        "part7": "${{ matrix.index == 7 && steps.verify.outputs.digest || '' }}",
+        "part8": "${{ matrix.index == 8 && steps.verify.outputs.digest || '' }}"
+      },
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 30,
+      "permissions": {},
+      "steps": [
+        {
+          "id": "planned",
+          "name": "End here unless P planned the group commit",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "env": { "PLANNED": "${{ needs.plan.outputs.planned }}" },
+          "run": "if [ \"$PLANNED\" = true ]; then echo run=true >> \"$GITHUB_OUTPUT\"; else echo run=false >> \"$GITHUB_OUTPUT\"; fi"
+        },
+        {
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115",
+          "with": { "version": "11.9.0" }
+        },
+        {
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "id": "python",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.python.version != '' }}",
+          "uses": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "with": {
+            "python-version": "${{ matrix.tools.python.version }}",
+            "update-environment": false,
+            "token": ""
+          }
+        },
+        {
+          "name": "Take P's plan",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+          "with": {
+            "name": "${{ needs.plan.outputs.artifact }}",
+            "path": "${{ runner.temp }}/queue-gate-plan"
+          }
+        },
+        {
+          "name": "Fetch the workflow's own commit without a token",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "run": "git -C \"$GITHUB_WORKSPACE\" init --quiet . && git -C \"$GITHUB_WORKSPACE\" remote add origin \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" && git -C \"$GITHUB_WORKSPACE\" fetch --quiet --no-tags origin \"$GITHUB_WORKFLOW_SHA\" && git -C \"$GITHUB_WORKSPACE\" checkout --quiet --detach FETCH_HEAD"
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "run": "test \"$(git -C \"$GITHUB_WORKSPACE\" rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "run": "git -C \"$GITHUB_WORKSPACE\" fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "id": "gitleaks",
+          "name": "Verify and install the planned gitleaks archive",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.gitleaks.version != '' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "env": {
+            "VERSION": "${{ matrix.tools.gitleaks.version }}",
+            "DIGEST": "${{ matrix.tools.gitleaks.digest }}"
+          },
+          "run": "archive=\"gitleaks_${VERSION}_linux_x64.tar.gz\"\ncurl --fail --silent --show-error --location --output \"$RUNNER_TEMP/$archive\" \"https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${archive}\"\necho \"$DIGEST  $RUNNER_TEMP/$archive\" | sha256sum --check --strict\nmkdir -p \"$HOME/.temrax/suite/bin\"\ntar --extract --gzip --file \"$RUNNER_TEMP/$archive\" --directory \"$HOME/.temrax/suite/bin\" gitleaks\necho \"tool=gitleaks@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
+          "id": "postgres",
+          "name": "Pull the planned postgres image by digest",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.postgres.version != '' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "env": {
+            "VERSION": "${{ matrix.tools.postgres.version }}",
+            "DIGEST": "${{ matrix.tools.postgres.digest }}"
+          },
+          "run": "docker pull \"postgres:$VERSION@sha256:$DIGEST\"\necho \"tool=postgres@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
+          "id": "pytest",
+          "name": "Check the requirements and install only the pinned wheels",
+          "if": "${{ steps.planned.outputs.run == 'true' && matrix.tools.pytest.version != '' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "env": {
+            "VERSION": "${{ matrix.tools.pytest.version }}",
+            "DIGEST": "${{ matrix.tools.pytest.digest }}",
+            "PYTHON": "${{ steps.python.outputs.python-path }}",
+            "PYTHON_VERSION": "${{ steps.python.outputs.python-version }}",
+            "PYTHON_ACTION": "${{ matrix.tools.python.digest }}"
+          },
+          "run": "lock=\"$RUNNER_TEMP/queue-gate-requirements.txt\"\ngit -C \"$GITHUB_WORKSPACE\" cat-file blob \"$GITHUB_WORKFLOW_SHA:.github/python/requirements.txt\" > \"$lock\"\necho \"$DIGEST  $lock\" | sha256sum --check --strict\nvenv=\"$HOME/.temrax/suite/venv\"\n\"$PYTHON\" -I -m venv \"$venv\"\n\"$venv/bin/python\" -I -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r \"$lock\"\ntest \"$(\"$venv/bin/python\" -I -c 'import pytest; print(pytest.__version__)')\" = \"$VERSION\"\necho \"tool=pytest@$VERSION:$DIGEST python@$PYTHON_VERSION:$PYTHON_ACTION\" >> \"$GITHUB_OUTPUT\""
+        },
+        {
+          "name": "Check out the group commit without Git configuration or attributes that change bytes",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "working-directory": "${{ runner.temp }}",
+          "env": { "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null" },
+          "run": "git init --quiet \"$RUNNER_TEMP/queue-gate-q\" && mkdir -p \"$RUNNER_TEMP/queue-gate-q/.git/info\" && printf '* -text !eol -working-tree-encoding -filter -ident\\n' > \"$RUNNER_TEMP/queue-gate-q/.git/info/attributes\" && git -C \"$RUNNER_TEMP/queue-gate-q\" fetch --quiet --no-tags \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\" \"$GITHUB_SHA\" && git -C \"$RUNNER_TEMP/queue-gate-q\" checkout --quiet --detach FETCH_HEAD && test \"$(git -C \"$RUNNER_TEMP/queue-gate-q\" rev-parse HEAD)\" = \"$GITHUB_SHA\""
+        },
+        {
+          "name": "Run P's obligations with the pinned tool",
+          "if": "${{ steps.planned.outputs.run == 'true' }}",
+          "shell": "bash",
+          "id": "verify",
+          "env": {
+            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
+            "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
+            "QUEUE_GATE_INDEX": "${{ matrix.index }}",
+            "QUEUE_GATE_FILES": "${{ matrix.files }}",
+            "QUEUE_GATE_TOOLS": "${{ steps.gitleaks.outputs.tool }} ${{ steps.postgres.outputs.tool }} ${{ steps.pytest.outputs.tool }}"
+          },
+          "run": "node scripts/queue-gate/v5/main.ts verify"
+        },
+        {
+          "name": "Keep V's run",
+          "if": "${{ !cancelled() && steps.planned.outputs.run == 'true' }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-verify-${{ github.run_attempt }}-${{ matrix.index }}-of-${{ needs.plan.outputs.count }}",
+            "path": "${{ runner.temp }}/queue-gate-verify",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    },
+    "gate": {
+      "name": "queue-gate",
+      "needs": ["plan", "verify"],
+      "if": "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 20,
+      "permissions": { "contents": "read", "actions": "read", "pull-requests": "read" },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": { "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": false }
+        },
+        {
+          "name": "Verify the checked-out commit is the workflow's own commit",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$GITHUB_WORKFLOW_SHA\""
+        },
+        {
+          "name": "Fetch the commit under test and main as Git objects only",
+          "shell": "bash",
+          "run": "git fetch --no-tags --quiet origin \"$GITHUB_SHA\" +refs/heads/main:refs/remotes/origin/main"
+        },
+        {
+          "uses": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
+        },
+        {
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": { "node-version": "26.13.1" }
+        },
+        {
+          "name": "Run the queue gate wrapper",
+          "shell": "bash",
+          "env": {
+            "GITHUB_TOKEN": "${{ github.token }}",
+            "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
+            "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
+            "QUEUE_GATE_RESULT": "${{ needs.verify.result }}",
+            "QUEUE_GATE_PARTS": "${{ toJSON(needs.verify.outputs) }}"
+          },
+          "run": "node scripts/queue-gate/v5/main.ts"
+        },
+        {
+          "name": "Keep the output of the queue run",
+          "if": "${{ !cancelled() && github.event_name == 'merge_group' }}",
+          "continue-on-error": true,
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "queue-gate-attempt-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate",
+            "if-no-files-found": "ignore"
+          }
+        },
+        {
+          "name": "Keep the history of the queue run",
+          "if": "${{ !cancelled() && github.event_name == 'merge_group' }}",
+          "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          "with": {
+            "name": "temrax-history-${{ github.run_attempt }}",
+            "path": "${{ runner.temp }}/queue-gate-history",
+            "if-no-files-found": "ignore"
+          }
+        }
+      ]
+    }
+  }
+}
