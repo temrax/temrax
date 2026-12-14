@@ -44,7 +44,7 @@ const own = (file: string) => {
 };
 
 type Workflow = Record<string, any>;
-const required = own('.github/workflows/queue-gate-shadow.yml')!;
+const required = own(REQUIRED_PATH)!;
 const workflowText = required.toString('utf8');
 const workflow = (): Workflow =>
   parseExactJson(workflowText.slice('# prettier-ignore\n'.length)) as Workflow;
@@ -55,7 +55,7 @@ const PLANNED = "${{ steps.planned.outputs.run == 'true' }}";
 
 const graph = launcherGraph(SELF, own, readModule, true);
 
-test('the shadow workflow starts version 5 and its graph reads whole', () => {
+test('the required workflow starts version 5 and its graph reads whole', () => {
   assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   assert.deepEqual(graph.reasons, []);
   assert.ok(graph.files.every((file) => file.startsWith('scripts/queue-gate/v5/')));

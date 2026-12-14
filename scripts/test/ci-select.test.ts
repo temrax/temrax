@@ -554,8 +554,8 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
   'scripts/test/observation-trigger.test.ts': 'lists its temporary folders',
   'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
-  'scripts/test/queue-gate-v4-gegenprobe.test.ts':
-    'lists scripts/queue-gate/v4/, the wrapper it checks, which it names',
+  'scripts/test/queue-gate-v5-workflow.test.ts':
+    'lists scripts/queue-gate/v5/, the wrapper it checks, which it names',
   'scripts/test/pinned-gate-required-gegenprobe.test.ts':
     'lists the launcher folder below its own temporary state folder',
   'scripts/test/config-version-guard.test.ts':

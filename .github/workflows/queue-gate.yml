@@ -47,7 +47,7 @@
           "name": "Plan the group commit with the pinned tool",
           "shell": "bash",
           "env": { "GITHUB_TOKEN": "${{ github.token }}" },
-          "run": "node scripts/queue-gate/v4/main.ts plan"
+          "run": "node scripts/queue-gate/v5/main.ts plan"
         },
         {
           "name": "Keep P's plan",
@@ -200,7 +200,7 @@
             "QUEUE_GATE_FILES": "${{ matrix.files }}",
             "QUEUE_GATE_TOOLS": "${{ steps.gitleaks.outputs.tool }} ${{ steps.postgres.outputs.tool }} ${{ steps.pytest.outputs.tool }}"
           },
-          "run": "node scripts/queue-gate/v4/main.ts verify"
+          "run": "node scripts/queue-gate/v5/main.ts verify"
         },
         {
           "name": "Keep V's run",
@@ -253,7 +253,7 @@
             "QUEUE_GATE_RESULT": "${{ needs.verify.result }}",
             "QUEUE_GATE_PARTS": "${{ toJSON(needs.verify.outputs) }}"
           },
-          "run": "node scripts/queue-gate/v4/main.ts"
+          "run": "node scripts/queue-gate/v5/main.ts"
         },
         {
           "name": "Keep the output of the queue run",
