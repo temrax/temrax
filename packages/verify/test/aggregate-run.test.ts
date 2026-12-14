@@ -15,7 +15,7 @@ import {
   startAggregate,
 } from '../src/index.ts';
 import { recorded } from './support/verification-cases.ts';
-import { decisions, withTeamApprovals } from './support/approved.ts';
+import { decisions } from './support/approved.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
 import { buildStep, testStep, toyGroups } from './support/world.ts';
 
@@ -96,15 +96,11 @@ const host = '3'.repeat(64);
 
 async function aggregateWorld(
   context: Parameters<typeof verificationWorld>[0],
-  mode?: 'required' | 'observing' | 'team',
+  mode?: 'required' | 'observing',
 ) {
   const world = await verificationWorld(
     context,
-    mode === 'team'
-      ? withTeamApprovals
-      : mode
-        ? { configuration, verify: { effectLevel: mode } }
-        : {},
+    mode ? { configuration, verify: { effectLevel: mode } } : {},
   );
   const { toy, base, head } = world.world;
   const repository = { repository: toy.repository, git: toy.git };
@@ -167,8 +163,8 @@ test('a green run over the whole window moves the marker to its candidate', asyn
   assert.deepEqual([status.since, status.merges, status.recommended], [head, [], false]);
 });
 
-test('a green run whose approval excluded a group checked less than the window: the marker stays', async (t) => {
-  const { world, markers, start } = await aggregateWorld(t, 'team');
+test('a single-user aggregate refuses an exclusion before execution and leaves the marker', async (t) => {
+  const { world, markers, start } = await aggregateWorld(t);
   const answer = inventoryAnswer(world.world.plan);
   const { scaffold } = await world.approveCounted(answer);
   const narrowed = await world.world.approve(
@@ -180,7 +176,11 @@ test('a green run whose approval excluded a group checked less than the window: 
   assert.equal(started.outcome, 'started');
   if (started.outcome !== 'started') return;
   const verification = await world.verify(answer, narrowed, passing(), undefined, run);
-  assert.equal(verification.result.verdict, 'passed');
+  assert.equal(verification.result.verdict, 'blocked');
+  assert.deepEqual(verification.admission, { outcome: 'refused', reason: 'unsupported_mode' });
+  assert.equal(verification.execution, null);
+  assert.equal(verification.green, null);
+  assert.equal(readGreenPointer(world.journalRoot, run), null);
   const end = await finishAggregate({
     markers,
     store: world.store,
@@ -191,7 +191,7 @@ test('a green run whose approval excluded a group checked less than the window: 
     token: started.token,
     green: verification.green,
   });
-  assert.deepEqual(end, { outcome: 'kept', reason: 'narrowed' });
+  assert.deepEqual(end, { outcome: 'kept', reason: 'not_green' });
   const marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
 });
