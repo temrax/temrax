@@ -554,7 +554,6 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
   'scripts/test/observation-trigger.test.ts': 'lists its temporary folders',
   'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
-  'scripts/test/self-hosting.test.ts': 'lists the package folders, which it names',
   'scripts/test/queue-gate-v4-gegenprobe.test.ts':
     'lists scripts/queue-gate/v4/, the wrapper it checks, which it names',
   'scripts/test/pinned-gate-required-gegenprobe.test.ts':
@@ -601,7 +600,7 @@ test('guard: every test-side file that lists the repository is a repository read
 
 test('real tree: documents run their contract tests on Linux, never Windows', () => {
   for (const [file, expected] of [
-    ['README.md', ['scripts/test/self-hosting.test.ts']],
+    ['README.md', []],
     ['docs/glossary.md', ['test/glossary.test.mjs']],
     [
       'docs/architecture/adr/0001-stacks.md',
