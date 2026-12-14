@@ -19,10 +19,3 @@
 ## Owner words
 
 <verbatim in the original language, with an English translation | none>
-
-## Measurement
-
-Size <S, M, L> · start to merge <min> · ready for review to merge <min> · owner waiting <min> ·
-rounds <n> · findings <blocker/major/minor> · review cost <USD> · CI <min>
-
-Observer: posted after the landing by the collection where the host switches it on; nothing to write here
