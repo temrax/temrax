@@ -24,7 +24,7 @@ cannot demonstrate enforcement.
   ```text
   node scripts/checked-gh.ts pr create --draft --head <branch> --base main --title <title> --body-file <file>
   node scripts/checked-gh.ts pr ready <number>
-  node scripts/pinned-gate.ts --pull-request <number> --expected-head <head> --repository <records> --contract <file> --green <digest> --tool <pinned-clone>
+  node scripts/pinned-gate.ts --pull-request <number> --expected-head <head> --repository <records> --contract <file> --tool <pinned-clone>
   ```
 
   Run these at the draft, ready and submission steps respectively. Record only the

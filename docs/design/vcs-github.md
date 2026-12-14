@@ -224,7 +224,7 @@ Team projects always use the launcher, including those with only a required
 `queue-gate` record. Both actors follow the [same procedure](../delivery/github-team.md).
 The app path uses the installation adapter for signing, repository selection, viewer
 checks and GraphQL. Its HTTP transport retains the same installation headers in memory
-for GitHub's Markdown renderer, draft creation and admission reads. Only the checked
+for draft creation and admission reads. Only the checked
 body goes to the draft endpoint. The ready mutation uses the pull request node read
 from the origin repository. Before submission the checked client reads the viewer
 again and checks the full bot login against the search list. Both paths bind the
@@ -234,7 +234,7 @@ enqueue to the expected head.
 
 ```text
 node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <records>
-     --contract <file> --green <digest> --tool <pinned clone> [--git <file>]
+     --contract <file> --tool <pinned clone> [--git <file>]
      [--gh <file> | --github-app-id <id> --github-app-key <absolute-file>]
 ```
 
