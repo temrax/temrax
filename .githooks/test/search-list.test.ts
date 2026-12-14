@@ -56,7 +56,21 @@ test('Windows profile paths are private and environment variable names are ordin
     const folder = ['C:', 'Users', 'someone', 'Documents'].join(separator);
     assert.equal(scanText(list, folder, 'text')[0]?.ruleClass, 'Z5');
   }
-  assert.deepEqual(scanText(list, ['LOCAL', 'APP', 'DATA'].join(''), 'text'), []);
+  const profileFolder = ['App', 'Data'].join('');
+  for (const profile of [
+    ['/c', 'Users', 'someone', profileFolder, 'Local'].join('/'),
+    ['/cygdrive/c', 'Users', 'someone', 'Documents'].join('/'),
+    ['', 'Users', 'someone', profileFolder, 'Local'].join('\\'),
+  ]) {
+    assert.equal(scanText(list, profile, 'text')[0]?.ruleClass, 'Z5');
+  }
+  for (const name of [
+    profileFolder,
+    'LOCAL' + profileFolder.toUpperCase(),
+    ['Ubuntu', '22.04'].join('-'),
+  ]) {
+    assert.deepEqual(scanText(list, name, 'text'), []);
+  }
 });
 
 test('a zero-length match is a hit and cannot be an exception', () => {

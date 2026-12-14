@@ -11,8 +11,9 @@ Z0 - \b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}
 # Z2 host names
 Z2 - \bDESKTOP-[A-Z0-9]{5,}
 
-# Z5 Windows profile paths
-Z5 i \b[A-Z]:[\\/]+Users\b
+# Z5 Windows profile paths, including shell drive mounts and drive-relative profiles
+Z5 i (?:\b[A-Z]:[\\/]+|/(?:cygdrive/)?[a-z]/)Users\b
+Z5 i \bUsers[\\/]+[^\\/]+[\\/]+App[D]ata\b
 
 # Z6 WSL mounts and home paths
 Z6 - /mnt/[a-z]/
