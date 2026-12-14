@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { renderedText, renderBody } from '../rendered-markdown.ts';
 import { HookBlocked } from '../../.githooks/lib/process.ts';
 import { PUBLIC_LIST_FOLDER, loadSearchList } from '../../.githooks/lib/search-list.ts';
 import {
@@ -135,7 +134,6 @@ interface Fixture {
   /** The admission reads, in order: `runs at <clock>` and `jobs of <run id>`. */
   readonly looks: string[];
   readonly clock: number;
-  readonly renders: string[];
   writeText(name: string, content: string): string;
   run(args: readonly string[], account?: MergingAccount): number;
   /** The submit of pull request 7 at the expected head, as the gate launcher calls it. */
@@ -149,7 +147,6 @@ const FILE_OPTIONS = ['--body-file'];
 function fixture(
   t: TestContext,
   options: {
-    render?: (text: string) => string;
     readSubmit?: () => string;
     postStatus?: number;
     /** The runs answer at each look; the last one repeats. Default: one green admission run. */
@@ -167,13 +164,11 @@ function fixture(
     privateFile: writePrivateList(path.join(folder, 'private')),
   });
   const calls: GhCall[] = [];
-  const renders: string[] = [];
   const output: string[] = [];
   const looks: string[] = [];
   let clock = 0;
   return {
     folder,
-    renders,
     calls,
     output,
     looks,
@@ -223,14 +218,6 @@ function fixture(
             }),
         };
       },
-      renderMarkdown(text, target) {
-        assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
-        renders.push(text);
-        return (
-          options.render?.(text) ??
-          `<p>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</p>`
-        );
-      },
       readSubmitState: options.readSubmit ?? (() => submitAnswer()),
       readAdmissionRuns(head, target) {
         assert.equal(head, COMMIT);
@@ -271,14 +258,14 @@ test('a pull request text with a blocked name is rejected; list and rule are nam
   const printed = f.output.join('\n');
   assert.match(printed, /blocked: private list rule line 2 \[Z3\] in text body\.md line 3/);
   assert.match(printed, /nothing posted/);
-  assert.deepEqual(f.renders, []);
   assert.doesNotMatch(printed, new RegExp(PRIVATE_WORD, 'i'));
   assert.doesNotMatch(printed, /Written with/);
 });
 
 test('a clean text reaches gh unchanged, through a checked copy that is removed afterwards', (t) => {
   const f = fixture(t);
-  const text = '## Summary\n\nA clean body with ümlauts and `code`.\r\nSecond line.\n';
+  const text =
+    '## Summary\n\nA clean body with ümlauts and `code`.\r\n\r\n| A | B |\r\n| --- | --- |\r\n| a | b |\r\n';
   const body = f.writeText('body.md', text);
 
   const status = f.run([
@@ -293,7 +280,6 @@ test('a clean text reaches gh unchanged, through a checked copy that is removed 
 
   assert.equal(status, 0);
   assert.equal(f.calls.length, 1);
-  assert.deepEqual(f.renders, ['Add a feature', text]);
   const [call] = f.calls;
   assert.ok(call);
   assert.deepEqual(call.args.slice(0, 5), [
@@ -333,6 +319,14 @@ test('the command builds the gh call of each verb itself', () => {
     ],
   ];
   for (const [args, ghArgs] of plans) assert.deepEqual(planCall(args).ghArgs, ghArgs);
+});
+
+test('closing a withdrawn pull request cannot publish a comment or delete its branch', () => {
+  const args = ['pr', 'close', '7'];
+  assert.deepEqual(planCall(args).ghArgs, args);
+  for (const extra of [['--comment', 'text'], ['--delete-branch'], ['--repo', 'another/project']]) {
+    assert.throws(() => planCall([...args, ...extra]), CommandRefused);
+  }
 });
 
 test('a blocked name in the title is rejected', (t) => {
@@ -379,85 +373,6 @@ test('review, edit and issue comment bodies are checked like pull request bodies
   assert.deepEqual(f.calls[0]?.args, ['pr', 'update-branch', '--repo=github.com/o/r', '7']);
 });
 
-test('rendered titles and bodies reject earlier rendering findings', (t) => {
-  const first = PRIVATE_WORD[0]!;
-  const tail = PRIVATE_WORD.slice(1);
-  const token = fakeGithubToken();
-  const rows = [
-    [
-      'decimal reference',
-      `&#${String(first.charCodeAt(0)).padStart(5, '0')};${tail}`,
-      PRIVATE_WORD,
-    ],
-    ['hex reference', `&#x${first.charCodeAt(0).toString(16)};${tail}`, PRIVATE_WORD],
-    ['invisible character', `${first}\u200b${tail}`, `${first}\u200b${tail}`],
-    ['named soft hyphen', `${first}&shy;${tail}`, `${first}\u00ad${tail}`],
-    ['named slash', 'see &sol;home&sol;someone&sol;', ['see ', 'home', 'someone', ''].join('/')],
-    ['inline formatting', `${first}**${tail}**`, `${first}<strong>${tail}</strong>`],
-    ['secret in rendered text', 'formatted token', token],
-    ...['href', 'src', 'alt', 'title'].map((name) => [
-      name,
-      'a link',
-      `<a ${name}="${PRIVATE_WORD}">link</a>`,
-    ]),
-  ] as const;
-  for (const [label, source, html] of rows) {
-    assert.ok(source && html);
-    const f = fixture(t, {
-      render: (text) => (text === source ? `<p>${html}</p>` : '<p>clean</p>'),
-    });
-    const body = f.writeText('body.md', source);
-    assert.equal(f.run(['pr', 'comment', '7', '--body-file', body]), EXIT_FINDINGS, label);
-    assert.equal(f.run(['pr', 'edit', '7', '--title', source]), EXIT_FINDINGS, label);
-    assert.deepEqual(f.renders, [source, source]);
-    assert.equal(f.calls.length, 0);
-    assert.match(
-      f.output.join('\n'),
-      label === 'secret in rendered text' ? /gitleaks rule github-pat/ : /blocked: .* rule line/,
-    );
-    assert.ok(!f.output.join('\n').includes(PRIVATE_WORD));
-    assert.ok(!f.output.join('\n').includes(token));
-  }
-});
-
-test('unexpected render replies and lookup failures refuse publication', (t) => {
-  for (const html of [
-    '',
-    'invalid response',
-    '<p>unfinished',
-    '<p>&nbsp;</p>',
-    '<p title="&sol;">x</p>',
-    '<p>&#x110000;</p>',
-    '<p><em>x</p>',
-    '<html></html>',
-  ]) {
-    const f = fixture(t, { render: () => html });
-    assert.throws(() => f.run(['pr', 'edit', '7', '--title', 'Hello']), HookBlocked);
-    assert.equal(f.calls.length, 0);
-  }
-  const f = fixture(t, {
-    render: () => {
-      throw new HookBlocked('render failed');
-    },
-  });
-  assert.throws(() => f.run(['pr', 'edit', '7', '--title', 'Hello']), HookBlocked);
-  assert.equal(f.calls.length, 0);
-  for (const response of [
-    'HTTP/2.0 503 Error\r\nContent-Type: text/html\r\n\r\n<p>x</p>',
-    'HTTP/2.0 200 OK\nContent-Type: application/json\n\n{}',
-    'no headers',
-  ]) {
-    assert.throws(() => renderBody(response), HookBlocked);
-  }
-});
-
-test('rendered output decodes only one HTML layer in text and quoted attributes', () => {
-  const html = '<p title="a > b &amp; c">&lt;&gt;&quot;&#39;&#x41;&amp;sol;</p>';
-  const extracted = renderedText(html, 'source');
-  assert.ok(extracted.includes(`<>"'A&sol;`));
-  assert.ok(extracted.includes('a > b & c'));
-});
-
 test('pr merge is refused in every form before anything is read: no direct merge exists', (t) => {
   const f = fixture(t, {
     readSubmit: () => {
@@ -475,7 +390,6 @@ test('pr merge is refused in every form before anything is read: no direct merge
         error instanceof CommandRefused && /pr merge is refused/.test(error.message),
     );
   assert.equal(f.calls.length, 0);
-  assert.deepEqual(f.renders, []);
   assert.deepEqual(f.output, []);
   // Its twin: the queue's entrance runs.
   assert.equal(fixture(t).run(SUBMIT), 0);
@@ -892,12 +806,7 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
     stub,
     [
       '#!/bin/sh',
-      'if [ "$1" = api ]; then',
-      '  [ "$*" = "api --hostname=github.com --method POST markdown --include --header Accept: text/html --input -" ] || exit 2',
-      `  node -e 'const r=JSON.parse(require("fs").readFileSync(0)); if(r.context!=="o/r" || r.mode!=="gfm" || !["T","clean body\\n"].includes(r.text)) process.exit(1)' || exit 2`,
-      '  printf "HTTP/2.0 200 OK\\\\r\\\\nContent-Type: text/html;charset=utf-8\\\\r\\\\n\\\\r\\\\n<p>clean</p>"',
-      '  exit 0',
-      'fi',
+      'if [ "$1" = api ]; then exit 2; fi',
       `printf '%s\\n' "$@" > "${record}"`,
       'for last; do :; done',
       `cat "\${last#--body-file=}" >> "${record}"`,

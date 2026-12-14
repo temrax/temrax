@@ -109,16 +109,12 @@ const OBJECT_NOT_COMMIT = 'object-not-commit | ref | -';
 
 type Scope = 'whole list' | 'general rules only';
 
-function scan(text: string, scope: Scope, squashSuffix: boolean): string[] {
+function scan(text: string, scope: Scope): string[] {
   const rules = scope === 'whole list' ? [...PRIVATE_RULES, ...GENERAL_RULES] : GENERAL_RULES;
   const hits: string[] = [];
-  text.split('\n').forEach((line, index) => {
+  text.split('\n').forEach((line) => {
     for (const rule of rules) {
-      // "In a commit message, the pull request number class (Z10) skips exactly that suffix, once,
-      // at the end of line 1; every other rule still reads it."
-      const skip = squashSuffix && index === 0 && rule.ruleClass === 'Z10';
-      const read = skip ? line.replace(/ \(#[0-9]+\)$/, '') : line;
-      if (rule.pattern.test(read)) hits.push(`${rule.list} [${rule.ruleClass}]`);
+      if (rule.pattern.test(line)) hits.push(`${rule.list} [${rule.ruleClass}]`);
     }
     if (GITLEAKS_SHAPE.test(line)) hits.push('gitleaks');
   });
@@ -178,9 +174,9 @@ function judgeTag(tag: TagSpec, where: string, own: OwnIdentity, hits: Set<strin
   // and the `tagger` line directly after `tag`, against the search list and gitleaks (place
   // `header of tag <id>`); a `tagger` line anywhere else is such a further header"
   fields.forEach((field, index) => {
-    if (field.key === 'tag') add(scan(field.value, 'whole list', false), 'name in tag');
+    if (field.key === 'tag') add(scan(field.value, 'whole list'), 'name in tag');
     const further = !['object', 'type', 'tag'].includes(field.key) && index !== taggerIndex;
-    if (further) add(scan(field.line, 'whole list', false), 'header of tag');
+    if (further) add(scan(field.line, 'whole list'), 'header of tag');
   });
   // "A tag object without a `tagger` line directly after its `tag` header, or with a tagger line
   // not in Git's form ..., fails that rule; such a line is scanned whole against the whole search
@@ -191,7 +187,7 @@ function judgeTag(tag: TagSpec, where: string, own: OwnIdentity, hits: Set<strin
     hits.add(`${NOREPLY_RULE} | tagger of tag | ${where}`);
   } else if (form === null) {
     hits.add(`${NOREPLY_RULE} | tagger of tag | ${where}`);
-    add(scan(tagger.line, 'whole list', false), 'tagger of tag');
+    add(scan(tagger.line, 'whole list'), 'tagger of tag');
   } else {
     const [, name = '', address = ''] = form;
     if (!isNoreplyAddress(address)) hits.add(`${NOREPLY_RULE} | tagger of tag | ${where}`);
@@ -200,15 +196,10 @@ function judgeTag(tag: TagSpec, where: string, own: OwnIdentity, hits: Set<strin
     // exactly equal to `user.name` with the own address, is identity metadata in the same way"
     const ownAddress = address.toLowerCase() === own.email.toLowerCase();
     const ownName = ownAddress && name === own.name;
-    add(
-      scan(address, ownAddress ? 'general rules only' : 'whole list', false),
-      'tagger address of tag',
-    );
-    add(scan(name, ownName ? 'general rules only' : 'whole list', false), 'tagger name of tag');
+    add(scan(address, ownAddress ? 'general rules only' : 'whole list'), 'tagger address of tag');
+    add(scan(name, ownName ? 'general rules only' : 'whole list'), 'tagger name of tag');
   }
-  // "the message, everything after the headers (a signature appended to it included) ...; the
-  // squash suffix exemption of commit messages does not apply to it"
-  add(scan(tag.message, 'whole list', false), 'message of tag');
+  add(scan(tag.message, 'whole list'), 'message of tag');
 }
 
 function oracle(plan: PushPlan): Verdict {
@@ -233,7 +224,7 @@ function oracle(plan: PushPlan): Verdict {
   // "in addition to the commits the push brings, which are checked as before"; a lightweight tag
   // "is checked like any ref to a commit, unchanged".
   if (!plan.destinationHolds) {
-    for (const rule of scan(plan.commitMessage, 'whole list', true)) {
+    for (const rule of scan(plan.commitMessage, 'whole list')) {
       hits.add(`${rule} | commit | commit`);
     }
   }
@@ -615,15 +606,6 @@ describe('tag message', () => {
   test('twin: the same value without the token separator passes', (t) => {
     const near = fakeGithubToken().replace('_', ' ');
     check(t, { chain: [rawTag({ message: `Release one\n\nSee ${near}\n` })], secrets: [near] });
-  });
-
-  test('a squash suffix at the end of line 1 of a tag message is a hit', (t) => {
-    const suffix = ` (#${String(1000 + Math.floor(Math.random() * 9000))})`;
-    check(t, { chain: [rawTag({ message: `Ship the release${suffix}\n` })] });
-  });
-  test('twin: the same line as a commit message under a lightweight tag passes', (t) => {
-    const suffix = ` (#${String(1000 + Math.floor(Math.random() * 9000))})`;
-    check(t, { chain: [], commitMessage: `Ship the release${suffix}\n` });
   });
 
   test('a signature appended to the message is read with it', (t) => {

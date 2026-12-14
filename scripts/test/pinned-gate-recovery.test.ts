@@ -41,7 +41,6 @@ const GIT =
     : '/usr/bin/git';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
-const GREEN = 'b'.repeat(64);
 /** The queue gate's required file and the wrapper it starts, unchanged in every commit. */
 const WRAPPER = [
   REQUIRED_PATH,
@@ -271,7 +270,6 @@ function world(
       expectedHead: heads.repair,
       repository: records,
       contract: join(root, 'contract.json'),
-      green: GREEN,
       tool: baseTool,
       precedingTool: null,
       git: GIT,

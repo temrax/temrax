@@ -50,7 +50,6 @@ const GIT =
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
 const HEAD = 'a'.repeat(40);
-const GREEN = 'b'.repeat(64);
 
 const environment = (): NodeJS.ProcessEnv => {
   const clean: NodeJS.ProcessEnv = {};
@@ -178,7 +177,6 @@ function world(
       expectedHead: HEAD,
       repository: records,
       contract: join(root, 'contract.json'),
-      green: GREEN,
       tool,
       precedingTool: null,
       git: GIT,
@@ -281,9 +279,6 @@ function desk(
         };
       },
       readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-      renderMarkdown: () => {
-        throw new Error('nothing is rendered');
-      },
       readSubmitState: () => submitAnswer(tips[Math.min(record.reads++, tips.length - 1)]!),
       readAdmissionRuns: () => GREEN_RUNS,
       readRunJobs: () => GREEN_JOBS,
@@ -336,7 +331,7 @@ test('a known pin: the pinned gate runs after today checks, then the expected he
     '--contract',
     join(w.root, 'contract.json'),
     '--green',
-    GREEN,
+    '0'.repeat(64),
     '--git',
     GIT,
     '--gh',
@@ -472,8 +467,6 @@ test('the command line is an allow-list of checked values; nothing is passed thr
     absolute,
     '--contract',
     absolute,
-    '--green',
-    GREEN,
     '--tool',
     absolute,
   ];
@@ -484,7 +477,7 @@ test('the command line is an allow-list of checked values; nothing is passed thr
     [...good, '--checkout', absolute],
     [...good, '--pull-request', '8'],
     good.map((value) => (value === HEAD ? 'abc' : value)),
-    good.map((value) => (value === GREEN ? 'x' : value)),
+    [...good, '--green', 'a'.repeat(64)],
     good.map((value) => (value === '7' ? '0' : value)),
     good.map((value) => (value === absolute ? 'relative' : value)),
     good.slice(2),

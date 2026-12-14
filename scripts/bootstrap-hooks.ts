@@ -37,7 +37,6 @@ const HOOK_RUNTIME = [
   'lib/report.ts',
   'lib/search-list.ts',
   'lists/general.txt',
-  'lists/exceptions.txt',
 ] as const;
 const HOOKS_PATH_KEY = 'core.hooksPath';
 const PRIVATE_CHECK_KEY = 'temrax.privateCheck';

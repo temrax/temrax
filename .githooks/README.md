@@ -52,16 +52,8 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
   commit without a parent, so a walk Git cuts short (a shallow boundary) refuses the update instead
   of hiding a commit. On every other ref that identity stays refused like any address that is no
   `noreply` address;
-- every record blob is checked like any file: its name and content against the search list and
-  gitleaks, with one exemption. A verdict or role result names its router job by a UUID Temrax
-  makes itself (`job.id`), which is no session or thread identifier. So on `refs/temrax/verdicts`
-  and `refs/temrax/results`, when a blob is exactly a record of that store's kind (exact UTF-8, read
-  by the record reader, its canonical text), a match of the UUID class (Z12) that lies wholly inside
-  the value of `job.id` is not a hit, for the general and the private part alike. The same UUID
-  anywhere else in the blob, a blob that is not exactly such a record, another ref, every other
-  rule class and gitleaks are checked as before. For this the hook loads the record reader from
-  `packages/schema/src/`: a change there changes the hook too, which is why `packages/schema` is
-  in the review paths of the configuration.
+- the hook checks the name and full content of every record blob with the search list and
+  gitleaks, just as it checks ordinary files.
 
 For every ref, the record refs included, the pushed object must be a commit, or for a branch or tag
 an annotated tag of one (`object-not-commit`): a ref to a blob or a tree would bring content no
@@ -77,8 +69,7 @@ on down to the commit. Each tag object is checked whether or not the destination
 and in addition to the commits the push brings, which are checked as before:
 
 - the message, everything after the headers (a signature appended to it included), against the
-  search list (general and private part) and gitleaks; the squash suffix exemption of commit
-  messages does not apply to it;
+  search list (general and private part) and gitleaks;
 - the tag's own name in its `tag` header (place `name in tag <id>`), and every header line beyond
   `object`, `type`, `tag` and the `tagger` line directly after `tag` (place `header of tag <id>`),
   against the search list and gitleaks; a `tagger` line anywhere else is such a further header;
@@ -116,19 +107,17 @@ commit, unchanged.
 push to an empty destination would, without the tag objects (Annotated tags); CI runs it over the
 whole history with the general part.
 
-GitHub ends the subject of a squash merge with ` (#<number>)`. In a commit message, the pull
-request number class (Z10) skips exactly that suffix, once, at the end of line 1; every other rule
-still reads it, and the same text anywhere else is a hit.
-
 ## Search list
+
+The shared rules cover secret patterns, host and home paths, and private addresses. Put project
+names and internal ticket prefixes in the private list. Pull request numbers and UUIDs alone
+are ordinary text. All fields of a record and all lines of a message receive the same checks.
 
 - `lists/general.txt`: the general part, patterns only, one rule per line:
   `<class> <flags> <pattern>` with flags `i` or `-` and a JavaScript regular expression.
-- `lists/exceptions.txt`: literal words with a reason; a general match whose full text is listed
-  is not a hit. A ticket-class (Z8) match inside a full requirement ID (`REQ-`, a prefix of two to
-  five capitals, three digits) is not a hit either; the bare form still is.
 - A private part is read when the local Git key `temrax.privateCheck` names a file in the same
-  format. Its folder may also hold a `general.txt` and an `exceptions.txt`. With the key unset
+  format. Its folder may also hold extra general rules in `general.txt` and exact exceptions
+  to general matches in `exceptions.txt`, one word and reason per line. With the key unset
   only the general part runs; with the key set and its file missing, every hook blocks. Private
   rules never take exceptions. Output names the private files by fixed labels (`private list`,
   `private general list`, `private exceptions`), never by their file names.
@@ -157,6 +146,7 @@ node scripts/checked-gh.ts pr edit <number> [--title "<title>"] [--body-file <fi
 node scripts/checked-gh.ts pr comment <number> --body-file <file>
 node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes [--body-file <file>]
 node scripts/checked-gh.ts pr ready <number>
+node scripts/checked-gh.ts pr close <number>
 node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
 node scripts/checked-gh.ts issue comment <number> --body-file <file>
@@ -165,12 +155,9 @@ node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 ```
 
 Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
-refused. The command checks all raw text locally before sending any title, branch name or body to the
-repository's Markdown render endpoint. This endpoint does not publish. Text nodes and the
-href, src, alt and title attributes in its HTML pass through the search list and gitleaks.
-A failed render or unexpected response blocks publication. There is no generic
-API write: each write agents need is a verb of its own. `gh` gets a checked copy of each body file by a short
-relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
+refused. The command checks the original arguments and body bytes locally before publishing.
+It does not render Markdown or inspect the resulting HTML. Each supported write has its own verb.
+`gh` receives a checked copy of each body file by a short relative path and never gets a terminal to prompt on. Its output is passed on line by line, and a
 line that hits the search list is withheld. A merge is always a squash merge; each invocation reads the pull request state first. An already merged pull request succeeds without a second merge. For an open pull request the command checks the display name of the
 merging account on the host of the target repository, which a squash merge writes as author name,
 and refuses the merge on a hit without printing the name. `pr submit` marks a draft ready and puts exactly the expected head into the merge queue of `main` (GraphQL `enqueuePullRequest` with `expectedHeadOid`), after the same account check, and only when the admission `ci-gate` of that head is green: the one job of that name in the latest attempt of the newest `pull_request` run of `ci.yml` for the pull request's head commit, branch and repository. It waits up to five minutes for a running or not yet started admission run and refuses a red one with its link; a head already queued or a merged pull request changes nothing, and another head on the pull request or in the queue is refused. There is no `--admin`. Exit codes: that of `gh` when it ran,
