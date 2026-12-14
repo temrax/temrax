@@ -6,6 +6,7 @@
 // open gate. Repositories, records, entries and accounts are invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { TestContext } from 'node:test';
 import {
   baseConfiguration,
@@ -78,11 +79,22 @@ interface WorldOptions {
   readonly mainMove?: Readonly<Record<string, string | null>>;
   /** Write the operator's contract choice for H. */
   readonly choose?: boolean;
+  readonly singleUser?: boolean;
 }
 
 export async function queueWorld(t: TestContext, options: WorldOptions = {}) {
   const repository = gateRepository(t, {
-    ...(options.config === undefined ? {} : { config: options.config }),
+    config: options.singleUser
+      ? options.config
+      : {
+          gateEffect: 'required',
+          ...options.config,
+          extra: {
+            operation: teamProject.operation,
+            delivery: teamProject.delivery,
+            ...options.config?.extra,
+          },
+        },
     delivery: options.delivery ?? DELIVERY,
   });
   const { head } = repository;
@@ -145,9 +157,16 @@ export async function queueWorld(t: TestContext, options: WorldOptions = {}) {
     input,
     run: (seams: Partial<QueueRunInput> = {}) => judgeQueueRun(input(seams)),
     /** A verdict on (B, H) unless the options name another pair. */
-    addVerdict: async (fields: VerdictOptions = {}) =>
-      (await verdicts.add(verdict({ repository: NAME, pullRequest: PULL, base, head, ...fields })))
-        .digest,
+    addVerdict: async (fields: VerdictOptions = {}) => {
+      const record = verdict({ repository: NAME, pullRequest: PULL, base, head, ...fields });
+      return (
+        await verdicts.add(
+          options.singleUser
+            ? record
+            : { ...record, schemaVersion: 2, team: { account: 'example-developer' } },
+        )
+      ).digest;
+    },
   };
 }
 
