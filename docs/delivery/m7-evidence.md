@@ -3,14 +3,14 @@
 At `981f315` on `main`, [pin-19](../../temrax.pin.json) selects `8782ea9`. The
 [required workflow](../../.github/workflows/queue-gate.yml) runs wrapper v4. On a merge
 group, P plans, V verifies in parts and G checks the join and judges the delivery.
-On a ready pull request only G runs. The gate is still `observing`. A green required
-check alone does not show that V ran or that G would merge.
+On a ready pull request only G runs. At pin-19 the gate was `observing`. A green required
+check alone did not show that V ran or that G would merge. See [the raise](#the-raise) at pin-21.
 
 This inventory maps the [queue cases](../design/queue-gate.md#claim-case-map) and
 [team claims](../requirements/claims.md) to tests at pin-19 (REQ-BENCH-010).
 [Record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 7, distinguishes
 these deterministic probes from [live observations](#live-evidence-obtained-for-m710)
-and the [remaining live evidence](#live-evidence-pending-for-m710).
+and the [residuals at the close of M7](#residuals-at-the-close-of-m7).
 
 For each row, `evidenced` means the named tests contain both cases and an independently specified
 expectation. `partial` means the pair covers a narrower setting or a live observation is outstanding.
@@ -143,8 +143,8 @@ simulate GitHub enforcing a ruleset. The recovery rows distinguish local tests f
 | REQ-GATE-011 · Required workflow admission | [`scripts/queue-gate-rules.test.ts`](../../scripts/test/queue-gate-rules.test.ts) · `admission reads the stage at the commit it checks: required refuses S0, its observing twin admits` | [`scripts/queue-gate-rules.test.ts`](../../scripts/test/queue-gate-rules.test.ts) · `sets: observing accepts S0 and S1, required only S1, for admission and audit alike` | Same file. Fixed rule sets and stages predict admission. [`scripts/queue-gate-rules.test.ts`](../../scripts/test/queue-gate-rules.test.ts) · `sets: ci-gate must be bound to GitHub Actions; its twin is` checks the app binding of `ci-gate`. | `evidenced` |
 | REQ-GATE-015 · Recovery class | [`scripts/queue-gate-recovery-gegenprobe.test.ts`](../../scripts/test/queue-gate-recovery-gegenprobe.test.ts) · `twin: X returns only some of the three files the raise changed; a file not returned is named` | [`scripts/queue-gate-recovery-gegenprobe.test.ts`](../../scripts/test/queue-gate-recovery-gegenprobe.test.ts) · `repair: X returns the pin record, the configuration and the launcher file the raise changed together; the preceding pin judges` | Same file. Invented first-parent histories and file bytes identify the preceding pin independently. [`scripts/pinned-gate-recovery.test.ts`](../../scripts/test/pinned-gate-recovery.test.ts) · `launcher: with the v4 workflow the judging pin must hold the preliminary check for each head` checks the required launcher. | `evidenced` |
 | Record 0016 · Gate throws | [`cli/gate.test.ts`](../../packages/cli/test/gate.test.ts) · `recovery case 1: the gate throws on a damaged evidence entry; it runs again once it is gone` | Same test. Local retry after removing the damaged entry. | Same file. Local Git state supplies the witness. Missing the throwing queue run and successful protected repair. | `partial` |
-| Record 0016 · Gate blocks everything | [`cli/gate.test.ts`](../../packages/cli/test/gate.test.ts) · `recovery case 2: a gate that blocks every delivery merges nothing; the lowered level records` | Same test. Local recording after lowering the level. | Same file. Local history shows no merge. A lower level is a single-user case. The protected team repair remains pending. | `partial` |
-| Record 0016 · Unknown pin | [`scripts/queue-gate-v3.test.ts`](../../scripts/test/queue-gate-v3.test.ts) · `run: the same repair without a good preceding pin stays blocked: no gate runs` | [`scripts/queue-gate-v3.test.ts`](../../scripts/test/queue-gate-v3.test.ts) · `run: the multi-file repair with a good preceding pin is judged by that pin; B's unknown pin does not stop it` | [`scripts/queue-gate-recovery-gegenprobe.test.ts`](../../scripts/test/queue-gate-recovery-gegenprobe.test.ts) · The invented history predicts which pin can judge. [Pull request 311](#probes-at-pin-19) showed the live refusal. The protected repair pair remains pending. | `partial` |
+| Record 0016 · Gate blocks everything | [`cli/gate.test.ts`](../../packages/cli/test/gate.test.ts) · `recovery case 2: a gate that blocks every delivery merges nothing; the lowered level records` | Same test. Local recording after lowering the level. | Same file. Local history shows no merge. A lower level is a single-user case. This test does not cover a protected team repair. | `partial` |
+| Record 0016 · Unknown pin | [`scripts/queue-gate-v3.test.ts`](../../scripts/test/queue-gate-v3.test.ts) · `run: the same repair without a good preceding pin stays blocked: no gate runs` | [`scripts/queue-gate-v3.test.ts`](../../scripts/test/queue-gate-v3.test.ts) · `run: the multi-file repair with a good preceding pin is judged by that pin; B's unknown pin does not stop it` | [`scripts/queue-gate-recovery-gegenprobe.test.ts`](../../scripts/test/queue-gate-recovery-gegenprobe.test.ts) · The invented history predicts which pin can judge. [Pull request 311](#probes-at-pin-19) showed the live refusal. The owner [dropped the live repair pair](#residuals-at-the-close-of-m7). | `partial` |
 
 ## Verification in the run
 
@@ -370,13 +370,12 @@ from the records. “Submit to merge” measures elapsed time from queue entry t
 | 4 | pull request 317 | product | `637c3a9` | [49157825448](https://github.com/temrax/temrax/actions/runs/49157825448) | passed, verified | green ([49157825231](https://github.com/temrax/temrax/actions/runs/49157825231)) | `would-block` for `record_stale` (review verdict) and `verify_observing` | yes | yes | 7.4 min |
 | 5 | pull request 314 | product | `3a84163` | [49158976234](https://github.com/temrax/temrax/actions/runs/49158976234) | passed, verified | green ([49158976252](https://github.com/temrax/temrax/actions/runs/49158976252)) | `would-block` for `record_stale` (review verdict) and `verify_observing` | yes | yes | 7.9 min |
 
-This pull request, whose description records its outcome, is the sixth submitted in the
-window and the fifth to count if its run agrees.
+The pull request description for the sixth submission records whether its run matched
+the expectation and counted as the fifth.
 
 “Ready to merge” includes the wait for a turn because the architect submitted one pull
 request at a time. Runner minutes sum job durations for merge group CI and the required queue gate
-only, excluding pull request runs. No missing run counts as zero. The repair measurement
-follows with the repair pair.
+only, excluding pull request runs. No missing run counts as zero.
 
 <!-- prettier-ignore -->
 | Delivery | Pull request | Ready to merge | Re-runs | Merge group runner minutes |
@@ -413,6 +412,34 @@ Cases 6 (a re-run cannot revive a dropped entry) and 9 were not repeated live.
 Re-running a deterministic red run proves less than the
 [M7.P probe record](../design/queue-gate.md#the-invocation) cited above.
 
+### Targeted proofs at pin-21
+
+Pin-20 (pull request 322) limited the review view to what a change touches (M7.21v,
+pull request 319). It listed every file outside the view as withheld, so every scoped
+review was refused. Pin-21 (pull request 325) carries the fix (M7.21v2, pull request 324).
+
+On 2026-12-13 the owner chose two targeted live proofs in place of a new count of five.
+Apart from the scoped view, V and G make the same decisions as at pin-19. Both expectations
+were written by hand before submission.
+
+<!-- prettier-ignore -->
+| Proof | Pull request | Setup | Observed | Expectation met |
+| --- | --- | --- | --- | --- |
+| Refusal | pull request 320 | Approved at `dd89359` with the pin-21 tool. The changed `packages/cli/src/review.ts` imports `@temrax/router`, putting the router source in view. Then pull request 323 changed `packages/router/src/view/imports.ts`. | In required queue-gate run [49177850150](https://github.com/temrax/temrax/actions/runs/49177850150), V verified and G reported `record_stale` for the review verdict and `verify_observing`. CI [49177850090](https://github.com/temrax/temrax/actions/runs/49177850090) passed. Landed as `9542604`. | yes |
+| Permitted twin | pull request 321 | Approved at `dd89359`. The changed `packages/stack-node/src/launchers.ts` imports only `@temrax/core`. Pull request 323 (router) and pull request 320 (cli) landed first, both outside the view. | In the first group, G reported only `verify_observing`, with no `record_stale` (required run [49178914453](https://github.com/temrax/temrax/actions/runs/49178914453)). CI failed only because a tool download from GitHub Releases returned 403. On resubmission, V verified and G reported only `verify_observing` (queue-gate [49179965099](https://github.com/temrax/temrax/actions/runs/49179965099)). CI [49179965077](https://github.com/temrax/temrax/actions/runs/49179965077) passed. Landed as `841cd4d`. | yes |
+
+### The raise
+
+On 2026-12-14 the owner raised the queue gate and server verify to `required` at pin-21
+in pull request 312 (`211f703`). The merge group's [queue-gate run 49241354797](https://github.com/temrax/temrax/actions/runs/49241354797)
+and [CI run 49241354793](https://github.com/temrax/temrax/actions/runs/49241354793) passed,
+as did the [main audit 49242521762](https://github.com/temrax/temrax/actions/runs/49242521762) after landing.
+
+The wrapper reads the stage from the workflow's commit, so the raise itself ran under
+`observing`. The queue took the title at enqueue, so the squash title still says “at pin-19”.
+The configuration and docs name pin-21. This pull request is the first delivery judged
+under `required`.
+
 ### Two developers on GitHub
 
 The public disposable repository `temrax/team-case` used Temrax at `691d905` with pin-19,
@@ -437,22 +464,30 @@ group commit because hook identity rule S0 did not match the app bot's noreply a
 Pull request 313 (M7.18f) now admits exactly `<id>+<slug>[bot]@users.noreply.github.com`.
 Neither pull request merged, leaving a team-mode landing open for row 12.
 
-## Live evidence pending for M7.10
+## Residuals at the close of M7
 
-- **The live repair pair.** Return to pin-18 with the preceding pin judging under the same
-  protected identity, then advance to pin-19. Pull request 311 showed the refusal without a good pin.
-- **Time before and after the raise.** The submit-to-merge times above are the `observing`
-  baseline. Bootstrap 8.2 compares them with five after the raise. The median from ready to merge
-  must stay at or below 30 minutes.
-- **A team-mode landing** (row 12).
+By the owner's decision of 2026-12-14, M7 closes with three residuals.
+
+- **A team-mode landing on GitHub** (claim row 12) follows with the next team use.
+  The [live case](#two-developers-on-github) showed overlap, refused app acceptance,
+  a block, a void and `GH006`. Neither pull request landed. The fixture copied this
+  repository's self-hosting tests, and the identity rule rejected the app bot's noreply
+  address. Pull request 313 fixed the identity rule.
+- **The time measure after the raise** covers the first five deliveries after the raise.
+  Record re-runs and runner minutes. The median time from ready to merge must be at or
+  below 30 minutes. If it exceeds 30 minutes, rebuild the path.
+- **A repair of a broken wrapper without the owner** (M7.CD9) moves to the simplification milestone.
+
+On 2026-12-13 the owner dropped the live repair pair. The recovery-class tests and the
+[live refusal without a good pin](#probes-at-pin-19) in pull request 311 cover the way back.
 
 ## Open evidence by risk
 
-1. **Protected publication and recovery.** Complete the live repair pair and observe a
-   team-mode landing in the [two-developer GitHub case](github-team.md).
+1. **Protected publication and recovery.** Observe a [team-mode landing](github-team.md)
+   on the next team use. Test wrapper repair without the owner in the simplification milestone (M7.CD9).
 2. **Approval authority.** The separate-session requirement is a text rule. Gather independent
    traces for the same-session refusal and separate-session twin.
-3. **Measurement and diagnostics.** Measure the repair delivery and compare the five
-   baseline times with five after the raise. The [artifact oracle](../../packages/gate/test/verify-run-gegenprobe.test.ts)
+3. **Measurement and diagnostics.** Check the first five deliveries under `required`
+   against the 30-minute median target. The [artifact oracle](../../packages/gate/test/verify-run-gegenprobe.test.ts)
    marks the combined bad dispatch and bad green case as TODO. Both readings refuse it, but
    disagree on whether `receipt_unbound` or `green_unbound` comes first.
