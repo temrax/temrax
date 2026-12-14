@@ -1,10 +1,9 @@
 # Delivery packages
 
 The [pull requests](https://github.com/temrax/temrax/pulls?q=is%3Apr) record the work. Search by
-package ID or requirement. Each description states the order, acceptance evidence and findings.
-The merge subject ties the package to the commit on `main`.
+package ID. The merge subject ties the package to the commit on `main`.
 
-See [claiming a package](contract-heads.md#claiming-a-package) for the template and
+See [claiming a package](contract-heads.md#claiming-a-package) and
 [the stage plan](self-hosting.md#stage-plan) for the controls in use.
 
 ## M7 cut 1

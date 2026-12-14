@@ -31,10 +31,9 @@ a rule pull request using the existing tool. Install the new tool after the merg
 
 ## One delivery
 
-1. Claim a package in a draft pull request using the [template](../../.github/pull_request_template.md).
-   Keep the order, acceptance evidence, authors and any findings there. In single-user mode
-   the gate uses repository scope with no contract file. A team chooses an authorized
-   [contract head](contract-heads.md).
+1. [Claim a package](contract-heads.md#claiming-a-package) in a draft pull request.
+   In single-user mode the gate uses repository scope with no contract file.
+   A team chooses an authorized [contract head](contract-heads.md).
 2. Work in a separate worktree. Test the change and a case that must be refused. Read
    `review.required` at the base against the changed paths. Run a pinned review only when
    required. Each review must cover the base and head being submitted.
