@@ -44,7 +44,8 @@ const GIT =
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OWN = new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(ROOT, path))]));
 /** The queue gate's required file and the wrapper it starts, unchanged in every commit. */
-const { launcher } = checkWorkflow(readFileSync(join(ROOT, REQUIRED_PATH)));
+const { launcher, reasons } = checkWorkflow(readFileSync(join(ROOT, REQUIRED_PATH)));
+assert.deepEqual(reasons, []);
 assert.ok(launcher);
 const graph = launcherGraph(launcher, (path) => readFileSync(join(ROOT, path)), readModule, true);
 assert.deepEqual(graph.reasons, []);
