@@ -1,6 +1,6 @@
 // A green record and the receipts it names (REQ-VERIFY-009, REQ-VERIFY-014, REQ-VERIFY-016): one
-// authority wherever a green record is trusted — the recheck, the end of an aggregate run and the
-// basis of case growth. Everything is read exactly from the stores and the journal folder.
+// authority wherever a green record is trusted — recheck and the end of an aggregate run.
+// Everything is read exactly from the stores and the journal folder.
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
 import { approvalAccountAllowed } from './approval.ts';
@@ -140,7 +140,7 @@ export type GreenRecordCheck =
  * store; its approval, scaffold, base plan and contract head in the approval store, bound to its
  * binding; exactly one step record for each obligation the approval runs; and each step record a
  * receipt of the run (`receiptsHold`). The one authority wherever a green record is trusted: the
- * recheck, the end of an aggregate run, and the basis of case growth. Bytes under the digest that are
+ * recheck and the end of an aggregate run. Bytes under the digest that are
  * not a canonical green record throw `forged_record`.
  */
 export async function checkGreenRecord(

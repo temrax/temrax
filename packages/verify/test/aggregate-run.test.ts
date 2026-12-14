@@ -7,7 +7,6 @@ import test from 'node:test';
 import type { StackAdapter, StackResult } from '@temrax/core/evidence';
 import {
   aggregateStatus,
-  basisRun,
   readGreenPointer,
   proposeFailures,
   finishAggregate,
@@ -164,7 +163,7 @@ test('a green run over the whole window moves the marker to its candidate', asyn
   assert.deepEqual([status.since, status.merges, status.recommended], [head, [], false]);
 });
 
-test('a green run whose approval excluded a group checked less than the window: the marker stays', async (t) => {
+test('a single-user aggregate refuses an exclusion before execution and leaves the marker', async (t) => {
   const { world, markers, start } = await aggregateWorld(t);
   const answer = inventoryAnswer(world.world.plan);
   const { scaffold } = await world.approveCounted(answer);
@@ -177,7 +176,11 @@ test('a green run whose approval excluded a group checked less than the window: 
   assert.equal(started.outcome, 'started');
   if (started.outcome !== 'started') return;
   const verification = await world.verify(answer, narrowed, passing(), undefined, run);
-  assert.equal(verification.result.verdict, 'passed');
+  assert.equal(verification.result.verdict, 'blocked');
+  assert.deepEqual(verification.admission, { outcome: 'refused', reason: 'unsupported_mode' });
+  assert.equal(verification.execution, null);
+  assert.equal(verification.green, null);
+  assert.equal(readGreenPointer(world.journalRoot, run), null);
   const end = await finishAggregate({
     markers,
     store: world.store,
@@ -188,7 +191,7 @@ test('a green run whose approval excluded a group checked less than the window: 
     token: started.token,
     green: verification.green,
   });
-  assert.deepEqual(end, { outcome: 'kept', reason: 'narrowed' });
+  assert.deepEqual(end, { outcome: 'kept', reason: 'not_green' });
   const marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
 });
@@ -246,7 +249,7 @@ test('an omission covers no obligation and leaves no green pointer in the journa
       ),
     },
   };
-  const { scaffold, scaffoldDigest, digest } = await world.approveCounted(answer);
+  const { scaffold, digest } = await world.approveCounted(answer);
   // Every group runs, the beta group only for breadth: nothing protects a known-failing step there.
   const broadly = await world.world.approve(
     {
@@ -288,10 +291,6 @@ test('an omission covers no obligation and leaves no green pointer in the journa
   });
   assert.equal(verification.green, null);
   assert.equal(readGreenPointer(world.journalRoot, run), null);
-  assert.equal(
-    await basisRun(world.journalRoot, world.store, world.world.store, scaffoldDigest),
-    null,
-  );
   assert.equal(verification.execution?.outcome, 'executed');
   assert.deepEqual(
     verification.execution.obligations.find((row) => row.step === beta.id),
@@ -322,6 +321,5 @@ test('an omission covers no obligation and leaves no green pointer in the journa
   );
   assert.ok(full.green);
   assert.equal(readGreenPointer(world.journalRoot, later), full.green);
-  assert.ok(await basisRun(world.journalRoot, world.store, world.world.store, scaffoldDigest));
   assert.equal((await readMarker(markers)).marker!.lastGreen, null);
 });

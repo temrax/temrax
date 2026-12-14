@@ -41,6 +41,7 @@ import {
   localEvidenceStore,
   pathsOutsideScope,
   recordDigest,
+  repositoryHead,
   refTips,
   resolveCommit,
   treeOf,
@@ -144,7 +145,9 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
   const adapter = pullVcsChoice(host, options);
   const ci = ciChoice(options);
-  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const path = options.value('--contract');
+  const contract =
+    path === undefined ? repositoryHead() : readContract(hostPath(host, path, '--contract'));
   return {
     repository: { repository, git: gitExecutable(host, options) },
     name,

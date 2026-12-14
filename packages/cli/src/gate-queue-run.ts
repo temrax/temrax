@@ -6,13 +6,17 @@
 // summary and, when there is one, the decision record. It reads no other repository and no local
 // decision, writes nothing to the remote and executes nothing of Q. No option answers for a check.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   actionsApi,
   collectPlanArtifacts,
   collectVerifyArtifacts,
+  ownWorkflowUrl,
+  previousGroupOutput,
   type ActionsApi,
+  type PreviousGroup,
 } from '@temrax/ci-github-actions';
 import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
@@ -27,11 +31,10 @@ import {
   type QueueRunInput,
   type QueueSubjectInput,
   type RunContext,
-  type VerifyRunJudgement,
 } from '@temrax/gate';
 import type { CiHistoryRun } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
-import { canonicalGovernanceText } from '@temrax/schema/governance';
+import { canonicalGovernanceText, canonicalRecordTipsText } from '@temrax/schema/governance';
 import {
   githubQueue,
   LocalGitFailure,
@@ -42,21 +45,15 @@ import {
 import {
   baseConfiguration,
   canonicalJson,
-  canonicalText,
   checkStoreTips,
-  HistoryRefusal,
-  nextHistory,
-  readHistory,
-  recordDigest,
+  readStoreTips,
+  resolveCommit,
   refTips,
   VerifyRefusal,
   type GitRepository,
-  type History,
-  type OwnEntry,
 } from '@temrax/verify';
 import { enforcingValues } from './enforcing.ts';
 import { partRules } from './queue-parts.ts';
-import { historyDonor } from './gate-queue-plan.ts';
 import { pairViews } from './gate-views.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -95,7 +92,7 @@ export const GATE_QUEUE_RUN_OPTIONS = {
   '--workflow-sha': 'value',
   '--pin-tag': 'value',
   '--pin-commit': 'value',
-  // Stage 1b, row M7.6b: the folder G writes its history artifact into (it must not exist).
+  // The wrapper uploads the current published tips after the gate runs.
   '--history-out': 'value',
 } as const;
 
@@ -168,7 +165,7 @@ function matchingValue(options: ParsedOptions, name: string, pattern: RegExp, wh
   return value;
 }
 
-/** Stage 1b always carries history. Only a planned run accepts part digests. */
+/** Only a planned run accepts part digests. */
 function stageOptions(host: Host, options: ParsedOptions): StageOptions | null {
   const planned = options.value('--plan-digest') !== undefined;
   const partDigests = options.values('--part-digest').map((pair, at) => {
@@ -231,40 +228,24 @@ function runOf(host: Host, options: ParsedOptions): Run {
   };
 }
 
-/** Growth, the store check and carry-forward share G's own donor, read once after Q's fetch. */
-interface Stage1b extends StageOptions {
-  readonly api: ActionsApi;
-  readonly history: () => Promise<History | null>;
-  judgement: VerifyRunJudgement | null;
-}
-
-function stageOneB(
-  run: Run,
-  git: GitRepository,
-  runner: Parameters<typeof actionsApi>[1],
-): Stage1b | null {
-  const { stage } = run;
-  if (!stage) return null;
-  const api = actionsApi(run.name, runner);
-  const { workflow } = stage;
-  async function read() {
-    const donor = await historyDonor(
-      api,
-      run.name,
-      git,
-      { id: String(run.id), base: run.base, group: run.group },
-      workflow,
-    );
-    if (donor.outcome !== 'donor') return null;
-    try {
-      return readHistory(donor.content.manifest, donor.content.files);
-    } catch (error) {
-      if (error instanceof HistoryRefusal) return null;
-      throw error;
-    }
+async function previousGroup(
+  api: ActionsApi,
+  repository: string,
+  target: GitRepository,
+  run: { readonly id: string; readonly base: string; readonly group: string },
+  workflow: { readonly ref: string; readonly sha: string },
+): Promise<PreviousGroup> {
+  const { base } = run;
+  const baseParent = await resolveCommit(target, `${base}^1`);
+  if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
+  try {
+    const workflowUrl = await ownWorkflowUrl(api, run);
+    if (workflowUrl === null) return { outcome: 'none', reason: 'own_run_unknown' };
+    return await previousGroupOutput(api, { repository, base, baseParent, workflow, workflowUrl });
+  } catch (error) {
+    if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
+    throw error;
   }
-  let reading: Promise<History | null> | undefined;
-  return { ...stage, api, history: () => (reading ??= read()), judgement: null };
 }
 
 /** G collects P and V only when P planned. Unreadable artifacts leave verify missing. */
@@ -272,18 +253,24 @@ function stageChecks(
   host: Host,
   run: Run,
   git: GitRepository,
-  stage: Stage1b,
+  stage: StageOptions,
+  api: ActionsApi,
 ): Pick<QueueRunInput, 'serverVerify' | 'storeTips'> {
   const storeTips: NonNullable<QueueRunInput['storeTips']> = async (tips) => {
-    const donor = await stage.history();
-    return donor === null
-      ? { outcome: 'grown' }
-      : checkStoreTips(git, donor.index.recordTips, tips);
+    const previous = await previousGroup(
+      api,
+      run.name,
+      git,
+      { id: String(run.id), base: run.base, group: run.group },
+      stage.workflow,
+    );
+    if (previous.outcome === 'none') return { outcome: 'grown' };
+    const recorded = readStoreTips(previous.content.manifest, previous.content.files);
+    return checkStoreTips(git, recorded, tips);
   };
-  const { planDigest, api } = stage;
+  const { planDigest } = stage;
   if (planDigest === null) return { storeTips };
   const serverVerify: NonNullable<QueueRunInput['serverVerify']> = async (subject) => {
-    const history = await stage.history();
     const configuration = await baseConfiguration(git, run.base);
     const settings = configuration.settings.verify;
     const target = { id: String(run.id), head: run.group };
@@ -313,12 +300,7 @@ function stageChecks(
     try {
       const plans = await collectPlanArtifacts(api, target);
       const artifacts = await collectVerifyArtifacts(api, target);
-      stage.judgement = judgeServerVerify(context, planDigest, plans, artifacts, {
-        history,
-        config: configuration.config,
-        threshold: settings.growthApproval,
-      });
-      return stage.judgement;
+      return judgeServerVerify(context, planDigest, plans, artifacts, configuration.config);
     } catch (error) {
       if (error instanceof CiRefusal) return { status: 'refused', code: 'artifact_unreadable' };
       throw error;
@@ -327,51 +309,10 @@ function stageChecks(
   return { storeTips, serverVerify };
 }
 
-const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-/**
- * The history G writes into `--history-out` after its decision, in every merge-group run of stage
- * 1b: the donor's entries still within the retention, this run's own entry when G judged V
- * verified, and the record tips this run read; with the `ci-history-run` manifest. The folder
- * appears whole or not at all.
- */
-async function writeHistory(
-  run: Run,
-  kept: Stage1b,
-  answer: QueueRunAnswer,
-  now: string,
-): Promise<void> {
-  const judged = kept.judgement;
-  let own: OwnEntry | null = null;
-  if (judged !== null && judged.status === 'verified') {
-    // The files of exactly the artifact G admitted (this attempt's), never another listed one; the
-    // records the entry names were read from them exactly, and a file nobody reads is left out.
-    const texts = new Map<string, string>();
-    for (const [digest, bytes] of judged.files)
-      try {
-        texts.set(digest, exactUtf8.decode(bytes));
-      } catch {
-        continue;
-      }
-    own = {
-      scaffold: judged.scaffold,
-      basePlan: judged.basePlan,
-      green: judged.green,
-      greenDigest: judged.digest,
-      steps: judged.steps,
-      texts,
-      run: { id: String(run.id), attempt: run.attempt },
-    };
-  }
-  const next = nextHistory(await kept.history(), own, {
-    repository: run.name,
-    recordTips: answer.records?.tips ?? [],
-    now,
-  });
-  const indexText = canonicalText(next.index);
-  const index = recordDigest(next.index);
-  const texts = new Map(next.texts);
-  texts.set(index, indexText);
+/** Publish only this group's observations, atomically, using the existing wrapper envelope. */
+function writeStoreTips(run: Run, kept: StageOptions, answer: QueueRunAnswer): void {
+  const snapshot = canonicalRecordTipsText(recordTipsOf(run.name, answer.records?.tips ?? []));
+  const index = createHash('sha256').update(snapshot).digest('hex');
   const manifest: CiHistoryRun = {
     schemaVersion: 1,
     kind: 'ci-history-run',
@@ -380,7 +321,7 @@ async function writeHistory(
     workflow: kept.workflow,
     subject: { base: run.base, group: run.group },
     index,
-    records: [...texts.keys()].sort(),
+    records: [index],
   };
   const manifestText = canonicalJson(manifest);
   parseCiRecord(manifestText, 'ci-history-run');
@@ -390,8 +331,7 @@ async function writeHistory(
   try {
     mkdirSync(join(stage, 'evidence'));
     writeFileSync(join(stage, 'manifest.json'), manifestText, { flag: 'wx' });
-    for (const [digest, text] of texts)
-      writeFileSync(join(stage, 'evidence', digest), text, { flag: 'wx' });
+    writeFileSync(join(stage, 'evidence', index), snapshot, { flag: 'wx' });
     renameSync(stage, kept.historyOut);
   } catch (error) {
     rmSync(stage, { recursive: true, force: true });
@@ -526,7 +466,6 @@ function verifyText(verify: QueueRunAnswer['verify']): string {
   if (verify.status === 'refused') return `refused: ${shown(verify.code)}`;
   if (verify.status === 'confirmation_stale')
     return `the confirmation does not hold: ${shown(verify.detail)}`;
-  if (verify.status === 'growth_blocked') return `growth blocked: ${shown(verify.reason)}`;
   if (verify.part !== undefined) return `part ${verify.part} failed: no green record`;
   return 'failed: no green record';
 }
@@ -639,7 +578,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   try {
     const git = await ownRepository(run.git, folder);
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
-    const stage = stageOneB(run, git, runner);
+    const { stage } = run;
     const answer = await judgeQueueRun({
       ...queueSubjectSeams({
         git,
@@ -653,10 +592,9 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       enforcing: run.enforcing,
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: pairViews(host, places, git),
-      ...(stage ? stageChecks(host, run, git, stage) : {}),
+      ...(stage ? stageChecks(host, run, git, stage, actionsApi(run.name, runner)) : {}),
     });
-    if (stage)
-      await writeHistory(run, stage, answer, (host.now ?? (() => new Date()))().toISOString());
+    if (stage) writeStoreTips(run, stage, answer);
     const exit = EXITS[answer.outcome];
     const line = JSON.stringify(outputLine(answer, run, exit));
     publishOutput(run.out, {

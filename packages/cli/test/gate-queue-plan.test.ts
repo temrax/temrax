@@ -17,8 +17,8 @@ import {
 import { join } from 'node:path';
 import test, { before } from 'node:test';
 import { parseCiRecord } from '@temrax/schema/ci';
+import { parseRecordTips } from '@temrax/schema/governance';
 import { parseVerifyRecord } from '@temrax/schema/verify';
-import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -26,7 +26,7 @@ import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok } from '../../vcs-github/test/support/world.ts';
 import { queueWorld } from './support/queue-world.ts';
-import { APPROVE, type VerifyWorld } from './support/verify.ts';
+import type { VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
@@ -102,8 +102,6 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
     head,
     '--group',
     group,
-    '--contract',
-    world.contract,
     '--run-id',
     '4711',
     '--attempt',
@@ -122,48 +120,45 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
     gitPath(),
   ];
 }
-
-// A single confirmed plan without growth approval serves the manifest checks and
-// the growth refusal. The moved-base cases write only to a copy of its repository.
-async function planWithoutGrowth(t: test.TestContext) {
+// A single-user repository with no published approvals.
+// One confirmed plan serves both the manifest checks and the first run. The moved-base cases write only to a copy of its repository.
+async function planWithoutApproval(t: test.TestContext) {
   const world = queueWorld(t);
   const head = world.candidate;
   const { group, tree } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // Before the confirmation: nothing to plan, nothing written.
-  const early = join(world.root, 'plan-early');
-  assert.equal(await run(planLine(world, head, group, early), world.host), EXIT.domainBlocked);
-  assert.equal(world.line().reason, 'confirmation_missing');
-  assert.equal(existsSync(early), false);
-  // The architect confirms the predicted merge.
-  const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
-  assert.equal(await run(confirm, world.host), EXIT.passed);
-  const confirmation = world.line().approval;
-  // P plans the group commit: the confirmed base and tree, the confirmed groups.
+  assert.equal(git(world, 'for-each-ref', 'refs/temrax/approvals'), '');
   const out = join(world.root, 'plan');
   assert.equal(await run(planLine(world, head, group, out), world.host), EXIT.passed);
-  return { world, head, group, tree, confirmation, out, answer: world.line() };
+  return { world, head, group, tree, out, answer: world.line() };
 }
 
-let planned: Awaited<ReturnType<typeof planWithoutGrowth>>;
+let planned: Awaited<ReturnType<typeof planWithoutApproval>>;
 before(async (t) => {
   assert.ok('after' in t);
-  planned = await planWithoutGrowth(t);
+  planned = await planWithoutApproval(t);
 });
 
-test('queue-plan: no confirmation plans nothing; the confirmed head plans the group commit for V', async () => {
-  const { world, head, group, tree, confirmation, out, answer } = planned;
+test('the single-user queue plans the whole selection without any approval records', async () => {
+  const { world, head, group, tree, out, answer } = planned;
   assert.equal(answer.outcome, 'planned', JSON.stringify(answer));
   assert.equal(answer.path, 'correspondence');
-  assert.equal(answer.confirmation, confirmation);
+  assert.equal(answer.selection, 'full');
+  assert.equal('confirmation' in answer, false);
   const manifest = parseCiRecord(
     readFileSync(join(out, 'manifest.json'), 'utf8'),
     'ci-verify-plan',
   );
   assert.deepEqual(manifest.subject, { base: world.base, head, group, tree, pullRequest: 7 });
   assert.equal(manifest.binding.head, group);
-  assert.equal(manifest.confirmation, confirmation);
-  assert.ok(manifest.obligations.length > 0);
+  assert.equal(manifest.confirmation, manifest.binding.basePlan);
+  const original = parseVerifyRecord(
+    readFileSync(join(out, 'evidence', manifest.binding.basePlan), 'utf8'),
+    'base-plan',
+  );
+  assert.deepEqual(manifest.obligations, original.steps.map((s) => s.id).sort());
+  assert.deepEqual(manifest.groups, original.groups.map((g) => g.group).sort());
+  assert.deepEqual(manifest.records, [manifest.binding.basePlan, manifest.binding.contract].sort());
   // Every carried record is a file under the digest of its bytes, and nothing else is there.
   const files = readdirSync(join(out, 'evidence')).sort();
   assert.deepEqual(files, manifest.records);
@@ -178,22 +173,11 @@ test('queue-plan: no confirmation plans nothing; the confirmed head plans the gr
   assert.equal(await run(planLine(world, head, group, out), world.host), EXIT.refused);
 });
 
-test('queue run: P plans, V runs in its own checkout of the group commit, G judges V verified and carries the history', async (t) => {
+test('P and V use only the current plan and G keeps one snapshot across two groups', async (t) => {
   const world = queueWorld(t);
   const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // Run 1 has no donor, so every basis is missing: the architect's growth word lets it pass.
-  const confirm = [
-    'verify',
-    'confirm',
-    ...world.shared(),
-    '--head',
-    head,
-    ...APPROVE,
-    '--growth-approved',
-  ];
-  assert.equal(await run(confirm, world.host), EXIT.passed);
   // P.
   const planFolder = join(world.root, 'plan');
   assert.equal(await run(planLine(world, head, group, planFolder), world.host), EXIT.passed);
@@ -264,22 +248,6 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // G, through the queue-run command: the toy repository is the remote; GitHub answers the queue
   // read and the run's artifact list with recorded answers, P's and V's folders as their archives.
   git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-7-${world.base}`, group);
-  const records = { repository: world.repository, git: gitPath() };
-  const plan = parseCiRecord(
-    readFileSync(join(planFolder, 'manifest.json'), 'utf8'),
-    'ci-verify-plan',
-  );
-  // The operator's choice of the contract for H. The toy contract is a version-1 head, which the
-  // published contract store does not take: the choice goes into its store directly, and the gate
-  // reports the contract as unknown. Only the verify part of the decision is judged here.
-  await gitGovernanceStore(records, 'contract-choice').add({
-    schemaVersion: 1,
-    kind: 'contract-choice',
-    repository: REPOSITORY,
-    pullRequest: 7,
-    head,
-    contract: plan.binding.contract,
-  });
   const zipOf = (folder: string) =>
     writeZip([
       { name: 'manifest.json', bytes: new Uint8Array(readFileSync(join(folder, 'manifest.json'))) },
@@ -379,7 +347,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // Its twin: a plan digest that is not P's binds no V.
   await run(gLine('f'.repeat(64), join(world.root, 'g-twin')), host);
   assert.deepEqual(world.line().verify, { status: 'refused', code: 'plan_missing' });
-  // G wrote its history: no donor, so only this run's own green run, with the manifest of the run.
+  // The artifact holds just the tips G observed.
   const firstHistory = join(world.root, 'g-history');
   const firstManifest = parseCiRecord(
     readFileSync(join(firstHistory, 'manifest.json'), 'utf8'),
@@ -387,48 +355,20 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   );
   assert.deepEqual(firstManifest.run, { id: '4711', attempt: 1 });
   assert.deepEqual(firstManifest.subject, { base: world.base, group });
-  const firstIndex = parseVerifyRecord(
+  const firstTips = parseRecordTips(
     readFileSync(join(firstHistory, 'evidence', firstManifest.index), 'utf8'),
-    'history-index',
   );
-  assert.deepEqual(
-    firstIndex.entries.map((one) => [one.package, one.green]),
-    [[plan.binding.package, green]],
-  );
+  assert.equal(firstTips.repository, REPOSITORY);
+  assert.deepEqual(firstManifest.records, [firstManifest.index]);
   assert.deepEqual(readdirSync(join(firstHistory, 'evidence')).sort(), firstManifest.records);
 
   // Run 2, after run 1 landed: its base is Q1, and the next pull request's head H2 changes a note
-  // on it. The architect confirms H2 without a growth word; the donor is run 1, so the basis is run
-  // 1's entry of the package, and growth is compared against it.
+  // on it. Only G needs the previous snapshot.
   const base2 = group;
   const head2 = commitOnto(world, base2, { 'notes.md': 'A note.\n' });
   const { group: group2 } = groupCommitOn(world, base2, head2);
   git(world, 'update-ref', 'refs/heads/toy-head-two', head2);
   git(world, 'update-ref', 'refs/heads/toy-group-two', group2);
-  const within = [
-    'verify',
-    'confirm',
-    '--repository',
-    world.repository,
-    '--base',
-    base2,
-    '--contract',
-    world.contract,
-    '--git',
-    gitPath(),
-    '--head',
-    head2,
-    ...APPROVE,
-  ];
-  assert.equal(await run(within, world.host), EXIT.passed, JSON.stringify(world.line()));
-  await gitGovernanceStore(records, 'contract-choice').add({
-    schemaVersion: 1,
-    kind: 'contract-choice',
-    repository: REPOSITORY,
-    pullRequest: 7,
-    head: head2,
-    contract: plan.binding.contract,
-  });
   archives['13'] = zipOf(firstHistory);
   const runObject = (id: number, headSha: string) => ({
     id,
@@ -478,7 +418,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
         });
         if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${base2}&per_page=100`))
           return json({ total_count: 1, workflow_runs: [runObject(4711, base2)] });
-        // Run 2's own entry at its group commit, still going: its workflow URL is the donor's.
+        // Both runs use the same required workflow.
         if (path.endsWith(`/actions/runs?event=merge_group&head_sha=${group2}&per_page=100`))
           return json({
             total_count: 1,
@@ -517,14 +457,18 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   assert.equal(await run(p2, host2), EXIT.passed, JSON.stringify(world.line()));
   const planned2 = world.line();
   assert.equal(planned2.path, 'correspondence');
-  assert.deepEqual(planned2.history, { donor: '4711', case: 'found' });
-  // P carries the basis only: the index of the chosen entry with its scaffold and base plan, never
-  // a green record, step record or dispatch of the donor (review round 1: the plan's 64 records).
+  assert.equal('history' in planned2, false);
   const carriedKinds = readdirSync(join(plan2Folder, 'evidence'))
     .map((name) => JSON.parse(readFileSync(join(plan2Folder, 'evidence', name), 'utf8')).kind)
     .sort();
-  assert.equal(carriedKinds.filter((kind) => kind === 'history-index').length, 1);
-  for (const kind of ['green-record', 'step-record', 'dispatch', 'ci-history-run'])
+  for (const kind of [
+    'history-index',
+    'record-tips',
+    'green-record',
+    'step-record',
+    'dispatch',
+    'ci-history-run',
+  ])
     assert.ok(!carriedKinds.includes(kind), kind);
   cloneAt(world, checkout2, group2);
   assert.equal(
@@ -542,16 +486,15 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   g2[g2.indexOf('--workflow-sha') + 1] = base2;
   await run(g2, host2);
   assert.deepEqual(world.line().verify, { status: 'verified', green: green2 });
-  // The history carried forward: run 1's entry and run 2's, both of the package.
   const secondManifest = parseCiRecord(
     readFileSync(join(world.root, 'g2-history', 'manifest.json'), 'utf8'),
     'ci-history-run',
   );
-  const secondIndex = parseVerifyRecord(
+  const secondTips = parseRecordTips(
     readFileSync(join(world.root, 'g2-history', 'evidence', secondManifest.index), 'utf8'),
-    'history-index',
   );
-  assert.deepEqual(secondIndex.entries.map((one) => one.green).sort(), [green, green2].sort());
+  assert.equal(secondTips.repository, REPOSITORY);
+  assert.deepEqual(secondManifest.records, [secondManifest.index]);
 });
 
 let indexCount = 0;
@@ -606,23 +549,25 @@ test('P plans a base whose checks need project tools without node_modules; witho
     const out = join(world.root, name);
     const line = planLine(world, head, group, out);
     line[line.indexOf('--base') + 1] = moved;
-    assert.equal(await run(line, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
-    return { answer: world.line(), out };
+    const exit = await run(line, world.host);
+    return { answer: world.line(), out, exit };
   };
   // Without a lockfile the compiler's identity is unknown, never an empty plan: P names the check
   // the adapter could not plan and why, writes nothing, and verify stays missing.
   const unknown = await planOn(withChecks, 'plan-without-lockfile');
+  assert.equal(unknown.exit, EXIT.domainBlocked);
   assert.equal(unknown.answer.outcome, 'unplanned');
   assert.equal(unknown.answer.reason, 'adapter_refused', JSON.stringify(unknown.answer));
   assert.deepEqual(unknown.answer.checks, { reason: 'launcher_unknown', target: 'pnpm-lock.yaml' });
   assert.equal(existsSync(unknown.out), false);
   // Its twin: the same base with its lockfile gets past the adapter, still without node_modules;
-  // P then stops on the moved configuration, as any transfer does.
+  // P selects the checks required by the new base.
   const named = await planOn(
     { ...withChecks, 'pnpm-lock.yaml': lockfileOf({ ...compilerStandIn('7.0.2', null) }) },
     'plan-with-lockfile',
   );
-  assert.equal(named.answer.reason, 'configuration_changed', JSON.stringify(named.answer));
+  assert.equal(named.exit, EXIT.passed, JSON.stringify(named.answer));
+  assert.equal(named.answer.selection, 'full');
   assert.equal(named.answer.checks, undefined);
 });
 
@@ -671,18 +616,7 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   const head = world.candidate;
   const { group } = groupCommit(world, head);
   git(world, 'update-ref', 'refs/heads/toy-group', group);
-  // The architect confirms on a host whose checkout has no node_modules either; without a donor
-  // the growth basis is missing, so the confirmation carries the growth word (row M7.6b).
-  const confirm = [
-    'verify',
-    'confirm',
-    ...world.shared(),
-    '--head',
-    head,
-    ...APPROVE,
-    '--growth-approved',
-  ];
-  assert.equal(await run(confirm, world.host), EXIT.passed, JSON.stringify(world.line()));
+  // The confirming host has no installed workspace dependencies.
   const planFolder = join(world.root, 'plan');
   assert.equal(
     await run(planLine(world, head, group, planFolder), world.host),
@@ -780,10 +714,9 @@ test('P names the compiler by identity and runs nothing; V binds the installed o
   }
 });
 
-test('no donor and no growth word: V stops before its first obligation, as G would decide', async () => {
+test('V verifies a first run without historical counts', async () => {
   const { world, group, out: planFolder, answer: plan } = planned;
-  // P finds no donor: every basis is missing, which the approval's growth decision does not cover.
-  assert.deepEqual(plan.history, { donor: null, reason: 'no_run', case: 'missing' });
+  assert.equal('history' in plan, false);
   const checkout = join(world.root, 'v');
   cloneAt(world, checkout, group);
   const out = join(world.root, 'v-artifact');
@@ -801,13 +734,11 @@ test('no donor and no growth word: V stops before its first obligation, as G wou
     '--git',
     gitPath(),
   ];
-  assert.equal(await run(line, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
+  assert.equal(await run(line, world.host), EXIT.passed, JSON.stringify(world.line()));
   const answer = world.line();
-  assert.equal(answer.outcome, 'failed');
-  // The verify run stopped at the growth check, before any obligation was dispatched.
-  assert.equal(answer.run.stopped, 'growth', JSON.stringify(answer));
-  assert.equal(answer.run.reason, 'inventory_missing');
+  assert.equal(answer.outcome, 'ran');
   const manifest = parseCiRecord(readFileSync(join(out, 'manifest.json'), 'utf8'), 'ci-verify-run');
-  assert.equal(manifest.green, null);
-  assert.deepEqual(manifest.records, []);
+  assert.ok(manifest.green);
+  assert.equal(manifest.green, answer.green);
+  assert.ok(manifest.records.length > 0);
 });

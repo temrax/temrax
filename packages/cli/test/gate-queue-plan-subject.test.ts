@@ -18,6 +18,7 @@ import { run } from '../src/cli.ts';
 import { GATE_QUEUE_PLAN_OPTIONS } from '../src/gate-queue-plan.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { projectText } from '../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
 import { ok, type Answer } from '../../vcs-github/test/support/world.ts';
@@ -64,8 +65,20 @@ interface Options {
  * queue's branch, the contract head in the published contract store, the choice for H and the
  * architect's confirmation; a GitHub whose queue holds Q as pull request 7 at H.
  */
-async function remote(t: test.TestContext) {
-  const world = queueWorld(t, JSON.parse(projectText({ gateEffect: 'observing' })));
+async function remote(t: test.TestContext, single = false) {
+  const world = queueWorld(
+    t,
+    JSON.parse(
+      projectText(
+        single
+          ? { gateEffect: 'required' }
+          : {
+              gateEffect: 'required',
+              extra: { operation: teamProject.operation, delivery: teamProject.delivery },
+            },
+      ),
+    ),
+  );
   const head = world.candidate;
   const base = world.base;
   const tree = git(world, 'merge-tree', '--write-tree', base, head).split('\n')[0]!;
@@ -84,6 +97,7 @@ async function remote(t: test.TestContext) {
   );
   git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-${PULL}-${base}`, group);
   git(world, 'update-ref', `refs/pull/${PULL}/head`, head);
+  if (single) return { world, head, base, group, tree, contract: '', contractFile: '' };
   const records = { repository: world.repository, git: gitPath() };
   const head2 = contractHead();
   const contract = await storeContract({ ...records, ref: CONTRACTS }, head2, ['Owner-One']);
@@ -97,6 +111,7 @@ async function remote(t: test.TestContext) {
     contract,
   });
   assert.equal(chosen.status, 'written');
+  git(world, 'config', '--local', 'temrax.account', 'toy-owner');
   const confirm = [
     'verify',
     'confirm',
@@ -122,8 +137,8 @@ before(async (t) => {
   published = await remote(t);
 });
 
-function subjectWorld(options: Options = {}) {
-  const { world: source, head, base, group, tree, contract, contractFile } = published;
+function subjectWorld(options: Options = {}, remoteWorld = published) {
+  const { world: source, head, base, group, tree, contract, contractFile } = remoteWorld;
   const root = mkdtempSync(join(source.root, 'subject-'));
   const lines: string[] = [];
   const world = {
@@ -223,6 +238,27 @@ test('queue-plan takes --remote: the options name no check to skip', () => {
     '--workflow-ref',
     '--workflow-sha',
   ]);
+});
+
+test('P needs no contract, choice or approval ref on a single-user base', async (t) => {
+  const clean = await remote(t, true);
+  const s = subjectWorld({}, clean);
+  const { host } = s.hostWith();
+  const out = s.out();
+  assert.equal(git(s.world, 'for-each-ref', 'refs/temrax/'), '');
+  assert.equal(await run(s.args(out), host), EXIT.passed, JSON.stringify(s.world.line()));
+  const manifest = parseCiRecord(
+    readFileSync(join(out, 'manifest.json'), 'utf8'),
+    'ci-verify-plan',
+  );
+  assert.deepEqual(manifest.subject, {
+    base: s.base,
+    head: s.head,
+    group: s.group,
+    tree: s.tree,
+    pullRequest: PULL,
+  });
+  assert.equal(git(s.world, 'for-each-ref', 'refs/temrax/'), '');
 });
 
 test('P resolves the pull request, H and the chosen contract from Q and B and plans the group commit', async () => {
