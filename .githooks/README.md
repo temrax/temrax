@@ -118,9 +118,12 @@ are ordinary text. All fields of a record and all lines of a message receive the
 - A private part is read when the local Git key `temrax.privateCheck` names a file in the same
   format. Its folder may also hold extra general rules in `general.txt` and exact exceptions
   to general matches in `exceptions.txt`, one word and reason per line. With the key unset
-  only the general part runs; with the key set and its file missing, every hook blocks. Private
-  rules never take exceptions. Output names the private files by fixed labels (`private list`,
+  only the general part runs. If the configured file is missing, every hook blocks. Output names the private files by fixed labels (`private list`,
   `private general list`, `private exceptions`), never by their file names.
+- A regular `temrax.config.json` at the repository root may identify the author’s own public
+  login from the configured GitHub noreply address as the only `mergeGovernance.approvers`
+  entry. Only private matches contained in that literal value qualify. General rules and
+  gitleaks see all bytes, and platform text never gets this exception.
 - Author, committer and tagger addresses are scanned like any text; for the author's own configured
   address, which carries the account login, only the general rules and gitleaks apply, and so for
   the tagger name of the own configured identity (Annotated tags).

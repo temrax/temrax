@@ -13,7 +13,7 @@ import {
   gitText,
 } from './process.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
-import { scanText, type Finding, type SearchList } from './search-list.ts';
+import { scanBlob, scanText, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -68,7 +68,9 @@ function checkEntry(
   }
   // Every blob goes to gitleaks: patches omit binary files, `-diff` files and merge resolutions.
   const content = gitBytes(['cat-file', 'blob', entry.objectId]);
-  findings.push(...scanText(searchList, content.toString('utf8'), `file${context}`, entry.path));
+  findings.push(
+    ...scanBlob(searchList, content.toString('utf8'), `file${context}`, entry.path, entry.mode),
+  );
   gitleaks.add(content, `file${context}`, entry.path);
   return findings;
 }
