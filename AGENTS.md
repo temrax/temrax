@@ -44,11 +44,10 @@ and 24.12 (minimum).
 
 ## Delivery
 
-1. **Claim.** One delivery package per pull request; its authorized version-2
-   [contract head](docs/delivery/contract-heads.md) must exist before work starts.
-   Open a draft PR from the template. Start the title with the package ID and complete the
-   [package head](docs/delivery/contract-heads.md#claiming-a-package).
-   Admission checks run once the PR is ready.
+1. **Claim.** Claim one delivery per draft pull request. Start the title with the package ID
+   and complete the [package head](docs/delivery/contract-heads.md#claiming-a-package).
+   In single-user mode the pull request records the order. Teams need an authorized version 2
+   contract before work starts. Admission checks run when the pull request is ready.
 2. **Build** with tests.
 3. **Review and CI.** Use `review.required` at the base to decide which paths require review.
    For all other changes, CI and verification decide.
@@ -66,7 +65,8 @@ and 24.12 (minimum).
    - The owner has decided every applicable reservation for this head.
    - Rule paths change only in a rule or tool PR containing nothing else.
 
-   Submit that head through `scripts/pinned-gate.ts` from the main checkout. Never use `--admin`,
+   Submit that head through [the pinned launcher](docs/delivery/self-hosting.md#one-delivery)
+   from the main checkout. Only teams supply a contract and confirm the selection. Never use `--admin`,
    `--auto` or `[skip ci]`. Watch the [`merge_group` run](docs/delivery/merge-queue.md#events)
    directly. Never rely on PR notifications. The queue merges by squash when all required
    checks pass. If one fails, the queue drops the PR. Push a fix and repeat step 4 for the new head.

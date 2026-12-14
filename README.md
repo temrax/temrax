@@ -50,23 +50,11 @@ The [library tests][router-gaps] cover restricted `qa` writes on [`claude-cli`][
 
 ## Component maturity
 
-These are the [stages in Temrax's own development](docs/delivery/self-hosting.md#stage-plan), including work beyond 0.4.0. A `required` control must pass where it applies. An `observing` control [records its result without enforcing it](docs/architecture/adr/0016-self-hosting-and-stages.md). The dates come from [`delivery.stages`](temrax.config.json).
-
-<!-- stage-plan:start -->
-
-| Component    | Stage     | Since      | Evidence                                                                                            |
-| ------------ | --------- | ---------- | --------------------------------------------------------------------------------------------------- |
-| `stage0-ci`  | required  | 2026-12-01 | [CI checks](docs/delivery/scaffold-evidence.md)                                                     |
-| `hooks`      | required  | 2026-12-01 | [Repository checks](docs/delivery/scaffold-evidence.md)                                             |
-| `router`     | required  | 2026-12-03 | [Review routing](docs/delivery/self-hosting.md#raising-the-pin-to-pin-3-and-the-router-to-required) |
-| `observer`   | observing | 2026-12-03 | [Journal and reports](docs/delivery/observer-evidence.md)                                           |
-| `slots`      | observing | 2026-12-04 | [Shared capacity](docs/delivery/slots-evidence.md)                                                  |
-| `verify`     | required  | 2026-12-13 | [Server verification](docs/delivery/m7-evidence.md)                                                 |
-| `review`     | observing | 2026-12-09 | [Review assignments and verdicts](docs/delivery/review-gate-evidence.md)                            |
-| `gate`       | observing | 2026-12-09 | [Merge decisions](docs/delivery/review-gate-evidence.md)                                            |
-| `queue-gate` | required  | 2026-12-13 | [Merge queue runs](docs/delivery/m7-evidence.md)                                                    |
-
-<!-- stage-plan:end -->
+See [the stage plan](docs/delivery/self-hosting.md#stage-plan) and the
+[project configuration](temrax.config.json) for each component’s status and evidence.
+The protected merge queue requires both CI and the [server gate](docs/design/queue-gate.md).
+Single-user deliveries take their scope from the repository and their order from the pull request.
+[Teams](docs/delivery/github-team.md) also bind a contract and a confirmation.
 
 ### Other evidence from this repository
 
@@ -75,20 +63,14 @@ These are the [stages in Temrax's own development](docs/delivery/self-hosting.md
 | Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                |
 | Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.4.0](CHANGELOG.md#packages). |
 | Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                 |
-| Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks submitted Markdown, rendered text and attributes before posting. It also checks the merging account's display name.                                                             |
+| Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                            |
 
-## Roadmap
+## Development
 
-| Milestone | Work                                                                                                 | Status                                                                                                    |
-| --------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| M1        | [Routing, pricing and process supervision](docs/delivery/router-evidence.md)                         | [Shipped in 0.4.0][release]                                                                               |
-| M2        | [Observation and reports](docs/delivery/observer-evidence.md)                                        | [Shipped in 0.4.0][release]                                                                               |
-| M3        | [Shared slots and exclusive runs](docs/delivery/slots-evidence.md)                                   | [Shipped in 0.4.0][release]                                                                               |
-| M4        | [Verification across two stacks](docs/delivery/verify-evidence.md)                                   | [Shipped in 0.4.0][release]                                                                               |
-| M5        | [Single-user review and merge gate](docs/delivery/review-gate-evidence.md)                           | [Accepted and observing](docs/delivery/self-hosting.md#stage-plan), [unreleased](CHANGELOG.md#unreleased) |
-| M6        | [Delivery procedure and client adapters](docs/requirements/proc.md)                                  | [Planned](docs/delivery/self-hosting.md#stage-plan)                                                       |
-| M7        | [Team operation and merge queue](docs/design/queue-gate.md)                                          | [In progress](docs/delivery/packages.md#m7-cut-1)                                                         |
-| M8        | [Operator guidance](docs/requirements/dist.md) and [version 1 acceptance](docs/requirements/prod.md) | [Planned](docs/requirements/bench.md)                                                                     |
+The [changelog](CHANGELOG.md) distinguishes the published packages from current development.
+See [delivery packages](docs/delivery/packages.md) for work in progress, the
+[submission procedure](docs/delivery/self-hosting.md#one-delivery) for contributing and
+[server evidence](docs/delivery/m7-evidence.md) for the limits of the merge checks.
 
 ## What Temrax does not promise
 
