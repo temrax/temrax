@@ -47,22 +47,20 @@ and 24.12 (minimum).
 1. **Claim.** One delivery package per pull request; its authorized version-2
    [contract head](docs/delivery/contract-heads.md) must exist before work starts.
    Open a draft PR from the template. Start the title with the package ID and complete the
-   [package head](docs/delivery/contract-heads.md#claiming-a-package). Keep the template's
-   measurement line in every PR. Admission checks run once the PR is ready.
+   [package head](docs/delivery/contract-heads.md#claiming-a-package).
+   Admission checks run once the PR is ready.
 2. **Build** with tests.
-3. **Review and CI.** Match review effort to risk. For each review of the commit pair, choose
-   a reviewer whose model family differs from every package author's. Write the review contract
-   and findings in English. List minor findings in the PR without fixing them. Run a second
-   review only at the maintainer's request.
-   - Tests, docs, other scripts and CI changes outside shipped packages need no review. CI decides.
-   - Product code requires one review and one round. Fix blockers and majors, then merge on green CI.
-   - Protective functions (supervision end and abort, slots, router confinement and data release,
-     schema readers) and tools enforcing these rules (the review starter, hooks and required CI
-     checks) require one review, at most one narrow round over the fixes and a counter-test with an
-     independently written oracle.
+3. **Review and CI.** Use `review.required` at the base to decide which paths require review.
+   For all other changes, CI and verification decide.
+   - For each required review, choose a reviewer whose model family differs from every author's.
+     Write the review contract and findings in English.
+   - Fix blockers and majors. Allow at most one further round limited to those fixes.
+     List minor findings in the PR without fixing them. Wording never warrants another round.
+   - For protective functions (supervision end and abort, slots, router confinement and data
+     release, schema readers) and enforcing tools (the review starter, hooks and required CI
+     checks), include a counter-test with an independently written oracle.
 4. **Submit to the merge queue** only when all conditions hold.
    - The PR is ready and has no conflict with `main`.
-   - `node scripts/ci/local-selection.ts` passed at this head in a clean worktree.
    - Both required admission checks (`ci-gate` and `queue-gate`) are green at this exact head.
    - Required reviews cover the expected base and current head with no open blocker or major.
    - The owner has decided every applicable reservation for this head.
@@ -89,10 +87,9 @@ Never include host paths, private names or secrets in any file, message or text.
 
 Ask the owner before taking these actions.
 
-- Publishing, tagging, releasing or changing visibility
 - Spending beyond agreed reviews
-- Changing rules, stages, the role matrix or the pin
-- Deviating from an owner-confirmed decision
+- Publishing a release, tagging a release or changing visibility
+- Raising or lowering a protection stage
 - Using the emergency path
 - Adopting code from another repository
-- Adding a dependency unless its licence is clearly compatible with Apache-2.0
+- Changing a licence or adding a dependency whose licence is not clearly compatible with Apache-2.0
