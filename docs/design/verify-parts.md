@@ -111,7 +111,8 @@ runner. Each part depends on its own isolation. P and G execute no candidate cod
 
 The original calls keep version 1. The matrix uses all three version 2 calls together.
 
-- Add `--parts` to `gate queue-plan`. The answer gives `manifest` (the digest), `parts`
+- Use `--parts` with `gate queue-plan`. Version 2 binds the workflow and tool commit in both
+  records. An optional legacy label must match when present. The answer gives `manifest` (the digest), `parts`
   (the same array as in the manifest) and `slowestMs` for the Node tests, or `null` without
   an estimate. The installed runner carries the Linux calculation so that it never imports
   repository scripts. A test compares it with CI-16.

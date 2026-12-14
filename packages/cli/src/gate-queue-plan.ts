@@ -300,7 +300,9 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       sha: requiredValue(options, '--workflow-sha'),
     },
     pin: {
-      tag: requiredValue(options, '--pin-tag'),
+      ...(options.flag('--parts') && options.value('--pin-tag') === undefined
+        ? {}
+        : { tag: requiredValue(options, '--pin-tag') }),
       commit: requiredValue(options, '--pin-commit'),
     },
   };

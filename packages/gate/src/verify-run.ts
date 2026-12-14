@@ -62,7 +62,7 @@ export interface RunContext {
   readonly workflow: { readonly ref: string; readonly sha: string };
   /** B, H, Q, T and the pull request. */
   readonly subject: CiVerifyRun['subject'];
-  readonly pin: { readonly tag: string; readonly commit: string };
+  readonly pin: { readonly tag?: string; readonly commit: string };
 }
 
 /** The plan P made for the run, as G holds it: the digests V must name and the expected set. */

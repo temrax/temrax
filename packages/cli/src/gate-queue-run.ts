@@ -127,7 +127,7 @@ interface StageOptions {
   readonly planDigest: string | null;
   readonly partDigests: readonly string[];
   readonly workflow: { readonly ref: string; readonly sha: string };
-  readonly pin: { readonly tag: string; readonly commit: string };
+  readonly pin: { readonly tag?: string; readonly commit: string };
   readonly historyOut: string;
 }
 
@@ -197,7 +197,9 @@ function stageOptions(host: Host, options: ParsedOptions): StageOptions | null {
       sha: commitValue(options, '--workflow-sha'),
     },
     pin: {
-      tag: matchingValue(options, '--pin-tag', PIN_TAG, 'a pin tag'),
+      ...(options.value('--pin-tag') === undefined
+        ? {}
+        : { tag: matchingValue(options, '--pin-tag', PIN_TAG, 'a pin tag') }),
       commit: commitValue(options, '--pin-commit'),
     },
     historyOut: newFolder(host, options, '--history-out'),

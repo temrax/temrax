@@ -313,12 +313,12 @@ temrax gate records --repository <records repository> --repository-name <owner/n
 temrax gate queue-plan --repository <records repository> --repository-name <owner/name>
             --pull-request <n> --base <B> --head <H> --group <Q> [--contract <file>]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
-            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
+            [--parts] [--pin-tag <pin-n>] --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
             [--gh <file>]
 temrax gate queue-plan --remote <https URL or full path> --repository-name <owner/name>
             --base <B> --group <Q> --gh <file> [--pull-request <n> --head <H> [--contract <file>]]
             --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
-            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
+            [--parts] [--pin-tag <pin-n>] --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
@@ -349,6 +349,9 @@ head. The answer has `choice: null` and the command writes no choice. A team sup
 authorized contract, which the command binds to the head in `refs/temrax/choices`. A missing or
 conflicting choice stops the submission. A successful check returns the tips to publish and
 the record counts. The caller pushes exactly those tips.
+
+Partitioned plans (`--parts`) identify the tool by its full `--pin-commit`. The older unpartitioned
+format also requires `--pin-tag`. A label cannot substitute for a commit.
 
 `gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
 1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").

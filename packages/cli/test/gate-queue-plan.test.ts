@@ -139,6 +139,22 @@ before(async (t) => {
   planned = await planWithoutApproval(t);
 });
 
+test('a partitioned plan uses the commit without a tag and still requires the full commit', async (t) => {
+  const world = queueWorld(t);
+  const head = world.candidate;
+  const { group } = groupCommit(world, head);
+  const out = join(world.root, 'parts');
+  const args = planLine(world, head, group, out);
+  args.splice(args.indexOf('--pin-tag'), 2, '--parts');
+  const missing = [...args];
+  missing.splice(missing.indexOf('--pin-commit'), 2);
+  assert.equal(await run(missing, world.host), EXIT.refused);
+  assert.equal(await run(args, world.host), EXIT.passed, JSON.stringify(world.line()));
+  const plan = parseCiRecord(readFileSync(join(out, 'manifest.json'), 'utf8'), 'ci-verify-plan');
+  assert.equal(plan.schemaVersion, 2);
+  assert.deepEqual(plan.pin, { commit: world.base });
+});
+
 test('the single-user queue plans the whole selection without any approval records', async () => {
   const { world, head, group, tree, out, answer } = planned;
   assert.equal(answer.outcome, 'planned', JSON.stringify(answer));
