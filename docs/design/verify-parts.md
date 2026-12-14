@@ -92,7 +92,7 @@ journal. V stops at receipts for a multipart run. A single part retains the `ver
    against the corresponding matrix job output. The workflow fixes the output slot by index.
    Require every job to finish and exactly the named records, each under its own digest.
    Missing, extra, duplicated, unreadable or mismatched evidence leaves verification missing.
-3. Rebuild the scaffold and approval with G's own history basis. Check every binding, step class,
+3. Rebuild the scaffold and approval from the current plan. Check every binding, step class,
    receipt, dispatch, attempt and run ID. Require exactly the assigned steps, fresh and passed.
    Compare reported paths with each subset, recompute the file digests and check the disjoint
    union against the original selection. Reconcile file totals with receipts. Reject overflow,
@@ -101,7 +101,6 @@ journal. V stops at receipts for a multipart run. A single part retains the `ver
    and their sum a safe integer. Larger counts can pass without a historical comparison.
 5. Only then does G write one `green-record` for a multipart run, naming the actual execution
    steps and their receipts. For one part G validates V's green record as before.
-   The existing history index keeps the execution plan and its counts.
    The join is internal to G and needs no separate record. A failed join adds no green entry.
 
 **Residual trust.** Candidate code can influence the reports and upload in its own V job.
@@ -112,7 +111,8 @@ runner. Each part depends on its own isolation. P and G execute no candidate cod
 
 The original calls keep version 1. The matrix uses all three version 2 calls together.
 
-- Add `--parts` to `gate queue-plan`. The answer gives `manifest` (the digest), `parts`
+- Use `--parts` with `gate queue-plan`. Version 2 binds the workflow and tool commit in both
+  records. An optional legacy label must match when present. The answer gives `manifest` (the digest), `parts`
   (the same array as in the manifest) and `slowestMs` for the Node tests, or `null` without
   an estimate. The installed runner carries the Linux calculation so that it never imports
   repository scripts. A test compares it with CI-16.

@@ -1,5 +1,5 @@
 // Counter-test (Gegenprobe) of the donor choice of the merge queue run's history (row M7.6b):
-// `chooseDonor` against a stand-in of the GitHub calls.
+// `previousGroupOutput` against a stand-in of the GitHub calls.
 //
 // The oracle was written from the contract texts alone: docs/design/queue-gate.md, section
 // "History, retention and evidence import" (paragraph "Carried forward" with its donor conditions)
@@ -13,11 +13,11 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { CiHistoryRun } from '@temrax/schema/ci';
 import {
-  chooseDonor,
+  previousGroupOutput,
   historyArtifactName,
   type ActionsApi,
-  type DonorChoice,
-  type DonorRule,
+  type PreviousGroup,
+  type PreviousGroupRule,
   type RunArtifact,
   type RunConclusion,
   type RunStatus,
@@ -26,7 +26,7 @@ import {
 import { writeZip, type ZipEntry } from './support/zip.ts';
 
 type Writable<T> = { -readonly [K in keyof T]: T[K] };
-type Reason = Extract<DonorChoice, { outcome: 'none' }>['reason'];
+type Reason = Extract<PreviousGroup, { outcome: 'none' }>['reason'];
 
 const repository = 'acme/widgets';
 /** B's first parent: the donor's own base. */
@@ -45,7 +45,7 @@ const otherRequiredUrl = `https://api.github.com/repos/${repository}/actions/req
 const repositoryUrl = `https://api.github.com/repos/${repository}/actions/workflows/2718`;
 
 /** The branch pin: this run's workflow commit is B (fact 1); the donor's is its own base. */
-const branchPin: DonorRule = {
+const branchPin: PreviousGroupRule = {
   repository,
   base: groupB,
   baseParent: parentOfB,
@@ -54,9 +54,9 @@ const branchPin: DonorRule = {
   workflowUrl: requiredUrl,
 };
 /** A pin to a commit: every run's workflow commit is the pinned one (fact 11). */
-const commitPin: DonorRule = { ...branchPin, workflow: { ref: sourceRef, sha: pinned } };
+const commitPin: PreviousGroupRule = { ...branchPin, workflow: { ref: sourceRef, sha: pinned } };
 /** The workflow commit the donor's run had under each rule: the oracle of the last condition. */
-const donorSource = new Map<DonorRule, string>([
+const donorSource = new Map<PreviousGroupRule, string>([
   [branchPin, parentOfB],
   [commitPin, pinned],
 ]);
@@ -105,7 +105,7 @@ function carriedFiles(label: string): Map<string, Uint8Array> {
   ]);
 }
 
-function historyContent(rule: DonorRule, id: string, attempt: number): Content {
+function historyContent(rule: PreviousGroupRule, id: string, attempt: number): Content {
   const files = carriedFiles(`${id}/${attempt}`);
   const [index] = files.keys();
   return {
@@ -124,7 +124,7 @@ function historyContent(rule: DonorRule, id: string, attempt: number): Content {
   };
 }
 
-function historyArtifact(rule: DonorRule, id: string, attempt: number): Listed {
+function historyArtifact(rule: PreviousGroupRule, id: string, attempt: number): Listed {
   return {
     meta: {
       id: `${id}${attempt}7`,
@@ -139,7 +139,7 @@ function historyArtifact(rule: DonorRule, id: string, attempt: number): Listed {
 }
 
 /** The donor run as the contract describes it, with its history artifact of its latest attempt. */
-function party(rule: DonorRule, id = '1001', attempt = 1): Party {
+function party(rule: PreviousGroupRule, id = '1001', attempt = 1): Party {
   return {
     run: {
       id,
@@ -229,13 +229,13 @@ function standIn(world: World): StandIn {
   };
 }
 
-async function choose(rule: DonorRule, parties: readonly Party[]): Promise<DonorChoice> {
-  return chooseDonor(standIn(seal(parties)), rule);
+async function choose(rule: PreviousGroupRule, parties: readonly Party[]): Promise<PreviousGroup> {
+  return previousGroupOutput(standIn(seal(parties)), rule);
 }
 
-function assertDonor(choice: DonorChoice, party: Party, message?: string): void {
-  assert.equal(choice.outcome, 'donor', message);
-  if (choice.outcome !== 'donor') return;
+function assertDonor(choice: PreviousGroup, party: Party, message?: string): void {
+  assert.equal(choice.outcome, 'previous', message);
+  if (choice.outcome !== 'previous') return;
   assert.equal(choice.run.id, party.run.id, message);
   const content = own(party).content;
   assert.equal(choice.content.manifest, JSON.stringify(content.manifest), message);
@@ -248,7 +248,7 @@ function assertDonor(choice: DonorChoice, party: Party, message?: string): void 
     assert.deepEqual(new Uint8Array(choice.content.files.get(digest)!), bytes, message);
 }
 
-function assertNone(choice: DonorChoice, reason?: Reason, message?: string): void {
+function assertNone(choice: PreviousGroup, reason?: Reason, message?: string): void {
   assert.equal(choice.outcome, 'none', message);
   if (reason !== undefined && choice.outcome === 'none')
     assert.equal(choice.reason, reason, message);
@@ -259,7 +259,7 @@ function assertNone(choice: DonorChoice, reason?: Reason, message?: string): voi
  * world gives none.
  */
 async function pair(
-  rule: DonorRule,
+  rule: PreviousGroupRule,
   build: () => Party[],
   edit: (parties: Party[]) => void,
   reason?: Reason,
@@ -272,7 +272,7 @@ async function pair(
 }
 
 const single =
-  (rule: DonorRule, attempt = 1) =>
+  (rule: PreviousGroupRule, attempt = 1) =>
   () => [party(rule, '1001', attempt)];
 
 // ---------------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ for (const [label, rule] of [
   test(`${label}: the one required merge_group run at B with its history is the donor`, async () => {
     const parties = [party(rule)];
     const api = standIn(seal(parties));
-    const choice = await chooseDonor(api, rule);
+    const choice = await previousGroupOutput(api, rule);
     assertDonor(choice, parties[0]!);
     assert.ok(api.calls.includes(`queueRuns ${groupB}`), 'the runs are listed at B');
     assert.ok(api.calls.includes('runArtifacts 1001'), 'the artifacts of the donor run are listed');
@@ -353,7 +353,7 @@ test('runs that are never a donor, beside the donor, leave it the one donor', as
 
 interface Condition {
   readonly name: string;
-  readonly rule?: DonorRule;
+  readonly rule?: PreviousGroupRule;
   readonly build?: () => Party[];
   readonly edit: (parties: Party[]) => void;
   readonly reason?: Reason;
@@ -566,7 +566,7 @@ const artifactConditions: readonly Condition[] = [
 function manifestCondition(
   name: string,
   edit: (manifest: Writable<CiHistoryRun>) => void,
-  rule: DonorRule = branchPin,
+  rule: PreviousGroupRule = branchPin,
 ): Condition {
   return {
     name: `the manifest disagrees: ${name}`,

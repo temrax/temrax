@@ -26,17 +26,13 @@ requires reports the check. This holds against the content of the candidate, not
   1b the contract is the one the operator names, so stage 1a is a transport and subject-binding
   trial and no evidence for claim 1. It yields platform behaviour, subject binding, latency and the
   count of base moves (row M7.4). Then the owner decides whether stage 1b starts.
-- **Stage 1b (`required` since M7.11).** The queue run uses the confirmation, server plan,
-  verification and history. The raise required two pins with the full check, the count and the
-  independent probes at the revision being raised. A change of pin, execution split or evidence
-  path after the count restarts it.
+- **Stage 1b (`required`).** P plans at the group commit, V runs that plan and G judges the evidence.
+  G checks published stores against the previous group.
 
 **Decided.** The invocation is an organisation ruleset rule "Require workflows to pass before
 merging" with the workflow file from this repository and a branch pin on `main`. There is no
-GitHub App, no key and no environment. History is indexed by package and scaffold digest. There is
-one contract per pull request. A confirmation carries over only as REQ-VERIFY-020 reads, with no
-relaxation. Own use stays in single-user mode with the gate placed in the queue run. The
-contract-to-delivery binding keeps its disclosed limit.
+GitHub App, no key and no environment. The last eligible group supplies a snapshot of published
+store tips. Each run reconstructs its own verification evidence. Own use stays in single-user mode.
 
 **Open for the owner, decided with the pull request of this note:** how stage 1a observes
 ([Observing in stage 1a](#observing-in-stage-1a)); publishing the records with the model-name
@@ -147,8 +143,8 @@ shadow; after the raise it is a failure of `main-audit`.
 
 **Which binding names what.**
 
-- Verdicts, role results, acceptances, the contract choice and the confirmation name H (and the
-  review view's base).
+- Verdicts, role results and acceptances bind H and their review base.
+  The team contract choice and confirmation bind H.
 - The green record of the run names head Q, tree T and base B. The recheck accepts a candidate that
   is the green head itself, and a squash commit has no second parent.
 - The decision's subject is (B, H, Q, T). The gate decision record of version 1 holds base, head and
@@ -156,12 +152,16 @@ shadow; after the raise it is a failure of `main-audit`.
   with Q (row M7.3b): without Q and without a time, identical inputs give the local and the run
   decision the same record and digest, which is the comparison the shadow makes.
 
-**The confirmation (stage 1b)** is made before the enqueue, for the launcher's predicted base B',
-head H and tree T', and never for a commit ID: the predicted merge commit is never Q. Row M7.5a
-builds it as a version-2 plan approval with that subject, written by the architect's
-`temrax verify confirm` and answered by `temrax verify confirmation` ([verify contracts](verify-contracts.md)),
-which the launcher asks from a later row on. The correspondence rule below was chosen for it; its
-register wording comes with row M7.5b, together with REQ-VERIFY-020 as decision D-7 reads it.
+**Single-user selection.** P computes the plan on Q under the protected base and takes every
+selected group. V and G independently reconstruct the obligations. To keep the existing wire
+format, `confirmation` identifies the source base plan, `path` is `correspondence` and
+`serverApproval` identifies the execution scaffold. These digests give no permission to skip
+work. No confirmation is carried or fetched.
+
+**Team confirmation.** Before enqueue, the architect confirms the predicted merge at B' for
+head H and tree T'. The account-bound approval names the subject, independently of the synthetic
+merge commit. The team uses `verify confirm` and `verify confirmation` to write and read it
+as described in [verify contracts](verify-contracts.md). REQ-VERIFY-020 governs transfer.
 
 - **Same tree, other commit** (B equals B', T equals T'). The confirmation binds the complete
   digest of the predicted scaffold, a `plan-scaffold` record of version 1 unchanged: its binding
@@ -190,15 +190,15 @@ architect's host had; the server's approval and green record name the server's o
 correspondence compares the scaffolds without the merge commit, the profile and the inventory
 ([verify contracts](verify-contracts.md), "The server's reading of a confirmation").
 
-**One contract per pull request.** Plan binding, green record, gate input and decision each carry
-one package and one contract digest ([verify contracts](verify-contracts.md), [gate](gate.md)). So
-in cut 1 a pull request carries one delivery package; it may touch several code packages inside
-that contract's scope. The confirmation names exactly that package's latest authorized revision of
-version 2. A pull request with changed paths outside that scope is refused before the enqueue and
-in the run, and is split; the group with two contracts of REQ-VERIFY-019 is this refusal. With the
-scope `repository` the check is empty and the choice rests with the architect role, disclosed. The
-package ID in the squash title is a diagnostic only. In stage 1a, before the confirmation exists,
-the operator names the contract.
+**One delivery per pull request.** In single-user mode the pull request identifies the delivery.
+Without a published choice P, V and G use the same repository-wide default contract.
+An explicit choice for that head still binds its scope, risks and required acceptances.
+The protected base and the changed paths determine who must review it. The scope covers every
+path, so the absence of a contract cannot hide a required review.
+
+Teams choose one authorized version 2 head and confirm its scope before enqueue. The planner and
+gate verify the same choice against the published store. A change outside that scope requires a
+different contract or a separate delivery. See [verify contracts](verify-contracts.md).
 
 ## The pin and the way back
 
@@ -454,112 +454,6 @@ protected run, and unlike (ii) it shows the protected invocation in stage 1a and
 switch of the required set out of the raise. The three green runs count from the landing run of row
 M7.1; row M7.4's shadow then runs entirely under the protected invocation. The owner decides with
 the pull request of this note.
-
-## The wrapper, version 1 (row M7.1)
-
-Row M7.4e removed `scripts/queue-gate/v1/`. Version 2 had its own copy of the shared modules.
-This section records version 1's checks, which version 4 still runs.
-
-The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
-accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
-`merge_group`. The job reads only (contents and actions), holds no secret and uses no cache or
-install step. It checks out S, the workflow's own commit (`GITHUB_WORKFLOW_SHA`), fetches the
-commit under test X (`GITHUB_SHA`: Q, or the pull request's merge commit) and `main` as Git objects
-only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing outside their folder.
-
-- **Stage.** The last `queue-gate` record of the stage plan at S; none means `observing`.
-- **Pull request mode.** The event, the base branch `main` (`subject_base`) and the source (check
-  2; under the branch pin S must be a commit of `main`), then the would-run check on the merge
-  commit. No records, no pin, no gate.
-- **Queue mode.** Subject checks 1 to 4 (`subject_event`, `source_unbound`, `source_ambiguous`,
-  `rules_unreadable` with the fallback pair, `source_ref`, `source_sha`, `subject_head`,
-  `subject_parents`), the second time with the rules read again; the would-run check on Q; the pin
-  record at S with its tag at `origin` (`pin_unknown`), and then `pin_unsupported`, because version
-  1 starts no gate. Checks 5 and 6 are the pinned gate's (rows M7.3a and M7.3b).
-- **Would-run reasons.** Part 1 `wrapper_changed`; part 2 `required_file_changed`; part 3
-  `required_file_missing`, `workflow_unreadable`, `workflow_triggers`, `workflow_jobs`,
-  `workflow_needs`, `workflow_action_unpinned`, `workflow_launcher`, `launcher_syntax`,
-  `launcher_import_form`, `launcher_import_unresolved`, `pin_unreadable`, `pin_tag_unreadable`,
-  `pin_tag_mismatch`, `config_unreadable`, `config_stage_unreadable`. Every part runs; the reasons
-  are their union.
-- **Reading.** Every file the check compares or reads is taken from its tree entry and counts only
-  as a regular file (mode 100644): a link, an executable or a folder at the path reads as no file.
-  GitHub's answers and the event file are read as exact JSON (a key given twice is unreadable); an
-  unreadable rules answer is the fallback pair. The `ls-remote` answer must name the pin's tag, and
-  its peeled commit, at most once each; a run list must be complete on one page and every run in it
-  readable before the newest is chosen. A run is readable when its ID and workflow ID are whole
-  numbers, its workflow URL, path, event and status are strings, its head is a full commit ID of 40
-  lowercase hex digits and its conclusion is a string or null. One run that is not, matching or not,
-  makes the whole list no evidence.
-- **Result.** The job summary names the mode, S, X, B, the run and attempt, every reason, the
-  would-decision (`would-block` with any reason, else `would-pass`), `observing-no-merge-guarantee`
-  and the active rules as the job token reads them. The run is red only when the wrapper itself
-  fails (any error, also after the reasons were found), when the would-run check names a reason, or
-  when the stage at S is `required` and any reason is named; version 1 is therefore red on every
-  queue run under `required`.
-- **Not in version 1.** Recognising a rule pull request by its content, the enforcing-path list and
-  the refusal of a change to the required file, the shadow, the pin record or the stage plan outside
-  a rule pull request belong to row M7.3b, with the pinned gate.
-
-## The wrapper, version 2 (row M7.4)
-
-Version 2 introduced the pinned gate. It landed as the shadow, `.github/workflows/queue-gate-shadow.yml`,
-with the launcher `scripts/queue-gate/v2/`. A second rule pull request then made the required file
-equal to it, byte for byte ([add, run, then switch](#the-pin-and-the-way-back)). The shared modules
-matched version 1 byte for byte. Version 2 added the enforcing list, the tool steps and the gate's
-start.
-
-- **The job.** Version 1's job plus the pnpm and Node setup by pinned actions, the job permission
-  to read pull requests (the queue entry names its pull request), and a last step that keeps the
-  queue run's output as the run's artifact. That step runs on `merge_group` only and cannot fail
-  the job. The job holds no secret and uses no cache.
-- **Version 1's checks stay.** The subject, the would-run check on X and the pin at S, with the
-  same reasons.
-- **The pinned gate, in a queue run.** When the pin at S is known, the launcher fetches its tag into
-  its own checkout and checks that the tag names the pinned commit. A pinned commit that does not
-  hold `packages/cli/src/gate-queue-run.ts` as a regular file starts nothing (`pin_unsupported`).
-  Otherwise the launcher checks the commit out detached in a new folder of its own, checks that the
-  checkout is clean, and installs it from its lock file with no token in the environment. It then
-  starts [`temrax gate queue-run`](#the-queue-run-of-temrax-gate) on (B, Q), with the run and
-  attempt, the enforcing list and an output folder below the runner's temporary folder. The gate
-  runs from a new, empty folder and gets only `PATH`, `HOME` and the job token as `GH_TOKEN`. Any
-  failed tool step, a tool or working folder found before the run included, is `tool_unavailable`;
-  an output folder found before the run fails the wrapper.
-- **The job token** goes to the launcher's own reads of GitHub and to the pinned gate only. Git runs
-  without it, and so does the install.
-- **The gate's exit.** 0 names no reason, 1 `queue_run_blocked`, 2 `queue_run_void`, 3
-  `queue_run_refused`, any other exit, a signal or the time limit `queue_run_failed`. The gate
-  reported a decision when it ended with 0, 1 or 2 and left its decision record.
-- **The role.** The run is the shadow when the workflow path in `GITHUB_WORKFLOW_REF` is exactly the
-  shadow's path, and the required workflow otherwise. The two files are byte-equal after the
-  switch, so only the platform's own value tells them apart.
-- **Red or green.** A wrapper failure and a would-run reason are red in both roles.
-  - The required workflow is red, beyond these, only when the stage at S is `required` and any
-    reason is named, the gate's included. While the queue gate observes, nothing the gate answers
-    turns the run red, a gate that cannot start included.
-  - The shadow is red, beyond these, only when a queue run reports no decision. Its subject reasons
-    do not count, since a shadow is never bound to the rule entry, and neither does the stage. So
-    its green run on a group commit, which the switch reads, shows that this version runs to a
-    judgement there.
-- **Result.** The job summary holds version 1's lines, the role, the tool and the gate's exit,
-  outcome and decision digest, and the gate's report. The artifact holds the gate's output folder
-  and the wrapper's own outcome.
-- **The switch (row M7.4c).** Once a group commit's shadow run reported a decision and was green,
-  the rule pull request of the switch makes the required file equal to the shadow, byte for byte,
-  and removes the shadow. Version 1, the wrapper of its own queue run, admits it by part 2 of its
-  would-run check. Version 1's files stayed while the switch was judged, as the running wrapper's
-  files. From the next group on version 2 was the required wrapper, and row M7.4e removed version
-  1's files.
-- **Not in version 2.** The recovery class and the narrow `doctor` check (row M7.3d).
-
-**Version 3** (`scripts/queue-gate/v3/`, row M7.3c1) is version 2's files plus the recovery class
-(`recovery.ts`, [the way back with a working wrapper and a broken gate](#binding-to-the-active-rule-entry)).
-It came in the same way: first as the shadow, whose files are new paths, so the running version
-2 admitted it by part 1 of its would-run check. Then row M7.3c2 made the required file equal to the
-shadow, byte for byte, and removed the shadow; version 2, the wrapper of that change's own queue
-run, admitted the switch by part 2, since the shadow's run on B reported a decision and was green.
-Version 3 became the required wrapper from the next group onward. Version 2's files remained in
-place while the switch was judged. M7.W removed them after the switch.
 
 ## The wrapper, version 4 (row M7.6c)
 
@@ -856,7 +750,7 @@ from B and blobs read by Temrax's readers. It uses no cache and reads artifacts 
 collection bound to run, attempt and Q, with their manifest. Its token holds only the read
 permissions the job declares (contents, actions, and what reading the queue needs), none that
 writes; it has no secret and no environment. It writes its check
-conclusion, its run summary and its artifacts (decision, history index), and nothing to the
+conclusion, its run summary and its artifacts (decision, record tips), and nothing to the
 repository.
 
 - External boundary, read exactly: the event payload and the run's environment; GitHub's answers
@@ -1035,10 +929,8 @@ evidence, and the local and the server decision would no longer rest on identica
 with write access can push, delete and replace them, and no ruleset covers them. In own use every
 writer is the owner's account, so that the stores only grow rests on the writers' compare-and-set
 and the pre-push hook, a property of the client: a [residual](#residuals). The run can detect part
-of it (rows M7.2 and M7.6b): G records the store tips it read in its history, and a later run
-refuses a tip that does not descend from the recorded one or whose chain drops an entry, as the
-contract store's readers already do. Each judgement checks the tips it fetched against the donor's:
-a recorded tip that is gone, does not descend, or whose tree lacks a file of the recorded tree
+of it by comparing the current stores with the immediately preceding group's snapshot.
+A missing ref, a tip that is not a descendant, or a file whose original object is gone
 voids the run (`records_rewritten`). A namespace protected by a branch or tag ruleset is not open to
 the configured refs, which may not lie below `heads/` or `tags/`
 ([verify contracts](verify-contracts.md), "Configuration version 4"); it would be a format change of
@@ -1048,53 +940,23 @@ the chosen invocation avoids, and it departs from REQ-TEAM-005: a requirement ch
 
 ## History, retention and evidence import
 
-**The index (stage 1b, row M7.6b).** For `node --test`, a scaffold's growth basis is its newest
-green run with record, base plan and every receipt stored and complete, and a plan approval names up
-to two basis scaffolds, `initial` and `previous` ([verify contracts](verify-contracts.md)). So the
-run keeps its history **by package and scaffold digest**: per kept green run the scaffold, the base
-plan, the green record and every step record with the dispatch its receipt names and, for a test
-step, the cases its receipt shows. It is the record `history-index`, which also holds the record
-tips the writing run read. It is not "the base's
-artifact" and not "the nearest ancestor", either of which can be another package's run.
+P derives the selection from the current subject. V executes it and G checks the evidence
+for that run. None of the three jobs imports test counts, approvals or plans from earlier runs.
 
-**Case counts (REQ-VERIFY-016).** P and G independently derive the historical references
-in the server approval. A different approval still fails the plan binding check.
-Case counts describe the current run. The inventory supplies listed counts. For runners
-without list mode the receipts supply the totals. The result reports executed and reused
-cases. A change in count or a missing comparison never requires a separate approval.
-Missing current inventory, failed tests and incomplete receipts still prevent a green record.
+G writes a snapshot of the published record tips into `temrax-history-<attempt>`. The
+`ci-history-run` manifest binds the repository, workflow, job attempt, base and group.
+Its `index` names the digest of the only file, a `record-tips` document. The previous
+format is readable for its tips when the pinned tool changes.
 
-**Carried forward.** Each G run of stage 1b writes the whole index after its decision as the
-artifact `temrax-history-<attempt>` of its own run. G carries the donor's entries still within
-retention and the record tips it read, even without a plan or a verified join. With no donor the
-index starts empty. G adds its own entry only when it judged V verified. Its manifest,
-the record `ci-history-run`, names the run ID, the attempt, B and Q, the run's
-`GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, the index's digest and every record file, which
-travel as `evidence/<sha256>`. A run whose group does not land leaves an index nobody takes, since a
-donor's group commit must be the next run's B.
-The next run takes the index only from a **donor run** for which every one of these holds:
+Only a successful required workflow for the immediately preceding group can supply the
+comparison. G finds its own workflow URL in the platform listing and requires one matching
+run for B. Its latest attempt must have succeeded. The repository, path, workflow URL,
+workflow source, run ID, attempt, group B and its first parent must agree with the manifest.
+A shadow cannot supply the snapshot. The bytes must match the manifest's digests.
 
-- the event is `merge_group` and its head is the next run's own B;
-- the run is a required run of this run's own required workflow: its workflow URL under
-  `required_workflows` (fact 2) is the one this run's own entry at its group commit names;
-- it belongs to this repository, and its path is the required path the active entry names;
-- its source (workflow ref and commit, in the run object and the manifest alike) is what the active
-  entry names, applied to that run. Under the branch pin that is the required path at
-  `refs/heads/main` with the donor's own base, B's first parent; under a pin to a commit, that ref
-  and commit;
-- it is the latest attempt, and it succeeded;
-- the artifact belongs to that run and attempt, and its manifest agrees with the run object on
-  every field.
-
-Another required workflow, a pull request stage run, a repository workflow or a shadow is never a
-donor (fact 13). No identity transition is allowed: when the required path or the entry's source
-changes (a rename, or a repoint), or B has no donor run, the index starts again and every basis is
-`missing`.
-
-**Retention.** Artifacts and logs expire after at most 90 days; the repository may set less. The
-carry-forward keeps the index alive while landings come at least every 90 days; a longer gap makes
-every entry `expired`. Run decisions and logs expire as well, so row M7.9 copies the evidence the
-count needs into the evidence file, with run IDs, attempts and digests.
+Without an eligible previous artifact, for example on the first run or after expiry, G
+starts with the current tips. The comparison cannot detect a rewrite across that gap.
+Each group publishes only the tips it read. The aggregate marker remains independent.
 
 **From Q back to the delivery.** The pull request's `mergeCommit` is Q, and the queue entry read by
 group commit names H and the pull request. The group branch name and the squash title are
@@ -1166,7 +1028,7 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
 - Stage 1b takes the run's workflow ref, workflow commit, pin tag and pin commit together with
-  `--history-out`, a new folder for the history artifact. Without this set, G runs stage 1a.
+  `--history-out`, a new folder for the store snapshot. Without this set, G runs stage 1a.
   When P planned, add `--plan-digest` from P's job output and each `--part-digest` in index
   order for a version 2 plan. Without a plan digest, G refuses part digests, skips collection
   of P and V and leaves verify missing.

@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import type { CiVerifyPlanV2 } from '@temrax/schema/ci';
 import { ConfigRefusal } from '@temrax/core/config';
 import { EvidenceRefusal, type EvidenceStore, type StackResult } from '@temrax/core/evidence';
-import type { GreenRecord, PlanScaffold } from '@temrax/schema/verify';
+import type { GreenRecord } from '@temrax/schema/verify';
 import {
   parseVerifyResult,
   type BlockedReason,
@@ -181,9 +181,11 @@ export async function runVerificationPart(
     const expected = plan.parts.flatMap((entry) => entry.obligations).sort();
     if (canonicalJson(admission.steps.map((step) => step.id).sort()) !== canonicalJson(expected))
       return { outcome: 'refused', reason: 'unbound_obligations' };
-    const approval = await readApproval(admit.store, admission.approval);
-    const scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
-    if (!approval || !scaffold) return { outcome: 'refused', reason: 'unbound_records' };
+    if (
+      !admit.fullSelection &&
+      !(await hasStoredPlan(admit.store, admission.approval, admission.scaffold))
+    )
+      return { outcome: 'refused', reason: 'unbound_records' };
     const assigned = new Set(part.obligations);
     return await executePlan({
       ...execution,
@@ -194,6 +196,17 @@ export async function runVerificationPart(
     if (isRefusal(error)) return { outcome: 'refused', reason: error.code };
     throw error;
   }
+}
+
+async function hasStoredPlan(
+  store: Parameters<typeof readApproval>[0],
+  approval: string,
+  scaffold: string,
+) {
+  return (
+    Boolean(await readApproval(store, approval)) &&
+    Boolean(await readStoredRecord(store, scaffold, 'plan-scaffold'))
+  );
 }
 
 interface Outcome {
@@ -214,7 +227,6 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   let admission: Admission | null = null;
   let run: ExecutionRun | null = null;
   let green: string | null = null;
-  let scaffold: PlanScaffold | null = null;
   let stopped: VerificationStage | null = null;
   let outcome: Outcome;
   let cases: number | null = null;
@@ -311,9 +323,11 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   try {
     admission = await admitPlan({ ...admit, inventory: count.inventory });
     if (admission.outcome !== 'admitted') return block('admission', admissionReason(admission));
-    const approval = await readApproval(admit.store, admission.approval);
-    scaffold = await readStoredRecord(admit.store, admission.scaffold, 'plan-scaffold');
-    if (approval === null || scaffold === null) return block('admission', 'unbound_plan');
+    if (
+      !admit.fullSelection &&
+      !(await hasStoredPlan(admit.store, admission.approval, admission.scaffold))
+    )
+      return block('admission', 'unbound_plan');
   } catch (error) {
     if (!isRefusal(error)) throw error;
     return block('admission', 'unbound_plan');

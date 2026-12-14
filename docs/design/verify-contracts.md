@@ -67,7 +67,8 @@ any dispatch; the approval binds it through the scaffold digest and records the 
 (`initial` and `previous` scaffold digests) and whether growth needed and got an approver
 (REQ-VERIFY-016).
 
-**The plan approval, version 2: the confirmation (stage 1b, REQ-VERIFY-024).** Version 2 is
+**Team confirmation (REQ-VERIFY-024).** Only a team uses confirmation or exclusions in a queue.
+A single-user queue takes all selected work. The historical version 2 approval is
 version 1 plus `subject`: the `base`, `head` and `tree` of a pull request's predicted merge. The
 `binding` names the merge commit the confirming command formed; the base and the pull request's
 head are its parents. Beyond version 1's rules:

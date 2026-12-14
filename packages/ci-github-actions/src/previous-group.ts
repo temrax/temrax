@@ -1,9 +1,5 @@
-// The donor of the merge queue run's history (stage 1b, row M7.6b; `docs/design/queue-gate.md`,
-// "Carried forward"): the earlier run whose history artifact this run takes. Every condition must
-// hold, else there is no donor and every growth basis is `missing`; no identity transition is
-// allowed. The donor is found through the run's own listing calls, never by a name or ID a job
-// reported, and its artifact is read by the archive reader; the history itself is read exactly by
-// `readHistory` of `@temrax/verify`.
+// Only the immediately preceding successful group can supply a snapshot of the
+// published stores. Identify it through the required workflow and platform metadata.
 import { CiRecordRefusal, parseCiRecord } from '@temrax/schema/ci';
 import type { ActionsApi, WorkflowRun } from './github.ts';
 import { collectHistoryArtifacts, historyArtifactPrefix } from './run-artifacts.ts';
@@ -11,28 +7,28 @@ import { collectHistoryArtifacts, historyArtifactPrefix } from './run-artifacts.
 /** The name of G's history artifact for one attempt of a run. */
 export const historyArtifactName = (attempt: number) => `${historyArtifactPrefix}${attempt}`;
 
-/** What this run knows of itself, which the donor must match. */
-export interface DonorRule {
+/** What this run knows of itself, which the previous run must match. */
+export interface PreviousGroupRule {
   /** `owner/name` of the repository. */
   readonly repository: string;
-  /** B, this run's base: the donor's group commit. */
+  /** B, this run's base: the preceding group's group commit. */
   readonly base: string;
-  /** B's first parent: the donor's own base. */
+  /** B's first parent: the preceding group's own base. */
   readonly baseParent: string;
   /** This run's `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`. */
   readonly workflow: { readonly ref: string; readonly sha: string };
   /**
-   * This run's own workflow URL (`ownWorkflowUrl`): the donor is a run of the same required
+   * This run's own workflow URL (`ownWorkflowUrl`): the previous run is a run of the same required
    * workflow, never of another one, even at the same path.
    */
   readonly workflowUrl: string;
 }
 
-export type DonorChoice =
+export type PreviousGroup =
   | {
-      readonly outcome: 'donor';
+      readonly outcome: 'previous';
       readonly run: WorkflowRun;
-      /** The donor's history artifact: its manifest text and its record files by digest. */
+      /** The preceding group's output: its manifest text and its record files by digest. */
       readonly content: {
         readonly manifest: string;
         readonly files: ReadonlyMap<string, Uint8Array>;
@@ -62,7 +58,7 @@ function pathOf(ref: string): string | null {
 /**
  * This run's own workflow URL, read from the repository's `merge_group` runs at its own group
  * commit: the one run with this run's ID there, of this repository, or `null` (then there is no
- * donor). A run that is not ruleset-required has a URL of its own that no donor matches.
+ * previous group). A run that is not ruleset-required has a URL of its own that no previous group matches.
  */
 export async function ownWorkflowUrl(
   api: ActionsApi,
@@ -79,7 +75,7 @@ export async function ownWorkflowUrl(
 }
 
 /**
- * The donor run of this run, or why there is none. The donor is the `merge_group` run of this
+ * The previous run of this run, or why there is none. The previous is the `merge_group` run of this
  * repository whose head is B; it is a run of this run's own required workflow (the same workflow
  * URL, under `required_workflows`) on this run's required path; it is the run's latest attempt and
  * that attempt succeeded; its
@@ -87,9 +83,12 @@ export async function ownWorkflowUrl(
  * the run object and with this run's source on every field: repository, run ID and attempt, group
  * commit B, its base B's first parent, the same workflow ref, and the workflow commit the entry
  * names applied to that run (under the branch pin, where this run's workflow commit is B, the
- * donor's is its own base; under a pin to a commit, the same commit).
+ * previous group's is its own base; under a pin to a commit, the same commit).
  */
-export async function chooseDonor(api: ActionsApi, rule: DonorRule): Promise<DonorChoice> {
+export async function previousGroupOutput(
+  api: ActionsApi,
+  rule: PreviousGroupRule,
+): Promise<PreviousGroup> {
   const path = pathOf(rule.workflow.ref);
   const runs = (await api.queueRuns(rule.base)).filter(
     (run) =>
@@ -131,5 +130,5 @@ export async function chooseDonor(api: ActionsApi, rule: DonorRule): Promise<Don
     manifest.workflow.sha !== source
   )
     return { outcome: 'none', reason: 'manifest_mismatch' };
-  return { outcome: 'donor', run, content };
+  return { outcome: 'previous', run, content };
 }

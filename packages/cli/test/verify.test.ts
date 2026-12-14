@@ -53,7 +53,6 @@ test('claim 8 at the command line: each invalid line is refused, its valid twin 
     [[...base, '--base', world.base], 'invalid_option'],
     [without('--repository'), 'missing_option'],
     [without('--base'), 'missing_option'],
-    [without('--contract'), 'missing_option'],
     [swap('--repository', 'relative/folder'), 'invalid_option'],
     [swap('--base', world.base.slice(0, 12)), 'invalid_option'],
     [swap('--base', world.base.toUpperCase()), 'invalid_option'],
@@ -67,6 +66,8 @@ test('claim 8 at the command line: each invalid line is refused, its valid twin 
     assert.equal(world.line().refusal, code, line.join(' '));
   }
   assert.equal(existsSync(world.state), false);
+  assert.equal(await run(['verify', 'plan', ...without('--contract')], world.host), EXIT.passed);
+  assert.equal(world.line().outcome, 'planned');
   // The valid twin plans the invented project.
   assert.equal(await run(['verify', 'plan', ...base], world.host), EXIT.passed);
   const planned = world.line();

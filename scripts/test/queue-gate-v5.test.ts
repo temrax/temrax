@@ -1,4 +1,4 @@
-// The queue gate wrapper, version 4 (scripts/queue-gate/v4), row M7.6d2: the required workflow's form
+// The queue gate wrapper, version 5 (scripts/queue-gate/v5),  the required workflow's form
 // and trust split (P trusted, V untrusted with no token, G trusted and always run), the command lines
 // of P, V and G, and the three jobs in a whole run. Git, programs and GitHub are replaced by invented
 // answers, except where the tests read the wrapper's own files.
@@ -8,8 +8,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { launcherGraph } from '../queue-gate/v4/imports.ts';
-import { parseExactJson } from '../queue-gate/v4/json.ts';
+import { launcherGraph } from '../queue-gate/v5/imports.ts';
+import { parseExactJson } from '../queue-gate/v5/json.ts';
 import {
   execute,
   jobOf,
@@ -17,13 +17,12 @@ import {
   SELF,
   type Job,
   type WrapperSources,
-} from '../queue-gate/v4/main.ts';
+} from '../queue-gate/v5/main.ts';
 import { EXIT } from '../../packages/cli/src/outcome.ts';
 import { partRules } from '../../packages/cli/src/queue-parts.ts';
-import { matrixOf, checkPythonAction } from '../queue-gate/v4/parts.ts';
+import { matrixOf, checkPythonAction } from '../queue-gate/v5/parts.ts';
 import { readOnce as readModule } from './support/queue-gate-modules.ts';
 import {
-  PIN_REF,
   QUEUE_COMMAND_PATH,
   queuePlanArguments,
   queueRunArguments,
@@ -31,9 +30,9 @@ import {
   verifyRunArguments,
   type ProcessAnswer,
   type Tool,
-} from '../queue-gate/v4/tool.ts';
-import { checkWorkflow, REQUIRED_PATH } from '../queue-gate/v4/workflow.ts';
-import { PIN_PATH } from '../queue-gate/v4/would-run.ts';
+} from '../queue-gate/v5/tool.ts';
+import { checkWorkflow, REQUIRED_PATH } from '../queue-gate/v5/workflow.ts';
+import { PIN_PATH } from '../queue-gate/v5/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const own = (file: string) => {
@@ -56,10 +55,10 @@ const PLANNED = "${{ steps.planned.outputs.run == 'true' }}";
 
 const graph = launcherGraph(SELF, own, readModule, true);
 
-test('the required workflow starts version 4 and its graph reads whole', () => {
+test('the required workflow starts version 5 and its graph reads whole', () => {
   assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   assert.deepEqual(graph.reasons, []);
-  assert.ok(graph.files.every((file) => file.startsWith('scripts/queue-gate/v4/')));
+  assert.ok(graph.files.every((file) => file.startsWith('scripts/queue-gate/v5/')));
 });
 
 test('the required names carry over and G runs on ready pull requests', () => {
@@ -132,9 +131,9 @@ test('P and G read with the token, V gets no token, secret, cache or environment
     (jobs[job]!.steps as Workflow[]).find(
       (step) => typeof step.run === 'string' && step.run.startsWith('node scripts/queue-gate/'),
     )!;
-  assert.equal(launch('plan').run, 'node scripts/queue-gate/v4/main.ts plan');
+  assert.equal(launch('plan').run, 'node scripts/queue-gate/v5/main.ts plan');
   assert.deepEqual(launch('plan').env, { GITHUB_TOKEN: '${{ github.token }}' });
-  assert.equal(launch('verify').run, 'node scripts/queue-gate/v4/main.ts verify');
+  assert.equal(launch('verify').run, 'node scripts/queue-gate/v5/main.ts verify');
   assert.equal(launch('verify').id, 'verify');
   assert.deepEqual(launch('verify').env, {
     QUEUE_GATE_PLAN_DIGEST: '${{ needs.plan.outputs.manifest }}',
@@ -144,7 +143,7 @@ test('P and G read with the token, V gets no token, secret, cache or environment
     QUEUE_GATE_TOOLS:
       '${{ steps.gitleaks.outputs.tool }} ${{ steps.postgres.outputs.tool }} ${{ steps.pytest.outputs.tool }}',
   });
-  assert.equal(launch('gate').run, 'node scripts/queue-gate/v4/main.ts');
+  assert.equal(launch('gate').run, 'node scripts/queue-gate/v5/main.ts');
   assert.deepEqual(launch('gate').env, {
     GITHUB_TOKEN: '${{ github.token }}',
     QUEUE_GATE_COUNT: '${{ needs.plan.outputs.count }}',
@@ -374,8 +373,12 @@ const RUN = Buffer.from('a successful run');
 interface Options {
   /** The exit of the pinned tool's P, V or G. */
   readonly exit?: number;
-  /** Whether origin holds the pin's tag. */
-  readonly tag?: boolean;
+  readonly ancestor?: boolean;
+  readonly paths?: readonly string[];
+  readonly mode?: 'team' | 'single-user';
+  readonly legacy?: boolean;
+  readonly broken?: boolean;
+  readonly malformed?: boolean;
   /** QUEUE_GATE_PLAN_DIGEST of G's step. */
   readonly digest?: string;
   readonly plan?: Buffer;
@@ -389,14 +392,27 @@ function runWorld(options: Options = {}) {
     ...WRAPPER,
     [REQUIRED_PATH]: required,
     [PIN_PATH]: Buffer.from(
-      `${JSON.stringify({ schemaVersion: 1, tag: 'pin-13', commit: PIN })}\n`,
+      JSON.stringify(
+        options.legacy
+          ? { schemaVersion: 1, tag: 'pin-13', commit: PIN }
+          : { schemaVersion: 2, commit: PIN },
+      ),
     ),
-    'temrax.config.json': Buffer.from('{}\n'),
+    'temrax.config.json': Buffer.from(
+      JSON.stringify({
+        operation: { mode: options.mode ?? 'single-user' },
+        delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
+      }),
+    ),
     'notes.txt': Buffer.from('b'),
   };
   const trees: Record<string, Record<string, Buffer>> = {
     [COMMITS.B]: base,
-    [COMMITS.Q]: { ...base, 'notes.txt': Buffer.from('q') },
+    [COMMITS.Q]: {
+      ...base,
+      [REQUIRED_PATH]: options.malformed ? Buffer.from('unreadable') : required,
+      'notes.txt': Buffer.from('q'),
+    },
     [PIN]: { [QUEUE_COMMAND_PATH]: Buffer.from('x') },
   };
   const parents: Record<string, string> = { [COMMITS.Q]: COMMITS.B };
@@ -439,7 +455,12 @@ function runWorld(options: Options = {}) {
     git: (args) => {
       const [verb, ...rest] = args;
       if (verb === 'rev-parse' && rest[0] === 'HEAD') return answer(`${COMMITS.B}\n`);
-      if (verb === 'rev-parse' && rest[2] === `${PIN_REF}^{commit}`) return answer(`${PIN}\n`);
+      if (verb === 'rev-list' && rest[0] === '--first-parent')
+        return answer(options.ancestor === false ? COMMITS.B : COMMITS.B + '\n' + PIN + '\n');
+      if (verb === 'diff') {
+        assert.deepEqual(rest, ['--no-renames', '--name-only', '-z', COMMITS.B, COMMITS.Q, '--']);
+        return answer((options.paths ?? ['notes.txt']).map((path) => path + '\0').join(''));
+      }
       if (verb === 'rev-parse') return answer(`${COMMITS.B}\n`);
       if (verb === 'cat-file' && rest[0] === '-e') return answer('');
       if (verb === 'rev-list') {
@@ -455,15 +476,13 @@ function runWorld(options: Options = {}) {
       }
       if (verb === 'cat-file' && rest[0] === 'blob') return answer(objects.get(rest[1]!)!);
       if (verb === 'merge-base') return answer('');
-      if (verb === 'ls-remote')
-        return answer(options.tag === false ? '' : `${PIN}\trefs/tags/pin-13\n`);
-      if (verb === 'fetch') return answer('', options.tag === false ? 1 : 0);
       if (verb === 'worktree') return answer('');
       if (verb === '-C' && rest[1] === 'rev-parse') return answer(`${PIN}\n`);
       if (verb === '-C' && rest[1] === 'status') return answer('');
       return answer('', 1);
     },
     run: (file, args, runOptions) => {
+      if (options.broken) throw new Error('pinned tool threw');
       runs.push({ file, args, cwd: runOptions.cwd, env: { ...runOptions.env } });
       if (args[0] === 'install')
         return answer('', runOptions.cwd === places.checkout ? (options.install ?? 0) : 0);
@@ -503,8 +522,8 @@ function runWorld(options: Options = {}) {
 const run = (world: ReturnType<typeof runWorld>, job: Job) => execute(world.sources, job);
 
 test('G on a pull request checks the pin without starting the tool or writing queue output', async () => {
-  for (const tag of [true, false]) {
-    const world = runWorld({ tag });
+  for (const ancestor of [true, false]) {
+    const world = runWorld({ ancestor });
     world.environment.GITHUB_EVENT_NAME = 'pull_request';
     const result = await execute(
       {
@@ -517,8 +536,8 @@ test('G on a pull request checks the pin without starting the tool or writing qu
     assert.equal(result.outcome?.mode, 'pull_request');
     assert.equal(result.outcome.role, 'required');
     assert.deepEqual(result.outcome.subjectReasons, []);
-    assert.deepEqual(result.outcome.wouldRunReasons, tag ? [] : ['pin_tag_mismatch']);
-    assert.equal(result.exitCode, tag ? 0 : 1);
+    assert.deepEqual(result.outcome.wouldRunReasons, ancestor ? [] : ['pin_not_on_main']);
+    assert.equal(result.exitCode, ancestor ? 0 : 1);
     assert.deepEqual(world.runs, []);
   }
 });
@@ -552,7 +571,7 @@ test('P: the pinned tool plans Q from Q and B with the token; the outputs name t
 });
 
 test('P: a tool that plans nothing, or no pin, outputs no plan; P itself stays green', async () => {
-  for (const options of [{ exit: 1 }, { exit: 3 }, { tag: false }]) {
+  for (const options of [{ exit: 1 }, { exit: 3 }, { ancestor: false }]) {
     const world = runWorld(options);
     const ran = await run(world, 'plan');
     assert.equal(ran.exitCode, 0, JSON.stringify(options));
@@ -612,7 +631,8 @@ test('G keeps the history folder even when P supplies no valid digest', async ()
   assert.ok(gate);
   assert.equal(gate.args[gate.args.indexOf('--plan-digest') + 1], digest);
   assert.equal(gate.args[gate.args.indexOf('--history-out') + 1], world.places.history);
-  assert.equal(gate.args[gate.args.indexOf('--pin-tag') + 1], 'pin-13');
+  assert.equal(gate.args.includes('--pin-tag'), false);
+  assert.equal(gate.args[gate.args.indexOf('--pin-commit') + 1], PIN);
   assert.equal(gate.args[gate.args.indexOf('--workflow-sha') + 1], COMMITS.B);
   for (const missing of [undefined, '', 'not-a-digest', '9'.repeat(63)]) {
     const twin = runWorld({ digest: missing ?? '' });
@@ -756,4 +776,42 @@ test('V passes the verified assignment, refusing any different input before inst
   const failed = runWorld({ exit: 1 });
   assert.equal((await run(failed, 'verify')).exitCode, 1);
   assert.deepEqual(failed.outputs, []);
+});
+
+test('only the legacy wire sends a label and the commit still has to be on main', async () => {
+  const legacy = runWorld({ legacy: true });
+  assert.equal((await run(legacy, 'plan')).exitCode, 0);
+  const args = legacy.toolRuns('gate queue-plan')[0]!.args;
+  assert.equal(args[args.indexOf('--pin-tag') + 1], 'pin-13');
+  const stale = runWorld({ legacy: true, ancestor: false });
+  assert.equal((await run(stale, 'gate')).exitCode, 1);
+  assert.deepEqual(stale.runs, []);
+});
+
+test('P and G avoid a broken tool for a pin-only repair and still reject a bad workflow', async () => {
+  const paths = ['temrax.pin.json'];
+  const repair = runWorld({ paths, broken: true });
+  assert.equal((await run(repair, 'plan')).exitCode, 0);
+  assert.equal(new Map(repair.outputs).get('planned'), 'false');
+  const result = await run(repair, 'gate');
+  assert.equal(result.exitCode, 0, result.lines.join('\n'));
+  assert.equal(result.outcome?.repair, true);
+  assert.deepEqual(repair.runs, []);
+  for (const options of [{ paths: [...paths, 'notes.txt'] }, { paths, mode: 'team' as const }]) {
+    const ordinary = runWorld({ ...options, broken: true });
+    assert.equal((await run(ordinary, 'gate')).exitCode, 1);
+  }
+  const bad = await run(
+    runWorld({ paths: ['.github/workflows/queue-gate.yml'], malformed: true }),
+    'gate',
+  );
+  assert.equal(bad.exitCode, 1);
+  assert.ok(bad.outcome?.wouldRunReasons.length);
+  const mixed = await run(
+    runWorld({ paths: ['scripts/queue-gate/v5/main.ts', 'src/a.ts'] }),
+    'gate',
+  );
+  assert.equal(mixed.outcome?.repair, false);
+  assert.equal(mixed.exitCode, 1);
+  assert.deepEqual(mixed.outcome?.gateReasons, ['queue_run_blocked']);
 });
