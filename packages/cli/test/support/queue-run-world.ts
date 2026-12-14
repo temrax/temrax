@@ -4,6 +4,7 @@
 // answers through the host's seam. Repositories, records and entries are invented; everything lies
 // below the test's folder.
 import assert from 'node:assert/strict';
+import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -63,9 +64,13 @@ export async function queueWorld(t: TestContext) {
     'src/a.ts': 'export const a = 1;\n',
     'docs/a.md': 'A document.\n',
     'temrax.config.json': projectText({
-      gateEffect: 'observing',
+      gateEffect: 'required',
       version: 6,
-      extra: { security: { providerData: RELEASE } },
+      extra: {
+        operation: teamProject.operation,
+        delivery: teamProject.delivery,
+        security: { providerData: RELEASE },
+      },
     }),
   });
   git(work, ['add', '--all']);
@@ -130,9 +135,11 @@ export async function queueWorld(t: TestContext) {
     /** A verdict on (B, H) unless the options name another pair, published in the remote. */
     async addVerdict(fields: VerdictOptions = {}): Promise<string> {
       return (
-        await gitGovernanceStore(records, 'verdict').add(
-          verdict({ repository: NAME, pullRequest: PULL, base, head, ...fields }),
-        )
+        await gitGovernanceStore(records, 'verdict').add({
+          ...verdict({ repository: NAME, pullRequest: PULL, base, head, ...fields }),
+          schemaVersion: 2,
+          team: { account: 'example-developer' },
+        })
       ).digest;
     },
     args(fields: Readonly<Record<string, string>> = {}, extra: readonly string[] = []): string[] {

@@ -80,7 +80,7 @@ test('a current group is judged from the fetched records: one line, its file, th
   assert.deepEqual(line.tree, { group: q.tree, merge: q.tree });
   assert.deepEqual(line.reasons, []);
   assert.equal(line.contract, q.contract);
-  assert.equal(line.decision.decision, 'would-block');
+  assert.equal(line.decision.decision, 'block');
   assert.deepEqual(
     line.decision.reasons.map((reason: any) => [reason.code, reason.role]),
     [
@@ -101,7 +101,7 @@ test('a current group is judged from the fetched records: one line, its file, th
   assert.equal(readFileSync(join(q.out, 'queue-run.json'), 'utf8'), `${q.world.lines.at(-1)}\n`);
   const report = readFileSync(join(q.out, 'report.md'), 'utf8');
   assert.match(report, /^# Queue run of the gate: blocked$/mu);
-  assert.match(report, /^# Gate decision: would block$/mu);
+  assert.match(report, /^# Gate decision: block$/mu);
   const decision = parseGovernanceRecord(
     readFileSync(join(q.out, 'decision.json'), 'utf8'),
     'gate-decision',
