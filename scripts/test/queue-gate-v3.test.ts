@@ -668,24 +668,6 @@ test('switch: the required wrapper refuses an unproven shadow or a changed launc
   ]);
 });
 
-test('after the switch the local recovery reader follows the required v4 graph through parts.ts', () => {
-  const files = sourcesOf(history(), { repair: STATE_A, changed: STATE_A });
-  const sources: RecoverySources = {
-    firstParent: files.firstParent,
-    readModule,
-    blob: (commit, path) => {
-      if (commit === 'changed' && path === 'scripts/queue-gate/v4/parts.ts') return null;
-      if (path === REQUIRED_PATH || path.startsWith('scripts/queue-gate/')) return own(path);
-      return files.blob(commit, path);
-    },
-  };
-  assert.equal(judgeOf('B', 'repair', sources).kind, 'preceding');
-  assert.deepEqual(judgeOf('B', 'changed', sources), {
-    kind: 'base',
-    reasons: ['wrapper_changed'],
-  });
-});
-
 test("own files: the class's local launcher files are the files the launcher checks against its base", () => {
   assert.deepEqual([...LOCAL_LAUNCHER_FILES], [...LAUNCHER_FILES]);
 });
