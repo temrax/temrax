@@ -25,9 +25,9 @@ the job and native slot intervals. `readRouterJobRecord` reads either version.
   Every value is closed: identifiers, channel names, billing and the three switch reasons; a chain
   with any other reason is left out, never written wrong.
 
-Version 2 is the record's first version with a schema. The probe record written since `pin-10`
-carried `schemaVersion: 1` but never had a schema, so earlier records cannot stay readable under
-one; under the version rule (REQ-CORE-002, REQ-CORE-004) they read as an unknown version.
+Version 2 is the first record with a schema. Earlier probe records with
+`schemaVersion: 1` had no schema. Readers treat them as an unknown version
+(REQ-CORE-002 and REQ-CORE-004).
 
 ## Written for every job
 

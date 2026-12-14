@@ -187,7 +187,7 @@
     "fixLevels": ["blocker", "major"]
   },
   "mergeGovernance": {
-    "approvers": ["temrax-approver"],
+    "approvers": ["BrunoP9"],
     "verdict": {
       "effectLevel": "observing"
     },
