@@ -1,9 +1,11 @@
-# Contract heads of Temrax's own deliveries
+# Claiming deliveries and setting team scope
 
-From `pin-8` every delivery package of this repository has a contract head of version 2
-([design note](../design/config-v5-contract-head-v2.md#contract-head-version-2)), authorized and
-stored before the work starts. One delivery package is one pull request; the gate and verify bind
-the pull request to its package's latest authorized revision.
+Each delivery has one pull request. In single-user mode its description records the order.
+The gate and verifier derive a repository-wide head for that pull request. Required reviews
+still follow the changed paths and the protected base. No stored revision is needed.
+
+In team mode the architect authorizes a [version 2 head](../design/config-v5-contract-head-v2.md#contract-head-version-2)
+before work starts. The gate and verifier check the selected revision and its scope.
 
 ## Claiming a package
 
@@ -15,23 +17,18 @@ In the template's **Package head**, state the order, the requirements the packag
 the acceptance evidence. Say whether the change touches a protective function and list the
 open architecture points the package closes.
 
-## The rule
+## Team contracts
 
 - One delivery package per pull request. Its authorized version-2 head exists in the contract store
   before the work starts.
 - The architect writes revision 1 of each package when the package is defined, with the authorizer
   `{ "role": "architect", "profile": <profile> }`, where `<profile>` is a model profile ID of the
   base's `models` or `null`.
-- A later revision that only adds (a risk tag, a criterion, a test, a surface, a path) may also be
-  written by the architect. A revision that narrows its predecessor (another scope, a dropped risk
-  tag or criterion, `protective` lowered, a dropped or changed surface) counts only with an approver
-  listed in `mergeGovernance.approvers`: `{ "role": "approver", "account": <account> }`. The list
-  names one account, `temrax-approver`, a dedicated machine account of the owner's: no member of the
-  organization, and its credentials never sit where agents work. So a narrowing revision, a scope
-  addition included, names `{ "role": "approver", "account": "temrax-approver" }`, and the architect
-  writes it only on the owner's word. In single-user mode that stays a text rule (Limits, below).
-- The head file that was stored is the file every later step of the package passes as `--contract`:
-  `temrax verify`, the pinned gate launcher and `temrax gate accept`.
+- An architect may add risks, criteria, tests and surfaces while keeping the same scope.
+  Changing scope, dropping an obligation or lowering `protective` requires an authorized
+  account in `mergeGovernance.approvers`. The record names that approver and the preceding
+  digest. The gate refuses an unauthorized or superseded head.
+- Use the stored head as `--contract` for team verification and submission.
 
 ## The store
 
@@ -69,10 +66,6 @@ exits 3 and writes nothing:
 | `approver_unlisted`           | the approver is not listed at the base, compared ignoring case                                   |
 | `narrowing_unapproved`        | the revision narrows its predecessor without a listed approver                                   |
 | `contract_store_broken`       | the store's ref names history outside the store's form                                           |
-
-**Limits, in single-user mode.** Who runs the command and whether the named approver authorized the
-narrowing stay text rules. A local move of the ref back to an older commit is not detected (a later
-commit that drops a revision is). Team mode makes both mechanics later.
 
 ## Template
 

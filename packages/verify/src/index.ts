@@ -44,6 +44,8 @@ export {
 export {
   authorizedContract,
   checkContract,
+  repositoryHead,
+  usesRepositoryHead,
   contractStoreMessage,
   installCarriedChain,
   isAddendum,
@@ -212,15 +214,7 @@ export {
   type ReuseRefusal,
   type RunDispatch,
 } from './reuse.ts';
-export {
-  countCases,
-  inventorySteps,
-  unlistedInventory,
-  type BasisRun,
-  type CaseCount,
-  type GrowthBasis,
-  type RunCases,
-} from './growth.ts';
+export { countCases, inventorySteps, unlistedInventory, type CaseCount } from './growth.ts';
 export {
   casesOf,
   readGreenPointer,
@@ -278,21 +272,6 @@ export {
   type StoredConfirmation,
 } from './server-plan.ts';
 export { writeReadOnlyTree } from './read-only-tree.ts';
-export {
-  checkStoreTips,
-  chooseBasis,
-  growthHistory,
-  historyRetentionDays,
-  HistoryRefusal,
-  nextHistory,
-  readHistory,
-  readCarriedBasis,
-  carriedBasis,
-  type GrowthHistory,
-  type History,
-  type OwnEntry,
-  type ServerBasis,
-  type StoreTips,
-} from './history.ts';
+export { checkStoreTips, readStoreTips, type StoreTips } from './history.ts';
 export { approveFailures, readKnownFailures, type FailureCheck } from './known-failing.ts';
 export { proposeFailures, type FailureProposal } from './failure-proposal.ts';

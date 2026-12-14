@@ -1,6 +1,6 @@
 // Case inventories for the current verification (REQ-VERIFY-016).
 import type { StackResult } from '@temrax/core/evidence';
-import type { BasePlan, CaseInventory, PlanScaffold, StepBody } from '@temrax/schema/verify';
+import type { BasePlan, CaseInventory, StepBody } from '@temrax/schema/verify';
 
 /** The test steps of a plan, in the order an inventory request names them. */
 export function inventorySteps(plan: BasePlan): StepBody[] {
@@ -76,23 +76,4 @@ export function countCases(plan: BasePlan, answer: StackResult<'inventory'>): Ca
       .filter((entry) => entry.outcome === 'not_listable')
       .map((entry) => entry.step),
   };
-}
-
-/** The plans an approval is compared with: its initial plan and its last comparable approval. */
-export type GrowthBasis =
-  | {
-      readonly outcome: 'found';
-      /** The basis scaffolds other than the plan's own, each once. */
-      readonly scaffolds: readonly { readonly digest: string; readonly scaffold: PlanScaffold }[];
-    }
-  | { readonly outcome: 'missing'; readonly digests: readonly string[] }
-  | { readonly outcome: 'foreign'; readonly digests: readonly string[] };
-
-/** The cases a run's reports showed per test step, by step identity. */
-export type RunCases = ReadonlyMap<string, number>;
-
-/** A basis plan's run: its base plan and the cases its green run's reports showed. */
-export interface BasisRun {
-  readonly plan: BasePlan;
-  readonly cases: RunCases;
 }
