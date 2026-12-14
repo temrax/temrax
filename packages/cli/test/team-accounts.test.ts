@@ -45,7 +45,7 @@ test('approve and confirm resolve the bench account from the common repository',
   const status = ['verify', 'confirmation', ...subject];
   assert.equal(await run(status, world.host), EXIT.domainBlocked);
   assert.equal(
-    await run(['verify', 'confirm', ...subject, ...APPROVE, '--growth-approved'], world.host),
+    await run(['verify', 'confirm', ...subject, ...APPROVE], world.host),
     EXIT.passed,
     JSON.stringify(world.line()),
   );
@@ -53,6 +53,6 @@ test('approve and confirm resolve the bench account from the common repository',
   assert.ok(confirmed?.schemaVersion === 3);
   assert.deepEqual(confirmed.subject, world.line().subject);
   assert.equal(confirmed.approver.account, 'toy-owner');
-  assert.equal(confirmed.growth.approver?.account, 'toy-owner');
+  assert.equal(confirmed.growth.approver, null);
   assert.equal(await run(status, world.host), EXIT.passed);
 });

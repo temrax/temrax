@@ -68,10 +68,9 @@ export async function partCommand(): Promise<typeof import('../../src/verify.ts'
   }
 }
 
-export type PartChange = 'noHistory' | 'refusedInventory' | 'listed';
+export type PartChange = 'refusedInventory' | 'listed';
 
 function partInput(input: VerificationInput): VerificationInput {
-  if (job.partChange === 'noHistory') return { ...input, history: undefined };
   if (job.partChange === 'refusedInventory')
     return { ...input, inventory: { outcome: 'refused', reason: 'tool_failed' } };
   if (job.partChange === 'listed')

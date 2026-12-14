@@ -146,6 +146,7 @@ node scripts/checked-gh.ts pr edit <number> [--title "<title>"] [--body-file <fi
 node scripts/checked-gh.ts pr comment <number> --body-file <file>
 node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes [--body-file <file>]
 node scripts/checked-gh.ts pr ready <number>
+node scripts/checked-gh.ts pr close <number>
 node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
 node scripts/checked-gh.ts issue comment <number> --body-file <file>
@@ -154,12 +155,9 @@ node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 ```
 
 Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
-refused. The command checks all raw text locally before sending any title, branch name or body to the
-repository's Markdown render endpoint. This endpoint does not publish. Text nodes and the
-href, src, alt and title attributes in its HTML pass through the search list and gitleaks.
-A failed render or unexpected response blocks publication. There is no generic
-API write: each write agents need is a verb of its own. `gh` gets a checked copy of each body file by a short
-relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
+refused. The command checks the original arguments and body bytes locally before publishing.
+It does not render Markdown or inspect the resulting HTML. Each supported write has its own verb.
+`gh` receives a checked copy of each body file by a short relative path and never gets a terminal to prompt on. Its output is passed on line by line, and a
 line that hits the search list is withheld. A merge is always a squash merge; each invocation reads the pull request state first. An already merged pull request succeeds without a second merge. For an open pull request the command checks the display name of the
 merging account on the host of the target repository, which a squash merge writes as author name,
 and refuses the merge on a hit without printing the name. `pr submit` marks a draft ready and puts exactly the expected head into the merge queue of `main` (GraphQL `enqueuePullRequest` with `expectedHeadOid`), after the same account check, and only when the admission `ci-gate` of that head is green: the one job of that name in the latest attempt of the newest `pull_request` run of `ci.yml` for the pull request's head commit, branch and repository. It waits up to five minutes for a running or not yet started admission run and refuses a red one with its link; a head already queued or a merged pull request changes nothing, and another head on the pull request or in the queue is refused. There is no `--admin`. Exit codes: that of `gh` when it ran,

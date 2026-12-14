@@ -1171,7 +1171,7 @@ entrance is the launcher, from the main folder:
 
 ```text
 node scripts/pinned-gate.ts --pull-request <number> --expected-head <full commit>
-     --repository <records repository> --contract <head file> --green <digest>
+     --repository <records repository> --contract <head file>
      --tool <pin-8 clone>
 ```
 
@@ -1181,10 +1181,8 @@ the base tip and the head, records the gate's line and exit, and enqueues the ex
 gate's decision never decides the enqueue at `observing`; the launcher's exit is the submit's.
 
 - `--contract` is the package's stored head file ([contract heads](contract-heads.md)).
-- `--green` is the digest of the green record of the package's verify run. Where a package has no
-  verify run, the placeholder `0000000000000000000000000000000000000000000000000000000000000000`
-  stands in: it names no green record, and the gate must judge it `verify_missing`. The placeholder
-  is allowed until the green record is bound to the pull request mechanically.
+- For a legacy observing gate, the launcher supplies a digest of 64 zeros. It names no local
+  record, so the gate reports `verify_missing`. The standalone gate can still judge a real record.
 
 Until a package has an authorized version-2 head and a green record, the gate decides `blocked`
 (`contract_unknown` or `contract_unauthorized`, `verify_missing`, `verify_observing`); that is the
@@ -1192,7 +1190,7 @@ expected decision at this stage and proves nothing about the change.
 
 **What does not hold here yet.** Claim 1, that only a delivery the gate opened lands on `main`, does
 not hold in Temrax's own use: the gate observes and the queue merges whatever it decided; the
-operator names the contract and the green record; who writes a contract revision and who accepts is
+operator names the contract. Who writes a contract revision and who accepts is
 a text rule. The gate inside the queue run is a later
 step.
 
@@ -2048,8 +2046,7 @@ another path), G has no growth basis and blocks the first group until the owner 
 In single-user mode the local `gate` record, `mergeGovernance.gate.effectLevel` and
 `mergeGovernance.verdict.effectLevel` stay `observing` (record 0011, decision 4).
 The [preliminary check](#a-submit-under-a-required-queue-gate-row-m77b) needs no local
-verify run. The launcher still requires `--green`, accepts the placeholder of 64 zeros and
-omits the option from the preliminary check. It records a missing confirmation and allows
+verify run or operator-supplied digest. The launcher records a missing confirmation and allows
 submission, including for a rule pull request. Without a valid confirmation P cannot plan
 and the group cannot land.
 

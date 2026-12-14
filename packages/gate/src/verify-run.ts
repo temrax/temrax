@@ -5,7 +5,6 @@
 // fixed order and the first that fails names the refusal; a refusal is a reason of G's decision.
 // Pure: G's collection lists and reads the artifacts and hands them here.
 import {
-  blockedGrowth,
   boundManifest,
   checkFiles,
   passedStep,
@@ -36,7 +35,6 @@ import {
   type StepRecord,
 } from '@temrax/schema/verify';
 import {
-  chooseBasis,
   isConfirmation,
   correspondence,
   planScaffold,
@@ -45,7 +43,6 @@ import {
   transferConfirmation,
   VerifyRefusal,
   type Confirmed,
-  type History,
   type PartRules,
 } from '@temrax/verify';
 import type { EffectiveConfig } from '@temrax/core/config';
@@ -224,22 +221,7 @@ export type VerifyRunJudgement =
   | {
       readonly status: 'confirmation_stale';
       readonly detail: string;
-    }
-  /** V's artifact is bound, but G's own growth check does not pass: G's decision is binding. */
-  | {
-      readonly status: 'growth_blocked';
-      readonly reason: 'inventory_missing' | 'growth_unapproved';
     };
-
-/**
- * What G judges growth with (stage 1b, row M7.6b): the history of its own donor (`null` without
- * one) and the growth threshold of the base's configuration.
- */
-export interface ServerGrowth {
-  readonly config: EffectiveConfig;
-  readonly history: History | null;
-  readonly threshold: number;
-}
 
 /** A record P's artifact carries, read by its exact reader; `plan_unreadable` otherwise. */
 function planRecord<K extends 'base-plan' | 'plan-approval' | 'plan-scaffold'>(
@@ -270,7 +252,7 @@ export function judgeVerifyRun(
   plan: CiVerifyPlan,
   records: PlanRecords,
   artifacts: readonly RunArtifact[],
-  growth: ServerGrowth,
+  config: EffectiveConfig,
 ): VerifyRunJudgement {
   if (plan.schemaVersion !== 1 || context.matrix)
     return { status: 'refused', code: 'plan_foreign' };
@@ -280,7 +262,7 @@ export function judgeVerifyRun(
   try {
     basePlan = planRecord(records, plan.binding.basePlan, 'base-plan');
     const approval = planRecord(records, plan.confirmation, 'plan-approval');
-    if (!isConfirmation(approval, growth.config)) throw new PlanUnreadable();
+    if (!isConfirmation(approval, config)) throw new PlanUnreadable();
     confirmation = approval;
     confirmed = {
       approval,
@@ -292,9 +274,6 @@ export function judgeVerifyRun(
     throw error;
   }
   const binding: PlanBinding = plan.binding;
-  // The growth basis by package, from G's own donor: P chose it from the same history, so another
-  // basis in V's approval is `artifact_plan_mismatch`.
-  const basis = chooseBasis(growth.history, binding.package, plan.plannedAt);
   let derived: { scaffold: PlanScaffold; approval: Confirmation } | null = null;
   const expected: ExpectedPlan = {
     basePlan: binding.basePlan,
@@ -310,7 +289,6 @@ export function judgeVerifyRun(
         const approval = serverApproval(confirmation, scaffold, {
           head: context.subject.head,
           plannedAt: plan.plannedAt,
-          basis,
         });
         derived = { scaffold, approval };
         return { scaffold: recordDigest(scaffold), serverApproval: recordDigest(approval) };
@@ -338,11 +316,6 @@ export function judgeVerifyRun(
         detail: answer.outcome === 'configuration_changed' ? answer.outcome : answer.condition,
       };
   }
-  // G's own growth check, the binding one (V is untrusted, residual H-9): before the start on the
-  // inventory V reported, then after the run on the cases V's step records show, for every test
-  // step V ran, against the basis from G's own donor.
-  const reason = blockedGrowth(growth, basis, approval, scaffold, basePlan, admission.steps);
-  if (reason) return { status: 'growth_blocked', reason };
   return {
     status: 'verified',
     digest: admission.manifest.green!,
@@ -370,7 +343,7 @@ export function judgeServerVerify(
   planDigest: string,
   plans: readonly RunArtifact[],
   artifacts: readonly RunArtifact[],
-  growth: ServerGrowth,
+  config: EffectiveConfig,
 ): VerifyRunJudgement {
   const refused = (code: 'plan_missing' | 'plan_unreadable' | 'plan_foreign') =>
     ({ status: 'refused', code }) as const;
@@ -413,7 +386,7 @@ export function judgeServerVerify(
     if (!context.matrix || plan.run.attempt > context.run.attempt) return refused('plan_foreign');
     try {
       const approval = planRecord(records, plan.confirmation, 'plan-approval');
-      if (!isConfirmation(approval, growth.config)) throw new PlanUnreadable();
+      if (!isConfirmation(approval, config)) throw new PlanUnreadable();
       const confirmed = {
         approval,
         scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
@@ -428,7 +401,6 @@ export function judgeServerVerify(
         original: planRecord(records, plan.binding.basePlan, 'base-plan'),
         execution: planRecord(records, plan.executionPlan, 'base-plan'),
         artifacts,
-        growth,
       });
     } catch (error) {
       if (error instanceof Refused) return { status: 'refused', code: error.code };
@@ -441,7 +413,7 @@ export function judgeServerVerify(
       throw error;
     }
   }
-  return judgeVerifyRun(context, plan, records, artifacts, growth);
+  return judgeVerifyRun(context, plan, records, artifacts, config);
 }
 
 /**

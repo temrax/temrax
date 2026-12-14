@@ -155,18 +155,14 @@ file per side, the change list and the omissions.
 
 `bindRequest(view, { operation, prompt, attachments, required })` binds the request. It refuses a
 prompt or attachment that embeds a raw diff (diff, index or hunk headers, `---`/`+++` file lines, a
-binary patch), holds secret-like content, or holds a line (8 or more non-space characters) or a
-token (16 or more characters) of a withheld blob that the same view does not also release. The
-released content is built from the bound view only: the path and text of each released file of
-both sides and `changes.txt` (commit pair, change list, omission items, released diffs). So a
-request may name a released file's path even when a withheld file also contains it, and a line
-that only a withheld file holds is still refused. It also refuses an `operation` whose `required` items are
+binary patch) or holds secret-like content. A caller may supply an ordinary quotation from an
+excluded file. The caller decides whether that text may be sent. The router checks the supplied
+text without indexing excluded content. It refuses an operation whose required items are
 withheld (`view_incomplete`, which carries the binding with its omissions for the gate). `dispatch`
 refuses a request that is not bound, whose view changed, or whose view was built under other
 release rules than the job provider's release of the configuration it runs with (`view_unbound`;
 the view records their digest), and a profile whose `endpoint` is not the one its API adapter sends to
-(`endpoint_mismatch`), all before any call. Content of a withheld entry, also below a withheld
-directory, is read only for the request check and never released. The binding
+(`endpoint_mismatch`), all before any call. The binding
 (`viewSha256`, `requestSha256`, attachment digests, omissions with `requiredForOperation`) is in
 every attempt record and in the dispatch result; the digest of the retained original diff is the
 caller's.

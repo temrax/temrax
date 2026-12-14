@@ -8,31 +8,19 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  actionsApi,
-  chooseDonor,
-  ownWorkflowUrl,
-  type ActionsApi,
-  type DonorChoice,
-} from '@temrax/ci-github-actions';
 import { ghCommand } from '@temrax/core';
-import { CiRefusal } from '@temrax/core/ci';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
 import { parseCiRecord } from '@temrax/schema/ci';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   canonicalJson,
   canonicalText,
-  chooseBasis,
   chooseConfirmation,
   environmentProfileDigest,
-  HistoryRefusal,
   isAncestor,
   isConfirmation,
   planBinding,
   planServerRun,
-  readHistory,
-  carriedBasis,
   PublishedStoreRefusal,
   readPublishedApprovals,
   readPublishedContracts,
@@ -42,7 +30,6 @@ import {
   VerifyRefusal,
   writeReadOnlyTree,
   type GitRepository,
-  type History,
   type StoredConfirmation,
   type ToolCommand,
 } from '@temrax/verify';
@@ -89,8 +76,6 @@ export const GATE_QUEUE_PLAN_OPTIONS = {
   '--out': 'value',
   '--git': 'value',
   '--node': 'value',
-  // Stage 1b, row M7.6b: the GitHub CLI the donor of the run's history is found with. Without it
-  // the run has no donor, and every growth basis is `missing`.
   '--gh': 'value',
 } as const;
 
@@ -100,31 +85,6 @@ const commitValue = (value: string, name: string) => {
     throw new CliRefusal('invalid_option', `option ${name} takes a full commit ID`);
   return value;
 };
-
-/**
- * The donor of this run's history, through the run's own listing (`chooseDonor` of the CI
- * adapter). B's first parent comes from Git; the donor runs this run's own required workflow, whose
- * URL the run's own entry at its group commit names; a platform call that refuses means no donor.
- */
-export async function historyDonor(
-  api: ActionsApi,
-  repository: string,
-  target: GitRepository,
-  run: { readonly id: string; readonly base: string; readonly group: string },
-  workflow: { readonly ref: string; readonly sha: string },
-): Promise<DonorChoice> {
-  const { base } = run;
-  const baseParent = await resolveCommit(target, `${base}^1`);
-  if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
-  try {
-    const workflowUrl = await ownWorkflowUrl(api, run);
-    if (workflowUrl === null) return { outcome: 'none', reason: 'own_run_unknown' };
-    return await chooseDonor(api, { repository, base, baseParent, workflow, workflowUrl });
-  } catch (error) {
-    if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
-    throw error;
-  }
-}
 
 /** `--remote`, as G takes it: an https URL or a full path. */
 function remoteOf(remote: string): string {
@@ -473,27 +433,6 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
         ...(decided.outcome === 'confirmation_stale' ? { condition: decided.reason } : {}),
       });
 
-    // The history: the donor's index, chosen by the run's own listing, read exactly; V takes the
-    // growth basis from the same records, and G chooses the donor again on its own.
-    const donor =
-      gh === null
-        ? ({ outcome: 'none', reason: 'no_run' } as const)
-        : await historyDonor(
-            actionsApi(repository, host.github?.(gh) ?? ghCommand({ program: gh })),
-            repository,
-            target,
-            { id: context.run.id, base, group },
-            context.workflow,
-          );
-    let history: History | null = null;
-    if (donor.outcome === 'donor')
-      try {
-        history = readHistory(donor.content.manifest, donor.content.files);
-      } catch (error) {
-        if (!(error instanceof HistoryRefusal)) throw error;
-      }
-    const basis = chooseBasis(history, binding.package, plannedAt);
-
     // P's artifact: the manifest and the records V needs.
     const carried = [
       planned.basePlan,
@@ -505,11 +444,6 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const texts = new Map(
       carried.map((record) => [recordDigest(record as never), canonicalText(record as never)]),
     );
-    // The basis, never the donor's whole history: the chosen entries (at most two) and their
-    // records, an index without entries for `first`, nothing for `missing` and `expired`.
-    const carriedHistory = carriedBasis(history, basis);
-    if (carriedHistory !== null)
-      for (const [digest, text] of carriedHistory.texts) texts.set(digest, text);
     // The contract chain (row M7.6f): every revision of the bound head's package in the published
     // contract store at B, read exactly. V's checkout holds no record, and its checkContract
     // resolves the whole chain; no other record of the store travels.
@@ -581,15 +515,6 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       path: decided.path,
       confirmation: chosen.digest,
       obligations: decided.obligations.length,
-      history: {
-        donor: donor.outcome === 'donor' && history !== null ? donor.run.id : null,
-        ...(donor.outcome === 'none'
-          ? { reason: donor.reason }
-          : history === null
-            ? { reason: 'history_unreadable' }
-            : {}),
-        case: basis.case,
-      },
     });
   } catch (error) {
     if (error instanceof PlanStopped)
