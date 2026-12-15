@@ -11,21 +11,23 @@ Every option comes from a fixed allow-list per operation (`parseOptions`): no po
 no `--name=value`, no unknown or repeated option; nothing of the command line reaches another
 program unparsed.
 
-| Operation      | Does                                                                                                 |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| `plan`         | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing     |
-| `approve`      | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef` |
-| `confirm`      | In team mode, plan the merge of `--head` into `--base` and store an account-bound approval           |
-| `confirmation` | In team mode, look up the approval for the given base, head, merge tree and contract                 |
-| `run`          | plans and counts again, then `runVerification` under the approval `--approval` names                 |
+| Operation      | Does                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| `plan`         | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing |
+| `approve`      | plans the same way, then stores a plan approval of that scaffold under `git.approvalRef`         |
+| `confirm`      | In team mode, plan the merge of `--head` into `--base` and store an account-bound approval       |
+| `confirmation` | In team mode, look up the approval for the given base, head, merge tree and contract             |
+| `run`          | plans and counts again, then runs the full selection or the approved plan                        |
 
 Use `--repository` for the checkout and `--base` for the full base commit ID. In single-user
 mode `plan`, `approve` and `run` use repository scope when `--contract` is absent. Team
 operations use a contract head file. The reader accepts a regular UTF-8 file up to 64 KiB.
 Supply fully qualified tool paths. Node defaults to the CLI runtime. `approve` adds
 `--approver-profile` and at least one `--evidence <path>:<line>`. Only a team may add
-`--exclude <group>` entries, and a mandatory group always runs. `run` adds `--approval`.
-Single-user queues run the entire selected plan on the group commit. They need no advance approval.
+`--exclude <group>` entries, and a mandatory group always runs. Team runs, aggregates and
+runs with a known-failing list require `--approval`. A single-user run without it uses the
+same full selection as the queue. It stores the counted scaffold and its inputs. The scaffold
+digest binds each dispatch. The gate checks the base mode and every receipt.
 
 `confirm`, `run`, `aggregate` and `queue-run` accept the same repeated `--enforcing <prefix>` as
 the gate. The caller supplies its full list. With no option the packaged CLI has no additional

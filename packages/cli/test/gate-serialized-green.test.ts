@@ -5,7 +5,7 @@ import { cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLocalVcs } from '@temrax/vcs-local';
-import { canonicalText, contractStoreMessage, executePlan } from '@temrax/verify';
+import { canonicalText, checkGreenRecord, contractStoreMessage, executePlan } from '@temrax/verify';
 import { contractHead, projectText } from '../../gate/test/support/world.ts';
 import { executionWorld } from '../../verify/test/support/execution.ts';
 import { passing } from '../../verify/test/support/verification.ts';
@@ -50,22 +50,27 @@ test('a team gate without a queue publishes the merge commit of the verified tre
   assert.equal(step?.outcome, 'passed');
   const record = step.attempts.at(-1)?.record;
   assert.ok(record);
-  const green = await fixture.store.put(
-    Buffer.from(
-      canonicalText({
-        schemaVersion: 1,
-        kind: 'green-record',
-        binding,
-        scaffold,
-        approval,
-        run: execution.run,
-        mode: 'required',
-        steps: [{ step: step.step, record }],
-        finishedAt: '2026-12-04T10:01:00.000Z',
-      }),
-    ),
-  );
+  const save = (approval: string) =>
+    fixture.store.put(
+      Buffer.from(
+        canonicalText({
+          schemaVersion: 1,
+          kind: 'green-record',
+          binding,
+          scaffold,
+          approval,
+          run: execution.run,
+          mode: 'required',
+          steps: [{ step: step.step, record }],
+          finishedAt: '2026-12-04T10:01:00.000Z',
+        }),
+      ),
+    );
 
+  const sources = { store, evidence: fixture.store, journal: fixture.journalRoot };
+  const relabeled = await checkGreenRecord(sources, await save(scaffold));
+  assert.equal(relabeled.outcome === 'invalid' && relabeled.reason, 'unbound_record');
+  const green = await save(approval);
   git(toy.repository, [
     'push',
     bare,
