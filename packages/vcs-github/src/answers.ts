@@ -31,10 +31,13 @@ export const READ_QUERY =
   'mergeQueueEntry { id } } } }';
 
 /** A direct update is restricted to the default main branch with no effective protection. */
+const defaultBranch =
+  'defaultBranchRef { name target { oid } branchProtectionRule { id } ' +
+  'refUpdateRule { __typename } rules(first: 1) { totalCount } }';
+
 export const LANDING_QUERY =
   'query($owner: String!, $name: String!, $number: Int!) { ' +
-  'repository(owner: $owner, name: $name) { id defaultBranchRef { name target { oid } ' +
-  'branchProtectionRule { id } refUpdateRule { __typename } rules(first: 1) { totalCount } } ' +
+  `repository(owner: $owner, name: $name) { id ${defaultBranch} ` +
   'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
   'baseRefName baseRefOid headRefOid mergeCommit { oid } } } }';
 
@@ -249,14 +252,6 @@ export function landingRepository(document: Json, request: MergeRequest, after: 
     'defaultBranchRef',
     'pullRequest',
   );
-  const branch = exactly(
-    nested(repo, 'defaultBranchRef'),
-    'name',
-    'target',
-    'branchProtectionRule',
-    'refUpdateRule',
-    'rules',
-  );
   const pull = exactly(
     nested(repo, 'pullRequest'),
     'number',
@@ -269,22 +264,11 @@ export function landingRepository(document: Json, request: MergeRequest, after: 
     'headRefOid',
     'mergeCommit',
   );
-  if (
-    pull.number !== request.id ||
-    pull.isCrossRepository !== false ||
-    pull.baseRefName !== 'main' ||
-    branch.name !== 'main'
-  )
+  if (pull.number !== request.id || pull.isCrossRepository !== false || pull.baseRefName !== 'main')
     throw new AdapterRefusal('wrong_target');
-  if (
-    pull.isMergeQueueEnabled !== false ||
-    branch.branchProtectionRule !== null ||
-    branch.refUpdateRule !== null ||
-    exactly(nested(branch, 'rules'), 'totalCount').totalCount !== 0
-  )
-    throw new AdapterRefusal('queue_required');
+  if (pull.isMergeQueueEnabled !== false) throw new AdapterRefusal('queue_required');
   if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
-  const tip = exactly(nested(branch, 'target'), 'oid').oid;
+  const tip = unprotectedMain(nested(repo, 'defaultBranchRef'));
   if (pull.baseRefOid !== request.base || tip !== (after ? request.head : request.base))
     throw new AdapterRefusal('stale_base');
   if (pull.isDraft !== false || pull.state !== (after ? 'MERGED' : 'OPEN'))
@@ -431,8 +415,7 @@ export function readQueueAnswer(document: Json): PlatformQueue {
 
 export const PERSONAL_QUERY =
   'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
-  'viewerPermission mergeQueue(branch: "main") { id } defaultBranchRef { name target { oid } ' +
-  'branchProtectionRule { id } refUpdateRule { __typename } rules(first: 1) { totalCount } } } }';
+  `viewerPermission mergeQueue(branch: "main") { id } ${defaultBranch} } }`;
 
 function unprotectedMain(branch: Json): string {
   exactly(branch, 'name', 'target', 'branchProtectionRule', 'refUpdateRule', 'rules');

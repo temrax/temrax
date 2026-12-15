@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -971,6 +972,13 @@ test('doctor reports edited and missing instructions without changing the exit c
     assert.equal(report(world).procedure, expected);
     assert.equal(readFileSync(file, 'utf8'), text);
   }
+  renameSync(file, join(dir, 'saved.md'));
+  assert.equal(await run(['doctor', '--config-dir', dir], world.host), EXIT.passed);
+  assert.equal(report(world).procedure, 'missing');
+  mkdirSync(file);
+  assert.equal(await run(['doctor', '--config-dir', dir], world.host), EXIT.passed);
+  assert.equal(report(world).procedure, 'unreadable');
+  assert.deepEqual(readdirSync(file), []);
 });
 
 test('REQ-REVIEW-011 probe: doctor names a role list of --config-dir the family policy always skips', async (t) => {
