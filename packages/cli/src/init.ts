@@ -48,20 +48,25 @@ function conflict(name: string): never {
   );
 }
 
+export function procedureState(previous: string) {
+  const text = previous.replaceAll('\r\n', '\n');
+  if (!text.includes(start) && !text.includes(end)) return 'missing';
+  if (
+    text.split(start).length !== 2 ||
+    text.split(end).length !== 2 ||
+    !('\n' + text + '\n').includes('\n' + block + '\n')
+  )
+    return 'changed';
+  return 'current';
+}
+
 // Only append to project instructions. A partial or edited block needs a human decision.
 function addition(name: string, previous: string | undefined, content: string) {
   if (previous === undefined) return content + '\n';
   if (name === 'AGENTS.md') {
-    const text = previous.replaceAll('\r\n', '\n');
-    if (text.includes(start) || text.includes(end)) {
-      if (
-        text.split(start).length !== 2 ||
-        text.split(end).length !== 2 ||
-        !('\n' + text + '\n').includes('\n' + block + '\n')
-      )
-        conflict(name);
-      return '';
-    }
+    const state = procedureState(previous);
+    if (state === 'changed') conflict(name);
+    if (state === 'current') return '';
   } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(previous)) return '';
   return (previous.length === 0 ? '' : previous.endsWith('\n') ? '\n' : '\n\n') + content + '\n';
 }
