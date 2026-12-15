@@ -44,7 +44,7 @@ for (const race of [false, true]) {
     });
     const request = { id: 7, base, head, tree };
     const landing = adapter(github.runner, local).fastForward!(request);
-    if (race) await assert.rejects(landing, { reason: 'stale_base' });
+    if (race) await assert.rejects(landing, { reason: 'update_unconfirmed' });
     else
       assert.deepEqual(await landing, {
         outcome: 'merged',
@@ -104,10 +104,21 @@ test('a stale decision, another target or an uncertain protection read cannot ad
 test('a write response alone never establishes a merge or produces a second mutation', async (t) => {
   const { local, git, fork: base, head } = records(t);
   const tree = git(['rev-parse', head + '^{tree}']);
-  for (const field of ['repository', 'state', 'commit', 'head', 'tip', 'rejected', 'ambiguous']) {
+  for (const field of [
+    'repository',
+    'state',
+    'commit',
+    'head',
+    'tip',
+    'rejected',
+    'ambiguous',
+    'lost response',
+    'lost read',
+  ]) {
     const github = platform({
       read: () => assert.fail('unexpected queue read'),
       landing: (n) => {
+        if (n === 2 && field === 'lost read') return { exit: null, stdout: '' };
         const answer = landingAnswer(base, head, n === 2);
         if (n === 2) {
           const repo = answer.data.repository;
@@ -120,15 +131,17 @@ test('a write response alone never establishes a merge or produces a second muta
         return ok(JSON.stringify(answer));
       },
       advance: () =>
-        field === 'rejected'
-          ? { exit: 1, stdout: '{}' }
-          : field === 'ambiguous'
-            ? ok('{"data":{"updateRefs":null}}')
-            : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
+        field === 'lost response'
+          ? { exit: null, stdout: '' }
+          : field === 'rejected'
+            ? { exit: 1, stdout: '{}' }
+            : field === 'ambiguous'
+              ? ok('{"data":{"updateRefs":null}}')
+              : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
     });
     await assert.rejects(
       adapter(github.runner, local).fastForward!({ id: 7, base, head, tree }),
-      { name: 'AdapterRefusal' },
+      { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
       field,
     );
     assert.equal(github.advances().length, 1);

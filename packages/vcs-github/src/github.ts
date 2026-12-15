@@ -243,15 +243,19 @@ class GitHubAdapter implements Vcs {
       return landingRepository(document, request, after);
     };
     const repository = await read(false);
-    // A write response alone cannot prove what landed. Never retry an uncertain update.
-    const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
-      repository,
-      base,
-      head,
-    });
-    if ((await read(true)) !== repository) throw new AdapterRefusal('wrong_target');
-    if (exit !== 0 || !updateAccepted(document)) throw new AdapterRefusal('concurrent_edit');
-    return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
+    // Once sent, the update may have landed even if the PR still looks open.
+    try {
+      const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
+        repository,
+        base,
+        head,
+      });
+      if ((await read(true)) === repository && exit === 0 && updateAccepted(document))
+        return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
+    } catch {
+      // A lost response or a failed read also needs inspection. Never repeat the write.
+    }
+    throw new AdapterRefusal('update_unconfirmed');
   }
 
   // The enqueue answered something else: what the platform holds now decides.

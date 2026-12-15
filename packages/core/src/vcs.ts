@@ -240,6 +240,8 @@ export type RefusalReason =
   | 'stale_base'
   | 'non_fast_forward'
   | 'concurrent_edit'
+  /** An update was attempted. Check the remote branch and PR before proceeding. */
+  | 'update_unconfirmed'
   | 'lock_held'
   | 'lock_lost'
   /** The request targets another branch than the adapter's target branch. */

@@ -182,8 +182,9 @@ for (const pass of [false, true]) {
   });
 }
 
-for (const pass of [false, true]) {
-  test(`without a queue a single user ${pass ? 'lands the verified head' : 'stops on red'}`, async (t) => {
+for (const state of ['red', 'merged', 'unconfirmed'] as const) {
+  test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {
+    const pass = state !== 'red';
     const world = await gateWorld(t, {
       config: {
         required: [],
@@ -206,7 +207,15 @@ for (const pass of [false, true]) {
             { mergeQueue: null },
           ),
         ),
-      landing: (n) => ok(JSON.stringify(landingAnswer(base, head, n === 2))),
+      landing: (n) => {
+        const answer = landingAnswer(base, head, n === 2);
+        // GitHub can show the new tip before marking the PR merged.
+        if (n === 2 && state === 'unconfirmed') {
+          answer.data.repository.pullRequest.state = 'OPEN';
+          answer.data.repository.pullRequest.mergeCommit = null;
+        }
+        return ok(JSON.stringify(answer));
+      },
       advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
     });
     const args = githubArgs(world);
@@ -217,8 +226,14 @@ for (const pass of [false, true]) {
       hostWith(world, () => github.runner),
     );
     const line = world.last();
-    assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
-    assert.equal(line.outcome, pass ? 'merged' : 'blocked');
+    if (state === 'unconfirmed') {
+      assert.equal(exit, EXIT.jobBlocked, JSON.stringify(line));
+      assert.equal(line.outcome, 'merge_refused');
+      assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
+    } else {
+      assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
+      assert.equal(line.outcome, pass ? 'merged' : 'blocked');
+    }
     if (pass) {
       assert.equal(line.tree, git(world.bare, ['rev-parse', head + '^{tree}']));
       assert.match(line.green, /^[a-f0-9]{64}$/u);

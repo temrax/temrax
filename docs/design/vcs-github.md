@@ -109,7 +109,8 @@ names that repository, the expected base and the exact head. A plain fast-forwar
 still succeed after a competing push moved the base to an intermediate commit. The expected
 base prevents that. Success requires a successful write and a fresh read of the same repository,
 the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).
-If confirmation fails, inspect the remote before proceeding. The command never repeats the write.
+Once the write starts, any failure to confirm it gives `update_unconfirmed` and exit 2.
+Inspect the branch and PR before proceeding. The command never repeats the write.
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
 them after the enqueue. The queue's own required check verifies that commit. Binding the decision to

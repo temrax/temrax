@@ -348,8 +348,8 @@ adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `m
 `merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
 Without a queue a single user with `gh` can land a ready PR from the same repository on its
 unprotected default branch `main`. The head must include the current base and match the checked
-tree. A changed base stops the update. If GitHub cannot confirm the result, inspect the PR and
-branch before proceeding. A team still needs the merge queue on GitHub.
+tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
+`update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
 `gate` judges the pull request with the base's configuration and the stored records, writes the
 decision to `refs/temrax/decisions`, reports it on the pull request, and merges only an open decision
