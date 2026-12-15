@@ -64,8 +64,18 @@ test('without a verdict the gate blocks protective changes and admits verified r
   const withoutReview = (path: string) =>
     judgeDelivery(deliveryOf({ changed: [path], verdicts: [] }), config);
   for (const path of [
+    'packages/cli/src/gate-merge.ts',
+    'packages/cli/src/route-release.ts',
     'packages/gate/src/judgement.ts',
+    'packages/gate/src/verify-run.ts',
+    'packages/router/src/release.ts',
+    'packages/router/src/view/read-profile.ts',
     'packages/schema/src/config.ts',
+    'packages/slots/src/admission.ts',
+    'packages/supervisor/src/execution.ts',
+    'packages/vcs-github/src/github.ts',
+    'packages/verify/src/admission.ts',
+    'scripts/ci/gate.ts',
     'scripts/queue-gate/v5/main.ts',
     '.githooks/lib/checks.ts',
     '.github/workflows/queue-gate.yml',
@@ -80,7 +90,14 @@ test('without a verdict the gate blocks protective changes and admits verified r
     );
   }
   for (const path of [
+    'packages/cli/src/doctor.ts',
+    'packages/cli/src/observe.ts',
     'packages/observer/src/index.ts',
+    'packages/gate/src/report.ts',
+    'packages/router/src/billing.ts',
+    'packages/verify/src/graph-cache.ts',
+    'temrax.pin.json',
+    'docs/delivery/self-hosting.md',
     'packages/schema/config-v7.schema.json',
     'packages/gate/test/judgement.test.ts',
   ]) {
