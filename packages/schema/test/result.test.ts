@@ -96,6 +96,8 @@ test('a free response can report tokens without adding to the billable sum', () 
     { route: 'subscription-only' },
     { schemaVersion: 1 },
     { attempts: old.attempts },
+    { binding: null },
+    { attempts: [] },
   ])
     refused(JSON.stringify({ ...document, ...changes }), 'invalid_document');
 });

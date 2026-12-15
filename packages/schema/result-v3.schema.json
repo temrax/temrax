@@ -19,14 +19,7 @@
       "enum": ["finished", "blocked"]
     },
     "binding": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/binding"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/binding"
     },
     "attempts": {
       "type": "array",
@@ -60,9 +53,6 @@
         "binding": {
           "$ref": "#/$defs/completeBinding"
         },
-        "attempts": {
-          "minItems": 1
-        },
         "cause": false,
         "operation": {
           "const": "review"
@@ -78,9 +68,6 @@
         },
         "binding": {
           "$ref": "#/$defs/completeBinding"
-        },
-        "attempts": {
-          "minItems": 1
         },
         "cause": false,
         "operation": {
@@ -100,26 +87,7 @@
         "findings": false,
         "reportState": false
       },
-      "required": ["cause"],
-      "anyOf": [
-        {
-          "properties": {
-            "binding": {
-              "$ref": "#/$defs/binding"
-            }
-          }
-        },
-        {
-          "properties": {
-            "binding": {
-              "type": "null"
-            },
-            "attempts": {
-              "maxItems": 0
-            }
-          }
-        }
-      ]
+      "required": ["cause"]
     }
   ],
   "$defs": {
