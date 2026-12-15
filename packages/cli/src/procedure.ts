@@ -1,0 +1,48 @@
+export const procedure = `## SHIP
+
+Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
+Open a draft pull request with the package ID first in the title. For one user, the pull
+request is the order. In a team, start with the authorized contract.
+
+State who needs the change and how to tell it works. Check existing behavior first.
+Test a refusal and the matching valid case. For a protective function, derive the expected
+answer independently. Make the smallest change that satisfies the order. Run the affected
+tests. Keep credentials, private files and host paths out of changes and public messages.
+
+When ready, push the branch and mark the pull request ready. Read \`review.required\` on the
+base. For each required review, use \`temrax review run\` with a fresh read-only reviewer from
+a different family than the authors. Fix blockers and majors. Limit any follow-up to those
+fixes. List minors in the pull request. Obtain any required acceptance for this head.
+
+For one user, fetch the current base and head. Install the project's locked dependencies.
+In the clean head checkout, run \`temrax verify run --repository <checkout> --base <base>\`.
+Use the green digest only from a passed run. On GitHub, run
+
+\`\`\`sh
+temrax gate --vcs github --repository <checkout> --repository-name <owner/repo> --pull-request <number> --gh <absolute-path> --green <digest>
+\`\`\`
+
+Teams follow the configured approval and queue rules.
+Stop on any refusal. If the base or head changes, refresh both and verify again.
+Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.
+
+## Owner decisions
+
+Ask before spending beyond the agreed budget, releasing, tagging, changing visibility or
+protection stages, using an emergency path, adopting outside code or changing a licence.
+Ask before adding a dependency unless its licence is clearly compatible. Never bypass checks.
+
+## SPEC
+
+For a broad request, start with the intended outcome and the existing work at a named base.
+List each package's ID, user, usable result, acceptance check, prerequisite, source and
+boundary or open decision. Account for every promise through a package, demonstrated
+behavior or a visible remainder. For “all”, name the set, coverage, exceptions and remaining
+work. Recommend the first usable delivery or explain what blocks it. Clarify intent before
+changing scope.
+
+## DEFINE
+
+For a public contract or a protective function, write the observable acceptance in the draft
+before building. Include the refusal and its valid counterpart. Start here directly when the
+order is already clear.`;

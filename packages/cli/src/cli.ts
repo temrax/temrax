@@ -2,6 +2,7 @@ import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
 import { hostCommand } from './host-mark.ts';
+import { init } from './init.ts';
 import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -11,6 +12,7 @@ import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
 const COMMANDS = {
+  init,
   route,
   doctor,
   observe,
@@ -27,6 +29,7 @@ export const USAGE = [
   'temrax <command> [options]',
   '',
   'Commands:',
+  '  init     set up one project without replacing its files',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
