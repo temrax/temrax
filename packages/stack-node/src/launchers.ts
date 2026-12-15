@@ -81,6 +81,7 @@ export function launcherIdentity(
   importer: string,
   tool: { readonly package: string; readonly bin: string },
 ): IdentityRead {
+  if (lockfile.npmGaps?.has(tool.package)) return { outcome: 'unknown' };
   const version = lockfile.importers.get(importer)?.get(tool.package);
   if (version === undefined) return { outcome: 'undeclared' };
   // Only a registry version names a package of the `packages` section: an alias, a link, a file or

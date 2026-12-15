@@ -201,6 +201,11 @@ function toolsOf(root: string, folders: readonly string[]): Tools {
         if (found.file === undefined) throw new Refused('launcher_unknown', 'pnpm-lock.yaml');
         throw new Refused('launcher_unknown', found.file, found.gap);
       }
+      // The original three checks share a plan. An unrelated test runner cannot block it.
+      for (const tool of [projectTools.compiler, projectTools.format, projectTools.lint]) {
+        const gap = found.lockfile.npmGaps?.get(tool.package);
+        if (gap) throw new Refused('launcher_unknown', 'package-lock.json', gap);
+      }
       read = found.lockfile;
     }
     return read;

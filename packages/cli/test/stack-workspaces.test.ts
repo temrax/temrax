@@ -3,7 +3,7 @@
 // a test the plan runs, never source; a workspace declaration the runners cannot read leaves no
 // plan at all. Answered in process through the adapter's own request handling; invented project.
 import assert from 'node:assert/strict';
-import { bindLaunchers } from '@temrax/stack-node';
+import { bindLaunchers, launcherIdentity, projectLockfile, projectTools } from '@temrax/stack-node';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -112,6 +112,34 @@ for (const [group, name, file, version, bin] of [
       JSON.stringify({ lockfileVersion: 3, packages: { [location]: installed } }),
     );
     assert.deepEqual(steps(), before);
+    for (const other of ['typescript', group === 'vitest' ? '@playwright/test' : 'vitest']) {
+      const declared = {
+        ...manifest,
+        devDependencies: { [name]: version, [other]: 'npm:other@1.0.0' },
+      };
+      writeFileSync(join(root, 'package.json'), JSON.stringify(declared));
+      writeFileSync(
+        join(root, 'package-lock.json'),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': declared,
+            [location]: installed,
+            ['node_modules/' + other]: { ...installed, name: 'other', version: '1.0.0' },
+          },
+        }),
+      );
+      const parsed = projectLockfile(root);
+      assert.equal(parsed.outcome, 'read');
+      assert.equal(launcherIdentity(parsed.lockfile, '.', projectTools[group]).outcome, 'found');
+      const alias =
+        other === 'typescript' ? 'compiler' : group === 'vitest' ? 'playwright' : 'vitest';
+      assert.equal(launcherIdentity(parsed.lockfile, '.', projectTools[alias]).outcome, 'unknown');
+      assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'bound');
+      // An unresolvable second test runner still leaves test ownership unknown.
+      if (other === 'typescript') assert.deepEqual(steps(), before);
+      else assert.equal(steps().outcome, 'refused');
+    }
     const [bound] = bindLaunchers(root, [tool]);
     assert.equal(bound?.outcome, 'bound');
     assert.equal(bound?.launcher, join(root, location, bin));
@@ -128,6 +156,15 @@ for (const [group, name, file, version, bin] of [
       }),
     );
     assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'integrity_mismatch');
+    // A tool's own unresolved declaration still blocks planning and rebinding an old plan.
+    const aliased = { ...manifest, devDependencies: { [name]: 'npm:other@1.0.0' } };
+    writeFileSync(join(root, 'package.json'), JSON.stringify(aliased));
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({ lockfileVersion: 3, packages: { '': aliased, [location]: installed } }),
+    );
+    assert.equal(steps().outcome, 'refused');
+    assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'unreadable');
   });
 }
 
