@@ -82,7 +82,7 @@ test('a moved head, a wrong tree and a conflict refuse the binding before any en
   assert.equal(github.enqueues().length + clashing.enqueues().length, 0);
 });
 
-test('a target without a merge queue is refused: no direct merge exists', async (t) => {
+test('the regular merge never falls back to a direct update', async (t) => {
   const { github, vcs, request } = setup(t, {}, { mergeQueue: null });
   await assert.rejects(vcs.merge(request), { reason: 'queue_required' });
   assert.equal(github.enqueues().length, 0);
@@ -135,7 +135,7 @@ test('the state: draft refused; queued at the head and merged answer again only 
     state: 'MERGED',
     headRefOid: landed.world.head,
     baseRef: { target: { oid: 'c'.repeat(40) } },
-    mergeCommit: { parents: { nodes: [{ oid: landed.world.base }] } },
+    mergeCommit: { oid: 'a'.repeat(40), parents: { nodes: [{ oid: landed.world.base }] } },
   });
   const merged = platform({ read: () => ok(mergedAnswer) });
   const vcs = adapter(merged.runner, landed.world.local);

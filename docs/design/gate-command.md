@@ -33,7 +33,8 @@ temrax gate --repository <bare repository> --repository-name <owner/name> --pull
 
 The base configuration selects the operation mode. The request and the
 [target capabilities](vcs-contracts.md#target-capabilities) come from `Vcs.readTarget`.
-In team mode a queue takes precedence. Without a queue the command requires the serialized
+On GitHub a single user without a queue can use a [conditional fast-forward](vcs-github.md#single-user-fast-forward)
+after the same verification, review and decision checks. In team mode a queue takes precedence. Without a queue the command requires the serialized
 path below, otherwise it exits 1 with `blocked` and `queue_required` before judgement.
 
 ### Local single-user path and emulated queue

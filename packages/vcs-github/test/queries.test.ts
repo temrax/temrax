@@ -26,6 +26,7 @@ test('the read query selects exactly the fields the exact reader reads', () => {
     isDraft: false,
     headRefOid: HEAD,
     baseRefName: 'main',
+    baseRefOid: TIP,
     oid: TIP,
   });
   assert.deepEqual(readPullAnswer(decodeAnswer(bytes(answer))!, 7), {

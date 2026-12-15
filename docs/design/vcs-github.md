@@ -3,7 +3,7 @@
 Scope: REQ-VCS-002 in part (the GitHub VCS adapter of single-user mode), REQ-GATE-007 (every merge
 entrance goes through the gate or is refused; the third recovery case of
 [record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 8), and REQ-GATE-012 in
-part (the merge goes through the platform's queue). For the gate in the merge queue run it reads
+part (team delivery through the platform's queue). For the gate in the merge queue run it reads
 [the queue entry of a group commit](#the-queue-entry-of-a-group-commit): REQ-VCS-002 and
 REQ-VERIFY-019 in part, the subject's check 5 of [the gate in the merge queue run](queue-gate.md).
 For team mode see [team accounts](team-accounts.md) and the
@@ -55,7 +55,8 @@ branch, the tip of the base branch, the parents of a merge commit, the ID of its
 and whether the adapter's target branch has a merge queue.
 
 - `head` is the head commit.
-- `base` is the commit the merge lands on: the tip of the base branch now; for a merged pull request
+- An open pull request uses the current base tip. A completed fast-forward uses `baseRefOid`.
+  The first parent of the head can be another commit in the pull request. A queued merge uses
   the first parent of its merge commit.
 - The state is `draft` (open, draft), `ready` (open, not queued), `queued` (open, with a queue entry)
   or `merged`. A closed pull request is `unknown_state`: the contract has no such state.
@@ -75,9 +76,8 @@ and whether the adapter's target branch has a merge queue.
 
 ## The merge commit
 
-The platform's queue does not need branches that contain the tip of `main`, so the gate does not
-require a fast-forward on GitHub. It judges the merge commit of base and head, computed in the local
-records repository:
+A branch entering the queue may be behind `main`. A single-user fast-forward requires the
+current tip in the branch. In both cases the gate judges a locally computed merge commit.
 
 - `git merge-tree --write-tree` of base and head gives the merge tree. A conflict is a refusal before
   any judgement: the command exits 1 with `merge_refused` and `merge_conflict`.
@@ -94,7 +94,23 @@ The local single-user path and emulated queue use the head. The
 [serialized path](vcs-contracts.md#serialized-merge-without-a-queue) can publish a two-parent
 commit. On GitHub the adapter cannot reserve target writes for the gate alone or update the
 target and lock together. Without a queue the team command therefore blocks before judgement
-(exit 1). The adapter still refuses a direct merge with `queue_required`.
+(exit 1). GitHub App installations have no fast-forward operation.
+
+### Single-user fast-forward
+
+Only the single-user gate with `gh` can select `fastForward` for a branch without a queue.
+The head must descend from the checked base and have exactly the tree in the open gate
+decision. The ready PR must belong to the same repository and target its unprotected default
+branch `main`. A fresh read checks the branch tip, the PR and both classic protection and
+active rules. Missing evidence stops the update.
+
+One [conditional ref update](https://docs.github.com/en/graphql/reference/git#updaterefs)
+names that repository, the expected base and the exact head. A plain fast-forward could
+still succeed after a competing push moved the base to an intermediate commit. The expected
+base prevents that. Success requires a successful write and a fresh read of the same repository,
+the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).
+Once the write starts, any failure to confirm it gives `update_unconfirmed` and exit 2.
+Inspect the branch and PR before proceeding. The command never repeats the write.
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
 them after the enqueue. The queue's own required check verifies that commit. Binding the decision to
@@ -113,8 +129,8 @@ In the order of the contract:
    already matched the pull request's head); any state other than `ready` is `wrong_state`.
 4. The target: a base branch other than the adapter's target is `wrong_target`. For an open pull
    request the bound base is the tip of the target, so a target that moved is `stale_base`. A target
-   without a merge queue is `queue_required`: **the adapter never merges directly**, because it
-   cannot hold the platform to the bound tree.
+   without a merge queue is `queue_required` for this operation. An enqueue never falls back to
+   a fast-forward.
 5. `enqueuePullRequest` with `expectedHeadOid` set to the head, so the platform refuses any other
    head. An answer that names a queue entry (its ID) is `enqueued`, with the state `queued`. Any
    other answer (an error, or no entry) is read again, and a refused read refuses with its reason.
@@ -397,7 +413,8 @@ Each case with its twin:
 
 - `read` in each state, and a malformed or foreign answer;
 - the enqueue bound to the head, and a moved head refused;
-- a direct merge refused without a queue, and the enqueue with one;
+- refusal of a missing queue on the queue path and the bound enqueue with one,
+- a checked single-user fast-forward, a competing update and an unconfirmed write,
 - each kept check: target, merging account, admission, expected head;
 - `pr merge` refused; `pr submit` with and without a gate stage at the base;
 - the launcher with an observing gate that would block and with a gate that fails: the enqueue

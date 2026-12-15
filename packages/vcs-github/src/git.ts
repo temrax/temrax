@@ -188,6 +188,22 @@ export async function mergeTree(
   return answer.code === 1 ? { conflict: true } : { tree };
 }
 
+/** A conditional ref update lands the head itself. Its tree must match the gate decision. */
+export async function checkFastForward(
+  local: LocalRepository,
+  base: string,
+  head: string,
+  tree: string,
+): Promise<'non_fast_forward' | 'tree_mismatch' | null> {
+  await requireCommits(local, base, head);
+  const ancestor = await runGit(local, ['merge-base', '--is-ancestor', base, head]);
+  if (ancestor.code === 1 || base === head) return 'non_fast_forward';
+  const tip = await runGit(local, ['rev-parse', '--verify', head + '^{tree}']);
+  if (ancestor.code !== 0 || tip.code !== 0)
+    throw new LocalGitFailure('Git could not check the head');
+  return tip.stdout.trim() === tree ? null : 'tree_mismatch';
+}
+
 /**
  * Adds a detached worktree of the repository at `commit` in `folder` (absent or empty), with no
  * hook run: the checkout a recheck of the merge commit reads.

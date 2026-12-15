@@ -14,7 +14,9 @@ base. For each required review, use \`temrax review run\` with a fresh read-only
 a different family than the authors. Fix blockers and majors. Limit any follow-up to those
 fixes. List minors in the pull request. Obtain any required acceptance for this head.
 
-For one user, fetch the current base and head. On GitHub, run
+For one user, fetch the current base and head. Without a queue, include the current base in
+the branch and target the same repository's unprotected default branch \`main\`.
+On GitHub, run
 
 \`\`\`sh
 temrax gate --vcs github --repository <checkout> --repository-name <owner/repo> --pull-request <number> --gh <absolute-path>
