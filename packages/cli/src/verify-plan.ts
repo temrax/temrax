@@ -14,7 +14,13 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import { checkSteps, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
+import {
+  bindLaunchers,
+  checkSteps,
+  projectWorkspaces,
+  type CheckKind,
+  type LauncherOutcome,
+} from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
@@ -458,6 +464,51 @@ export function withFailedListings(
   };
 }
 
+/** The project tools a run bound, and how each one bound (row M7.6n). */
+export interface BoundLaunchers {
+  readonly launchers: ReadonlyMap<string, ToolCommand>;
+  readonly report: readonly {
+    readonly tool: string;
+    readonly package: string | null;
+    readonly version: string | null;
+    readonly outcome: LauncherOutcome;
+  }[];
+}
+
+/**
+ * Binds the plan's project tools (`pkg-` tools, named by identity) to the launchers installed in
+ * the checkout at `root`: a bound tool runs as the profile's `node` with its launcher; the others
+ * stay unbound and the report names why.
+ */
+export function boundLaunchers(
+  root: string,
+  basePlan: BasePlan,
+  tools: ReadonlyMap<string, ToolCommand>,
+): BoundLaunchers {
+  const named = basePlan.steps
+    .map((step) => step.command.tool)
+    .filter((tool) => tool.startsWith('pkg-'));
+  if (named.length === 0) return { launchers: new Map(), report: [] };
+  const node = tools.get('node');
+  const bindings = bindLaunchers(root, named);
+  const launchers = new Map<string, ToolCommand>();
+  for (const binding of bindings)
+    if (binding.outcome === 'bound' && node !== undefined)
+      launchers.set(binding.tool, {
+        executable: node.executable,
+        args: [...node.args, binding.launcher!],
+      });
+  return {
+    launchers,
+    report: bindings.map((binding) => ({
+      tool: binding.tool,
+      package: binding.identity?.package ?? null,
+      version: binding.identity?.version ?? null,
+      outcome: binding.outcome,
+    })),
+  };
+}
+
 /**
  * The stack adapter's inventory of the base plan's test steps. A step whose listing exists runs it
  * first through the supervisor with the profile. A listing that cannot run safely, whose tool the
@@ -477,12 +528,15 @@ export async function countInventory(
   const reports: { step: string; report: string }[] = [];
   const unlisted = new Set<string>();
   const execution = host.execution(join(places.jobs, 'listing'));
+  const { launchers } = boundLaunchers(checkout, planned.basePlan, profile.tools);
   for (const step of tests) {
     const listing = planned.facts.get(step.id)?.listing ?? null;
     if (listing === null) continue;
     // Every way out of this loop body but the last line leaves the step without an inventory.
     unlisted.add(step.id);
-    const tool = profile.tools.get(listing.tool);
+    const tool =
+      profile.tools.get(listing.tool) ??
+      (listing.tool === step.command.tool ? launchers.get(listing.tool) : undefined);
     if (tool === undefined) continue;
     const cwd = listing.cwd === '.' ? '' : listing.cwd;
     if (cwd !== '' && !writablePath(checkout, cwd, true)) continue;

@@ -43,8 +43,9 @@ If the adapter cannot identify a required tool, `checkSteps` reports `launcher_u
 missing declarations or mixed lockfiles. An npm lockfile alongside `npm-shrinkwrap.json`
 or `pnpm-workspace.yaml` also blocks planning.
 
-Vitest and Playwright still resolve test launchers from `node_modules` during planning.
-The server planner cannot plan these tests in a checkout without installed packages.
+With a supported root lockfile the CLI also plans Vitest and Playwright before installation.
+Listing cases and running them both require a matching install. Image checks still need
+the browser and capture evidence. Without a lockfile the runners look for installed launchers.
 The built-in Node test runner needs no installed launcher.
 
 ## Operations

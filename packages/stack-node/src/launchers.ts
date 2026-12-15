@@ -21,11 +21,13 @@ import { readWorkspaces } from '@temrax/core/workspaces';
 import { maximumBytes, readLockfile, type Lockfile, type LockfileRead } from './lockfile.ts';
 import { npmInstallation, npmLocation, readNpmLockfile } from './npm-lockfile.ts';
 
-/** The project tools the fixed steps run: the package and its launcher's `bin` name. */
+/** The project tools of checks and tests, identified by package and bin name. */
 export const projectTools = Object.freeze({
   compiler: { package: 'typescript', bin: 'tsc' },
   format: { package: 'prettier', bin: 'prettier' },
   lint: { package: 'eslint', bin: 'eslint' },
+  vitest: { package: 'vitest', bin: 'vitest' },
+  playwright: { package: '@playwright/test', bin: 'playwright' },
 } as const);
 
 /** A project tool as the lockfile names it. */
@@ -261,8 +263,11 @@ export function bindLaunchers(root: string, tools: readonly string[]): LauncherB
     if (identity === null) return unbound('unreadable');
     const location = paths && npmLocation(paths, identity.importer, identity.package);
     if (location === null) return unbound('unreadable');
+    // Strip the entire package name, including the scope, before finding the install root.
     const parent =
-      location === undefined ? identity.importer : posix.dirname(posix.dirname(location));
+      location === undefined
+        ? identity.importer
+        : posix.dirname(location.slice(0, -identity.package.length - 1));
     const folder = parent === '.' ? undefined : parent;
     const found = findPackageBin(root, identity.package, identity.bin, {
       carried: false,

@@ -5,7 +5,8 @@
 // the adapter and, when the trusted configuration requires check kinds (`evidence.stack.checks` of
 // the base, claim 11), one argument naming them; one request on stdin, one response on stdout,
 // through the supervisor.
-import { extname } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
 import { nodeRunner } from '@temrax/runner-node';
@@ -14,6 +15,9 @@ import { pytestRunner } from '@temrax/runner-pytest';
 import { vitestRunner } from '@temrax/runner-vitest';
 import {
   checkKinds,
+  launcherIdentity,
+  projectLockfile,
+  projectTools,
   nodeStack,
   serveStackRequest,
   type CheckKind,
@@ -29,6 +33,27 @@ export function isInstalledStack(name: unknown): name is InstalledStack {
   return typeof name === 'string' && (installedStacks as readonly string[]).includes(name);
 }
 
+function runnerTools(root: string) {
+  // Without a lockfile keep the installed-project path. An unreadable lock never falls back.
+  if (
+    !['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].some((file) =>
+      lstatSync(join(root, file), { throwIfNoEntry: false }),
+    )
+  )
+    return {};
+  let read: ReturnType<typeof projectLockfile> | undefined;
+  const tool = (runner: 'vitest' | 'playwright', importer = '.') => {
+    read ??= projectLockfile(root);
+    if (read.outcome !== 'read') return null;
+    const found = launcherIdentity(read.lockfile, importer, projectTools[runner]);
+    return found.outcome === 'found' ? found.tool : null;
+  };
+  return {
+    vitest: (folder?: string) => tool('vitest', folder),
+    playwright: () => tool('playwright'),
+  };
+}
+
 /**
  * The adapter `name` with its runners, answering for the checkout at `root`; `checks` are the
  * kinds the trusted configuration requires (only the `node` adapter has build and static parts).
@@ -41,12 +66,18 @@ export function composeStack(
   checks: readonly CheckKind[] = [],
 ): NodeStack | PythonStack {
   switch (name) {
-    case 'node':
+    case 'node': {
+      const tools = runnerTools(root);
       return nodeStack({
         root,
-        runners: [nodeRunner({ root }), vitestRunner({ root }), playwrightRunner({ root })],
+        runners: [
+          nodeRunner({ root }),
+          vitestRunner({ root, tool: tools.vitest }),
+          playwrightRunner({ root, tool: tools.playwright }),
+        ],
         checks,
       });
+    }
     case 'python':
       return pythonStack({ root, runners: [pytestRunner({ root })] });
   }
