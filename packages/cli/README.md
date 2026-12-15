@@ -345,9 +345,11 @@ GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and
 a local repository of the project that holds its commits and every record. The gate judges the merge
 commit of the tip of the base branch and the head, computed there and never pushed, in a worktree it
 adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
-`merge_conflict` before any judgement. Reports stay in that repository and nothing is written to
-GitHub but the merge: the adapter only puts the head into the merge queue, bound to the expected
-head, and refuses a target without a merge queue (`queue_required`).
+`merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
+Without a queue a single user with `gh` can land a ready PR from the same repository on its
+unprotected default branch `main`. The head must include the current base and match the checked
+tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
+`update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
 `gate` judges the pull request with the base's configuration and the stored records, writes the
 decision to `refs/temrax/decisions`, reports it on the pull request, and merges only an open decision

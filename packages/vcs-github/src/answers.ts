@@ -2,7 +2,7 @@
 // field by field: every object must hold exactly the fields asked for, a missing, foreign,
 // duplicated or malformed field refuses, and nothing of an answer is used before it passed its
 // reader. `docs/design/vcs-github.md` is the note.
-import { AdapterRefusal, isAppAccount, isVcsAccount } from '@temrax/core/vcs';
+import { AdapterRefusal, isAppAccount, isVcsAccount, type MergeRequest } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
 /** A platform call that did not complete or failed in a way no answer names. */
@@ -26,12 +26,25 @@ export function readAccountAnswer(document: Json, appSlug?: string): string {
 export const READ_QUERY =
   'query($owner: String!, $name: String!, $number: Int!, $target: String!) { ' +
   'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +
-  'pullRequest(number: $number) { id number state isDraft headRefOid baseRefName ' +
-  'baseRef { target { oid } } mergeCommit { parents(first: 2) { nodes { oid } } } ' +
+  'pullRequest(number: $number) { id number state isDraft headRefOid baseRefName baseRefOid ' +
+  'baseRef { target { oid } } mergeCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'mergeQueueEntry { id } } } }';
 
+/** A direct update is restricted to the default main branch with no effective protection. */
+export const LANDING_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { ' +
+  'repository(owner: $owner, name: $name) { id defaultBranchRef { name target { oid } ' +
+  'branchProtectionRule { id } refUpdateRule { __typename } rules(first: 1) { totalCount } } ' +
+  'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
+  'baseRefName baseRefOid headRefOid mergeCommit { oid } } } }';
+
+export const ADVANCE_MUTATION =
+  'mutation($repository: ID!, $base: GitObjectID!, $head: GitObjectID!) { updateRefs(input: ' +
+  '{ repositoryId: $repository, refUpdates: [{ name: "refs/heads/main", beforeOid: $base, ' +
+  'afterOid: $head, force: false }] }) { clientMutationId } }';
+
 /**
- * The one write: the pull request into the merge queue, only at the expected head. A queue entry is
+ * The queue write: the pull request into the merge queue, only at the expected head. A queue entry is
  * read by its ID only: its `headCommit` is the merge group's commit, the commit that lands, not the
  * pull request's head. `expectedHeadOid` binds the entry to the head, and a head move ends it.
  */
@@ -72,7 +85,7 @@ export interface PlatformPull {
   readonly branch: string;
   /** The tip of its base branch now; `null` when the branch is gone. */
   readonly branchTip: string | null;
-  /** The first parent of its merge commit; `null` while it has none. */
+  /** The original base of a fast-forward, otherwise the first parent of the merge commit. */
   readonly landedOn: string | null;
   /** Whether it has a merge queue entry, which is the entry of its head. */
   readonly queued: boolean;
@@ -180,6 +193,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
     'isDraft',
     'headRefOid',
     'baseRefName',
+    'baseRefOid',
     'baseRef',
     'mergeCommit',
     'mergeQueueEntry',
@@ -191,11 +205,13 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
   const draft = member(pull, 'isDraft');
   if (typeof draft !== 'boolean') throw invalid();
   const baseRef = optional(pull, 'baseRef');
+  const head = text(pull, 'headRefOid', objectId);
+  const base = text(pull, 'baseRefOid', objectId);
   const mergeCommit = optional(pull, 'mergeCommit');
   let landedOn: string | null = null;
   if (mergeCommit !== null) {
     const parents = member(
-      exactly(nested(exactly(mergeCommit, 'parents'), 'parents'), 'nodes'),
+      exactly(nested(exactly(mergeCommit, 'oid', 'parents'), 'parents'), 'nodes'),
       'nodes',
     );
     if (!Array.isArray(parents) || parents.length === 0 || parents.length > 2) throw invalid();
@@ -203,14 +219,15 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
       if (!isObject(parent)) throw invalid();
       return text(exactly(parent, 'oid'), 'oid', objectId);
     });
-    landedOn = oids[0]!;
+    const landed = text(mergeCommit, 'oid', objectId);
+    landedOn = queue === null && landed === head ? base : oids[0]!;
   }
   const entry = optional(pull, 'mergeQueueEntry');
   return {
     node: text(pull, 'id', nodeId),
     state,
     draft,
-    head: text(pull, 'headRefOid', objectId),
+    head,
     branch: text(pull, 'baseRefName', branchName),
     branchTip:
       baseRef === null
@@ -220,6 +237,71 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
     queued: entry !== null && text(exactly(entry, 'id'), 'id', entryId) !== '',
     queue: queue !== null,
   };
+}
+
+/** Re-read the actual branch and PR before and after the single conditional update.
+ * On an indirect merge the first parent can belong to the PR. Read the original base directly. */
+export function landingRepository(document: Json, request: MergeRequest, after: boolean): string {
+  const data = nested(exactly(document, 'data'), 'data');
+  const repo = exactly(
+    nested(exactly(data, 'repository'), 'repository'),
+    'id',
+    'defaultBranchRef',
+    'pullRequest',
+  );
+  const branch = exactly(
+    nested(repo, 'defaultBranchRef'),
+    'name',
+    'target',
+    'branchProtectionRule',
+    'refUpdateRule',
+    'rules',
+  );
+  const pull = exactly(
+    nested(repo, 'pullRequest'),
+    'number',
+    'state',
+    'isDraft',
+    'isCrossRepository',
+    'isMergeQueueEnabled',
+    'baseRefName',
+    'baseRefOid',
+    'headRefOid',
+    'mergeCommit',
+  );
+  if (
+    pull.number !== request.id ||
+    pull.isCrossRepository !== false ||
+    pull.baseRefName !== 'main' ||
+    branch.name !== 'main'
+  )
+    throw new AdapterRefusal('wrong_target');
+  if (
+    pull.isMergeQueueEnabled !== false ||
+    branch.branchProtectionRule !== null ||
+    branch.refUpdateRule !== null ||
+    exactly(nested(branch, 'rules'), 'totalCount').totalCount !== 0
+  )
+    throw new AdapterRefusal('queue_required');
+  if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
+  const tip = exactly(nested(branch, 'target'), 'oid').oid;
+  if (pull.baseRefOid !== request.base || tip !== (after ? request.head : request.base))
+    throw new AdapterRefusal('stale_base');
+  if (pull.isDraft !== false || pull.state !== (after ? 'MERGED' : 'OPEN'))
+    throw new AdapterRefusal('wrong_state');
+  if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== request.head)
+    throw new AdapterRefusal('head_mismatch');
+  return text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
+}
+
+/** The conditional update must succeed even when someone else lands the same head. */
+export function updateAccepted(document: Json | null): boolean {
+  if (!document) return false;
+  const data = nested(exactly(document, 'data'), 'data');
+  return (
+    exactly(nested(exactly(data, 'updateRefs'), 'updateRefs'), 'clientMutationId')
+      .clientMutationId === null
+  );
 }
 
 /** Whether the enqueue answer names a queue entry, read exactly; any other answer names none. */

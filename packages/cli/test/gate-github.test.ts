@@ -22,6 +22,7 @@ import { APPROVER, gateWorld, git, NAME, PULL, type GateWorld } from './support/
 import { gitPath } from './support/world.ts';
 import {
   enqueueAnswer,
+  landingAnswer,
   MISSING,
   ok,
   platform,
@@ -180,6 +181,95 @@ for (const pass of [false, true]) {
     assert.deepEqual(checkoutsLeft(world), []);
   });
 }
+
+for (const state of ['red', 'merged', 'unconfirmed'] as const) {
+  test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {
+    const pass = state !== 'red';
+    const world = await gateWorld(t, {
+      config: {
+        required: [],
+        gateEffect: 'required',
+        extra: { evidence: { verify: { effectLevel: 'required' } } },
+      },
+      files: {
+        ...VERIFIED_PROJECT,
+        'test/a.test.mjs':
+          "import test from 'node:test';\n" +
+          (pass ? "test('works', () => {});" : "test('fails', () => { throw Error('red'); });"),
+      },
+    });
+    const { base, head } = world;
+    const github = platform({
+      read: () =>
+        ok(
+          pullAnswer(
+            { headRefOid: head, baseRef: { target: { oid: base } } },
+            { mergeQueue: null },
+          ),
+        ),
+      landing: (n) => {
+        const answer = landingAnswer(base, head, n === 2);
+        // GitHub can show the new tip before marking the PR merged.
+        if (n === 2 && state === 'unconfirmed') {
+          answer.data.repository.pullRequest.state = 'OPEN';
+          answer.data.repository.pullRequest.mergeCommit = null;
+        }
+        return ok(JSON.stringify(answer));
+      },
+      advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    });
+    const args = githubArgs(world);
+    args.splice(args.indexOf('--green'), 2);
+    args.splice(args.indexOf('--contract'), 2);
+    const exit = await world.run(
+      args,
+      hostWith(world, () => github.runner),
+    );
+    const line = world.last();
+    if (state === 'unconfirmed') {
+      assert.equal(exit, EXIT.jobBlocked, JSON.stringify(line));
+      assert.equal(line.outcome, 'merge_refused');
+      assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
+    } else {
+      assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
+      assert.equal(line.outcome, pass ? 'merged' : 'blocked');
+    }
+    if (pass) {
+      assert.equal(line.tree, git(world.bare, ['rev-parse', head + '^{tree}']));
+      assert.match(line.green, /^[a-f0-9]{64}$/u);
+    } else assert.equal(line.verification, 'red_evidence');
+    assert.deepEqual(
+      github.advances().map(({ variables: { base, head } }) => [base, head]),
+      pass ? [[base, head]] : [],
+    );
+    assert.deepEqual(github.enqueues(), []);
+    assert.deepEqual(checkoutsLeft(world), []);
+  });
+}
+
+test('a single user without a queue must include the current base before verification', async (t) => {
+  const { world, moved } = await onGitHub(t);
+  const github = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          { headRefOid: world.head, baseRef: { target: { oid: moved } } },
+          { mergeQueue: null },
+        ),
+      ),
+  });
+  const args = githubArgs(world);
+  args.splice(args.indexOf('--green'), 2);
+  args.splice(args.indexOf('--contract'), 2);
+  const host = hostWith(world, () => github.runner);
+  assert.equal(
+    await world.run(args, { ...host, execution: () => assert.fail('stale head') }),
+    EXIT.domainBlocked,
+  );
+  assert.deepEqual(world.last().merge, { refused: 'non_fast_forward' });
+  assert.equal(world.last().judgements, 0);
+  assert.deepEqual(checkoutsLeft(world), []);
+});
 
 test('a required gate on GitHub without a green record blocks and enqueues nothing', async (t) => {
   const { world, github, host } = await onGitHub(t);
