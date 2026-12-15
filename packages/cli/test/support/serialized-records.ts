@@ -181,7 +181,7 @@ export const removeCheckout = () => {};
 export let judgeGate: typeof import('@temrax/gate').judgeGate;
 
 async function command() {
-  const cli = new URL('../../src/gate.ts?locked', import.meta.url).href;
+  const cli = import.meta.resolve('../../src/gate.ts?locked');
   const inputs = new Set([
     '@temrax/verify',
     '@temrax/gate',
@@ -190,11 +190,12 @@ async function command() {
     './verify-plan.ts',
     './verify-marker.ts',
   ]);
-  const compose = new URL('../../../gate/src/compose.ts?locked', import.meta.url).href;
-  const serialized = new URL('../../../gate/src/serialized.ts?locked', import.meta.url).href;
-  const impact = new URL('../../../verify/src/recheck.ts?locked', import.meta.url).href;
+  const compose = import.meta.resolve('../../../gate/src/compose.ts?locked');
+  const serialized = import.meta.resolve('../../../gate/src/serialized.ts?locked');
+  const impact = import.meta.resolve('../../../verify/src/recheck.ts?locked');
   const hook = registerHooks({
-    resolve(specifier, { parentURL }, next) {
+    resolve(name, { parentURL }, next) {
+      const specifier = name.replace(/\.js$/, '.ts');
       if (parentURL === cli && inputs.has(specifier))
         return { url: import.meta.url, shortCircuit: true };
       if (parentURL === compose && specifier === './serialized.ts')
@@ -207,7 +208,7 @@ async function command() {
         (parentURL === impact && specifier === './provenance.ts')
       )
         return { url: import.meta.url, shortCircuit: true };
-      return next(specifier);
+      return next(name);
     },
   });
   try {

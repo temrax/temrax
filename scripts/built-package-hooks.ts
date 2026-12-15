@@ -52,7 +52,12 @@ if (settings !== undefined) {
       appendFileSync(built.log, `${process.pid} ${shown}\n`);
       // The shipped file is JavaScript of a module package; never strip types from it.
       const format = target.endsWith('.js') ? 'module' : result.format;
-      return { ...result, url: pathToFileURL(target).href, format };
+      // Query and fragment distinguish module instances with different test doubles.
+      const original = new URL(result.url);
+      const packed = pathToFileURL(target);
+      packed.search = original.search;
+      packed.hash = original.hash;
+      return { ...result, url: packed.href, format };
     },
   });
 }
