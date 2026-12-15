@@ -28,18 +28,60 @@ import {
   workflowsRule,
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
+import { selectionMismatch } from '../../vcs-github/test/support/graphql-shape.ts';
 
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
 // A host whose `gh` answers from `answers`; the check uses nothing else of it.
-function hostWith(answers: ReadonlyMap<string, Answer>) {
+function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?: unknown) {
   const gh = fakeGh(answers);
   const asked: string[] = [];
   const host = {
     platform: process.platform,
     github: (program: string) => {
       asked.push(program);
-      return gh.runner;
+      return {
+        async run(...args: Parameters<typeof gh.runner.run>) {
+          if (args[0].includes('/user')) {
+            assert.deepEqual(args[0], [
+              'api',
+              '--hostname',
+              'github.com',
+              '-X',
+              'GET',
+              '/user',
+              '--silent',
+            ]);
+            return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
+          }
+          if (args[0][1] === 'graphql') {
+            const query = args[0].find((field) => field.startsWith('query='));
+            assert.ok(query && query.startsWith('query=query'));
+            assert.doesNotMatch(query, /mutation/u);
+            assert.ok(args[0].includes('owner=temrax'));
+            assert.ok(args[0].includes('name=temrax'));
+            const document = target ?? {
+              data: {
+                repository: {
+                  viewerPermission: 'ADMIN',
+                  mergeQueue: { id: 'MQ_example' },
+                  defaultBranchRef: {
+                    name: 'main',
+                    target: { oid: 'a'.repeat(40) },
+                    branchProtectionRule: null,
+                    refUpdateRule: null,
+                    rules: { totalCount: 1 },
+                  },
+                },
+              },
+            };
+            if (target === undefined)
+              assert.equal(selectionMismatch(query.slice(6), JSON.stringify(document)), null);
+            return { exit: 0, stdout: new TextEncoder().encode(JSON.stringify(document)) };
+          }
+          return gh.runner.run(...args);
+        },
+      };
     },
   } as unknown as Host;
   return { host, calls: gh.calls, asked };
@@ -99,9 +141,85 @@ test('doctor names CI independently of VCS and blocks none for either team confi
 
 async function singleUserCheck(host: Host) {
   const checks = await platformChecks(host, github, [single]);
+  assert.ok(checks[0]?.id === VCS_SETTINGS_CHECK);
   assert.equal(checks.length, 1);
   return checks[0]!;
 }
+
+test('only a writable, unprotected default main offers the single-user fast-forward', async () => {
+  const branch = {
+    name: 'main',
+    target: { oid: 'a'.repeat(40) },
+    branchProtectionRule: null,
+    refUpdateRule: null,
+    rules: { totalCount: 0 },
+  };
+  const repository = { viewerPermission: 'WRITE', mergeQueue: null, defaultBranchRef: branch };
+  const check = (fields: Record<string, unknown>) =>
+    singleUserCheck(
+      hostWith(new Map(), true, { data: { repository: { ...repository, ...fields } } }).host,
+    );
+  const allowed = await check({});
+  assert.equal(allowed.status, 'passed');
+  assert.equal(allowed.detail.path, 'fast-forward');
+  for (const fields of [
+    { viewerPermission: 'READ' },
+    { viewerPermission: null },
+    { defaultBranchRef: { ...branch, name: 'other' } },
+    { defaultBranchRef: { ...branch, branchProtectionRule: { id: 'rule' } } },
+    { defaultBranchRef: { ...branch, refUpdateRule: { __typename: 'RefUpdateRule' } } },
+    { defaultBranchRef: { ...branch, rules: { totalCount: 1 } } },
+    { defaultBranchRef: { ...branch, rules: null } },
+    { defaultBranchRef: null },
+  ]) {
+    const result = await check(fields);
+    assert.equal(result.status, 'blocked', JSON.stringify(fields));
+    assert.equal(result.detail.path, 'blocked');
+  }
+  const error = await singleUserCheck(
+    hostWith(new Map(), true, { data: { repository }, errors: [{}] }).host,
+  );
+  assert.equal(error.status, 'blocked');
+});
+
+test('a signed-in single user can use a queue without a required server workflow', async () => {
+  const answers = configured();
+  answers.set(PATHS.rules, ok(rulesAnswer([])));
+  const check = await singleUserCheck(hostWith(answers).host);
+  assert.equal(check.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.path, 'queue');
+  const signedOut = hostWith(answers, false);
+  assert.equal((await singleUserCheck(signedOut.host)).reason, 'gh_sign_in_required');
+  assert.equal(signedOut.calls.length, 0);
+
+  const required = resolveConfig({
+    project: JSON.stringify({
+      schemaVersion: 7,
+      delivery: {
+        stages: [
+          {
+            component: 'queue-gate',
+            stage: 'required',
+            date: '2026-12-01',
+            evidence: 'docs/check.md',
+            decision: 'Require server verification',
+          },
+        ],
+      },
+    }),
+  });
+  for (const pair of [
+    [single, required],
+    [required, single],
+  ]) {
+    const [server] = await platformChecks(hostWith(answers).host, github, pair);
+    assert.equal(server?.reason, 'required_workflow_missing');
+    assert.equal(server?.detail.path, 'blocked');
+    const [configuredServer] = await platformChecks(hostWith(configured()).host, github, pair);
+    assert.equal(configuredServer?.status, 'passed');
+    assert.equal(configuredServer?.detail.path, 'queue');
+  }
+});
 
 test('a team needs platform evidence even when the other configuration is single-user', async () => {
   const { host, calls } = hostWith(new Map());
@@ -184,13 +302,14 @@ test('unreadable branch rules cannot establish a team merge path', async () => {
   );
 });
 
-test('the configured settings pass the check, read with GETs through the given gh', async () => {
+test('the configured queue passes the read-only check through the given gh', async () => {
   const { host, calls, asked } = hostWith(configured());
   const check = await singleUserCheck(host);
   assert.equal(check.id, VCS_SETTINGS_CHECK);
   assert.equal(check.status, 'passed');
   assert.equal(check.reason, null);
   assert.deepEqual(check.detail, {
+    path: 'queue',
     repository: 'temrax/temrax',
     target: 'main',
     problems: [],
@@ -231,6 +350,6 @@ test('a platform that gives no answer blocks the check as platform_unavailable',
   const check = await singleUserCheck(hostWith(answers).host);
   assert.deepEqual(
     [check.status, check.reason, check.detail],
-    ['blocked', 'platform_unavailable', {}],
+    ['blocked', 'platform_unavailable', { path: 'blocked' }],
   );
 });

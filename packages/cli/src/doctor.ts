@@ -1,6 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
@@ -43,6 +55,7 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
+import { procedureState } from './init.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -107,6 +120,7 @@ export interface Check {
 }
 
 export interface DoctorReport {
+  readonly procedure: ReturnType<typeof procedureState> | 'unreadable';
   readonly command: 'doctor';
   readonly exit: ExitCode;
   readonly host: { readonly platform: string; readonly arch: string; readonly node: string };
@@ -529,6 +543,27 @@ async function installationConfig(
   }
 }
 
+// Project instructions are an observation. They never change the exit code.
+function readProcedure(directory: string): DoctorReport['procedure'] {
+  try {
+    const file = join(directory, 'AGENTS.md');
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return 'missing';
+    if (!stat.isFile() || stat.nlink !== 1) return 'unreadable';
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fstatSync(fd);
+      if (stat.dev !== current.dev || stat.ino !== current.ino || current.nlink !== 1)
+        return 'unreadable';
+      return procedureState(readFileSync(fd, 'utf8'));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return 'unreadable';
+  }
+}
+
 // Runs every check `doctor` knows on this host and writes one JSON report.
 export async function doctor(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, DOCTOR_OPTIONS);
@@ -846,8 +881,13 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     supportMatrix: DoctorReport['supportMatrix'],
     jobRecord: string | null,
   ): ExitCode {
+    const configDir = options.value('--config-dir');
     const report: DoctorReport = {
       command: 'doctor',
+      procedure: readProcedure(
+        verifyRequest?.candidate.repository ??
+          (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd()),
+      ),
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },
       places: {

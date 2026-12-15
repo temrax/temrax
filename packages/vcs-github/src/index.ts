@@ -34,6 +34,7 @@ export {
   GATE_WORKFLOW,
   judgeQueueSettings,
   QUEUE_SETTINGS_PROBLEMS,
+  readPersonalTarget,
   readQueueSettings,
   type QueueSettingsAnswers,
   type QueueSettingsFinding,

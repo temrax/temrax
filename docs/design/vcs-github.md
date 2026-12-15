@@ -359,11 +359,14 @@ and no gate run; the exit of the failed call when marking ready or enqueuing fai
 
 ## The settings check of `temrax doctor`
 
-`readQueueSettings` is the narrow `doctor` check of claim 12 (REQ-VCS-005 and REQ-TEAM-003 in part).
-It reads, read only, the settings that decide whether the merge queue is the only path into the
-target branch and whether the required workflow is bound to its source, and `temrax doctor --vcs
-github` reports each problem as an error. Every call is a GET through `gh api`; nothing is
-changed. It reads three things:
+For a single user, `doctor --vcs github` checks the sign-in with a silent account request.
+Without a required queue gate, a read-only query checks write access and the landing path.
+A fast-forward needs the same unprotected default `main` as the gate. The gate still checks
+the actual PR, tree and base at delivery. If the branch has a queue, its rules apply.
+The absence of a bound server workflow is an error for a team or a required queue gate.
+
+`readQueueSettings` checks the queue and its workflow (REQ-VCS-005 and REQ-TEAM-003).
+It reads three things through `gh api` with GET requests.
 
 - the repository (`/repos/<owner>/<name>`), for its ID;
 - the active rules of the target branch (`/repos/<owner>/<name>/rules/branches/<target>`), the

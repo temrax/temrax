@@ -1,13 +1,10 @@
-// The settings of a GitHub repository that decide whether its merge queue is the only path into the
-// target branch and whether its required workflow is bound to its source (REQ-VCS-005 and
-// REQ-TEAM-003 in part, claim 12, the narrow `doctor` check). Read only: every call is a GET through
-// `gh api`, and nothing is changed. It reads the repository's view of the rules that apply to the
-// target branch, the organization's included, and of each ruleset they come from; the
-// organization's own ruleset API needs the `admin:org` scope and is not used.
-// `docs/design/vcs-github.md` is the note.
+// Read-only GitHub checks for doctor (REQ-VCS-005 and REQ-TEAM-003).
+// A personal target uses the gate's branch protection fields. For a queue, read active rules
+// and their rulesets through the repository, including inherited organization rules.
+// See docs/design/vcs-github.md.
 import { decodeJsonText } from '@temrax/schema/json-text';
-import { ANSWER_LIMIT } from './answers.ts';
-import { platformTarget, PlatformUnavailable } from './github.ts';
+import { ANSWER_LIMIT, personalTarget, PERSONAL_QUERY } from './answers.ts';
+import { graphqlCall, platformTarget, PlatformUnavailable } from './github.ts';
 import type { GitHubRunner } from './github.ts';
 
 export interface QueueSettingsOptions {
@@ -146,6 +143,23 @@ async function get(runner: GitHubRunner, host: string, path: string): Promise<un
   } catch {
     return null;
   }
+}
+
+/** Check the same default branch a personal gate can advance, before a PR exists. */
+export async function readPersonalTarget(
+  options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
+) {
+  const { owner, name, host } = platformTarget(options);
+  const { exit, document } = await graphqlCall(options.runner, host, [
+    '-f',
+    `query=${PERSONAL_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+  ]);
+  if (exit !== 0 || !document) return 'settings_unreadable';
+  return personalTarget(document);
 }
 
 /** Reads the settings, read only, and judges them. A call that did not complete throws. */
