@@ -74,7 +74,10 @@ test('the guard and queue gate agree with the expected kind and sides of each ch
 });
 
 test('confirmation and run admission reject the last row even when the head drops both lists', async (t) => {
-  // No explicit prefixes here. The installed wrapper must supply the rule path.
+  // The pinned checkout supplies its own wrapper. A packaged CLI takes the caller's prefixes.
+  const prefixes = import.meta.resolve('../src/cli.ts').endsWith('.js')
+    ? ['--enforcing', 'scripts/queue-gate/']
+    : [];
   const world = queueWorld(t, { ...base, ...teamProject }, candidate);
   execFileSync(gitPath(), [
     '-C',
@@ -86,12 +89,23 @@ test('confirmation and run admission reject the last row even when the head drop
   ]);
   const { rule: rules, product } = selfQualification;
   const refusal = { outcome: 'refused', reason: 'mixed_change', rules, product };
-  const confirm = ['verify', 'confirm', ...world.shared(), '--head', world.candidate, ...APPROVE];
+  const confirm = [
+    'verify',
+    'confirm',
+    ...world.shared(),
+    ...prefixes,
+    '--head',
+    world.candidate,
+    ...APPROVE,
+  ];
   assert.equal(await run(confirm, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
   assert.deepEqual(world.line().admission, refusal);
   // Admission checks the paths before it looks up the approval. Job V takes this same run path.
   for (const active of [world, queueWorld(t, base, candidate)]) {
-    await run(['verify', 'run', ...active.shared(), '--approval', 'e'.repeat(64)], active.host);
+    await run(
+      ['verify', 'run', ...active.shared(), ...prefixes, '--approval', 'e'.repeat(64)],
+      active.host,
+    );
     assert.equal(active.line().stopped, 'admission');
     assert.deepEqual(active.line().admission, refusal);
   }
