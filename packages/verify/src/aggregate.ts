@@ -326,7 +326,10 @@ export async function finishAggregate(input: {
         input.green,
       ).catch(() => null);
       if (checked === null || checked.outcome !== 'valid') kept = 'green_unbound';
-      else if (checked.approval.decisions.some((entry) => entry.decision !== 'run'))
+      else if (
+        !checked.approval ||
+        checked.approval.decisions.some((entry) => entry.decision !== 'run')
+      )
         kept = 'narrowed';
       else
         kept = await breadth(input, input.approvals, token.candidate, checked.plan, record.binding);

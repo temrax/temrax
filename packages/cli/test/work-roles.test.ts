@@ -83,7 +83,7 @@ test('doctor ignores both workers but reports a missing review policy under vers
     });
     const steps: string[] = [];
     const check = roleListCheck('review.roles', config, steps);
-    const { exit } = await doctorOutcome([check], [config], { launcher: 'native' }, []);
+    const { exit } = await doctorOutcome([check], [config]);
     assert.equal(exit, present ? EXIT.passed : EXIT.domainBlocked);
     assert.equal(check.reason, present ? null : 'role_entries_skipped');
     assert.equal(steps.length, present ? 0 : 1);

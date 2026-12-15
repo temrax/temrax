@@ -11,18 +11,12 @@ export type EnvironmentProbe = {
       readonly observeVersion: () => Promise<string | null>;
     }
 );
-export interface ClientCapability {
-  readonly client: string;
-  readonly version: string;
-}
 export type ProbeReason = 'version_observation_failed' | 'probe_failed' | 'probe_exception';
 interface ProbeIdentity {
   readonly id: string;
   readonly context: string;
   readonly client: string | null;
   readonly version: string | null;
-  /** Exact matrix membership for information only. Null when no version was observed. */
-  readonly qualified: boolean | null;
   readonly startedAt: number;
   readonly endedAt: number;
 }
@@ -56,7 +50,6 @@ async function runProbe(probe: EnvironmentProbe): Promise<ProbeOutcome> {
 
 export async function runEnvironmentProbes(
   probes: readonly EnvironmentProbe[],
-  capabilities: readonly ClientCapability[],
   clock: () => number,
 ): Promise<readonly ProbeReport[]> {
   const reports: ProbeReport[] = [];
@@ -68,12 +61,6 @@ export async function runEnvironmentProbes(
       context: probe.context,
       client: probe.client ?? null,
       version: outcome.version,
-      qualified:
-        outcome.version === null
-          ? null
-          : capabilities.some(
-              (entry) => entry.client === probe.client && entry.version === outcome.version,
-            ),
       startedAt,
       endedAt: clock(),
     };

@@ -1,7 +1,8 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers eight commands:
+`temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
+- `init` sets up a single-user project.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -16,10 +17,7 @@
   operator's contract choice and checks the records a merge queue run is to judge from.
 - `host` marks this host as personal for the subscription of named providers, or removes the mark.
 
-`render` belongs to a later phase. It answers with
-the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
-from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
-prints the usage and exits 0.
+`temrax` without a command prints the usage and exits 0.
 
 Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
@@ -78,6 +76,17 @@ The file is read only when a key is needed (`api-first`), in dotenv form, and is
 (`key_missing`) and never switches to the subscription. Key values never appear in the output, in
 `result.json` or in the answer file; the CLI child under API billing receives its one key as its
 provider's variable. The key file is a denied path of every CLI reviewer.
+
+## `temrax init`
+
+Run `temrax init` in the project root or use `temrax init --repository <absolute-directory>`.
+The new single-user configuration requires verification and the local gate. It leaves review
+paths empty. The command appends the delivery procedure to `AGENTS.md`, imports it from
+`CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+
+Run it again to check the installation. Identical files stay unchanged. A different configuration,
+a different settings file or an edited procedure block stops setup with `init_conflict` before
+any file changes.
 
 ## `temrax route`
 
@@ -208,9 +217,6 @@ The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdict
 entries of the probe record), `probeExceptions` (the probes that threw) and `deny` (as in the
 probe record).
 
-`--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
-this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.
-
 ### Launchers
 
 `native` runs the CLI on this host through the platform supervisor (Windows job objects, Linux
@@ -262,7 +268,7 @@ both subcommands exit 3 with `base_moved_in_view` before any job: merge the base
 `status` names the reviewed pair's base as `reviewBase`.
 
 Both subcommands read the role's records on the pull request (verdicts for `review`, role results
-for `role`; `qa` is refused `qa_not_available` as in `route`) and plan the round:
+for `role`) and plan the round:
 
 - no record: round 1, which requires every changed item of the view;
 - the newest record is effective for the pull request now: no job runs, and that record answers;
@@ -575,7 +581,7 @@ temrax verify confirm --repository <dir> --base <commit> --head <commit> --contr
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
 temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
-                      --approval <digest>
+                      [--approval <digest> [--known-failing <digest>]]
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
 temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
@@ -659,15 +665,14 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    0 leaves its step `failed` in the inventory. The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
    `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
    cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
-2. **Approve** a local run with `--approver-profile`. Single-user mode runs every group. In team
+2. **Approve** with `--approver-profile` for a team run or to apply a known-failing list. In team
    mode only, `--exclude` may name a non-mandatory group in the plan. Every decision names
    the `--evidence` lines that admission checks at the bound head.
    The approval retains the `within` value required by its format. The command stores the
    approval and its inputs under the approval ref and prints the digest.
-3. **Run** uses `--approval` to admit the plan and execute every
-   obligation in a slot hold of this host's slot state (the one `temrax slot` uses), the green
-   record and the verify result. Reuse is asked for without a grant: the result names
-   `tier_unqualified` and every obligation runs fresh. The output names the verdict, reason, mode,
+3. **Run** in single-user mode needs only `--repository` and `--base`. It runs the full selection
+   fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
+   the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
    obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.

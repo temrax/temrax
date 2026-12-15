@@ -26,7 +26,7 @@ test(
 
     const pull = await setup(t, 'VERDICT: APPROVE');
     assert.equal(await run(pull.args('run', ['--operation', 'qa']), pull.world.host), EXIT.refused);
-    assert.equal(pull.lastLine().refusal, 'qa_not_available');
+    assert.equal(pull.lastLine().refusal, 'invalid_option');
     const args = pull.args('run');
     const authors = args.indexOf('--authors') + 1;
     for (const text of ['{"candidate":"x"}', '{"candidate":"x","entries":[],"extra":1}', '﻿{}']) {
