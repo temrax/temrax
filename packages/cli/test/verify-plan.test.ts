@@ -59,7 +59,12 @@ test('a report path is writable only at its own spelling, without a link on its 
   } else t.diagnostic('links cannot be created here; the link cases did not run');
 });
 
-const step = (id: string) => ({ id, class: 'test', members: [`${id}.test.mjs`] });
+const step = (id: string) => ({
+  id,
+  class: 'test',
+  members: [`${id}.test.mjs`],
+  command: { tool: 'example', args: [], cwd: '.' },
+});
 const listing = {
   tool: 'example',
   args: ['--list'],
