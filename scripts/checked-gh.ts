@@ -14,6 +14,7 @@
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
 //   node scripts/checked-gh.ts pr update-branch <number>
+//   node scripts/checked-gh.ts ci run
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 //
 // Append --github-app-id <id> --github-app-key <absolute-file> for pr create --draft
@@ -432,6 +433,15 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
     },
   ],
   numberedPull('update-branch'),
+  [
+    'ci run',
+    {
+      positionals: [],
+      options: {},
+      required: [],
+      command: () => ['workflow', 'run', 'ci.yml', '--ref=main'],
+    },
+  ],
 ]);
 
 /** The call to send: `gh` arguments with placeholders for the checked files. */

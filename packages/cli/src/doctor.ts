@@ -550,11 +550,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const steps: string[] = [];
   // Refuse an incompatible choice before any launcher, credential lookup or profile probe.
   if (selection.status === 'blocked')
-    return finish(
-      await doctorOutcome(checks, [], settings, []),
-      { launchers: [], clients: [] },
-      null,
-    );
+    return finish(await doctorOutcome(checks, []), { launchers: [], clients: [] }, null);
   const claudeApi = claudeApiProbe(host, options, specs, installed);
   // The mark is read once, before any probe: a subscription probe runs only where it allows.
   const personal = inspectPersonalHost(personalHostPlace(host));
@@ -835,7 +831,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       steps.push(
         `A check ended without a confirmed end; its disposable folder ${work.folder}${linuxWork === null ? '' : ` and ${linuxWork} in the WSL distribution`} are kept. Remove them after confirming through the operating system that none of their processes remains.`,
       );
-    const outcome = await doctorOutcome(checks, configurations, settings, entries);
+    const outcome = await doctorOutcome(checks, configurations);
     const jobRecordFile =
       probeEntries.length === 0
         ? null
