@@ -6,7 +6,13 @@ import { appendFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { StackAdapter } from '@temrax/core/evidence';
-import { loadJournal, readGreenRecord, recheck, type RecheckInput } from '../src/index.ts';
+import {
+  canonicalText,
+  loadJournal,
+  readGreenRecord,
+  recheck,
+  type RecheckInput,
+} from '../src/index.ts';
 import { inventoryAnswer, newRun, passing, verificationWorld } from './support/verification.ts';
 
 const adapter = new Proxy({} as StackAdapter, {
@@ -104,6 +110,15 @@ test('a reused result holds with its original and the reuse list, and breaks wit
     if (Buffer.from(bytes!).toString('utf8').includes('"origin":"reused"')) reused.push(entry.step);
   }
   assert.ok(reused.length > 0, 'the green run took results over');
+  // An approved run can reuse these results. A full selection must run every step itself.
+  const relabeled = { ...record, approval: record.scaffold };
+  const digest = await world.store.put(Buffer.from(canonicalText(relabeled)));
+  const full = await recheck({ ...input, green: digest });
+  assert.equal(full.outcome === 'stale' && full.reason, 'receipt_broken');
+  assert.deepEqual(
+    full.outcome === 'stale' && full.detail,
+    record.steps.map(({ step }) => step).sort(),
+  );
   rmSync(join(world.journalRoot, record.run, 'reused'));
   const without = await recheck(input);
   assert.equal(without.outcome === 'stale' && without.reason, 'receipt_broken');

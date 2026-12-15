@@ -77,12 +77,7 @@ interface RouteRequest {
 
 // Reads the request from the command line. Every refusal here happens before any job exists.
 function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
-  const operation = choice(options, '--operation', ['review', 'role', 'qa'] as const, 'review');
-  if (operation === 'qa')
-    throw new CliRefusal(
-      'qa_not_available',
-      'the qa writing job is not available through the CLI in this phase',
-    );
+  const operation = choice(options, '--operation', ['review', 'role'] as const, 'review');
   const resultFile = hostPath(host, requiredValue(options, '--result'), '--result');
   const answer = options.value('--answer');
   const answerFile = answer === undefined ? null : hostPath(host, answer, '--answer');
