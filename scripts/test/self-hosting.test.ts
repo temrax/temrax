@@ -64,11 +64,24 @@ test('without a verdict the gate blocks protective changes and admits verified r
   const withoutReview = (path: string) =>
     judgeDelivery(deliveryOf({ changed: [path], verdicts: [] }), config);
   for (const path of [
+    'packages/cli/src/cli.ts',
+    'packages/cli/src/main.ts',
+    'packages/cli/src/outcome.ts',
+    'packages/cli/src/verify-marker.ts',
+    'packages/cli/src/verify-ci-shard.ts',
+    'packages/cli/src/records-fetch.ts',
     'packages/cli/src/gate-merge.ts',
     'packages/cli/src/route-release.ts',
+    'packages/core/src/governance-store.ts',
+    'packages/core/src/evidence.ts',
     'packages/gate/src/judgement.ts',
     'packages/gate/src/verify-run.ts',
     'packages/keeper-win32-x64/keeper.py',
+    'packages/review/src/verdict.ts',
+    'packages/review/src/outcome.ts',
+    'packages/review/src/round.ts',
+    'packages/router/src/verdict.ts',
+    'packages/router/src/result.ts',
     'packages/router/src/release.ts',
     'packages/router/src/view/read-profile.ts',
     'packages/schema/src/config.ts',
@@ -76,11 +89,36 @@ test('without a verdict the gate blocks protective changes and admits verified r
     'packages/supervisor/src/execution.ts',
     'packages/vcs-github/src/github.ts',
     'packages/verify/src/admission.ts',
+    'packages/verify/src/digest-store.ts',
+    'packages/verify/src/execution-record.ts',
+    'packages/verify/src/evidence-store.ts',
+    'packages/verify/src/governance-store.ts',
+    'packages/verify/src/marker-store.ts',
+    'packages/verify/src/canonical.ts',
+    'packages/verify/src/read-only-tree.ts',
+    'scripts/contract-head.ts',
     'scripts/ci/gate.ts',
     'scripts/queue-gate/v5/main.ts',
     '.githooks/lib/checks.ts',
     '.github/workflows/queue-gate.yml',
+    '.github/workflows/another-check.yml',
     'scripts/pinned-review.ts',
+    ...[
+      'cli',
+      'core',
+      'gate',
+      'review',
+      'router',
+      'schema',
+      'slots',
+      'supervisor',
+      'vcs-github',
+      'verify',
+    ].map((name) => `packages/${name}/package.json`),
+    ...['core', 'gate', 'review', 'router', 'slots', 'vcs-github', 'verify'].map(
+      (name) => `packages/${name}/src/index.ts`,
+    ),
+    'packages/supervisor/src/public-execution.ts',
   ]) {
     const judgement = withoutReview(path);
     assert.equal(judgement.open, false, path);
@@ -91,7 +129,6 @@ test('without a verdict the gate blocks protective changes and admits verified r
     );
   }
   for (const path of [
-    'packages/cli/package.json',
     'packages/cli/src/doctor.ts',
     'packages/cli/src/observe.ts',
     'packages/observer/src/index.ts',
