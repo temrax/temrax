@@ -27,6 +27,8 @@ export interface Lockfile {
   readonly packages: ReadonlyMap<string, string | null>;
   /** npm indexes installations by path. Keep the lookup paths for binding after install. */
   readonly npmPaths?: ReadonlySet<string>;
+  /** A bad declaration or resolution invalidates that package across all importers. */
+  readonly npmGaps?: ReadonlyMap<string, LockfileGap>;
 }
 
 export type LockfileGap =

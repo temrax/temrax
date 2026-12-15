@@ -140,6 +140,31 @@ test('npm v3 and pnpm v9 plan identical fixed steps before installation', (t) =>
   assert.deepEqual(planned(root), steps);
 });
 
+for (const runner of ['vitest', '@playwright/test']) {
+  test(`an aliased ${runner} cannot change the compiler or formatter plan`, (t) => {
+    const root = project(t);
+    const declared = {
+      ...manifest,
+      devDependencies: { ...manifest.devDependencies, [runner]: 'npm:alternative@1.0.0' },
+    };
+    write(root, 'package.json', JSON.stringify(declared));
+    write(
+      root,
+      'package-lock.json',
+      npm({
+        ...entries,
+        '': declared,
+        ['node_modules/' + runner]: { ...compiler, name: 'alternative', version: '1.0.0' },
+      }),
+    );
+    assert.deepEqual(
+      planned(root).map((step) => step.command.tool),
+      [rootCompiler, memberCompiler, formatter],
+    );
+    assert.equal(bindLaunchers(root, [rootCompiler])[0]?.outcome, 'missing');
+  });
+}
+
 test('only exact version 3 plans, including against a number that rounds to 3', (t) => {
   const root = project(t);
   for (const token of ['1', '2', '"3"', '3.0000000000000001']) {

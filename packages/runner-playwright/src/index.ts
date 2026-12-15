@@ -135,6 +135,8 @@ export interface PlaywrightRunner extends RunnerPlugin {
   }): RunnerEvidence;
 }
 export interface PlaywrightRunnerOptions {
+  /** Resolve the project tool from the lockfile before an install. */
+  readonly tool?: (() => string | null) | undefined;
   /** Absolute path of the checkout the adapter answers for (its working folder). */
   readonly root: string;
   /** The adapter process's environment, where Playwright's browser store is named. */
@@ -158,9 +160,12 @@ function selection(obligation: RunnerObligation): readonly string[] {
  * the whole suite, the JSON report on stdout with every attempt of every case, so a case that
  * passes only on a retry it sets itself shows; a focused case refuses the run.
  */
-export function playwrightTestCommand(obligation: RunnerObligation): StepCommand {
+export function playwrightTestCommand(
+  obligation: RunnerObligation,
+  tool = 'playwright',
+): StepCommand {
   return {
-    tool: 'playwright',
+    tool,
     args: [
       'test',
       '--reporter=json',
@@ -174,9 +179,13 @@ export function playwrightTestCommand(obligation: RunnerObligation): StepCommand
 }
 
 /** `playwright test --list --reporter=json --forbid-only [selection]`, the listing on stdout. */
-export function playwrightListing(obligation: RunnerObligation, report: string): Listing {
+export function playwrightListing(
+  obligation: RunnerObligation,
+  report: string,
+  tool = 'playwright',
+): Listing {
   return {
-    tool: 'playwright',
+    tool,
     args: ['test', '--list', '--reporter=json', '--forbid-only', ...selection(obligation)],
     cwd: '.',
     report,
@@ -424,6 +433,11 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
   const environment = options.environment ?? process.env;
   const platform = options.platform ?? process.platform;
   const architecture = options.architecture ?? process.arch;
+  const tool = () => {
+    const name = options.tool ? options.tool() : 'playwright';
+    if (!name) throw new PlaywrightReportRefusal('foreign_step');
+    return name;
+  };
   const installed = () => findPackageBin(root, playwrightPackage, 'playwright', { carried: false });
   const configuration = () => readConfiguration(root);
   const testDirOf = (): string => {
@@ -444,7 +458,7 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       .some(
         (obligation) =>
           obligation.capture === step.needs.capture &&
-          sameCommand(step.command, playwrightTestCommand(obligation)),
+          sameCommand(step.command, playwrightTestCommand(obligation, tool())),
       );
   const capture = () => {
     const found = installed();
@@ -481,7 +495,7 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
         if (mayRunPlaywright(root, folder) !== false)
           return { outcome: 'unknown', reason: 'configuration_without_declaration' };
       if (!atRoot) return { outcome: 'found', files: [], definite: true };
-      if (installed().outcome !== 'found')
+      if (options.tool ? !options.tool() : installed().outcome !== 'found')
         return { outcome: 'unknown', reason: 'launcher_missing' };
       // Intended: a configuration that is code is never evaluated, so its tests stay unknown.
       const read = configuration();
@@ -513,10 +527,10 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
         { name: 'image', members, capture: true },
       ];
     },
-    command: (obligation) => playwrightTestCommand(obligation),
+    command: (obligation) => playwrightTestCommand(obligation, tool()),
     outputs: (report) => [report],
     reportsOnStdout: true,
-    listing: (obligation, report) => playwrightListing(obligation, report),
+    listing: (obligation, report) => playwrightListing(obligation, report, tool()),
     inventory(report, step, exact) {
       const listed = readTree(report, root, testDirOf(), 'listing');
       ownFiles(listed.files.keys(), step);

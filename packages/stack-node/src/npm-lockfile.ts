@@ -128,30 +128,39 @@ export function readNpmLockfile(
     const entries = packagesOf(bytes);
     const importers = new Map<string, Map<string, string>>();
     const packages = new Map<string, string>();
+    const npmGaps = new Map<string, LockfileGap>();
     for (const importer of ['.', ...folders]) {
       const entry = entries.get(importer === '.' ? '' : importer);
       if (entry === undefined) throw new Gap('missing_entry');
       if (entry.link !== undefined) throw new Gap('invalid_link');
       const declared = new Map<string, string>();
       for (const name of tools) {
-        const specifier = declaration(entry, name);
-        if (specifier === null) continue;
-        const path = npmLocation(entries, importer, name);
-        if (path === null) throw new Gap('missing_entry');
-        const tool = registryPackage(entries.get(path)!, name);
-        // A missing member-local entry must not silently supply a different pinned compiler.
-        if (registryVersion.test(specifier) && specifier !== tool.version)
-          throw new Gap('invalid_version');
-        const key = `${name}@${tool.version}`;
-        if (packages.has(key) && packages.get(key) !== tool.integrity) throw new Gap('duplicate');
-        packages.set(key, tool.integrity);
-        declared.set(name, tool.version);
+        // Structure and importer failures still reject the whole lockfile. A tool can
+        // fail resolution without invalidating unrelated tools in the same project.
+        if (npmGaps.has(name)) continue;
+        try {
+          const specifier = declaration(entry, name);
+          if (specifier === null) continue;
+          const path = npmLocation(entries, importer, name);
+          if (path === null) throw new Gap('missing_entry');
+          const tool = registryPackage(entries.get(path)!, name);
+          // A missing member-local entry must not silently supply a different pinned compiler.
+          if (registryVersion.test(specifier) && specifier !== tool.version)
+            throw new Gap('invalid_version');
+          const key = `${name}@${tool.version}`;
+          if (packages.has(key) && packages.get(key) !== tool.integrity) throw new Gap('duplicate');
+          packages.set(key, tool.integrity);
+          declared.set(name, tool.version);
+        } catch (error) {
+          if (!(error instanceof Gap) || error.gap === 'syntax') throw error;
+          npmGaps.set(name, error.gap);
+        }
       }
       importers.set(importer, declared);
     }
     return {
       outcome: 'read',
-      lockfile: { importers, packages, npmPaths: new Set(entries.keys()) },
+      lockfile: { importers, packages, npmPaths: new Set(entries.keys()), npmGaps },
     };
   } catch (error) {
     if (!(error instanceof Gap)) throw error;

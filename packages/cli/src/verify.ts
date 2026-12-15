@@ -24,13 +24,11 @@ import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
 import type {
-  BasePlan,
   ContractHead,
   PlanApproval,
   PlanApprovalV1,
   PlanScaffold,
 } from '@temrax/schema/verify';
-import { bindLaunchers, type LauncherOutcome } from '@temrax/stack-node';
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
   aggregateHistory,
@@ -94,6 +92,8 @@ import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
 import { confirm } from './verify-confirm.ts';
 import { verifyQueueRun } from './verify-queue-run.ts';
 import {
+  boundLaunchers,
+  type BoundLaunchers,
   countInventory,
   obligationsOf,
   planCandidate,
@@ -495,51 +495,6 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
       return artifact === undefined ? null : { path: artifact.path, sha256: artifact.sha256 };
     },
     policy: () => (host.platform === 'win32' ? policyContext() : null),
-  };
-}
-
-/** The project tools a run bound, and how each one bound (row M7.6n). */
-interface BoundLaunchers {
-  readonly launchers: ReadonlyMap<string, ToolCommand>;
-  readonly report: readonly {
-    readonly tool: string;
-    readonly package: string | null;
-    readonly version: string | null;
-    readonly outcome: LauncherOutcome;
-  }[];
-}
-
-/**
- * Binds the plan's project tools (`pkg-` tools, named by identity) to the launchers installed in
- * the checkout at `root`: a bound tool runs as the profile's `node` with its launcher; the others
- * stay unbound and the report names why.
- */
-function boundLaunchers(
-  root: string,
-  basePlan: BasePlan,
-  tools: ReadonlyMap<string, ToolCommand>,
-): BoundLaunchers {
-  const named = basePlan.steps
-    .map((step) => step.command.tool)
-    .filter((tool) => tool.startsWith('pkg-'));
-  if (named.length === 0) return { launchers: new Map(), report: [] };
-  const node = tools.get('node');
-  const bindings = bindLaunchers(root, named);
-  const launchers = new Map<string, ToolCommand>();
-  for (const binding of bindings)
-    if (binding.outcome === 'bound' && node !== undefined)
-      launchers.set(binding.tool, {
-        executable: node.executable,
-        args: [...node.args, binding.launcher!],
-      });
-  return {
-    launchers,
-    report: bindings.map((binding) => ({
-      tool: binding.tool,
-      package: binding.identity?.package ?? null,
-      version: binding.identity?.version ?? null,
-      outcome: binding.outcome,
-    })),
   };
 }
 

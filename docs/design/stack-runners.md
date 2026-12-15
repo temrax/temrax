@@ -50,9 +50,7 @@ none declares Vitest, and no folder that does not declare it holds a Vitest conf
 workspace file (`vitest.config.*`, `vitest.workspace.*`) or has a script that names `vitest` as a word
 (a hoisted Vitest may run there). When only the root declares Vitest, its
 suite runs at the root over the candidates below the root. When only members declare it, each
-declaring member is a suite of its own: its candidates below the member, its own Vitest (resolved
-from the member: the package's path inside the member, its real file inside the checkout; a Vitest
-the resolver finds only outside the member, hoisted to the root, is `launcher_missing`), its step
+declaring member is a suite of its own, with its candidates below the member, its own Vitest and its step
 run with the member as working folder, report, results and listing below
 `<member>/.temrax/reports/` (obligation `w<n>`, step `vitest-w<n>`, members sorted), and the report's
 file names, which Vitest writes relative to its root, read below the member. Anything else is
@@ -104,10 +102,11 @@ and the plan blocks `adapter_refused`; `stack-node`'s `diagnose()` names the run
 for the operator (`playwright: configuration_code`, the Playwright configuration is code the
 adapter does not evaluate). The text reading proposes; the listing proves: every project in it must
 show that test folder and Playwright's default `testMatch` and empty `testIgnore`, else the
-listing is refused and the start blocks. Playwright's launcher lies below a scoped package, a path
-the step argument grammar does not carry, so the command names the tool `playwright`, which the
-core resolves to the project's own Node running the launcher `findPackageBin(root,
-'@playwright/test', 'playwright', { carried: false })` gives. Playwright writes a report file only
+listing is refused and the start blocks. For Vitest and Playwright the CLI names the tool by
+its lockfile identity and binds the installed launcher before both listing and execution.
+An unreadable root lockfile leaves the suite unknown. Without a lockfile, Vitest needs a local
+launcher in each declaring folder and Playwright uses the project tool `playwright`.
+Playwright writes a report file only
 where an environment variable or its configuration says, so the report and the listing come on
 stdout (the protocol's `stdout` report source), both in Playwright's own JSON shape, read by one
 reader: `playwright test --reporter=json --retries=0 --forbid-only --update-snapshots=none
