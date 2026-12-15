@@ -69,6 +69,10 @@
       {
         "provider": "anthropic",
         "name": "TEMRAX_ANTHROPIC_API_KEY"
+      },
+      {
+        "provider": "google",
+        "name": "TEMRAX_GOOGLE_API_KEY"
       }
     ]
   },
