@@ -111,7 +111,7 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
 }
 
 async function command(): Promise<typeof import('../src/gate-queue-run.ts').gateQueueRun> {
-  const gate = new URL('../src/gate-queue-run.ts?history', import.meta.url).href;
+  const gate = import.meta.resolve('../src/gate-queue-run.ts?history');
   const hook = registerHooks({
     resolve(name, context, next) {
       const { parentURL } = context;
