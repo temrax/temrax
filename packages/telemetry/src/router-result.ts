@@ -18,6 +18,7 @@ const adapterVersion = 3;
 const maximumResultBytes = 1024 * 1024;
 
 const providerOf: Readonly<Record<Attempt['channel'], string>> = {
+  'gemini-api': 'google',
   'openai-agents-api': 'openai',
   'codex-cli': 'openai',
   'claude-cli': 'anthropic',
@@ -90,7 +91,7 @@ function alignedBillings(
     : null;
 }
 
-// Both result formats have input and output totals only. The parts stay unknown.
+// The API result also measures cache reads. Older records do not separate them.
 export function attemptLines(
   frame: RecordFrame,
   attempt: Attempt | WorkAttempt,
@@ -117,7 +118,8 @@ export function attemptLines(
         billing,
         tokens: {
           input: attempt.usage.inputTokens,
-          cachedInput: null,
+          cachedInput:
+            'cachedInputTokens' in attempt.usage ? attempt.usage.cachedInputTokens : null,
           cacheWrite: null,
           output: attempt.usage.outputTokens,
           reasoning: null,
@@ -140,12 +142,12 @@ export function attemptLines(
         priceCatalog: null,
       }),
     );
-  // An unknown amount paid is one gap for the attempt's cost, with or without an API equivalent
-  // beside it, so an unknown charge is never read as none. Its place is the attempt's cost place,
-  // which the observer reads to find the attempt's events.
+  // Keep one cost gap per attempt. Its stable place distinguishes a lower bound from
+  // a complete API estimate whose actual charge is unknown.
+  const partial = attempt.channel === 'gemini-api' && attempt.costCoverage === 'partial';
   if (amountPaid === null)
     lines.push(
-      gapLine(frame, `${place}-cost`, {
+      gapLine(frame, partial ? `${place}-partial-cost` : `${place}-cost`, {
         dimension: 'cost',
         reason: attempt.priceCatalog === null ? 'missing_price' : 'missing_cost',
         records: 1,
@@ -157,7 +159,7 @@ export function attemptLines(
 const decodeResultWith =
   (billings: readonly AttemptBilling[] | null) =>
   (record: TelemetryRecord, formatVersion: string, telemetry: TelemetryContext): string[] => {
-    if (formatVersion !== '1') throw new TelemetryRecordRefusal();
+    if (formatVersion !== '1' && formatVersion !== '3') throw new TelemetryRecordRefusal();
     const { text } = readJsonObject(record, maximumResultBytes);
     let result: Result;
     try {
@@ -166,6 +168,7 @@ const decodeResultWith =
       if (error instanceof ResultRefusal) throw new TelemetryRecordRefusal();
       throw error;
     }
+    if (String(result.schemaVersion) !== formatVersion) throw new TelemetryRecordRefusal();
     const digest = sha256(record.bytes);
     const frame: RecordFrame = {
       schemaVersion: 2,
@@ -192,14 +195,16 @@ const decodeResultWith =
           attempt,
           index,
           providerOf[attempt.channel],
-          known?.[index]?.billing ?? billingOf(result.route, attempt.channel),
+          attempt.channel === 'gemini-api'
+            ? 'api'
+            : (known?.[index]?.billing ?? billingOf(result.route, attempt.channel)),
         ),
       ),
     ];
   };
 
 /**
- * The router's `result.json` (result schema version 1) as telemetry: the outcome, and per attempt
+ * The router's `result.json` (result schema versions 1 and 3) as telemetry: the outcome, and per attempt
  * its usage and cost, or a gap where the result has none; an unknown amount paid is a gap beside a
  * known API equivalent. The job id, the binding's evidence and the cause text are not carried; the result has no time, so `occurredAt` is `null`.
  */
@@ -219,7 +224,7 @@ export function routerResultSourceFor(
     adapter,
     adapterVersion,
     reading: 'versioned',
-    formatVersions: Object.freeze(['1']),
+    formatVersions: Object.freeze(['1', '3']),
     observeVersion: (record: TelemetryRecord) =>
       schemaVersionOf(readJsonObject(record, maximumResultBytes)),
     decode: decodeResultWith(billings),

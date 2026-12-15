@@ -16,12 +16,11 @@ interface Binding {
   }[];
 }
 
-interface Attempt {
+interface AttemptFacts {
   readonly sentViewSha256: string;
   readonly requestSha256: string;
   readonly model: string;
   readonly effort: string;
-  readonly channel: 'openai-agents-api' | 'codex-cli' | 'claude-cli';
   readonly outcome:
     | 'completed'
     | 'unavailable'
@@ -31,23 +30,39 @@ interface Attempt {
     | 'limit_exceeded'
     | 'interrupted'
     | 'invalid_response';
-  readonly usage: { readonly inputTokens: number; readonly outputTokens: number } | null;
   readonly priceCatalog: string | null;
   readonly apiEquivalentCostUsd: number | null;
+}
+
+interface TokenCounts {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
+interface Attempt extends AttemptFacts {
+  readonly channel: 'openai-agents-api' | 'codex-cli' | 'claude-cli';
+  readonly usage: TokenCounts | null;
   readonly amountPaidUsd: number | null;
 }
 
+interface CachedUsage extends TokenCounts {
+  readonly cachedInputTokens: number;
+}
+
+interface GoogleAttempt extends AttemptFacts {
+  readonly channel: 'gemini-api';
+  readonly usage: CachedUsage | null;
+  readonly billableUsage: CachedUsage;
+  readonly costCoverage: 'whole' | 'partial';
+  readonly amountPaidUsd: 0 | null;
+}
+
 interface Envelope {
-  readonly schemaVersion: 1;
   readonly job: string;
   readonly route: 'api-first' | 'subscription-only';
 }
 
-interface Completed {
-  readonly status: 'finished';
-  readonly binding: Binding;
-  readonly attempts: readonly [Attempt, ...Attempt[]];
-}
+type Completed = { readonly status: 'finished' } & (Review | Report);
 
 interface Review {
   readonly operation: 'review';
@@ -70,4 +85,11 @@ type RefusalEvidence =
   | { readonly binding: null; readonly attempts: readonly [] }
   | { readonly binding: Binding; readonly attempts: readonly Attempt[] };
 
-export type Result = Envelope & ((Completed & (Review | Report)) | (Refusal & RefusalEvidence));
+type Bound<A> = { readonly binding: Binding; readonly attempts: readonly [A, ...A[]] };
+
+export type Result = Envelope &
+  (
+    | ({ readonly schemaVersion: 1 } & ((Bound<Attempt> & Completed) | (Refusal & RefusalEvidence)))
+    | ({ readonly schemaVersion: 3; readonly route: 'api-first' } & Bound<GoogleAttempt> &
+        (Completed | Refusal))
+  );

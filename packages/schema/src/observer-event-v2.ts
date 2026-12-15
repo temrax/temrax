@@ -49,13 +49,14 @@ function checkReview(event: Extract<ObserverEventV2, { kind: 'review_outcome' }>
     payload,
     occurredAt,
   } = event;
-  requireFact(occurredAt === null && formatVersion === '1');
+  requireFact(occurredAt === null);
   const { record, binding, round, profile, roleState } = payload;
   if (adapter === 'router-result') {
-    requireFact(context.client === 'router');
+    requireFact(context.client === 'router' && (formatVersion === '1' || formatVersion === '3'));
     requireFact([record, binding, round, profile, roleState].every((value) => value === null));
     return;
   }
+  requireFact(formatVersion === '1');
   requireFact(hasContext(context, 'delivery', 'role') && payload.status === 'finished');
   requireFact(record !== null && round !== null && profile !== null);
   requireFact(binding !== null && sameWidth(binding.head, binding.base));

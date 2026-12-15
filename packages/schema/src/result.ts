@@ -1,5 +1,5 @@
 import { JsonDecimal, preserveDecimal } from './decimal.ts';
-import { isRecord, matchesResultSchema } from './schema.ts';
+import { isRecord, matchesGoogleResultSchema, matchesResultSchema } from './schema.ts';
 import type { Result } from './types.ts';
 
 export type * from './types.ts';
@@ -15,6 +15,34 @@ export class ResultRefusal extends Error {
   }
 }
 
+// Free responses can contribute measured tokens but cannot increase the billed subtotal.
+function consistentCharge(
+  attempt: Extract<Result, { schemaVersion: 3 }>['attempts'][number],
+): boolean {
+  const {
+    usage,
+    billableUsage: billed,
+    costCoverage,
+    amountPaidUsd,
+    apiEquivalentCostUsd,
+  } = attempt;
+  const free = billed.inputTokens === 0 && billed.outputTokens === 0;
+  if (amountPaidUsd === 0 && (!free || costCoverage === 'partial')) return false;
+  if (
+    apiEquivalentCostUsd !== null &&
+    (attempt.priceCatalog === null || (free && apiEquivalentCostUsd > 0))
+  )
+    return false;
+  if (billed.cachedInputTokens > billed.inputTokens) return false;
+  if (!usage) return free;
+  return (
+    usage.cachedInputTokens <= usage.inputTokens &&
+    billed.cachedInputTokens <= usage.cachedInputTokens &&
+    billed.inputTokens - billed.cachedInputTokens <= usage.inputTokens - usage.cachedInputTokens &&
+    billed.outputTokens <= usage.outputTokens
+  );
+}
+
 function hasConsistentEvidence(result: Result): boolean {
   const { binding, attempts } = result;
   if (!binding) return true; // The schema allows only an empty pre-dispatch refusal here.
@@ -25,6 +53,7 @@ function hasConsistentEvidence(result: Result): boolean {
       attempt.requestSha256 !== binding.requestSha256
     )
       return false;
+    if (attempt.channel === 'gemini-api' && !consistentCharge(attempt)) return false;
     if (index === attempts.length - 1)
       return (attempt.outcome === 'completed') === (result.status === 'finished');
     return ['unavailable', 'credit_exhausted', 'spending_limit'].includes(attempt.outcome);
@@ -46,8 +75,11 @@ export function parseResult(text: string): Result {
   const version = document.schemaVersion;
   if (!(version instanceof JsonDecimal) || !version.isInteger() || version.compareTo(1) < 0)
     throw new ResultRefusal('invalid_document');
-  if (version.compareTo(1) !== 0) throw new ResultRefusal('unsupported_version');
-  if (!matchesResultSchema(document)) throw new ResultRefusal('invalid_document');
+  if (version.compareTo(1) === 0) {
+    if (!matchesResultSchema(document)) throw new ResultRefusal('invalid_document');
+  } else if (version.compareTo(3) === 0) {
+    if (!matchesGoogleResultSchema(document)) throw new ResultRefusal('invalid_document');
+  } else throw new ResultRefusal('unsupported_version');
 
   // Decode to the public JavaScript representation only after exact decimal validation.
   const result: Result = JSON.parse(text);

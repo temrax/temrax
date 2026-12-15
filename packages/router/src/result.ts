@@ -10,7 +10,7 @@ import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
 export type Binding = Exclude<Result['binding'], null>;
 type SchemaAttempt = Result['attempts'][number];
 type SchemaOutcome = SchemaAttempt['outcome'];
-type Channel = SchemaAttempt['channel'];
+type LegacyChannel = Exclude<SchemaAttempt['channel'], 'gemini-api'>;
 
 // The attempt outcome of the result schema for each router outcome. The six outcomes the schema
 // lacks are stops, never switch reasons, so they are always the last attempt; the result's cause
@@ -32,7 +32,7 @@ export const SCHEMA_OUTCOME: Readonly<Record<Outcome, SchemaOutcome>> = {
   sandbox_unavailable: 'invalid_response',
 };
 
-const CHANNELS: readonly Channel[] = ['openai-agents-api', 'codex-cli', 'claude-cli'];
+const CHANNELS: readonly string[] = ['openai-agents-api', 'codex-cli', 'claude-cli'];
 const CAUSE = /^[a-z][a-z0-9_]*$/u;
 
 // Every result the router builds passes the schema reader of `@temrax/schema`, the same check every
@@ -48,7 +48,7 @@ export interface ResultHead {
   readonly route: Route;
 }
 
-function usageOf(usage: Usage | null): SchemaAttempt['usage'] {
+function usageOf(usage: Usage | null) {
   const input = usage?.input_tokens;
   const output = usage?.output_tokens;
   return Number.isSafeInteger(input) && input! >= 0 && Number.isSafeInteger(output) && output! >= 0
@@ -60,25 +60,53 @@ function amount(value: number | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+function cachedUsage(usage: Usage) {
+  const totals = usageOf(usage);
+  const cachedInputTokens = usage.input_tokens_details?.cached_tokens;
+  if (!totals || cachedInputTokens === undefined)
+    throw new TypeError('result: incomplete token counts');
+  return { ...totals, cachedInputTokens };
+}
+
 function attemptOf(
   record: AttemptRecord,
   binding: Binding,
   priceCatalog: string | null,
   outcome: SchemaOutcome,
 ): SchemaAttempt {
-  if (!CHANNELS.includes(record.channel as Channel))
-    throw new TypeError(`result: unknown channel ${record.channel}`);
-  return {
+  const facts = {
     sentViewSha256: binding.viewSha256,
     requestSha256: binding.requestSha256,
     model: record.model,
     effort: record.effort,
-    channel: record.channel as Channel,
     outcome,
-    usage: usageOf(record.usage),
     priceCatalog: record.cost.note === 'MODEL_NOT_IN_CATALOG' ? null : priceCatalog,
     apiEquivalentCostUsd: amount(record.cost.apiEquivalentUsd),
-    amountPaidUsd: amount(record.cost.amountPaidUsd),
+  };
+  const { channel, accounting, cost } = record;
+  if (channel === 'gemini-api') {
+    if (
+      record.billing !== 'api' ||
+      !accounting ||
+      (cost.amountPaidUsd !== null && cost.amountPaidUsd !== 0)
+    )
+      throw new TypeError('result: invalid API accounting');
+    return {
+      ...facts,
+      channel,
+      usage: record.usage === null ? null : cachedUsage(record.usage),
+      billableUsage: cachedUsage(accounting.billableUsage),
+      costCoverage: accounting.costCoverage,
+      amountPaidUsd: cost.amountPaidUsd,
+    };
+  }
+  if (!CHANNELS.includes(channel) || accounting)
+    throw new TypeError(`result: unexpected channel or accounting for ${channel}`);
+  return {
+    ...facts,
+    channel: channel as LegacyChannel,
+    usage: usageOf(record.usage),
+    amountPaidUsd: amount(cost.amountPaidUsd),
   };
 }
 
@@ -164,10 +192,11 @@ export function dispatchedResult(input: DispatchedInput): Result {
       index === records.length - 1 ? lastOutcome(record) : SCHEMA_OUTCOME[record.outcome],
     ),
   );
+  const schemaVersion = attempts.some((attempt) => attempt.channel === 'gemini-api') ? 3 : 1;
   if (!blocked) {
     if (reading === null || !('fields' in reading)) throw new Error('unreachable');
     return checked({
-      schemaVersion: 1,
+      schemaVersion,
       ...head,
       status: 'finished',
       binding,
@@ -181,7 +210,7 @@ export function dispatchedResult(input: DispatchedInput): Result {
     (reading !== null && 'cause' in reading ? reading.cause : stopCause(dispatched));
   if (!CAUSE.test(cause)) throw new TypeError(`result: invalid cause ${cause}`);
   return checked({
-    schemaVersion: 1,
+    schemaVersion,
     ...head,
     status: 'blocked',
     binding,

@@ -99,7 +99,7 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
   assert.match(installed.exports['./config'].default, /\.js$/);
   const result =
     '{"schemaVersion":1,"job":"toy-pack","operation":"review","route":"api-first","status":"blocked","binding":null,"attempts":[],"cause":"fixture_stop"}';
-  const program = `import assert from 'node:assert/strict'; import {readResultMessage} from '@temrax/core'; assert.equal(readResultMessage(${JSON.stringify(result)}).job, 'toy-pack'); assert.throws(() => readResultMessage('{"schemaVersion":2}'), {code:'unsupported_version'});`;
+  const program = `import assert from 'node:assert/strict'; import {readResultMessage} from '@temrax/core'; assert.equal(readResultMessage(${JSON.stringify(result)}).job, 'toy-pack'); for (const schemaVersion of [2,4]) assert.throws(() => readResultMessage(JSON.stringify({schemaVersion})), {code:'unsupported_version'});`;
   execFileSync(process.execPath, ['--input-type=module', '--eval', program], { cwd: consumer });
   writeFileSync(
     join(consumer, 'consumer.ts'),
