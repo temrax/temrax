@@ -56,6 +56,57 @@ for (const race of [false, true]) {
   });
 }
 
+// A live indirect merge exposed main at the checked head before GitHub closed the PR.
+// Count writes independently of the adapter and give it the observed states in order.
+for (const transition of [
+  'merged',
+  'open',
+  'new head',
+  'other repository',
+  'protected',
+  'lost ack',
+]) {
+  test(`a fast-forward with delayed PR state: ${transition}`, async (t) => {
+    const { local, git, fork: base, head } = records(t);
+    const tree = git(['rev-parse', head + '^{tree}']);
+    let writes = 0;
+    let observations = 0;
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      advance: () => {
+        writes++;
+        return transition === 'lost ack'
+          ? { exit: null, stdout: '' }
+          : ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
+      },
+      landing: () => {
+        if (!writes) return ok(JSON.stringify(landingAnswer(base, head)));
+        observations++;
+        const answer = landingAnswer(base, head, observations > 2 && transition !== 'open');
+        const repo = answer.data.repository;
+        repo.defaultBranchRef.target.oid = head;
+        if (observations === 2) {
+          if (transition === 'new head') repo.pullRequest.headRefOid = base;
+          if (transition === 'other repository') repo.id = 'R_other';
+          if (transition === 'protected') repo.defaultBranchRef.rules.totalCount = 1;
+        }
+        return ok(JSON.stringify(answer));
+      },
+    });
+    const step = adapter(github.runner, local).fastForward!({ id: 7, base, head, tree });
+    if (transition === 'merged') {
+      assert.equal((await step).outcome, 'merged');
+      assert.equal(observations, 3);
+    } else {
+      await assert.rejects(step, { reason: 'update_unconfirmed' });
+      if (transition === 'lost ack') assert.ok(observations <= 1);
+      else assert.equal(observations, transition === 'open' ? 4 : 2);
+    }
+    assert.equal(writes, 1);
+    assert.equal(github.enqueues().length, 0);
+  });
+}
+
 test('a stale decision, another target or an uncertain protection read cannot advance any ref', async (t) => {
   const { local, git, fork, base, head } = records(t);
   const request = { id: 7, base: fork, head, tree: git(['rev-parse', head + '^{tree}']) };

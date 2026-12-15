@@ -244,7 +244,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
 
 /** Re-read the actual branch and PR before and after the single conditional update.
  * On an indirect merge the first parent can belong to the PR. Read the original base directly. */
-export function landingRepository(document: Json, request: MergeRequest, after: boolean): string {
+export function landingRepository(document: Json, request: MergeRequest, after: boolean) {
   const data = nested(exactly(document, 'data'), 'data');
   const repo = exactly(
     nested(exactly(data, 'repository'), 'repository'),
@@ -271,11 +271,14 @@ export function landingRepository(document: Json, request: MergeRequest, after: 
   const tip = unprotectedMain(nested(repo, 'defaultBranchRef'));
   if (pull.baseRefOid !== request.base || tip !== (after ? request.head : request.base))
     throw new AdapterRefusal('stale_base');
-  if (pull.isDraft !== false || pull.state !== (after ? 'MERGED' : 'OPEN'))
-    throw new AdapterRefusal('wrong_state');
+  if (pull.isDraft !== false) throw new AdapterRefusal('wrong_state');
+  const id = text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
+  // An indirect merge can leave an open PR briefly behind the already verified tip.
+  if (after && pull.state === 'OPEN' && pull.mergeCommit === null) return { id, pending: true };
+  if (pull.state !== (after ? 'MERGED' : 'OPEN')) throw new AdapterRefusal('wrong_state');
   if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== request.head)
     throw new AdapterRefusal('head_mismatch');
-  return text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
+  return { id, pending: false };
 }
 
 /** The conditional update must succeed even when someone else lands the same head. */

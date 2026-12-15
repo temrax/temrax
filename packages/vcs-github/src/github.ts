@@ -2,6 +2,7 @@
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. Only the single-user gate
 // can select a conditional fast-forward on an unprotected main branch. `docs/design/vcs-github.md` is the note.
+import { setTimeout as delay } from 'node:timers/promises';
 import type { GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
@@ -242,7 +243,7 @@ class GitHubAdapter implements Vcs {
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
       return landingRepository(document, request, after);
     };
-    const repository = await read(false);
+    const { id: repository } = await read(false);
     // Once sent, the update may have landed even if the PR still looks open.
     try {
       const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
@@ -250,8 +251,15 @@ class GitHubAdapter implements Vcs {
         base,
         head,
       });
-      if ((await read(true)) === repository && exit === 0 && updateAccepted(document))
-        return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
+      if (exit === 0 && updateAccepted(document)) {
+        for (const wait of [0, 500, 1000, 1500]) {
+          if (wait) await delay(wait);
+          const observed = await read(true);
+          if (observed.id !== repository) break;
+          if (!observed.pending)
+            return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
+        }
+      }
     } catch {
       // A lost response or a failed read also needs inspection. Never repeat the write.
     }
