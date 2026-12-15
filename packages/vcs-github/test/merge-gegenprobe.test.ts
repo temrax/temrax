@@ -69,7 +69,7 @@ test('the adapter answers every oracle scenario of merge as the note says', asyn
             mergeCommit:
               read.landedOn === null
                 ? null
-                : { parents: { nodes: [{ oid: commit(read.landedOn) }] } },
+                : { oid: 'a'.repeat(40), parents: { nodes: [{ oid: commit(read.landedOn) }] } },
             mergeQueueEntry: read.queued ? ENTRY : null,
           },
           { mergeQueue: read.queue ? { id: 'MQ_kwDOExample0001' } : null },

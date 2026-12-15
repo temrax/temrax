@@ -1,8 +1,7 @@
 // The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
-// expected head, and keeps reports in the local records repository. It never merges directly: a
-// platform cannot be held to the bound tree before a direct merge, so a target without a merge
-// queue is refused. `docs/design/vcs-github.md` is the note.
+// expected head, and keeps reports in the local records repository. Only the single-user gate
+// can select a conditional fast-forward on an unprotected main branch. `docs/design/vcs-github.md` is the note.
 import type { GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
@@ -18,6 +17,10 @@ import type {
 } from '@temrax/core/vcs';
 import {
   ACCOUNT_QUERY,
+  ADVANCE_MUTATION,
+  LANDING_QUERY,
+  landingRepository,
+  updateAccepted,
   ANSWER_LIMIT,
   readAccountAnswer,
   branchName,
@@ -30,7 +33,7 @@ import {
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
-import { mergeTree, type LocalRepository } from './git.ts';
+import { checkFastForward, mergeTree, type LocalRepository } from './git.ts';
 import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
 export type GitHubRunner = GhRunner;
@@ -139,11 +142,13 @@ class GitHubAdapter implements Vcs {
   readonly #connection: Connection;
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
+  readonly fastForward?: Vcs['merge'];
 
   constructor(
     platform: PlatformTarget,
     options: Pick<GitHubVcsOptions, 'local' | 'reports'>,
     connection: Connection,
+    personal = false,
   ) {
     this.owner = platform.owner;
     this.name = platform.name;
@@ -151,6 +156,8 @@ class GitHubAdapter implements Vcs {
     this.#connection = connection;
     this.local = options.local;
     this.reports = options.reports;
+    if (personal && platform.target === 'main')
+      this.fastForward = (request) => this.advance(request);
   }
 
   currentAccount(): Promise<string> {
@@ -220,6 +227,33 @@ class GitHubAdapter implements Vcs {
     return this.afterRefusedEnqueue(id, base, head);
   }
 
+  private async advance(request: MergeRequest): Promise<MergeResult> {
+    const { id, base, head, tree } = request;
+    if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
+      throw new AdapterRefusal('invalid_input');
+    const refusal = await checkFastForward(this.local, base, head, tree);
+    if (refusal) throw new AdapterRefusal(refusal);
+    const read = async (after: boolean) => {
+      const { exit, document } = await this.#connection.graphql(LANDING_QUERY, {
+        owner: this.owner,
+        name: this.name,
+        number: id,
+      });
+      if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
+      return landingRepository(document, request, after);
+    };
+    const repository = await read(false);
+    // A write response alone cannot prove what landed. Never retry an uncertain update.
+    const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
+      repository,
+      base,
+      head,
+    });
+    if ((await read(true)) !== repository) throw new AdapterRefusal('wrong_target');
+    if (exit !== 0 || !updateAccepted(document)) throw new AdapterRefusal('concurrent_edit');
+    return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
+  }
+
   // The enqueue answered something else: what the platform holds now decides.
   private async afterRefusedEnqueue(id: number, base: string, head: string): Promise<MergeResult> {
     const platform = await this.snapshot(id);
@@ -262,16 +296,21 @@ function pullOf(id: number, platform: PlatformPull): PullRequest {
 export function githubVcs(options: GitHubVcsOptions): Vcs {
   const platform = platformTarget(options);
   const { runner } = options;
-  return new GitHubAdapter(platform, options, {
-    currentAccount: () => githubAccount(runner, platform.host),
-    graphql(query, variables) {
-      const fields = Object.entries(variables).flatMap(([name, value]) => [
-        typeof value === 'number' ? '-F' : '-f',
-        `${name}=${value}`,
-      ]);
-      return graphqlCall(runner, platform.host, ['-f', `query=${query}`, ...fields]);
+  return new GitHubAdapter(
+    platform,
+    options,
+    {
+      currentAccount: () => githubAccount(runner, platform.host),
+      graphql(query, variables) {
+        const fields = Object.entries(variables).flatMap(([name, value]) => [
+          typeof value === 'number' ? '-F' : '-f',
+          `${name}=${value}`,
+        ]);
+        return graphqlCall(runner, platform.host, ['-f', `query=${query}`, ...fields]);
+      },
     },
-  });
+    true,
+  );
 }
 
 /** Bind the account and every pull request operation to one installation on GitHub.com. */

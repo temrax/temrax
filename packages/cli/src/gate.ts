@@ -327,7 +327,11 @@ async function judgeAndMerge(
   delivery: Delivery,
   checkout: GitRepository,
   configuration: BaseConfiguration,
-  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string },
+  run: {
+    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly pull: PullRequest;
+    readonly green: string;
+  },
   merge: string,
   out: GateOut,
 ): Promise<ExitCode> {
@@ -378,7 +382,11 @@ function writeMerge(
 async function decideOnPlatform(
   host: Host,
   delivery: Delivery,
-  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string | null },
+  run: {
+    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly pull: PullRequest;
+    readonly green: string | null;
+  },
   configuration: BaseConfiguration,
   out: GateOut,
 ): Promise<ExitCode> {
@@ -687,7 +695,8 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
       : await recheckBase(checkout, delivery, pull.base);
   checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
-  if (operationSettings(configuration.config).mode === 'team') {
+  const team = operationSettings(configuration.config).mode === 'team';
+  if (team) {
     if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
     const path = teamMergePath(capabilities);
     if (path === 'serialized' && vcs.withMergeLock)
@@ -708,8 +717,22 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
       });
   }
   refuseUnderRequiredQueueGate(configuration.config);
-  if (delivery.adapter.vcs === 'github')
+  if (delivery.adapter.vcs === 'github') {
+    if (!team && capabilities.queue === 'blocked' && vcs.fastForward) {
+      try {
+        if (
+          pull.base === pull.head ||
+          !(await isAncestor(delivery.repository, pull.base, pull.head))
+        )
+          return notLanding(out, 'non_fast_forward');
+      } catch (error) {
+        return stopped(error);
+      }
+      const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
+      return decideOnPlatform(host, delivery, { vcs: direct, pull, green }, configuration, out);
+    }
     return decideOnPlatform(host, delivery, { vcs, pull, green }, configuration, out);
+  }
   if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
   if (checkout === null) throw new CliRefusal('missing_option', 'option --checkout is required');
   let fastForward: boolean;

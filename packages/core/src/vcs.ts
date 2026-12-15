@@ -176,6 +176,8 @@ export interface Vcs {
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
+  /** A single-user gate may advance an unprotected branch only from the exact verified base. */
+  readonly fastForward?: (request: MergeRequest) => Promise<MergeResult>;
   /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
   readonly withMergeLock?: WithMergeLock;
   /**
@@ -242,7 +244,7 @@ export type RefusalReason =
   | 'lock_lost'
   /** The request targets another branch than the adapter's target branch. */
   | 'wrong_target'
-  /** The target has no merge queue, and the adapter never merges directly. */
+  /** The requested landing requires a queue. */
   | 'queue_required'
   /** The adapter does not offer this operation. */
   | 'unsupported';

@@ -8,7 +8,12 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ReportStore, ReviewReport } from '@temrax/core/vcs';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
-import { ENQUEUE_MUTATION, READ_QUERY } from '../../src/answers.ts';
+import {
+  ADVANCE_MUTATION,
+  ENQUEUE_MUTATION,
+  LANDING_QUERY,
+  READ_QUERY,
+} from '../../src/answers.ts';
 import { githubVcs, type GitHubRunner, type GitHubVcsOptions } from '../../src/github.ts';
 
 export const REPOSITORY = 'example-owner/example-repo';
@@ -109,6 +114,7 @@ export function pullAnswer(
           isDraft: false,
           headRefOid: 'f'.repeat(40),
           baseRefName: 'main',
+          baseRefOid: 'e'.repeat(40),
           baseRef: { target: { oid: 'e'.repeat(40) } },
           mergeCommit: null,
           mergeQueueEntry: null,
@@ -146,9 +152,12 @@ export const enqueueAnswer = () =>
 export function platform(answers: {
   read: (count: number) => Answer;
   enqueue?: (head: string) => Answer;
+  landing?: (count: number) => Answer;
+  advance?: (variables: Call['variables']) => Answer;
 }) {
   const calls: Call[] = [];
   let reads = 0;
+  let landings = 0;
   const runner: GitHubRunner = {
     run: async (args, input) => {
       if (input !== null) throw new Error('the adapter sends no input');
@@ -164,6 +173,8 @@ export function platform(answers: {
       calls.push({ args: [...args], query, variables });
       let answer: Answer;
       if (query === READ_QUERY) answer = answers.read((reads += 1));
+      else if (query === LANDING_QUERY && answers.landing) answer = answers.landing(++landings);
+      else if (query === ADVANCE_MUTATION && answers.advance) answer = answers.advance(variables);
       else if (query === ENQUEUE_MUTATION && answers.enqueue)
         answer = answers.enqueue(variables.head ?? '');
       else throw new Error('an unexpected GitHub call');
@@ -173,7 +184,37 @@ export function platform(answers: {
   return {
     runner,
     calls,
+    advances: () => calls.filter((call) => call.query === ADVANCE_MUTATION),
     enqueues: () => calls.filter((call) => call.query === ENQUEUE_MUTATION),
+  };
+}
+
+/** An unprotected default branch and its same-repository PR, before or after a fast-forward. */
+export function landingAnswer(base: string, head: string, merged = false) {
+  return {
+    data: {
+      repository: {
+        id: 'R_example',
+        defaultBranchRef: {
+          name: 'main',
+          target: { oid: merged ? head : base },
+          branchProtectionRule: null,
+          refUpdateRule: null,
+          rules: { totalCount: 0 },
+        },
+        pullRequest: {
+          number: 7,
+          state: merged ? 'MERGED' : 'OPEN',
+          isDraft: false,
+          isCrossRepository: false,
+          isMergeQueueEnabled: false,
+          baseRefName: 'main',
+          baseRefOid: base,
+          headRefOid: head,
+          mergeCommit: merged ? { oid: head } : null,
+        },
+      },
+    },
   };
 }
 

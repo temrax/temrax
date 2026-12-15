@@ -132,6 +132,7 @@ test('GitHub uses a queue if present and blocks a team delivery without one', as
   assert.equal(world.last().merge.refused, 'queue_required');
   assert.equal(world.last().judgements, 0);
   assert.equal(github.enqueues().length, 0);
+  assert.equal(github.advances().length, 0);
 });
 
 test('a held target stops before judgement and a free one still requires green evidence', async () => {

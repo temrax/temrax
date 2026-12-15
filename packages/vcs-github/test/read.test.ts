@@ -48,7 +48,7 @@ test('read maps draft, queued and merged; a merged request names the commit it l
       {
         state: 'MERGED',
         baseRef: { target: { oid: 'c'.repeat(40) } },
-        mergeCommit: { parents: { nodes: [{ oid: LANDED }] } },
+        mergeCommit: { oid: 'a'.repeat(40), parents: { nodes: [{ oid: LANDED }] } },
       },
       'merged',
       LANDED,
@@ -58,6 +58,27 @@ test('read maps draft, queued and merged; a merged request names the commit it l
     const vcs = adapter(platform({ read: () => ok(pullAnswer(pull)) }).runner, world.local);
     assert.deepEqual(await vcs.read(7), { version: 1, id: 7, base, head: HEAD, state });
   }
+});
+
+test('a fast-forward keeps its original base across several commits and later branch updates', async (t) => {
+  const world = records(t);
+  const response = pullAnswer(
+    {
+      state: 'MERGED',
+      baseRefOid: LANDED,
+      headRefOid: HEAD,
+      mergeCommit: { oid: HEAD, parents: { nodes: [{ oid: 'a'.repeat(40) }] } },
+    },
+    { mergeQueue: null },
+  );
+  const vcs = adapter(platform({ read: () => ok(response) }).runner, world.local);
+  assert.deepEqual(await vcs.read(7), {
+    version: 1,
+    id: 7,
+    base: LANDED,
+    head: HEAD,
+    state: 'merged',
+  });
 });
 
 test('read refuses a missing, closed or malformed pull request; a call that fails is no answer', async (t) => {
@@ -81,8 +102,10 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     [{ mergeQueueEntry: {} }],
     [{ isDraft: true, mergeQueueEntry: { id: 'MQE_kwDOExample0001' } }],
     [{ state: 'MERGED', mergeCommit: null }],
-    [{ state: 'MERGED', mergeCommit: { parents: { nodes: [] } } }],
+    [{ state: 'MERGED', mergeCommit: { oid: 'a'.repeat(40), parents: { nodes: [] } } }],
     [{ headRefOid: undefined }],
+    [{ baseRefOid: undefined }],
+    [{ state: 'MERGED', mergeCommit: { oid: 'bad', parents: { nodes: [{ oid: LANDED }] } } }],
     [{}, { mergeQueue: 'yes' }],
     [{}, { pullRequest: [] }],
     // Another pull request than the one asked for, and fields nobody asked for.
@@ -95,7 +118,16 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     [{ baseRef: { target: { oid: TIP, abbreviatedOid: 'eeeeeee' } } }],
     // The entry's group commit is no field the adapter reads.
     [{ mergeQueueEntry: { id: 'MQE_kwDOExample0001', headCommit: { oid: HEAD } } }],
-    [{ state: 'MERGED', mergeCommit: { parents: { nodes: [{ oid: LANDED }] }, oid: LANDED } }],
+    [
+      {
+        state: 'MERGED',
+        mergeCommit: {
+          oid: 'a'.repeat(40),
+          parents: { nodes: [{ oid: LANDED }] },
+          abbreviatedOid: 'aaaaaaa',
+        },
+      },
+    ],
   ];
   for (const [pull, repository] of malformed)
     await assert.rejects(

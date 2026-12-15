@@ -89,13 +89,12 @@ reporting needs no account lookup.
 
 A refusal changes neither `main` nor the stored request.
 
-A platform adapter reads `base` and `head` as the pull request's current commits and passes the
-expected head to the platform call. A platform adapter cannot enforce the tree condition before a
-direct merge. The GitHub adapter therefore refuses direct merges and only enqueues with the expected
-head ([vcs-github](vcs-github.md)); its tree is the merge tree of base and head, computed locally.
-The check of the tree a queue builds belongs to the queue's own required check, a later package. The
-core adds the refusal reasons `wrong_target` (another target branch), `queue_required` (no merge
-queue, so no merge) and `unsupported` (an operation the adapter does not offer).
+The [GitHub adapter](vcs-github.md) enqueues the expected head when the branch has a queue.
+Its required check verifies the group tree. Only the single-user gate on a branch without
+a queue can select `Vcs.fastForward`. It compares the head tree with the decision and updates
+the branch only from the verified base. A missing operation grants no direct path.
+The adapter refuses another branch with `wrong_target`, a required but absent queue with
+`queue_required` and an unavailable operation with `unsupported`.
 
 ## Enqueued and merged
 
