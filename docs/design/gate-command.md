@@ -22,7 +22,10 @@ temrax gate --repository <bare repository> --repository-name <owner/name> --pull
   objects and every store.
 - `--contract`: the contract head file, as `temrax verify` takes it, read exactly. Its record digest
   is the delivery's contract.
-- `--green`: the digest of the delivery's green record.
+- `--green` supplies the digest of the delivery's green record. Only a single-user GitHub
+  gate may omit it. For a ready pull request it runs the full selection in the merge worktree,
+  then rechecks the clean checkout and the green record. A red step, a missing result or an
+  observing verification stops before enqueue.
 - `--checkout` is required for the local single-user path and the emulated queue. It names
   a clean worktree of that repository at the merge commit. The
   recheck's stack adapter answers for its files, and the journal of verify runs is kept per common

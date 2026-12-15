@@ -914,6 +914,30 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
   }
 }
 
+/** Only the gate writes to its output. The digest comes from verification, never from job output. */
+export async function verifyMerge(
+  host: Host,
+  checkout: Pick<VerifyRequest, 'repository' | 'git'>,
+  base: string,
+  contract: ContractHead,
+): Promise<Verification | null> {
+  const options = parseOptions(
+    ['--repository', checkout.repository, '--git', checkout.git, '--base', base],
+    VERIFY_OPERATIONS.run!,
+  );
+  const request = verifyRequest(host, 'run', options, await verifyEnforcing(options));
+  let answer: Verification | null = null;
+  await verifyOperation(
+    { ...host, write: () => undefined },
+    { ...request, contract, fullSelection: true },
+    null,
+    (verification) => {
+      answer = verification;
+    },
+  );
+  return answer;
+}
+
 /**
  * One operation of a request: plan, count, approve, confirm or run. A confirmation plans the
  * checkout of the predicted merge `merge`, which `confirm` made and removes again.
@@ -922,6 +946,7 @@ async function verifyOperation(
   host: Host,
   request: VerifyRequest,
   merge: PredictedMerge | null,
+  onVerification?: (answer: Verification) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   const environment = stepEnvironment(host.platform, host.environment);
@@ -1163,6 +1188,7 @@ async function verifyOperation(
     const verification = await runVerification(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
+    onVerification?.(verification);
     const end =
       window === null
         ? null

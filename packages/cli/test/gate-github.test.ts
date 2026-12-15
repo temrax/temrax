@@ -115,7 +115,7 @@ for (const pass of [false, true]) {
           "import assert from 'node:assert/strict';",
           "import { readFileSync } from 'node:fs';",
           "test('merged content', () => assert.equal(readFileSync('docs/other.md', 'utf8'), 'ready'));",
-        ].join('\\n'),
+        ].join('\n'),
       },
     });
     const github = platform({
@@ -138,6 +138,7 @@ for (const pass of [false, true]) {
       assert.equal(result.tree, git(world.bare, ['merge-tree', '--write-tree', moved, world.head]));
     } else {
       assert.equal(result.reason, 'verification_failed');
+      assert.equal(result.verification, 'red_evidence');
       assert.equal(result.green, null);
     }
     assert.deepEqual(
