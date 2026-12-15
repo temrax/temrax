@@ -40,10 +40,9 @@ export let runVerificationPart: typeof import('@temrax/verify').runVerificationP
 
 /** Only these three fresh module instances see the doubles, even in a shared test worker. */
 export async function partCommand(): Promise<typeof import('../../src/verify.ts').verify> {
-  const cli = new URL('../../src/verify.ts?part-job', import.meta.url).href;
-  const queue = new URL('../../src/verify-queue-run.ts?part-job', import.meta.url).href;
-  const verification = new URL('../../../verify/src/verification.ts?part-job', import.meta.url)
-    .href;
+  const cli = import.meta.resolve('../../src/verify.ts?part-job');
+  const queue = import.meta.resolve('../../src/verify-queue-run.ts?part-job');
+  const verification = import.meta.resolve('../../../verify/src/verification.ts?part-job');
   const doubles = new Map([
     [cli, ['@temrax/verify', './verify-marker.ts', '@temrax/slots']],
     [queue, ['@temrax/verify', './verify-plan.ts']],
@@ -52,9 +51,10 @@ export async function partCommand(): Promise<typeof import('../../src/verify.ts'
   const hook = registerHooks({
     resolve(specifier, context, next) {
       const parent = context.parentURL;
-      if (parent === cli && specifier === './verify-queue-run.ts')
+      const source = specifier.replace(/\.js$/, '.ts');
+      if (parent === cli && source === './verify-queue-run.ts')
         return { url: queue, shortCircuit: true };
-      if (parent && doubles.get(parent)?.includes(specifier))
+      if (parent && doubles.get(parent)?.includes(source))
         return { url: import.meta.url, shortCircuit: true };
       return next(specifier, context);
     },
