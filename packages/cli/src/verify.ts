@@ -1156,7 +1156,8 @@ async function verifyOperation(
             store: localEvidenceStore(join(places.root, 'known-failing', basename(journal!))),
           };
     let approval = request.approval;
-    if (request.fullSelection && count.outcome === 'counted') {
+    // Queue runs already carry the planner's digest. Replacing it would accept a changed profile.
+    if (request.fullSelection && approval === null && count.outcome === 'counted') {
       try {
         approval = await storeFullSelection(approvalStore(planned), {
           contract: request.contract,
