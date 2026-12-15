@@ -954,6 +954,25 @@ test('doctor reports a slot state location that is no real folder instead of ski
   );
 });
 
+test('doctor reports edited and missing instructions without changing the exit code', async (t) => {
+  const world = makeWorld(t);
+  const dir = join(world.root, 'user-project');
+  mkdirSync(dir);
+  assert.equal(await run(['init', '--repository', dir], world.host), EXIT.passed);
+  const file = join(dir, 'AGENTS.md');
+  const installed = readFileSync(file, 'utf8');
+  for (const [expected, text] of [
+    ['current', '# Project\r\n' + installed.replaceAll('\n', '\r\n')],
+    ['changed', installed.replace('<!-- temrax:end -->', '')],
+    ['missing', '# Project\n'],
+  ] as const) {
+    writeFileSync(file, text);
+    assert.equal(await run(['doctor', '--config-dir', dir], world.host), EXIT.passed);
+    assert.equal(report(world).procedure, expected);
+    assert.equal(readFileSync(file, 'utf8'), text);
+  }
+});
+
 test('REQ-REVIEW-011 probe: doctor names a role list of --config-dir the family policy always skips', async (t) => {
   const world = makeWorld(t);
   const folder = join(world.root, 'toy-installation');

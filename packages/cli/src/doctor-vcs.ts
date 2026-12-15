@@ -1,6 +1,7 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
 import { ghCommand } from '@temrax/core';
+import { queueGateStage } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
 import {
@@ -137,18 +138,38 @@ export async function platformChecks(
 
   let report: QueueSettingsReport;
   try {
-    report = await readQueueSettings({
-      repository: request.repository,
-      runner: host.github?.(request.gh) ?? ghCommand({ program: request.gh }),
-    });
+    const runner = host.github?.(request.gh) ?? ghCommand({ program: request.gh });
+    if (!team) {
+      // A public repository read alone does not establish sign-in. Discard the response at source.
+      const auth = await runner.run(
+        ['api', '--hostname', 'github.com', '-X', 'GET', '/user', '--silent'],
+        null,
+        0,
+      );
+      if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
+      if (auth.exit !== 0)
+        return [finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', { action: 'gh auth login' })];
+    }
+    report = await readQueueSettings({ repository: request.repository, runner });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
     const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
     return [finding(VCS_SETTINGS_CHECK, reason, {})];
   }
   // A failed read gives no evidence about the queue or either protection.
-  if (!team || report.problems.some(({ code }) => code === 'settings_unreadable'))
+  if (report.problems.some(({ code }) => code === 'settings_unreadable'))
     return [settingsCheck(report)];
+  if (!team) {
+    for (const config of configurations) {
+      const stage = queueGateStage(config);
+      if (stage.status === 'refused')
+        return [finding(VCS_SETTINGS_CHECK, 'queue_gate_stage_refused', {})];
+      if (stage.stage === 'required') return [settingsCheck(report)];
+    }
+    const problems = report.problems.filter(({ code }) => code !== 'required_workflow_missing');
+    const path = problems.some(({ code }) => code === 'queue_missing') ? 'blocked' : 'queue';
+    return [finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, { ...report, problems, path })];
+  }
 
   // In team mode the merge-path check owns queue_missing. Keep every other finding in order.
   const queue = !report.problems.some(({ code }) => code === 'queue_missing');

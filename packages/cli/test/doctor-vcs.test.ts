@@ -248,6 +248,7 @@ test('the configured settings pass the check, read with GETs through the given g
   assert.equal(check.status, 'passed');
   assert.equal(check.reason, null);
   assert.deepEqual(check.detail, {
+    path: 'queue',
     repository: 'temrax/temrax',
     target: 'main',
     problems: [],
