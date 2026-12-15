@@ -50,6 +50,33 @@ test('init preserves project text and writes the same single-user files only onc
   assert.deepEqual(files.map(p.read), snapshot);
 });
 
+test('setup accepts the same instructions before and after Markdown formatting', async (t) => {
+  const p = project(t);
+  const path = p.path('AGENTS.md');
+  writeFileSync(path, '# Project\n');
+  assert.equal(await p.init(), EXIT.passed);
+  const formatted = p.read('AGENTS.md');
+  const marker = '<!-- temrax:start -->\n';
+  assert.ok(formatted.includes(marker + '\n## SHIP'));
+  const compact = formatted.replace(marker + '\n', marker);
+  for (const text of [compact, formatted, compact.replaceAll('\n', '\r\n')]) {
+    writeFileSync(path, text);
+    assert.equal(await p.init(), EXIT.passed);
+    assert.deepEqual(p.answer().changed, []);
+    assert.equal(p.read('AGENTS.md'), text);
+  }
+  for (const text of [
+    compact + formatted,
+    formatted.replace('## SHIP', '## Edited'),
+    formatted.replace('<!-- temrax:end -->', ''),
+  ]) {
+    writeFileSync(path, text);
+    assert.equal(await p.init(), EXIT.refused);
+    assert.equal(p.answer().refusal, 'init_conflict');
+    assert.equal(p.read('AGENTS.md'), text);
+  }
+});
+
 test('init refuses foreign settings or a changed block before writing anything', async (t) => {
   for (const [name, text] of [
     ['temrax.config.json', '{"schemaVersion":5}'],
