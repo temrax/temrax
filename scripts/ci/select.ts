@@ -84,7 +84,15 @@ const BROAD_FILES = new Set([
 const BROAD_FOLDERS = ['scripts/ci/', '.githooks/'];
 
 /** Known areas outside the packages whose readers are found by search. */
-const SEARCHED_FOLDERS = ['docs/', 'scripts/', 'test/', '.github/', '.claude/', '.codex/'];
+const SEARCHED_FOLDERS = [
+  'docs/',
+  'scripts/',
+  'test/',
+  '.github/',
+  '.claude/',
+  '.codex/',
+  '.agents/',
+];
 const SEARCHED_ROOT_FILES = new Set([
   'AGENTS.md',
   'CHANGELOG.md',
@@ -141,6 +149,8 @@ export const REPOSITORY_READERS: readonly {
 }[] = [
   // Every tracked file through the router's fixed secret recognizers.
   { test: 'packages/router/test/own-view.test.ts', reads: 'every file' },
+  // A new tracked path can change the instructions read at session start.
+  { test: 'test/workspace-inputs.test.mjs', reads: 'every file' },
   // Every source module below a test folder: no support module registers tests.
   { test: 'test/support-modules.test.mjs', reads: 'code' },
   // The selector's guards over the real tree: a new reader changes what a path selects.

@@ -51,6 +51,7 @@ const TREE: RepositoryTree = {
   files: [
     'docs/glossary.md',
     'test/glossary.test.mjs',
+    'test/workspace-inputs.test.mjs',
     'packages/router/test/own-view.test.ts',
     'packages/toy/src/toy.ts',
     'packages/toy/test/toy.test.ts',
@@ -201,6 +202,7 @@ test('plan: a merge group owes what its change set selects, from the group base 
   assert.deepEqual(text.linuxTests, [
     'packages/router/test/own-view.test.ts',
     'test/glossary.test.mjs',
+    'test/workspace-inputs.test.mjs',
   ]);
   assert.match(text.reasons.join('\n'), /docs\/glossary\.md/);
   const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
@@ -538,6 +540,7 @@ test('Linux: both lines cover the whole checkout or just the selection, once per
     'packages/toy/test/toy.test.ts',
     'scripts/test/sub/ci.test.ts',
     'test/glossary.test.mjs',
+    'test/workspace-inputs.test.mjs',
   ];
   const tree = {
     files: [...suite, 'docs/glossary.md', 'test/sub/extra.test.mjs'],
@@ -545,7 +548,7 @@ test('Linux: both lines cover the whole checkout or just the selection, once per
   };
   for (const changes of [[], ['docs/glossary.md']]) {
     const contract = await plan(mergeGroupEvent(), { ...sources({ changes }), tree: () => tree });
-    const expected = changes.length ? [suite[1]!, suite[4]!] : suite;
+    const expected = changes.length ? [suite[1]!, suite[4]!, suite[5]!] : suite;
     const matrix = JSON.parse(testMatrixOutput(contract));
     assert.deepEqual(matrix.line, ['24.12', '26']);
     assert.ok(contract.linuxParts);
