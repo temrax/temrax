@@ -33,6 +33,7 @@ export {
   readApproval,
   readStoredRecord,
   storeApproval,
+  storeFullSelection,
   type ApprovalRecords,
   type ApprovalStore,
   approvalStoreKinds,

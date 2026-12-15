@@ -97,6 +97,30 @@ function withGreen(world: GateWorld, green: string): string[] {
   return args;
 }
 
+test('a single-user run without a contract or approval supplies every receipt to the gate', async (t) => {
+  const world = await greenWorld(t, 'required');
+  const args = [
+    'verify',
+    'run',
+    '--repository',
+    world.checkout,
+    '--base',
+    world.base,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await world.run(args), EXIT.passed, JSON.stringify(world.last()));
+  const { green, counts } = world.last();
+  assert.match(green, DIGEST);
+  assert.ok(counts.obligations > 0);
+  assert.equal(counts.fresh, counts.obligations);
+  assert.equal(counts.passed, counts.obligations);
+  const gate = withGreen(world, green);
+  gate.splice(gate.indexOf('--contract'), 2);
+  assert.equal(await world.run(gate), EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.main(), world.head);
+});
+
 test('green: a verified, accepted delivery merges exactly its head through the gate', async (t) => {
   const world = await greenWorld(t, 'required');
   const green = await verifyGreen(world);

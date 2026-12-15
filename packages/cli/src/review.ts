@@ -119,7 +119,7 @@ export const REVIEW_RUN_OPTIONS = {
   '--caller-provider': 'value',
 } as const;
 
-const OPERATIONS = ['review', 'role', 'qa'] as const;
+const OPERATIONS = ['review', 'role'] as const;
 const LOCALES = ['en', 'de'] as const;
 const READ_CONFINEMENTS = ['strict', 'non-strict'] as const;
 const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
@@ -144,11 +144,6 @@ interface PullTarget {
 
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
   const operation = choice(options, '--operation', OPERATIONS, 'review');
-  if (operation === 'qa')
-    throw new CliRefusal(
-      'qa_not_available',
-      'the qa writing job is not available through the CLI in this phase',
-    );
   return {
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
