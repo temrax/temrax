@@ -14,7 +14,7 @@ Both canonical and requested names are checked. Missing final Markdown files are
 
 `decodeExternalFormat` requires a version observed in the artifact or current client session and exact registered decoder matching. The decoder validates its versioned schema and embedded marker. Registrations are trusted adapter code. Core's tests use the existing result schema; each provider adds its own actual recorded examples.
 
-`runEnvironmentProbes` observes, qualifies and runs each supplied probe sequentially, including later probes after a refusal. Pass a trusted exact client/version capability list and a clock. A runner owns its deadlines and cleanup. Runtime schema checking of process responses belongs to the adapter before it returns its in-process value. There are no built-in client names, provider calls, processes, network requests, random operations or generated identifiers.
+`runEnvironmentProbes(probes, clock)` runs each supplied probe in order, including later probes after a refusal. A client probe records its observed version. The probe's behavior determines success. A runner owns its deadlines and cleanup. Runtime schema checking of process responses belongs to the adapter before it returns its in-process value. There are no built-in client names, provider calls, processes, network requests, random operations or generated identifiers.
 
 ## Observation seams
 

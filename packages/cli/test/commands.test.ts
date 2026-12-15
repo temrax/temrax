@@ -9,8 +9,6 @@ import { EXIT } from '../src/outcome.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
-const LATER = ['render'];
-
 function lastLine(lines: string[]): Record<string, unknown> {
   return JSON.parse(lines.at(-1)!) as Record<string, unknown>;
 }
@@ -21,22 +19,14 @@ test('no command prints the usage and exits 0', async (t) => {
   assert.match(world.lines[0]!, /^temrax <command>/u);
 });
 
-for (const name of LATER)
-  test(`${name} is refused as a command of a later phase, apart from an unknown command`, async (t) => {
-    const world = makeWorld(t);
-    assert.equal(await run([name, '--anything'], world.host), EXIT.refused);
-    assert.deepEqual(lastLine(world.lines), {
-      command: name,
-      exit: EXIT.refused,
-      refusal: 'command_not_in_phase',
-      message: `${name} is not available in phase RG`,
-    });
-  });
-
-test('an unknown command is refused with its own code', async (t) => {
+test('the command table lists no placeholder and refuses unknown commands', async (t) => {
   const world = makeWorld(t);
-  assert.equal(await run(['deploy'], world.host), EXIT.refused);
-  assert.equal(lastLine(world.lines).refusal, 'unknown_command');
+  await run(['--help'], world.host);
+  assert.doesNotMatch(world.lines[0]!, /\brender\b/);
+  for (const command of ['render', 'deploy']) {
+    assert.equal(await run([command], world.host), EXIT.refused);
+    assert.equal(lastLine(world.lines).refusal, 'unknown_command');
+  }
 });
 
 test('options are an allow-list: positional, unknown and repeated options are refused', async (t) => {
@@ -59,7 +49,7 @@ test('a refusal never repeats a positional value', async (t) => {
   assert.ok(!world.lines.join('\n').includes('TEMRAX_EXAMPLE_SECRET_VALUE'));
 });
 
-test('the qa writing job is refused through the CLI before any job', async (t) => {
+test('route accepts no qa operation', async (t) => {
   const world = makeWorld(t);
   const args = [
     'route',
@@ -81,7 +71,7 @@ test('the qa writing job is refused through the CLI before any job', async (t) =
     gitPath(),
   ];
   assert.equal(await run(args, world.host), EXIT.refused);
-  assert.equal(lastLine(world.lines).refusal, 'qa_not_available');
+  assert.equal(lastLine(world.lines).refusal, 'invalid_option');
 });
 
 test('an existing result file is never overwritten', async (t) => {
