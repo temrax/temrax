@@ -39,6 +39,27 @@ const inventory = {
   VERIFY: [24],
 };
 
+// Withdrawals keep their row and must not silently become active again.
+const withdrawn = new Set([
+  'REQ-BENCH-008',
+  'REQ-CLIENT-003',
+  'REQ-CLIENT-012',
+  'REQ-CORE-006',
+  'REQ-DEFINE-001',
+  'REQ-DEFINE-003',
+  'REQ-DEFINE-004',
+  'REQ-DEFINE-006',
+  'REQ-GATE-018',
+  'REQ-PROC-005',
+  'REQ-PROC-006',
+  'REQ-PROC-011',
+  'REQ-PROC-013',
+  'REQ-SEC-007',
+  'REQ-SPEC-006',
+  'REQ-SPEC-007',
+  'REQ-SPEC-012',
+]);
+
 function cells(line) {
   return line
     .trim()
@@ -89,11 +110,12 @@ test('each prefix defines its complete stable ID set and populated columns', () 
         row.every((cell) => cell.length > 0),
         id,
       );
-      if (id === 'REQ-SEC-007') {
+      if (withdrawn.has(id)) {
         assert.equal(priority, 'Withdrawn', id);
         assert.equal(row[3], 'Withdrawn', id);
       } else {
         assert.ok(['Must', 'Should', 'May'].includes(priority), id);
+        assert.notEqual(row[3], 'Withdrawn', id);
       }
       for (const link of architecture.split(', ')) {
         const match = /^\[(\d{4})\]\(\.\.\/architecture\/adr\/((\d{4})-[a-z0-9-]+\.md)\)$/.exec(

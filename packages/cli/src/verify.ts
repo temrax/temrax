@@ -58,6 +58,7 @@ import {
   runVerificationPart,
   type VerificationInput,
   storeApproval,
+  storeFullSelection,
   VerifyRefusal,
   type AggregateToken,
   type ApprovalStore,
@@ -335,10 +336,10 @@ function verifyRequest(
       exclude,
     };
   }
-  const runs = operation === 'run' || operation === 'aggregate';
-  const approval = runs ? requiredValue(options, '--approval') : null;
-  if (approval !== null && !DIGEST.test(approval))
-    throw new CliRefusal('invalid_option', 'option --approval takes an approval digest');
+  const approval = matching(options, '--approval', DIGEST, 'an approval digest');
+  // A known-failing list can omit cases. Only a separately approved plan permits that.
+  if (operation === 'aggregate' || options.value('--known-failing') !== undefined)
+    requiredValue(options, '--approval');
   const assigned = operation === 'aggregate' ? requiredValue(options, '--assign-candidate') : null;
   if (assigned !== null && !OBJECT_ID.test(assigned))
     throw new CliRefusal('invalid_option', 'option --assign-candidate takes a full object ID');
@@ -704,14 +705,19 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const ci = ciChoice(options);
   const request = verifyRequest(host, operation, options, enforcing);
   // Confirmation creates a merge and worktree before normal planning reads the base.
-  if (ci === 'none' || operation === 'confirm' || request.approving?.exclude.length) {
+  const fullSelection = operation === 'run' && request.approval === null;
+  if (
+    fullSelection ||
+    ci === 'none' ||
+    operation === 'confirm' ||
+    request.approving?.exclude.length
+  ) {
     try {
       const { config } = await readBase(request, request.base);
       checkCi(ci, config);
-      if (
-        operationSettings(config).mode !== 'team' &&
-        (operation === 'confirm' || request.approving?.exclude.length)
-      )
+      const team = operationSettings(config).mode === 'team';
+      if (team && fullSelection) requiredValue(options, '--approval');
+      if (!team && (operation === 'confirm' || request.approving?.exclude.length))
         throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
@@ -721,6 +727,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       throw error;
     }
   }
+  if (fullSelection) return verifyOperation(host, { ...request, fullSelection: true }, null);
   if (operation !== 'confirm') return verifyOperation(host, request, null);
   return confirm(host, request, verifyOperation);
 }
@@ -1173,9 +1180,24 @@ async function verifyOperation(
             inventory,
             store: localEvidenceStore(join(places.root, 'known-failing', basename(journal!))),
           };
+    let approval = request.approval;
+    // Queue runs already carry the planner's digest. Replacing it would accept a changed profile.
+    if (request.fullSelection && approval === null && count.outcome === 'counted') {
+      try {
+        approval = await storeFullSelection(approvalStore(planned), {
+          contract: request.contract,
+          basePlan: planned.basePlan,
+          scaffold: scaffoldOf(planned, request, profileDigest, count),
+        });
+      } catch (error) {
+        if (error instanceof VerifyRefusal)
+          throw new CliRefusal('verify_refused', `the plan was not stored: ${error.code}`);
+        throw error;
+      }
+    }
     const input = verificationInput(
       host,
-      request,
+      { ...request, approval },
       planned,
       profile,
       profileDigest,

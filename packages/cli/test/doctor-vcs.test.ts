@@ -93,10 +93,7 @@ test('doctor names CI independently of VCS and blocks none for either team confi
   ]) {
     const check = ciCheck(none, configs);
     assert.equal(check.reason, 'team_ci_required');
-    assert.equal(
-      (await doctorOutcome([check], configs, { launcher: 'native' }, [])).exit,
-      EXIT.domainBlocked,
-    );
+    assert.equal((await doctorOutcome([check], configs)).exit, EXIT.domainBlocked);
   }
 });
 
@@ -112,10 +109,7 @@ test('a team needs platform evidence even when the other configuration is single
   const configs = [single, team];
   const checks = await platformChecks(host, null, configs);
   assert.equal(checks[0]?.reason, 'settings_required');
-  assert.equal(
-    (await doctorOutcome(checks, configs, { launcher: 'native' }, [])).exit,
-    EXIT.domainBlocked,
-  );
+  assert.equal((await doctorOutcome(checks, configs)).exit, EXIT.domainBlocked);
   assert.deepEqual(calls, []);
 });
 
@@ -135,7 +129,7 @@ test('team guarantees use the same settings reads and each fails independently',
     const { host, calls } = hostWith(answers);
     const checks = await platformChecks(host, github, [team]);
     assert.equal(calls.length, 4);
-    const result = await doctorOutcome(checks, [team], { launcher: 'native' }, []);
+    const result = await doctorOutcome(checks, [team]);
     assert.equal(result.exit, required || path || queue ? EXIT.domainBlocked : EXIT.passed);
     assert.equal(
       checks.find(({ id }) => id === 'team.merge-path')?.detail.path,
@@ -170,7 +164,7 @@ test('the recorded local target passes through serialization only with both guar
     platformChecks(host, { localTarget: async () => target }, [team]);
   const checks = await inspect(local);
   assert.equal(checks.find(({ id }) => id === 'team.merge-path')?.detail.path, 'serialized');
-  assert.equal((await doctorOutcome(checks, [team], { launcher: 'native' }, [])).exit, EXIT.passed);
+  assert.equal((await doctorOutcome(checks, [team])).exit, EXIT.passed);
   for (const missing of ['soleWriter', 'conditionalUpdate'] as const) {
     const refused = await inspect({ ...local, [missing]: 'blocked' });
     const merge = refused.find(({ id }) => id === 'team.merge-path');
