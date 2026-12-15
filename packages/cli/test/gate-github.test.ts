@@ -181,6 +181,30 @@ for (const pass of [false, true]) {
   });
 }
 
+test('a single user without a queue must include the current base before verification', async (t) => {
+  const { world, moved } = await onGitHub(t);
+  const github = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          { headRefOid: world.head, baseRef: { target: { oid: moved } } },
+          { mergeQueue: null },
+        ),
+      ),
+  });
+  const args = githubArgs(world);
+  args.splice(args.indexOf('--green'), 2);
+  args.splice(args.indexOf('--contract'), 2);
+  const host = hostWith(world, () => github.runner);
+  assert.equal(
+    await world.run(args, { ...host, execution: () => assert.fail('stale head') }),
+    EXIT.domainBlocked,
+  );
+  assert.deepEqual(world.last().merge, { refused: 'non_fast_forward' });
+  assert.equal(world.last().judgements, 0);
+  assert.deepEqual(checkoutsLeft(world), []);
+});
+
 test('a required gate on GitHub without a green record blocks and enqueues nothing', async (t) => {
   const { world, github, host } = await onGitHub(t);
   assert.equal(await world.run(githubArgs(world), host), EXIT.domainBlocked);
