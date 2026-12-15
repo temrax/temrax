@@ -69,6 +69,30 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
     assert.equal(ruleKindOf(path), null, path);
 });
 
+test('project instructions and client settings must be delivered separately from source', () => {
+  const source = 'toy/src/alpha.ts';
+  for (const path of [
+    'GEMINI.md',
+    'toy/src/gemini.MD. ',
+    '.gemini',
+    '.Gemini./config.json',
+    'toy/src/.gemini',
+    'toy/src/.GEMINI ./settings.json',
+  ]) {
+    assert.equal(ruleKindOf(path), 'rule_text', path);
+    assert.deepEqual(guard(path), { outcome: 'passed', kind: 'rule' }, path);
+    assert.deepEqual(
+      guard(source, path),
+      { outcome: 'refused', reason: 'mixed_change', rules: [path], product: [source] },
+      path,
+    );
+  }
+  for (const path of ['GEMINI.md.txt', '.gemini-example/a', 'toy/src/gemini/settings.json']) {
+    assert.equal(ruleKindOf(path), null, path);
+    assert.deepEqual(guard(source, path), { outcome: 'passed', kind: 'product' }, path);
+  }
+});
+
 test('a change mixing product code with rules is refused with both path lists', () => {
   assert.deepEqual(guard('toy/src/alpha.ts', '.github/workflows/ci.yml', 'docs/toy.md'), {
     outcome: 'refused',
