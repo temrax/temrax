@@ -285,11 +285,13 @@ function assertUnknownGap(read: LockfileRead, gaps: readonly string[], why: stri
 // ---------------------------------------------------------------------------------------------
 // readLockfile: the shapes pnpm writes are read.
 
-test('projectTools names the compiler, Prettier and ESLint with their launchers', () => {
+test('projectTools names the check and test tools with their launchers', () => {
   assert.deepEqual(projectTools, {
     compiler: { package: 'typescript', bin: 'tsc' },
     format: { package: 'prettier', bin: 'prettier' },
     lint: { package: 'eslint', bin: 'eslint' },
+    vitest: { package: 'vitest', bin: 'vitest' },
+    playwright: { package: '@playwright/test', bin: 'playwright' },
   });
 });
 

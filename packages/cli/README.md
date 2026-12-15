@@ -597,9 +597,10 @@ Git defaults to its usual place, `node` to the
 Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
 `--exclude` are list options.
 
-**Project tools (row M7.6n).** A plan of the `node` adapter names the compiler, Prettier and ESLint
-by their identity in the lockfile (`pkg-` tools). Before `run` and `aggregate` start, they bind each
-one to the launcher installed in the checkout, as the profile's `node` with that launcher, when the
+**Project tools.** The `node` adapter names the compiler, Prettier and ESLint by their identity in
+the lockfile (`pkg-` tools). With a root lockfile the same applies to Vitest and Playwright.
+The server can plan before installation. Listing cases and running steps require the matching
+installation. The CLI binds each tool to its launcher, run by the profile's `node`, when the
 installed package is the one the plan names; the answer names how each bound (`launchers`), and an
 obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
 the environment profile the plan binds.

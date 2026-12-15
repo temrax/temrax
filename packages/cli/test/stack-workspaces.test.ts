@@ -14,6 +14,7 @@ import {
   type StackOperation,
   type StackRequest,
 } from '@temrax/schema/stack-protocol';
+import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import { composeStack, serveStack } from '../src/stacks.ts';
 
 const tree = 'd'.repeat(40);
@@ -129,6 +130,48 @@ for (const [group, name, file, version, bin] of [
     assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'integrity_mismatch');
   });
 }
+
+test('a clean pnpm plan identifies each workspace tool and refuses a broken lock after install', (t) => {
+  const lock = lockfileOf(workspaceProject);
+  const root = project(t, {
+    ...Object.fromEntries(
+      Object.entries(workspaceProject).filter(([path]) => !path.includes('node_modules/')),
+    ),
+    'pnpm-lock.yaml': lock,
+  });
+  const steps = () =>
+    ask(root, 'steps', {
+      groups: [
+        { group: 'playwright', members: ['e2e/home.spec.ts'] },
+        { group: 'vitest', members: ['apps/web/src/view.test.ts', 'libs/core/src/sum.test.ts'] },
+      ],
+    });
+  const before = steps();
+  assert.equal(before.outcome, 'answered', JSON.stringify(before));
+  if (before.outcome !== 'answered') return;
+  const tools = before.output.steps.map(({ step }) => step.command.tool);
+  assert.equal(new Set(tools).size, 3);
+  for (const tool of tools) assert.match(tool, /^pkg-[a-f0-9]{48}$/u);
+
+  for (const [path, text] of Object.entries(workspaceProject)) {
+    if (!path.includes('node_modules/')) continue;
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  mkdirSync(join(root, 'node_modules/.pnpm'), { recursive: true });
+  writeFileSync(join(root, 'node_modules/.pnpm/lock.yaml'), lock);
+  assert.deepEqual(steps(), before);
+  assert.deepEqual(
+    bindLaunchers(root, tools).map(({ outcome }) => outcome),
+    ['bound', 'bound', 'bound'],
+  );
+  writeFileSync(join(root, 'pnpm-lock.yaml'), 'broken');
+  assert.equal(steps().outcome, 'refused');
+  assert.equal(
+    bindLaunchers(root, tools).every(({ outcome }) => outcome !== 'bound'),
+    true,
+  );
+});
 
 test('a changed unit test of a member is a test the plan runs, never source', (t) => {
   const root = project(t, workspaceProject);

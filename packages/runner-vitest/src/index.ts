@@ -103,6 +103,8 @@ export interface VitestRunner extends RunnerPlugin {
   }): RunnerEvidence;
 }
 export interface VitestRunnerOptions {
+  /** Resolve the project tool from the lockfile before an install. */
+  readonly tool?: ((folder?: string) => string | null) | undefined;
   /** Absolute path of the checkout the adapter answers for (its working folder). */
   readonly root: string;
 }
@@ -138,11 +140,12 @@ const boundRoot = '--root=.';
  * report and the JSON results, which show a case that passed only on a retry it set itself. The
  * launcher and the report are relative to `cwd`.
  */
-export function vitestTestCommand(launcher: string, report: string, cwd = '.'): StepCommand {
+type Launcher = string | { readonly tool: string };
+export function vitestTestCommand(launcher: Launcher, report: string, cwd = '.'): StepCommand {
   return {
-    tool: 'node',
+    tool: typeof launcher === 'string' ? 'node' : launcher.tool,
     args: [
-      launcher,
+      ...(typeof launcher === 'string' ? [launcher] : []),
       'run',
       boundRoot,
       '--reporter=junit',
@@ -161,12 +164,17 @@ export function vitestTestCommand(launcher: string, report: string, cwd = '.'): 
  * executable cases as JSON on stdout, without running them; the core saves stdout at `report`,
  * relative to the root and below the folder.
  */
-export function vitestListing(launcher: string, report: string, cwd = '.'): Listing {
+export function vitestListing(launcher: Launcher, report: string, cwd = '.'): Listing {
   if (pathInFolder(cwd === '.' ? undefined : cwd, report) === null)
     throw new VitestReportRefusal('foreign_step');
   return {
-    tool: 'node',
-    args: [launcher, 'list', '--json', '--allowOnly=false'],
+    tool: typeof launcher === 'string' ? 'node' : launcher.tool,
+    args: [
+      ...(typeof launcher === 'string' ? [launcher] : []),
+      'list',
+      '--json',
+      '--allowOnly=false',
+    ],
     cwd,
     report,
     stdout: true,
@@ -420,7 +428,7 @@ export function readVitestEvidence(input: {
 export interface VitestSuite {
   /** The declaring workspace member, absent for the root. */
   readonly folder?: string;
-  readonly launcher: string;
+  readonly launcher: Launcher;
   /** Vitest's default pattern below the folder, relative to the root with `/`, sorted. */
   readonly files: readonly string[];
 }
@@ -467,16 +475,26 @@ function candidatesBelow(root: string, folder: string | undefined): readonly str
   return [...new Set(found)].sort();
 }
 
-function suiteIn(root: string, folder: string | undefined): VitestSuite | VitestUnknownReason {
-  const found = findPackageBin(root, 'vitest', 'vitest', folder === undefined ? {} : { folder });
-  if (found.outcome !== 'found') return 'launcher_missing';
+function suiteIn(
+  root: string,
+  folder: string | undefined,
+  resolveTool: VitestRunnerOptions['tool'],
+): VitestSuite | VitestUnknownReason {
+  let launcher: Launcher;
+  if (resolveTool) {
+    const tool = resolveTool(folder);
+    if (!tool) return 'launcher_missing';
+    launcher = { tool };
+  } else {
+    const found = findPackageBin(root, 'vitest', 'vitest', folder === undefined ? {} : { folder });
+    if (found.outcome !== 'found') return 'launcher_missing';
+    launcher = found.launcher;
+  }
   // Vitest's own configuration may select files of another pattern: without a single candidate
   // there is no step whose listing could show them, so the suite is unknown.
   const files = candidatesBelow(root, folder);
   if (files.length === 0) return 'no_candidate';
-  return folder === undefined
-    ? { launcher: found.launcher, files }
-    : { folder, launcher: found.launcher, files };
+  return folder === undefined ? { launcher, files } : { folder, launcher, files };
 }
 
 const encloses = (outer: string, inner: string) => inner.startsWith(`${outer}/`);
@@ -488,7 +506,10 @@ const encloses = (outer: string, inner: string) => inner.startsWith(`${outer}/`)
  * declares Vitest; the root's suite when only the root declares it; one suite per declaring member
  * when only members do; anything else unknown.
  */
-export function readVitestSuites(root: string): VitestReading {
+export function readVitestSuites(
+  root: string,
+  resolveTool?: VitestRunnerOptions['tool'],
+): VitestReading {
   const unknown = (reason: VitestUnknownReason) => ({ outcome: 'unknown', reason }) as const;
   const declarations = readDeclarations(root, 'vitest');
   if (declarations.outcome === 'unknown') return unknown(declarations.reason);
@@ -509,7 +530,7 @@ export function readVitestSuites(root: string): VitestReading {
     return unknown('nested_members');
   const suites: VitestSuite[] = [];
   for (const folder of folders) {
-    const suite = suiteIn(root, folder);
+    const suite = suiteIn(root, folder, resolveTool);
     if (typeof suite === 'string') return unknown(suite);
     suites.push(suite);
   }
@@ -522,7 +543,7 @@ const memberObligation = (index: number) => `w${index}`;
 export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
   const { root } = options;
   const suites = (): readonly VitestSuite[] => {
-    const reading = readVitestSuites(root);
+    const reading = readVitestSuites(root, options.tool);
     return reading.outcome === 'suites' ? reading.suites : [];
   };
   const suiteFor = (folder: string | undefined): VitestSuite | null =>
@@ -561,7 +582,7 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
     runnerVersion: vitestRunnerVersion,
     testKind: vitestTestKind,
     tests(): RunnerTests {
-      const reading = readVitestSuites(root);
+      const reading = readVitestSuites(root, options.tool);
       if (reading.outcome === 'unknown') return reading;
       if (reading.outcome === 'none') return { outcome: 'found', files: [], definite: true };
       const files = [...new Set(reading.suites.flatMap((suite) => suite.files))].sort();

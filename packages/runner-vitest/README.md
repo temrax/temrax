@@ -13,8 +13,9 @@ process; the entry layer composes it with `@temrax/stack-node`. Design:
   Vitest; none only when every manifest was read, none declares Vitest and no undeclared folder
   holds a Vitest configuration or workspace file. Anything else is unknown with a reason
   (`readVitestSuites`): a broken manifest, an unread workspace declaration, Vitest at the root and
-  in a member, a configuration file without a declaration, nested members, a Vitest not installed
-  where it is declared, or a suite that finds no candidate.
+  in a member, a configuration file without a declaration, nested members, an unresolved Vitest
+  launcher, or a suite that finds no candidate. With a root lockfile the CLI plans the tool
+  from the declaring project and checks the installation before listing and running cases.
 - **Command (whole suite, in the suite's folder):** `node node_modules/vitest/vitest.mjs run --root=.
 --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
 --retry=0 --allowOnly=false` (root bound to the folder, so its outputs stay there); listing `… list
