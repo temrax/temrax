@@ -62,12 +62,33 @@ export const approvalStoreKinds: readonly VerifyRecordKind[] = Object.freeze([
  * binding. Storing the same approval again changes nothing.
  */
 export async function storeApproval(store: ApprovalStore, records: ApprovalRecords) {
-  const { contract, basePlan, scaffold, approval } = records;
+  const { scaffold, approval } = records;
   if (
     approval.scaffold !== recordDigest(scaffold) ||
-    approval.binding.basePlan !== recordDigest(basePlan) ||
-    approval.binding.contract !== recordDigest(contract) ||
     canonicalJson(scaffold.binding) !== canonicalJson(approval.binding)
+  )
+    throw new VerifyRefusal('invalid_plan');
+  await storePlan(store, records, approval);
+  return recordDigest(approval);
+}
+
+/** The full selection names its counted scaffold instead of a human approval. */
+export async function storeFullSelection(
+  store: ApprovalStore,
+  records: Omit<ApprovalRecords, 'approval'>,
+) {
+  await storePlan(store, records, null);
+  return recordDigest(records.scaffold);
+}
+
+async function storePlan(
+  store: ApprovalStore,
+  { contract, basePlan, scaffold }: Omit<ApprovalRecords, 'approval'>,
+  approval: PlanApproval | null,
+) {
+  if (
+    scaffold.binding.basePlan !== recordDigest(basePlan) ||
+    scaffold.binding.contract !== recordDigest(contract)
   )
     throw new VerifyRefusal('invalid_plan');
   await checkStoreRef(store, broken);
@@ -76,10 +97,9 @@ export async function storeApproval(store: ApprovalStore, records: ApprovalRecor
     checkedRecord(contract, 'contract-head'),
     checkedRecord(basePlan, 'base-plan'),
     checkedRecord(scaffold, 'plan-scaffold'),
-    checkedRecord(approval, 'plan-approval'),
+    ...(approval ? [checkedRecord(approval, 'plan-approval')] : []),
   ].map((record) => canonicalText(record));
   await addToStore(store, { texts, message: approvalStoreMessage, broken });
-  return recordDigest(approval);
 }
 
 /**
