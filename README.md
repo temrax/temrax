@@ -10,26 +10,28 @@ Temrax is still before 1.0. The [acceptance standard](docs/architecture/adr/0015
 
 ## Installation
 
-[Release 0.4.0][release] ships five commands. Use `route` to request a review, `doctor` to check the host, `observe` to report on deliveries, `slot` to share execution capacity and `verify` to plan and run checks. The [published CLI][cli] refuses the separate `review` and `gate` commands.
-
-Use [Node.js 24.12.0 or later](packages/cli/package.json) on a [tested line][environments]. On Linux and in WSL, install `cc` and the C library headers for the [helper built at first start][gaps]. Install the CLI in your project and run the [host checks][doctor].
+[Release 0.8.0][release] ships the [CLI][cli] and its dependencies as 23 packages. Use Node.js 24.x from 24.12.0 or 26.x. On Linux and in WSL, install `cc` and the C library headers for the [helper built at first start][gaps]. npm selects the optional keeper on Windows x64.
 
 ```sh
-npm install --save-dev --save-exact temrax@0.4.0
+npm install --save-dev --save-exact temrax@0.8.0
 npx temrax doctor
 ```
 
-npm installs the [matching dependencies](docs/delivery/releasing.md#what-ships), including the optional keeper on Windows x64. To use a [published `@temrax/*` package](CHANGELOG.md#packages) directly, install it at the same version. For example, the [router library][library] can run independently of the CLI.
+Use [`doctor`][doctor] to check the host and `host` to mark a personal machine for subscription use. [`route`][route] dispatches jobs, `slot` manages capacity and `observe` reports delivery data. Use `verify` for checks, `review` for a pull request verdict and `gate` for the merge decision. The [GitHub adapter](docs/design/vcs-github.md) needs a merge queue for single-user landing.
+
+Commit the project's [provider data release](docs/design/config-v6-provider-data.md#the-release-of-a-route) before routing jobs. Node static checks support [npm lockfile version 3 and pnpm lockfile version 9](packages/stack-node/README.md#static-checks). Vitest and Playwright need installed launchers during planning.
+
+Install any [individual package](CHANGELOG.md#packages) at the same version. The [router library][library] can run independently of the CLI.
 
 ```sh
-npm install --save-exact @temrax/router@0.4.0
+npm install --save-exact @temrax/router@0.8.0
 ```
 
 ## Support matrix
 
 The [release evidence][environments] distinguishes process supervision from a complete installation. Check the [remaining gaps][gaps] before choosing a host.
 
-| Runtime or platform                                                      | Evidence for 0.4.0                                                                                                                                                                          |
+| Runtime or platform                                                      | Evidence for 0.8.0                                                                                                                                                                          |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Node.js](packages/cli/package.json)                                     | [24.x from 24.12.0 and 26.x][environments]                                                                                                                                                  |
 | [Windows x64][environments]                                              | [Supervision on Windows 11 and Server 2025][environments]. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full Windows qualification open][gaps]. |
@@ -38,7 +40,7 @@ The [release evidence][environments] distinguishes process supervision from a co
 | [Linux arm64 and Linux containers][environments]                         | [Implemented, unqualified][environments]                                                                                                                                                    |
 | [Windows arm64, WSL1, WSL2 with interop enabled and macOS][environments] | [Refused before reservation][environments]                                                                                                                                                  |
 
-For each [router channel][channels], the table lists its [billing routes][billing] and operations. The [read-profile probes][clients] qualify only the listed client versions and launchers on the [tested host](docs/delivery/router-evidence.md#environment).
+For each [router channel][channels], the table lists its [billing routes][billing] and operations. The [read-profile probes][clients] qualify only the listed client versions and launchers on the [tested host](docs/delivery/router-evidence.md#client-qualification).
 
 | Channel                         | Route and operations                                                                                   | Tested client and launcher                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
@@ -52,7 +54,14 @@ The [library tests][router-gaps] cover restricted `qa` writes on [`claude-cli`][
 
 See [the stage plan](docs/delivery/self-hosting.md#stage-plan) and the
 [project configuration](temrax.config.json) for each component’s status and evidence.
-The protected merge queue requires both CI and the [server gate](docs/design/queue-gate.md).
+In this repository the protected merge queue requires both CI and the [server gate](docs/design/queue-gate.md).
+
+| Stage     | Components in this repository                                 |
+| --------- | ------------------------------------------------------------- |
+| Required  | Stage 0 CI, hooks, router, server verification and queue gate |
+| Observing | Observer, slots, standalone review and local gate             |
+
+[Operating presets](docs/design/operating-presets.md) define the defaults for other projects.
 Single-user deliveries take their scope from the repository and their order from the pull request.
 [Teams](docs/delivery/github-team.md) also bind a contract and a confirmation.
 
@@ -61,7 +70,7 @@ Single-user deliveries take their scope from the repository and their order from
 | Component                                     | What the evidence shows                                                                                                                                                                                                     |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                |
-| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.4.0](CHANGELOG.md#packages). |
+| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.8.0](CHANGELOG.md#packages). |
 | Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                 |
 | Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                            |
 
@@ -82,15 +91,15 @@ The [product requirements](docs/requirements/prod.md) exclude these guarantees f
 - Compliance with rules expressed only in text
 - Superiority over other methods
 
-[release]: CHANGELOG.md#packages
+[release]: CHANGELOG.md#080
 [environments]: CHANGELOG.md#qualified-environments
 [gaps]: CHANGELOG.md#gaps
-[cli]: https://github.com/temrax/temrax/blob/v0.4.0/packages/cli/README.md
-[doctor]: https://github.com/temrax/temrax/blob/v0.4.0/packages/cli/README.md#temrax-doctor
-[route]: https://github.com/temrax/temrax/blob/v0.4.0/packages/cli/README.md#temrax-route
-[library]: https://github.com/temrax/temrax/blob/v0.4.0/packages/router/README.md#use-as-a-library
-[channels]: https://github.com/temrax/temrax/blob/v0.4.0/packages/router/README.md#providers
-[billing]: https://github.com/temrax/temrax/blob/v0.4.0/packages/router/README.md#billing-and-fallback
+[cli]: packages/cli/README.md
+[doctor]: packages/cli/README.md#temrax-doctor
+[route]: packages/cli/README.md#temrax-route
+[library]: packages/router/README.md#use-as-a-library
+[channels]: packages/router/README.md#providers
+[billing]: packages/router/README.md#billing-and-fallback
 [clients]: docs/delivery/router-evidence.md#client-qualification
 [probes]: docs/delivery/router-evidence.md#product-probes
 [router-gaps]: docs/delivery/router-evidence.md#open-gaps
