@@ -9,9 +9,19 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, PROJECT, verifyWorld } from './support/verify.ts';
+
+test('a team run still needs an approval even when the candidate claims single-user mode', async (t) => {
+  const world = verifyWorld(t, teamProject, {
+    ...PROJECT,
+    'temrax.config.json': JSON.stringify({ schemaVersion: 5 }),
+  });
+  assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.refused);
+  assert.equal(world.line().refusal, 'missing_option');
+});
 
 test('plan, approve and run: a green run and its result read by telemetry', async (t) => {
   const world = verifyWorld(t);
