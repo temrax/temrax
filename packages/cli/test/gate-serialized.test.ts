@@ -123,6 +123,10 @@ test('GitHub uses a queue if present and blocks a team delivery without one', as
   assert.equal(teamMergePath((await vcs.readTarget(PULL)).capabilities), 'blocked');
   const host = { ...world.host, github: () => github.runner };
   const line = [...args(), '--vcs', 'github', '--gh', join(world.world.root, 'gh-stand-in')];
+  const implicit = [...line];
+  implicit.splice(implicit.indexOf('--green'), 2);
+  assert.equal(await world.run(implicit, host), EXIT.refused);
+  assert.equal(world.last().refusal, 'missing_option');
   assert.equal(await world.run(line, host), EXIT.domainBlocked, JSON.stringify(world.last()));
   assert.equal(world.last().outcome, 'blocked');
   assert.equal(world.last().merge.refused, 'queue_required');

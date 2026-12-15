@@ -99,6 +99,38 @@ test('with CI set to none an observing GitHub gate judges the merge commit and r
   assert.deepEqual(world.last().report, { status: 'repeated' });
 });
 
+test('a draft cannot start verification, and observing verification cannot authorize a merge', async (t) => {
+  const world = await gateWorld(t, {
+    config: {
+      required: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'observing' } } },
+    },
+    files: VERIFIED_PROJECT,
+  });
+  const args = githubArgs(world);
+  args.splice(args.indexOf('--green'), 2);
+  args.splice(args.indexOf('--contract'), 2);
+  for (const isDraft of [true, false]) {
+    const github = platform({
+      read: () =>
+        ok(
+          pullAnswer({ isDraft, headRefOid: world.head, baseRef: { target: { oid: world.base } } }),
+        ),
+    });
+    const host = hostWith(world, () => github.runner);
+    const safe = isDraft
+      ? { ...host, execution: () => assert.fail('a draft cannot start tests') }
+      : host;
+    assert.equal(await world.run(args, safe), EXIT.domainBlocked, JSON.stringify(world.last()));
+    const answer = world.last();
+    if (isDraft) assert.equal(answer.merge.refused, 'not_ready');
+    else assert.equal(answer.verification, 'verify_observing');
+    assert.equal(github.enqueues().length, 0);
+    assert.deepEqual(checkoutsLeft(world), []);
+  }
+});
+
 for (const pass of [false, true]) {
   test(`without --green the single-user gate tests the merged files and ${pass ? 'enqueues the head' : 'stops on red'}`, async (t) => {
     const { world, moved } = await onGitHub(t, {
