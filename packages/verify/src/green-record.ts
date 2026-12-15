@@ -91,6 +91,8 @@ export async function receiptsHold(
       record !== null &&
       record.step === entry.step &&
       record.run === green.run &&
+      // A full selection has no approval under which to reuse a previous execution.
+      (green.approval !== green.scaffold || record.origin === 'fresh') &&
       record.outcome === 'passed';
     if (holds && record!.origin === 'fresh') {
       // A fresh result: its dispatch of the green run, under the green binding and approval.
