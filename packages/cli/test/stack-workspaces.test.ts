@@ -3,6 +3,7 @@
 // a test the plan runs, never source; a workspace declaration the runners cannot read leaves no
 // plan at all. Answered in process through the adapter's own request handling; invented project.
 import assert from 'node:assert/strict';
+import { bindLaunchers } from '@temrax/stack-node';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,6 +14,7 @@ import {
   type StackOperation,
   type StackRequest,
 } from '@temrax/schema/stack-protocol';
+import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import { composeStack, serveStack } from '../src/stacks.ts';
 
 const tree = 'd'.repeat(40);
@@ -64,6 +66,112 @@ function ask<K extends StackOperation>(
   const request = stackRequestText<K>(operation, tree, input as never);
   return parseStackResponse<K>(serveStack('node', root, request), request);
 }
+
+for (const [group, name, file, version, bin] of [
+  ['vitest', 'vitest', 'src/sum.test.ts', '4.1.10', 'vitest.mjs'],
+  ['playwright', '@playwright/test', 'e2e/home.spec.ts', '1.61.1', 'cli.js'],
+] as const) {
+  test(`the ${group} plan binds the lockfile before any launcher is installed`, (t) => {
+    const manifest = { name: 'demo', version: '1.0.0', devDependencies: { [name]: version } };
+    const installed = {
+      version,
+      resolved: `https://registry.npmjs.org/${name}/-/tool-${version}.tgz`,
+      integrity: 'sha512-' + Buffer.alloc(64, 17).toString('base64'),
+      bin: { [group]: bin },
+    };
+    const location = 'node_modules/' + name;
+    const root = project(t, {
+      'package.json': JSON.stringify(manifest),
+      'package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: { '': manifest, [location]: installed },
+      }),
+      ...(group === 'playwright'
+        ? { 'playwright.config.ts': "export default { testDir: 'e2e' };\n" }
+        : {}),
+      [file]: '',
+    });
+    const steps = () => ask(root, 'steps', { groups: [{ group, members: [file] }] });
+    const before = steps();
+    assert.equal(before.outcome, 'answered', JSON.stringify(before));
+    if (before.outcome !== 'answered') return;
+    const entry = before.output.steps[0]!;
+    const tool = entry.step.command.tool;
+    assert.match(tool, /^pkg-[a-f0-9]{48}$/u);
+    assert.equal(entry.listing?.tool, tool);
+    assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'missing');
+    mkdirSync(join(root, location), { recursive: true });
+    writeFileSync(
+      join(root, location, 'package.json'),
+      JSON.stringify({ name, version, bin: installed.bin }),
+    );
+    writeFileSync(join(root, location, bin), "throw new Error('planning started a project tool')");
+    const evidence = join(root, 'node_modules/.package-lock.json');
+    writeFileSync(
+      evidence,
+      JSON.stringify({ lockfileVersion: 3, packages: { [location]: installed } }),
+    );
+    assert.deepEqual(steps(), before);
+    const [bound] = bindLaunchers(root, [tool]);
+    assert.equal(bound?.outcome, 'bound');
+    assert.equal(bound?.launcher, join(root, location, bin));
+    writeFileSync(
+      evidence,
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          [location]: {
+            ...installed,
+            integrity: 'sha512-' + Buffer.alloc(64, 18).toString('base64'),
+          },
+        },
+      }),
+    );
+    assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'integrity_mismatch');
+  });
+}
+
+test('a clean pnpm plan identifies each workspace tool and refuses a broken lock after install', (t) => {
+  const lock = lockfileOf(workspaceProject);
+  const root = project(t, {
+    ...Object.fromEntries(
+      Object.entries(workspaceProject).filter(([path]) => !path.includes('node_modules/')),
+    ),
+    'pnpm-lock.yaml': lock,
+  });
+  const steps = () =>
+    ask(root, 'steps', {
+      groups: [
+        { group: 'playwright', members: ['e2e/home.spec.ts'] },
+        { group: 'vitest', members: ['apps/web/src/view.test.ts', 'libs/core/src/sum.test.ts'] },
+      ],
+    });
+  const before = steps();
+  assert.equal(before.outcome, 'answered', JSON.stringify(before));
+  if (before.outcome !== 'answered') return;
+  const tools = before.output.steps.map(({ step }) => step.command.tool);
+  assert.equal(new Set(tools).size, 3);
+  for (const tool of tools) assert.match(tool, /^pkg-[a-f0-9]{48}$/u);
+
+  for (const [path, text] of Object.entries(workspaceProject)) {
+    if (!path.includes('node_modules/')) continue;
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  mkdirSync(join(root, 'node_modules/.pnpm'), { recursive: true });
+  writeFileSync(join(root, 'node_modules/.pnpm/lock.yaml'), lock);
+  assert.deepEqual(steps(), before);
+  assert.deepEqual(
+    bindLaunchers(root, tools).map(({ outcome }) => outcome),
+    ['bound', 'bound', 'bound'],
+  );
+  writeFileSync(join(root, 'pnpm-lock.yaml'), 'broken');
+  assert.equal(steps().outcome, 'refused');
+  assert.equal(
+    bindLaunchers(root, tools).every(({ outcome }) => outcome !== 'bound'),
+    true,
+  );
+});
 
 test('a changed unit test of a member is a test the plan runs, never source', (t) => {
   const root = project(t, workspaceProject);

@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { identifyStep, type StackAdapter, type StackResult } from '@temrax/core/evidence';
+import { bindLaunchers, launcherTool } from '@temrax/stack-node';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
+import { integrityOf, lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import type { Host } from '../src/host.ts';
 import {
   countInventory,
@@ -59,7 +61,12 @@ test('a report path is writable only at its own spelling, without a link on its 
   } else t.diagnostic('links cannot be created here; the link cases did not run');
 });
 
-const step = (id: string) => ({ id, class: 'test', members: [`${id}.test.mjs`] });
+const step = (id: string, tool: string) => ({
+  id,
+  class: 'test',
+  members: [`${id}.test.mjs`],
+  command: { tool, args: [], cwd: '.' },
+});
 const listing = {
   tool: 'example',
   args: ['--list'],
@@ -70,7 +77,10 @@ const listing = {
 
 /** A planned change with one listed and one unlisted test step and an adapter that answers from
  * the reports it gets: `listed` for a report given, `not_listable` otherwise. */
-function planned(checkout: string): { change: PlannedChange; asked: string[][] } {
+function planned(
+  checkout: string,
+  tools = { command: 'example', listing: 'example', other: 'example' },
+): { change: PlannedChange; asked: string[][] } {
   const asked: string[][] = [];
   const adapter = {
     async inventory(_steps: unknown, reports: readonly { step: string }[] = []) {
@@ -94,9 +104,9 @@ function planned(checkout: string): { change: PlannedChange; asked: string[][] }
   } as unknown as StackAdapter;
   const change = {
     candidate: { repository: checkout, git: 'git' },
-    basePlan: { steps: [step('listed'), step('plain')] },
+    basePlan: { steps: [step('listed', tools.command), step('plain', tools.other)] },
     facts: new Map([
-      ['listed', { listing }],
+      ['listed', { listing: { ...listing, tool: tools.listing } }],
       ['plain', { listing: null }],
     ]),
     adapter,
@@ -162,6 +172,76 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
     );
   }
 });
+
+for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step'] as const) {
+  test(`inventory starts only its own bound launcher: ${scenario}`, async (t) => {
+    const checkout = folder(t);
+    const manifests: Record<string, string> = {};
+    const install = (name: string, version: string, bin: string, file: string) => {
+      const path = 'node_modules/' + name;
+      const manifest = JSON.stringify({ name, version, bin: { [bin]: file } });
+      manifests[path + '/package.json'] = manifest;
+      if (scenario !== 'missing' || name !== 'vitest') {
+        mkdirSync(join(checkout, path), { recursive: true });
+        writeFileSync(join(checkout, path, 'package.json'), manifest);
+        writeFileSync(join(checkout, path, file), '');
+      }
+      return launcherTool({
+        importer: '.',
+        package: name,
+        version,
+        bin,
+        integrity: integrityOf(name, version),
+      });
+    };
+    const vitest = install('vitest', '4.1.10', 'vitest', 'vitest.mjs');
+    const playwright = install('@playwright/test', '1.61.1', 'playwright', 'cli.js');
+    const lock = lockfileOf(manifests);
+    writeFileSync(join(checkout, 'pnpm-lock.yaml'), lock);
+    mkdirSync(join(checkout, 'node_modules/.pnpm'));
+    writeFileSync(
+      join(checkout, 'node_modules/.pnpm/lock.yaml'),
+      scenario === 'integrity_mismatch'
+        ? lock.replace(integrityOf('vitest', '4.1.10'), integrityOf('vitest', '4.1.11'))
+        : lock,
+    );
+    // The other step really can run. Its launcher must never serve this listing.
+    assert.equal(bindLaunchers(checkout, [playwright])[0]?.outcome, 'bound');
+    assert.equal(
+      bindLaunchers(checkout, [vitest])[0]?.outcome,
+      scenario === 'matching' || scenario === 'other step' ? 'bound' : scenario,
+    );
+    const { change, asked } = planned(checkout, {
+      command: vitest,
+      other: playwright,
+      listing: scenario === 'other step' ? playwright : vitest,
+    });
+    const starts: string[][] = [];
+    const execution: Execution = async ({ executable, args }) => {
+      starts.push([executable, ...args]);
+      return ended(0);
+    };
+    const host = { execution: () => execution } as unknown as Host;
+    const profile: Profile = {
+      environment: {},
+      tools: new Map([['node', { executable: process.execPath, args: ['--no-warnings'] }]]),
+    };
+    const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+    const expected = [
+      process.execPath,
+      '--no-warnings',
+      join(checkout, 'node_modules/vitest/vitest.mjs'),
+      '--list',
+    ];
+    const listed = scenario === 'matching';
+    assert.deepEqual(starts, listed ? [expected] : []);
+    assert.deepEqual(asked, listed ? [['listed']] : [[]]);
+    assert.equal(
+      answer.outcome === 'answered' && answer.output.steps[0]?.outcome,
+      listed ? 'listed' : 'failed',
+    );
+  });
+}
 
 test('a listing whose report path is a link or an alias does not run and has no inventory', async (t) => {
   const checkout = folder(t);
