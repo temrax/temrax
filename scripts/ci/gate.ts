@@ -8,7 +8,7 @@
 //
 // Each event gives the check its meaning.
 //   - pull_request: check admission at the live head and run the selected Windows jobs.
-//   - schedule: run the full Linux and Windows suites and the Windows proof.
+//   - schedule and workflow_dispatch: run both full suites and the Windows proof.
 //   - merge_group: every obligation the plan named for this commit ran and succeeded. The plan
 //     names them from the change set (scripts/ci/select.ts); `static` and `secrets` are the minimum.
 //
@@ -40,7 +40,7 @@ export const OBLIGATIONS = [
 
 export type Obligation = (typeof OBLIGATIONS)[number];
 export const WINDOWS_JOBS: readonly Obligation[] = ['windows-test-part', 'windows-proof'];
-export type PlannedEvent = 'pull_request' | 'merge_group' | 'schedule';
+export type PlannedEvent = 'pull_request' | 'merge_group' | 'schedule' | 'workflow_dispatch';
 
 export interface Admission {
   readonly admitted: boolean;
@@ -226,7 +226,12 @@ export function readContract(text: string): Contract | string {
   if (value.version !== 5) return 'the plan contract has another version';
   const { event, sha, admission, jobs, linuxTests, linuxParts, windowsParts, typecheck, reasons } =
     value;
-  if (event !== 'pull_request' && event !== 'merge_group' && event !== 'schedule')
+  if (
+    event !== 'pull_request' &&
+    event !== 'merge_group' &&
+    event !== 'schedule' &&
+    event !== 'workflow_dispatch'
+  )
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
     return 'the plan contract names no full commit';
@@ -262,11 +267,11 @@ export function readContract(text: string): Contract | string {
  * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
  */
 export function minimumOf(event: PlannedEvent): readonly Obligation[] {
-  if (event === 'schedule') return ['test-part', ...WINDOWS_JOBS];
+  if (event === 'schedule' || event === 'workflow_dispatch') return ['test-part', ...WINDOWS_JOBS];
   return event === 'merge_group' ? ['static', 'secrets'] : [];
 }
 
-/** A Windows job belongs to PR admission or the nightly suite. */
+/** A Windows job belongs to PR admission or a full run. */
 function shapeProblem(contract: Contract): string | undefined {
   if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
     return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
@@ -276,12 +281,13 @@ function shapeProblem(contract: Contract): string | undefined {
     return 'the plan asks for the type check but does not require static';
   switch (contract.event) {
     case 'schedule':
+    case 'workflow_dispatch':
       if (
         contract.admission !== null ||
         contract.linuxTests !== null ||
-        OBLIGATIONS.some((name) => !minimumOf('schedule').includes(name) && contract.jobs[name])
+        OBLIGATIONS.some((name) => !minimumOf(contract.event).includes(name) && contract.jobs[name])
       )
-        return 'the nightly run must cover the full Linux and Windows suites';
+        return 'the run must cover the full Linux and Windows suites';
       return undefined;
     case 'merge_group':
       if (contract.admission !== null) return 'a merge group plan carries an admission';
@@ -299,8 +305,8 @@ function shapeProblem(contract: Contract): string | undefined {
 function meaningOf(contract: Contract): string {
   if (contract.event === 'pull_request')
     return 'admission passed at the current pull request head with all selected Windows checks';
-  if (contract.event === 'schedule')
-    return 'the nightly Linux and Windows suites and Windows proof passed';
+  if (contract.event === 'schedule' || contract.event === 'workflow_dispatch')
+    return 'the full Linux and Windows suites and Windows proof passed';
   return 'the planned obligations passed on the merge group head';
 }
 

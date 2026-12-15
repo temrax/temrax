@@ -80,8 +80,8 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
 ## Workflows
 
 - `ci.yml` has no release job; `check-workflows` still holds it to the rules: no OIDC token, no
-  secret, no publish. It runs on pull requests and the merge queue only; see
-  [merge-queue.md](merge-queue.md).
+  secret, no publish. It checks pull requests and merge groups. Scheduled and manual runs
+  exercise the [full test matrix](merge-queue.md#events).
 - `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
   ready pull request that changes the release tooling (the workflows, `scripts/release*.ts`, the
   build scripts, `scripts/keeper-runtime.ts`, the platform package or the runtime pins). Job
