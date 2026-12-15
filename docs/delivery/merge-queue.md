@@ -24,6 +24,7 @@ It runs for every push to main. A failure freezes other merges until the repair 
 | Ordinary merge group | Static checks, secret scan and selected integration jobs             | Plan, run Linux verification and judge the exact group                  |
 | Single-user repair   | Keep the selected Linux work as well                                 | Check the subject and successor without launching the tool under repair |
 | Nightly at 02:17 UTC | Full Linux suite on Node 24.12 and 26, full Windows matrix and proof | No group to judge                                                       |
+| Manual run           | The same full suites and proof                                       | No group to judge                                                       |
 | Push to main         | Main audit                                                           | No group to judge                                                       |
 
 ## Selection
@@ -46,8 +47,10 @@ Linux suite to V. An unknown change set or a [repair](recovery.md#repairing-the-
 keeps CI coverage. A single-user change confined to the pin, the required workflow and
 the wrapper folder retains CI coverage even when it replaces the repair classifier.
 Missing or failed verification stops an ordinary merge.
-The nightly run covers compatibility on both supported Node lines. A selected subset
-cannot satisfy that run, and a nightly success cannot admit a PR.
+
+Use `node scripts/checked-gh.ts ci run` to start `ci.yml` on main if a scheduled run
+is missing or a change needs a full check. Both triggers require complete coverage.
+Each plan belongs to its own event and commit. Neither run can admit a PR.
 
 ### Local selection before queueing
 
