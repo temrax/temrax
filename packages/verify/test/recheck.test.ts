@@ -197,6 +197,13 @@ test('the green record and its receipts are read exactly (claim 8)', async (t) =
   const uncovered = await recheck(input({ green: fewer }));
   assert.equal(uncovered.outcome === 'stale' && uncovered.reason, 'uncovered_step');
   assert.deepEqual(uncovered.outcome === 'stale' && uncovered.detail, [record.steps[0]!.step]);
+  // Naming the scaffold never excuses a missing receipt or rebinds an approved dispatch.
+  const full = { ...record, approval: record.scaffold };
+  const missingFull = await storeRecord(world.store, { ...full, steps: record.steps.slice(1) });
+  const incomplete = await recheck(input({ green: missingFull }));
+  assert.equal(incomplete.outcome === 'stale' && incomplete.reason, 'uncovered_step');
+  const relabeled = await recheck(input({ green: await storeRecord(world.store, full) }));
+  assert.equal(relabeled.outcome === 'stale' && relabeled.reason, 'receipt_broken');
   // A green record that names another run: its step records are no receipts of that run.
   const other = await storeRecord(world.store, { ...record, run: 'a'.repeat(32) });
   const foreign = await recheck(input({ green: other }));

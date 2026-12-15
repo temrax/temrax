@@ -15,11 +15,22 @@ import { EXIT } from '../src/outcome.ts';
 import { APPROVE, PROJECT, verifyWorld } from './support/verify.ts';
 
 test('a team run still needs an approval even when the candidate claims single-user mode', async (t) => {
-  const world = verifyWorld(t, teamProject, {
-    ...PROJECT,
-    'temrax.config.json': JSON.stringify({ schemaVersion: 5 }),
-  });
+  const world = verifyWorld(
+    t,
+    { schemaVersion: 5, ...teamProject },
+    {
+      ...PROJECT,
+      'temrax.config.json': JSON.stringify({ schemaVersion: 5 }),
+    },
+  );
   assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.refused);
+  assert.equal(world.line().refusal, 'missing_option');
+});
+
+test('a full run cannot omit known failures without approval', async (t) => {
+  const world = verifyWorld(t);
+  const args = ['verify', 'run', ...world.shared(), '--known-failing', 'a'.repeat(64)];
+  assert.equal(await run(args, world.host), EXIT.refused);
   assert.equal(world.line().refusal, 'missing_option');
 });
 

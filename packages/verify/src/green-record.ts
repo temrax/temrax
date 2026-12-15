@@ -1,6 +1,7 @@
 // A green record and the receipts it names (REQ-VERIFY-009, REQ-VERIFY-014, REQ-VERIFY-016): one
 // authority wherever a green record is trusted — recheck and the end of an aggregate run.
 // Everything is read exactly from the stores and the journal folder.
+import { operationSettings } from '@temrax/core/config';
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
 import { approvalAccountAllowed } from './approval.ts';
@@ -126,7 +127,8 @@ export type GreenRecordCheck =
   | {
       readonly outcome: 'valid';
       readonly green: GreenRecord;
-      readonly approval: PlanApproval;
+      /** A single-user full selection has no separate approval. */
+      readonly approval: PlanApproval | null;
       readonly plan: BasePlan;
     }
   | {
@@ -137,8 +139,8 @@ export type GreenRecordCheck =
 
 /**
  * Whether the green record `digest` is what a passed run wrote: read exactly from the evidence
- * store; its approval, scaffold, base plan and contract head in the approval store, bound to its
- * binding; exactly one step record for each obligation the approval runs; and each step record a
+ * store with its scaffold, base plan, contract and any approval bound to it. Every selected
+ * obligation must have exactly one step record and each step record must be a
  * receipt of the run (`receiptsHold`). The one authority wherever a green record is trusted: the
  * recheck and the end of an aggregate run. Bytes under the digest that are
  * not a canonical green record throw `forged_record`.
@@ -154,33 +156,42 @@ export async function checkGreenRecord(
   const green = await readGreenRecord(input.evidence, digest);
   if (green === null) return invalid('green_missing');
   const { binding } = green;
-  const approval = await readApproval(input.store, green.approval);
+  const full = green.approval === green.scaffold;
+  const approval = full ? null : await readApproval(input.store, green.approval);
   const scaffold = await readStoredRecord(input.store, green.scaffold, 'plan-scaffold');
   const plan = await readStoredRecord(input.store, binding.basePlan, 'base-plan');
   const contract = await readStoredRecord(input.store, binding.contract, 'contract-head');
   const bound = canonicalJson(binding);
   if (
-    approval === null ||
     scaffold === null ||
     plan === null ||
     contract === null ||
-    approval.scaffold !== green.scaffold ||
-    canonicalJson(approval.binding) !== bound ||
     canonicalJson(scaffold.binding) !== bound ||
     plan.base !== binding.base
   )
     return invalid('unbound_record');
   // Rechecking a green result must enforce the same account rule as admission.
   const base = await baseConfiguration(input.store, binding.base).catch(() => null);
-  if (base === null || !approvalAccountAllowed(approval, base.config))
-    return invalid('unbound_record');
-  // Every obligation the approval runs has its step record, and each is a receipt of the run.
-  const runs = new Set(
-    approval.decisions.filter((entry) => entry.decision === 'run').map((entry) => entry.group),
-  );
-  const expected = new Set(
-    plan.groups.filter((group) => runs.has(group.group)).flatMap((group) => group.steps),
-  );
+  if (base === null) return invalid('unbound_record');
+  let expected: Set<string>;
+  if (full) {
+    if (operationSettings(base.config).mode !== 'single-user') return invalid('unbound_record');
+    expected = new Set(plan.steps.map((step) => step.id));
+  } else {
+    if (
+      !approval ||
+      approval.scaffold !== green.scaffold ||
+      canonicalJson(approval.binding) !== bound ||
+      !approvalAccountAllowed(approval, base.config)
+    )
+      return invalid('unbound_record');
+    const runs = new Set(
+      approval.decisions.filter((entry) => entry.decision === 'run').map((entry) => entry.group),
+    );
+    expected = new Set(
+      plan.groups.filter((group) => runs.has(group.group)).flatMap((group) => group.steps),
+    );
+  }
   const named = green.steps.map((entry) => entry.step);
   const uncovered = [
     ...[...expected].filter((step) => !named.includes(step)),

@@ -575,7 +575,7 @@ temrax verify confirm --repository <dir> --base <commit> --head <commit> --contr
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
 temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
-                      --approval <digest>
+                      [--approval <digest> [--known-failing <digest>]]
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
 temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
@@ -659,15 +659,14 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    0 leaves its step `failed` in the inventory. The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
    `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
    cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
-2. **Approve** a local run with `--approver-profile`. Single-user mode runs every group. In team
+2. **Approve** with `--approver-profile` for a team run or to apply a known-failing list. In team
    mode only, `--exclude` may name a non-mandatory group in the plan. Every decision names
    the `--evidence` lines that admission checks at the bound head.
    The approval retains the `within` value required by its format. The command stores the
    approval and its inputs under the approval ref and prints the digest.
-3. **Run** uses `--approval` to admit the plan and execute every
-   obligation in a slot hold of this host's slot state (the one `temrax slot` uses), the green
-   record and the verify result. Reuse is asked for without a grant: the result names
-   `tier_unqualified` and every obligation runs fresh. The output names the verdict, reason, mode,
+3. **Run** in single-user mode needs only `--repository` and `--base`. It runs the full selection
+   fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
+   the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
    obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
