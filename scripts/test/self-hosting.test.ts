@@ -68,6 +68,7 @@ test('without a verdict the gate blocks protective changes and admits verified r
     'packages/cli/src/route-release.ts',
     'packages/gate/src/judgement.ts',
     'packages/gate/src/verify-run.ts',
+    'packages/keeper-win32-x64/keeper.py',
     'packages/router/src/release.ts',
     'packages/router/src/view/read-profile.ts',
     'packages/schema/src/config.ts',
@@ -90,6 +91,7 @@ test('without a verdict the gate blocks protective changes and admits verified r
     );
   }
   for (const path of [
+    'packages/cli/package.json',
     'packages/cli/src/doctor.ts',
     'packages/cli/src/observe.ts',
     'packages/observer/src/index.ts',

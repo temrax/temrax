@@ -57,6 +57,22 @@ Every gate reason blocks an ordinary delivery. A drop needs diagnosis before res
 After landing, check [the main audit](merge-queue.md#jobs). If a merge breaks it, only the
 repair may land until the audit passes. Fix or revert within 60 minutes.
 
+## What needs review
+
+The base's [path list](../../temrax.config.json) selects the files that enforce these checks.
+
+| Area                                | Damage a missed defect can cause                                       |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| Supervision and slots               | A replacement runs while its predecessor still owns the work.          |
+| Router confinement and data release | A job reads outside its workspace or sends unreleased files.           |
+| Schema readers                      | Malformed input is accepted as evidence.                               |
+| Review, verification and landing    | A missing verdict or a result for a different tree authorizes a merge. |
+| Hooks and required checks           | A blocked text is published or a required check is skipped.            |
+
+A path ending in `/` covers the whole directory. Other entries match one file.
+When a check moves, move its entry with it. Routine command output, tests, documentation
+and the pin record alone go through CI and verification.
+
 ## Running a pinned review
 
 Use the launcher from the clean checkout on `main`. Put the English request and the fresh
