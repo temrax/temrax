@@ -322,6 +322,7 @@ const GROUP = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
 
 interface Scenario {
   readonly eventName: 'pull_request' | 'merge_group' | 'schedule' | 'workflow_dispatch';
+  readonly ref?: string;
   readonly verified?: boolean;
   readonly draft?: boolean;
   /** The plan job fails before it writes anything (a runner fault, a broken script). */
@@ -457,6 +458,7 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
     if (name === 'plan') {
       const input: PlanInput = {
         eventName: scenario.eventName,
+        ref: scenario.ref ?? 'refs/heads/main',
         sha: SHA,
         event,
         repositoryId: 1101,
@@ -802,6 +804,12 @@ test('an ordinary protected group leaves Linux to V and a repair keeps its CI ru
   assert.equal(repair['test-part'], 'failure');
   assert.equal(repair['ci-gate'], 'failure');
 });
+test('a dispatch to a PR branch fails the gate before any tests run', async () => {
+  const result = await run({ eventName: 'workflow_dispatch', ref: 'refs/heads/topic' });
+  assert.deepEqual(jobsThatRan(result), ['ci-gate', 'plan']);
+  assert.equal(result['ci-gate'], 'failure');
+});
+
 for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
   test(`${eventName} requires full Linux and Windows coverage and the Windows proof`, async () => {
     const full = await run({ eventName });

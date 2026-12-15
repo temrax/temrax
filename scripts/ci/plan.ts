@@ -3,7 +3,8 @@
 //
 //   node scripts/ci/plan.ts
 //
-// Environment: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_API_URL,
+// Environment: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_SHA, GITHUB_REF, GITHUB_REPOSITORY,
+// GITHUB_API_URL,
 // GITHUB_OUTPUT (set by GitHub Actions), GITHUB_TOKEN (read access) and CI_RUNNER (the repository
 // variable of the same name). The extra output `linux-runner` is the label of the Linux jobs that
 // may use a larger runner (scripts/ci/runner.ts); a value outside the allowed labels fails the plan.
@@ -76,6 +77,8 @@ export interface PlanSources {
 export interface PlanInput {
   readonly eventName: string;
   readonly sha: string;
+  /** GitHub's fully qualified run ref, required for a manual start. */
+  readonly ref?: string;
   /** The parsed event file. */
   readonly event: unknown;
   /**
@@ -210,6 +213,9 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
     }
     case 'schedule':
     case 'workflow_dispatch': {
+      // A green ci-gate on a PR branch could satisfy admission without checking the PR.
+      if (input.eventName === 'workflow_dispatch' && input.ref !== MAIN_REF)
+        throw new PlanRefused(`manual runs require ${MAIN_REF}`);
       const tree = sources.tree();
       return {
         ...base,
@@ -323,6 +329,7 @@ async function main(): Promise<void> {
       throw new PlanRefused('the checked-out commit is not the commit of the run');
     const input: PlanInput = {
       eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
+      ref: process.env.GITHUB_REF ?? '',
       sha,
       event: JSON.parse(readFileSync(requiredEnvironment('GITHUB_EVENT_PATH'), 'utf8')),
       ...(process.env.GITHUB_REPOSITORY_ID === undefined

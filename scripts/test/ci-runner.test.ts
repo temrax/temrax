@@ -77,6 +77,7 @@ test('isForkPullRequest: only a pull request whose head repository differs is a 
 function runPlan(
   variable: string | undefined,
   eventName = 'merge_group',
+  ref?: string,
 ): {
   status: number | null;
   stdout: string;
@@ -109,6 +110,7 @@ function runPlan(
       TEMP: folder,
       TMP: folder,
     };
+    if (ref !== undefined) env.GITHUB_REF = ref;
     if (variable !== undefined) env.CI_RUNNER = variable;
     const result = spawnSync(process.execPath, ['scripts/ci/plan.ts'], {
       cwd: ROOT,
@@ -127,7 +129,7 @@ function runPlan(
 
 test('a manual start writes the scheduled plan with its own event', () => {
   function outputs(event: string) {
-    const result = runPlan('ubuntu-latest', event);
+    const result = runPlan('ubuntu-latest', event, 'refs/heads/main');
     assert.equal(result.status, 0, result.stdout);
     const lines = result.output.trim().split('\n');
     const contract = JSON.parse(lines.shift()!.slice('contract='.length));
@@ -138,6 +140,15 @@ test('a manual start writes the scheduled plan with its own event', () => {
     return { contract: { ...contract, event: undefined }, lines };
   }
   assert.deepEqual(outputs('workflow_dispatch'), outputs('schedule'));
+});
+
+test('manual runs cannot post a green gate on another branch, a tag or an unknown ref', () => {
+  for (const ref of ['refs/heads/feature', 'refs/tags/main', 'main', undefined]) {
+    const result = runPlan('ubuntu-latest', 'workflow_dispatch', ref);
+    assert.equal(result.status, 1, String(ref));
+    assert.match(result.stdout, /manual runs require refs\/heads\/main/);
+    assert.equal(result.output, '');
+  }
 });
 
 test('plan.ts writes the runner as the output linux-runner for each allowed value', () => {

@@ -50,7 +50,8 @@ Missing or failed verification stops an ordinary merge.
 
 Use `node scripts/checked-gh.ts ci run` to start `ci.yml` on main if a scheduled run
 is missing or a change needs a full check. Both triggers require complete coverage.
-Each plan belongs to its own event and commit. Neither run can admit a PR.
+Manual runs require `refs/heads/main` so a full run cannot satisfy a PR branch's
+admission check. Each plan belongs to its own event and commit.
 
 ### Local selection before queueing
 

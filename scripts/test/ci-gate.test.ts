@@ -720,7 +720,7 @@ test('only the protected base can assign the Linux selection to the queue verifi
 });
 for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
   test(`${eventName} requires both Node lines and refuses selections or skipped jobs`, async () => {
-    const full = await plan({ eventName, sha: SHA, event: {} }, sources());
+    const full = await plan({ eventName, sha: SHA, ref: 'refs/heads/main', event: {} }, sources());
     assert.deepEqual(requiredJobs(full), ['test-part', ...WINDOWS]);
     assert.equal(full.linuxTests, null);
     assert.deepEqual(JSON.parse(testMatrixOutput(full)).line, ['24.12', '26']);
