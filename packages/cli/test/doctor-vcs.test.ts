@@ -32,14 +32,30 @@ import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
 // A host whose `gh` answers from `answers`; the check uses nothing else of it.
-function hostWith(answers: ReadonlyMap<string, Answer>) {
+function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true) {
   const gh = fakeGh(answers);
   const asked: string[] = [];
   const host = {
     platform: process.platform,
     github: (program: string) => {
       asked.push(program);
-      return gh.runner;
+      return {
+        async run(...args: Parameters<typeof gh.runner.run>) {
+          if (args[0].includes('/user')) {
+            assert.deepEqual(args[0], [
+              'api',
+              '--hostname',
+              'github.com',
+              '-X',
+              'GET',
+              '/user',
+              '--silent',
+            ]);
+            return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
+          }
+          return gh.runner.run(...args);
+        },
+      };
     },
   } as unknown as Host;
   return { host, calls: gh.calls, asked };
@@ -105,6 +121,41 @@ async function singleUserCheck(host: Host) {
   assert.equal(checks.length, 1);
   return checks[0]!;
 }
+
+test('a signed-in single user can use a queue without a required server workflow', async () => {
+  const answers = configured();
+  answers.set(PATHS.rules, ok(rulesAnswer([])));
+  const check = await singleUserCheck(hostWith(answers).host);
+  assert.equal(check.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.path, 'queue');
+  const signedOut = hostWith(answers, false);
+  assert.equal((await singleUserCheck(signedOut.host)).reason, 'gh_sign_in_required');
+  assert.equal(signedOut.calls.length, 0);
+
+  const required = resolveConfig({
+    project: JSON.stringify({
+      schemaVersion: 7,
+      delivery: {
+        stages: [
+          {
+            component: 'queue-gate',
+            stage: 'required',
+            date: '2026-12-01',
+            evidence: 'docs/check.md',
+            decision: 'Require server verification',
+          },
+        ],
+      },
+    }),
+  });
+  for (const pair of [
+    [single, required],
+    [required, single],
+  ]) {
+    const [server] = await platformChecks(hostWith(answers).host, github, pair);
+    assert.equal(server?.reason, 'required_workflow_missing');
+  }
+});
 
 test('a team needs platform evidence even when the other configuration is single-user', async () => {
   const { host, calls } = hostWith(new Map());
