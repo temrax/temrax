@@ -348,6 +348,31 @@ test('a private check key with its file reports the private part', (t) => {
   assert.match(result.stdout, /private part of the search list runs too/);
 });
 
+test('the Antigravity hook reports the outcome without sending local paths or diagnostics', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  function expectMessage(expected: string, ...args: string[]) {
+    const result = bootstrap(sandbox, worktree, '--antigravity-hook', ...args);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.deepEqual(JSON.parse(result.stdout), {
+      injectSteps: [{ systemMessage: { systemMessage: expected } }],
+    });
+  }
+
+  const warning =
+    'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.';
+  expectMessage(warning, '--check');
+  expectMessage(warning, '--unknown');
+  expectMessage(warning, '--claude-hook');
+  assert.equal(value(sandbox, worktree), '');
+
+  expectMessage('Git hooks verified.');
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+  expectMessage('Git hooks verified.', '--check');
+  sandbox.git(['rm', '-q', '.githooks/pre-push']);
+  expectMessage(warning);
+});
+
 test('as a Claude Code hook a failure becomes a warning for user and agent', (t) => {
   const { sandbox, worktree } = repositoryWithWorktree(t);
   sandbox.git(['config', 'temrax.privateCheck', path.join(sandbox.root, 'absent.txt')]);
