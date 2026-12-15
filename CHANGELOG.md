@@ -9,45 +9,92 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
-## Unreleased
+## 0.8.0
 
-### Breaks
+Versions 0.5.0, 0.6.0 and 0.7.0 were skipped. No packages were published under those
+versions. This release adds pull request reviews and merge decisions to the CLI.
 
-- `temrax route --config-dir` now takes `security.providerData` from the repository's base commit
-  (M1.S1e, REQ-SEC-003). Commit the [release](docs/design/config-v6-provider-data.md#the-release-of-a-route)
-  in the project's version-6 configuration. An installation release alone gives `provider_data_missing`.
-- The router sends only under the project's data release (`@temrax/router`, row M1.S1b,
-  REQ-SEC-003). A configuration of versions 1 to 5, or of version 6 without
-  `security.providerData`, sends nothing any more: every job is refused with
-  `provider_data_missing` before any probe or call, and a provider or operation the release does
-  not name with `provider_data_unreleased`. To move over, raise the configuration to version 6
-  and release each provider of `models` for its operations and sides
-  ([configuration version 6](docs/design/config-v6-provider-data.md)). There is no grace period.
-- Static checks need pnpm's lockfile (`@temrax/stack-node`, row M7.6n). The type check, the
-  build, the format check and the lint name their tool (TypeScript, Prettier, ESLint) by its
-  identity in `pnpm-lock.yaml`, and a run binds it to the installed package before the step runs. A
-  project without a pnpm lockfile of version 9 (npm's `package-lock.json`, Yarn's lockfile, another
-  lockfile version, or one outside the form the adapter reads) plans no static checks any more:
-  `checkSteps` names `launcher_unknown`, and `temrax verify` answers `adapter_refused` with
-  `detail.checks: { reason: "launcher_unknown", target: "pnpm-lock.yaml" }` (the queue run's job P
-  with `checks`). To move over, keep the
-  project on pnpm's lockfile version 9; npm's `package-lock.json` version 3 follows before 0.5.0.
-  Every static step's identity changes once, so stored plan approvals are given again.
+### Packages
+
+The 23 packages share version 0.8.0. Install `temrax` for the CLI. The four new names
+are `@temrax/review`, `@temrax/gate`, `@temrax/vcs-github` and `@temrax/vcs-local`.
+The other packages below use the `@temrax/` scope.
+
+- Routing and execution use `router`, `pricing`, `supervisor`, `slots`, `resources` and the
+  optional Windows x64 package `keeper-win32-x64`.
+- Verification uses `verify`, `ci-github-actions`, `stack-node`, `stack-python`, `runner-node`,
+  `runner-vitest`, `runner-playwright` and `runner-pytest`.
+- Shared types, configuration and observation use `core`, `schema`, `observer` and `telemetry`.
+
+### Breaking changes and migration
+
+- Commit the [provider data release](docs/design/config-v6-provider-data.md#the-release-of-a-route)
+  in the project's base configuration (version 6 or 7). Set `security.providerData` for the
+  permitted providers, operations and sides. Without it the router stops before any call with
+  `provider_data_missing`. An unreleased operation gives `provider_data_unreleased`.
+  With `route --config-dir` the installation supplies job settings. The project whose code is
+  sent must authorize the data release.
+- Mark a [personal host](packages/router/README.md#personal-host) for each provider whose
+  subscription it may use. Servers use API billing.
+- For Node static checks, commit **npm `package-lock.json` version 3** or **pnpm `pnpm-lock.yaml`
+  version 9**. The [Node adapter](packages/stack-node/README.md) plans TypeScript, Prettier
+  and ESLint from the lockfile and checks the installed tools at execution. Missing, mixed or
+  unsupported resolutions give `launcher_unknown`. Approve any stored plans again when the
+  tool identities change.
 
 ### Guarantees
 
 <!-- prettier-ignore -->
 | Guarantee | Kind | Evidence |
 | --- | --- | --- |
-| The gate discloses each weaker guarantee in its result, its decision record and its report: "same-family review" when a counted first code review was eligible only through the explicitly configured single-family mode, "non-strict read review" when a counted review ran under the explicitly allowed non-strict read profile, and "observing: no merge guarantee" for every decision of an observing gate | Mechanics | [gate](docs/design/gate.md) |
-| An acceptance counts only from a listed approver and only for the accepted head, its tree, the contract and the image that lands | Mechanics | [gate](docs/design/gate.md) |
-| The person at the interactive `temrax gate accept` is the approver the acceptance names (single-user mode) | Text rule | [gate](docs/design/gate.md) |
-| In single-user mode `temrax gate` merges a pull request only on an open decision of a required gate judged in the same run and still current, through the VCS adapter bound to the decided base, head and tree; an observing gate never merges, and no option of the command skips a check | Mechanics | [gate command](docs/design/gate-command.md) |
-| `temrax gate accept` writes an acceptance only at a terminal, for the account typed there and only when the base lists it as an approver; no option names the account or answers in advance | Mechanics | [gate command](docs/design/gate-command.md) |
-| The operator names the delivery's contract to `temrax gate` (single-user mode); the gate checks that it is its package's latest authorized revision and the one the green record is bound to, not that it is the pull request's package | Text rule | [gate command](docs/design/gate-command.md) |
-| On GitHub in single-user mode, `temrax gate` judges the merge commit of the tip of the base branch and the head, computed locally, and the adapter only puts the decided head into the merge queue, bound to that head; it never merges directly. Entries ahead in the queue can change what lands; the queue's own required check verifies that | Mechanics | [vcs-github](docs/design/vcs-github.md) |
-| On GitHub in single-user mode, records and reports stay in the local records repository; the adapter writes nothing to GitHub but the enqueue | Mechanics | [vcs-github](docs/design/vcs-github.md) |
-| The router sends to a provider only under the project's data release: nothing without one, nothing to a provider or for an operation it does not name, only the sides and files it releases to that provider, attachments only where released | Mechanics | [configuration version 6](docs/design/config-v6-provider-data.md) |
+| The gate discloses same-family review, non-strict read review and the absence of a merge guarantee when observing. | Mechanics | [Gate decisions](docs/design/gate.md) |
+| Acceptance requires a listed approver and binds the head, tree, contract and accepted image. | Mechanics | [Gate command](docs/design/gate-command.md) |
+| In single-user mode, `gate accept` reads the listed account at an interactive terminal. No option supplies it in advance. | Mechanics | [Acceptance](docs/design/gate-command.md) |
+| The person entering the account must be that approver. | Text rule | [Acceptance](docs/design/gate-command.md) |
+| Only a current, open decision of a required gate can authorize a merge. The gate checks verification and required verdicts for the decided base, head and tree. An observing gate cannot merge. | Mechanics | [Gate evidence](docs/delivery/review-gate-evidence.md) |
+| When supplying `--contract`, the operator must choose the contract for this pull request. | Text rule | [Gate command](docs/design/gate-command.md) |
+| The single-user GitHub adapter judges a locally computed merge and enqueues only the decided head. The standalone adapter keeps records and reports local. | Mechanics | [GitHub adapter](docs/design/vcs-github.md) |
+| The pinned submission path publishes evidence. The required server gate checks the actual group commit, its plan and the execution receipts. | Mechanics | [Queue evidence](docs/delivery/m7-evidence.md) |
+| The single-user queue runs the complete selection with repository scope by default. Teams bind an authorized contract and a confirmation to the selection. | Mechanics | [Verification](docs/design/verify-command.md) |
+| The author keeps the single-user PR faithful to the order. A team architect confirms the selection outside the implementer's session. | Text rule | [Delivery scope](docs/delivery/contract-heads.md) |
+| The router restricts data by the project's release for the provider, operation, sides, files and attachments. | Mechanics | [Project release](docs/design/config-v6-provider-data.md) |
+| An unconfirmed process end blocks replacement. A slot with uncertain job state stays held. | Mechanics | [Supervision](packages/supervisor/README.md) and [capacity](docs/delivery/slots-evidence.md) |
+| Missing or unreadable observation sources leave gaps and cannot block verification. | Mechanics | [Observer](docs/delivery/observer-evidence.md) |
+
+### Non-promises
+
+- A local judgement cannot establish what a later queue group contains. A project needs its
+  own [required checks](docs/design/operating-presets.md) for a server merge guarantee.
+- A non-strict review can read the host file system. Use strict confinement for read isolation.
+- Verification covers its planned obligations. A green result says nothing about omitted
+  checks. The CLI has no adapter grant for reusing earlier results.
+- Reported times and costs cover only the supplied sources. An API equivalent cannot establish
+  the amount charged. The effect on delivery quality, time and cost remains unmeasured.
+
+### Qualified environments
+
+| Environment                        | Evidence                                                                                                                                  |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js                            | 24.x from 24.12.0 and 26.x                                                                                                                |
+| Windows x64                        | Process supervision on Windows 11 and Windows Server 2025. The clean installation proof exercises the packaged keeper on a hosted runner. |
+| Linux x64                          | Process supervision in CI with the keeper compiled at first start.                                                                        |
+| WSL2 with Windows interop disabled | Process supervision with the compiled keeper and a review through the WSL launcher.                                                       |
+
+The [client probes](docs/delivery/router-evidence.md#client-qualification) apply to the
+recorded launchers and environments.
+
+### Gaps
+
+- Linux and WSL need `cc` and C library headers. Linux arm64 and containers lack qualification.
+  Windows arm64, WSL1, WSL2 with Windows interop enabled and macOS are refused before reservation.
+- The [Windows installation proof](docs/delivery/releasing.md#windows-install-proof) covers
+  startup and supervision. Full qualification of the shipped keeper under
+  [record 0017](docs/architecture/adr/0017-platform-scope-and-installation.md) remains open.
+- Native Linux lacks a live client review. The team exercise demonstrated refusal and
+  invalidation. A live team merge on GitHub remains unproven.
+- Vitest and Playwright need installed launchers during test planning. A server checkout
+  without `node_modules` cannot plan those tests. This limit is independent of npm v3
+  support for static checks.
 
 ## 0.4.0
 
