@@ -310,7 +310,7 @@ null without the option).
 temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
             [--contract <file>] --green <digest> --checkout <worktree> [--git <file>]
 temrax gate --vcs github --repository <records repository> --repository-name <owner/name>
-            --pull-request <n> [--contract <file>] --green <digest> --gh <file> [--git <file>]
+            --pull-request <n> [--contract <file>] [--green <digest>] --gh <file> [--git <file>]
 temrax gate accept --repository <bare repository> --repository-name <owner/name>
             --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
             [--vcs github --gh <file>]
@@ -333,6 +333,12 @@ commits and every record. The single-user queue uses repository scope without `-
 Team submissions require a contract head, and every changed path must fall inside its scope.
 The standalone gate reads the green record named by `--green` and rechecks the clean worktree
 named by `--checkout`.
+
+For a ready GitHub pull request in single-user mode, omit `--green` to verify the full selection
+in the temporary merge checkout. The gate rechecks the receipts before submitting the head.
+A failed, incomplete or observing run blocks submission. If your tests need installed project
+tools, run `temrax verify run` in the prepared checkout and pass its green digest instead.
+Team mode and the local adapter still require `--green`.
 
 With `--vcs github` ([design note](../../docs/design/vcs-github.md)) the pull request is read from
 GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and `--repository` is

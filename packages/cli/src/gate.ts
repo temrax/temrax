@@ -73,7 +73,7 @@ import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
-import { readContract } from './verify.ts';
+import { readContract, verifyMerge } from './verify.ts';
 import { journalFolder } from './verify-marker.ts';
 import {
   checkedBase,
@@ -378,7 +378,7 @@ function writeMerge(
 async function decideOnPlatform(
   host: Host,
   delivery: Delivery,
-  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string },
+  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string | null },
   configuration: BaseConfiguration,
   out: GateOut,
 ): Promise<ExitCode> {
@@ -391,9 +391,39 @@ async function decideOnPlatform(
     throw error;
   }
   if ('conflict' in merged) return notLanding(out, 'merge_conflict');
-  return withCheckout(host, delivery, merged.commit, (checkout) =>
-    judgeAndMerge(host, delivery, checkout, configuration, run, merged.commit, out),
-  );
+  return withCheckout(host, delivery, merged.commit, async (checkout) => {
+    let green = run.green;
+    if (green === null) {
+      if (run.pull.state !== 'ready') return notLanding(out, 'not_ready');
+      await checkCheckout(checkout, merged.commit);
+      const verification = await verifyMerge(host, checkout, run.pull.base, delivery.contract);
+      if (
+        verification?.result.mode !== 'required' ||
+        verification.result.verdict !== 'passed' ||
+        !verification.green
+      )
+        return out(EXIT.domainBlocked, {
+          outcome: 'blocked',
+          reason: 'verification_failed',
+          verification:
+            verification?.result.reason ?? (verification ? 'verify_observing' : 'plan_failed'),
+          decision: null,
+          report: null,
+          merge: null,
+          judgements: 0,
+        });
+      green = verification.green;
+    }
+    return judgeAndMerge(
+      host,
+      delivery,
+      checkout,
+      configuration,
+      { ...run, green },
+      merged.commit,
+      (exit, fields) => out(exit, { ...fields, green }),
+    );
+  });
 }
 
 async function withCheckout<T>(
@@ -617,8 +647,11 @@ export async function preliminaryOutcome(
 async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
   const delivery = deliveryOf(host, options);
-  const green = requiredValue(options, '--green');
-  if (!DIGEST.test(green))
+  const green =
+    delivery.adapter.vcs === 'github'
+      ? (options.value('--green') ?? null)
+      : requiredValue(options, '--green');
+  if (green !== null && !DIGEST.test(green))
     throw new CliRefusal('invalid_option', 'option --green takes a green record digest');
   if (delivery.adapter.vcs === 'github' && options.value('--checkout') !== undefined)
     throw new CliRefusal(
@@ -655,6 +688,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
   if (operationSettings(configuration.config).mode === 'team') {
+    if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
     const path = teamMergePath(capabilities);
     if (path === 'serialized' && vcs.withMergeLock)
       return decideSerialized(
@@ -676,6 +710,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   refuseUnderRequiredQueueGate(configuration.config);
   if (delivery.adapter.vcs === 'github')
     return decideOnPlatform(host, delivery, { vcs, pull, green }, configuration, out);
+  if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
   if (checkout === null) throw new CliRefusal('missing_option', 'option --checkout is required');
   let fastForward: boolean;
   try {

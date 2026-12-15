@@ -14,14 +14,16 @@ base. For each required review, use \`temrax review run\` with a fresh read-only
 a different family than the authors. Fix blockers and majors. Limit any follow-up to those
 fixes. List minors in the pull request. Obtain any required acceptance for this head.
 
-For one user, fetch the current base and head. Install the project's locked dependencies.
-In the clean head checkout, run \`temrax verify run --repository <checkout> --base <base>\`.
-Use the green digest only from a passed run. On GitHub, run
+For one user, fetch the current base and head. On GitHub, run
 
 \`\`\`sh
-temrax gate --vcs github --repository <checkout> --repository-name <owner/repo> --pull-request <number> --gh <absolute-path> --green <digest>
+temrax gate --vcs github --repository <checkout> --repository-name <owner/repo> --pull-request <number> --gh <absolute-path>
 \`\`\`
 
+The gate verifies the proposed merge in a clean worktree. If tests need installed tools,
+install the project's locked dependencies in the clean head checkout first. Run
+\`temrax verify run --repository <checkout> --base <base>\` there, then append
+\`--green <digest>\` to the gate command using the passed run's green digest.
 Teams follow the configured approval and queue rules.
 Stop on any refusal. If the base or head changes, refresh both and verify again.
 Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.
