@@ -36,7 +36,7 @@ The references in the last column connect related decisions. Their order does no
 | 0011   | [Operating modes and merge gate](adr/0011-operating-modes-and-gate.md)                                      | 0004, 0006, 0008, 0009, 0012 |
 | 0012   | [VCS and CI adapters](adr/0012-vcs-and-ci-adapters.md)                                                      | 0005, 0008                   |
 | 0013   | [Fail-open observation](adr/0013-fail-open-observer.md)                                                     | 0002, 0005                   |
-| 0014   | [Configuration and the rendered procedure package](adr/0014-configuration-and-procedure-pack.md)            | 0002, 0003, 0005             |
+| 0014   | [Configuration and the delivery procedure](adr/0014-configuration-and-procedure-pack.md)                    | 0002, 0003, 0005             |
 | 0015   | [Test bench and acceptance evidence](adr/0015-test-bench.md)                                                | 0012, 0013                   |
 | 0016   | [Self-hosting and control stages](adr/0016-self-hosting-and-stages.md)                                      | 0005, 0009, 0010, 0011, 0014 |
 | 0017   | [Platform scope, lifecycle guarantees and normal installation](adr/0017-platform-scope-and-installation.md) | 0007, 0009, 0010             |

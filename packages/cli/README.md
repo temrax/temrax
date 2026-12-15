@@ -17,10 +17,7 @@
   operator's contract choice and checks the records a merge queue run is to judge from.
 - `host` marks this host as personal for the subscription of named providers, or removes the mark.
 
-`render` belongs to a later phase. It answers with
-the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
-from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
-prints the usage and exits 0.
+`temrax` without a command prints the usage and exits 0.
 
 Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
@@ -220,9 +217,6 @@ The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdict
 entries of the probe record), `probeExceptions` (the probes that threw) and `deny` (as in the
 probe record).
 
-`--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
-this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.
-
 ### Launchers
 
 `native` runs the CLI on this host through the platform supervisor (Windows job objects, Linux
@@ -274,7 +268,7 @@ both subcommands exit 3 with `base_moved_in_view` before any job: merge the base
 `status` names the reviewed pair's base as `reviewBase`.
 
 Both subcommands read the role's records on the pull request (verdicts for `review`, role results
-for `role`; `qa` is refused `qa_not_available` as in `route`) and plan the round:
+for `role`) and plan the round:
 
 - no record: round 1, which requires every changed item of the view;
 - the newest record is effective for the pull request now: no job runs, and that record answers;

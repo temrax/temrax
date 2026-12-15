@@ -16,15 +16,13 @@ Return `{allowed:true}` or `{allowed:false, reason:AccessReason}`; reasons are `
 
 `decodeExternalFormat(observation, text, formats)` compares version strings exactly, with no ranges or normalization. Observation is a trusted adapter's version from the artifact or same client session, never a configured guess. Each decoder must validate its schema and any embedded version marker; core tests this with the existing result schema. Unknown versions throw `CoreRefusal('unsupported_external_version')` before any decoder runs. Provider-specific formats/examples belong with their adapters.
 
-`runEnvironmentProbes(probes, capabilities, clock)` runs each context's `run()` in order and reads the clock before and after each probe. Client probes also supply a client name and `observeVersion()`. The report records exact client/version membership in `qualified`, or null without a version. Failures carry `version_observation_failed`, `probe_failed` or `probe_exception`, without exception text. Later probes still run.
-
-The owner's decision of 2026-12-11 narrows the version check in REQ-CORE-010 to information. A new client version can still pass the same functional probe. The version is never passed to `run()` and a matrix miss changes neither status nor exit. Failure to obtain a usable answer from the client remains an environment error.
+`runEnvironmentProbes(probes, clock)` executes each context's probe in order. The report retains the observed client version. The probe receives no version input. A client that gives no usable response still fails with `version_observation_failed`. Probe failures and exceptions keep their reason codes and omit exception text. Later probes still run.
 
 ## Doctor contexts
 
 `doctor` adds `environmentProbes` to its JSON report. Each row names the context and probe, reports `passed` or `failed` and carries the failure reason or null. It uses the execution, routing, verification, review and platform observations already made in this run, including a launcher refusal for a requested client. Optional checks that were never requested stay in `checks`. Doctor also resolves the configured observation namespace and checks availability of the configured stack adapter.
 
-The local client matrix takes profile passes from this run and valid saved qualifications for the selected launcher and distribution. A match says only that the client/version pair occurs there. The router still checks the full qualification for a job. Looking up the version starts no profile probe.
+The router checks the launcher's full read qualification before a job. Recording the client version starts no profile probe.
 
 If either the installation or the verification base selects team mode, doctor needs platform evidence (REQ-TEAM-003). Without it, doctor reports `settings_required`. The gate and doctor use the same [target capabilities](vcs-contracts.md#target-capabilities) to choose a queue or a serialized merge. Serialization requires a sole writer and a conditional update.
 
@@ -37,4 +35,4 @@ Filesystem calls, clock and adapter callbacks are the replay seams. Process/netw
 
 In scope: accidental writes outside job directories, invalid boundary input, non-replayable behavior. Out of scope: OS sandboxing, privilege separation, deliberate hostile workloads and concurrent filesystem replacement. The rule decides and reports; it does not contain workloads.
 
-Evidence: native link/path case pairs; valid/invalid/unknown-version twins at message and file readers; external dispatch; qualified/unqualified observed clients; deterministic probe replay; old schema fixtures; dependency directions; packed core/schema imports. Existing schema validation is unchanged, but integration receives a second protective review and an independently authored oracle. Shared edits: delivery row and lockfile. This serves REQ-CORE-001 through REQ-CORE-004, REQ-CORE-008 through REQ-CORE-011 and REQ-CORE-013 at their P1 seams; actual CLI/provider qualification remains downstream.
+Evidence: native link/path case pairs; valid/invalid/unknown-version twins at message and file readers; external dispatch; observed client versions and failed probes; deterministic probe replay; old schema fixtures; dependency directions; packed core/schema imports. Existing schema validation is unchanged, but integration receives a second protective review and an independently authored oracle. Shared edits: delivery row and lockfile. This serves REQ-CORE-001 through REQ-CORE-004, REQ-CORE-008 through REQ-CORE-011 and REQ-CORE-013 at their P1 seams; actual CLI/provider qualification remains downstream.
