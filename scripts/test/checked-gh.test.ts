@@ -321,6 +321,23 @@ test('the command builds the gh call of each verb itself', () => {
   for (const [args, ghArgs] of plans) assert.deepEqual(planCall(args).ghArgs, ghArgs);
 });
 
+test('ci run starts only the full workflow on main at the repository of origin', (t) => {
+  const f = fixture(t);
+  const args = ['ci', 'run'];
+  for (const extra of [
+    ['release.yml'],
+    ['--ref=other'],
+    ['--repo=other/project'],
+    ['--field', 'part=1'],
+  ])
+    assert.throws(() => planCall([...args, ...extra]), CommandRefused);
+  assert.equal(f.run(args), 0);
+  assert.deepEqual(
+    f.calls.map((call) => call.args),
+    [['workflow', 'run', '--repo=github.com/o/r', 'ci.yml', '--ref=main']],
+  );
+});
+
 test('closing a withdrawn pull request cannot publish a comment or delete its branch', () => {
   const args = ['pr', 'close', '7'];
   assert.deepEqual(planCall(args).ghArgs, args);

@@ -10,7 +10,7 @@
 //
 // Ready pull requests must pass admission and the Windows checks selected from
 // the tested change. Groups keep static, secret and integration checks. The
-// required verifier runs Linux for ordinary groups. The nightly run exercises
+// required verifier runs Linux for ordinary groups. Scheduled and manual runs exercise
 // the full Linux matrix on both Node lines and all Windows jobs.
 //
 // A failed plan writes no output. Every planned job starts only on a successful plan and an
@@ -208,18 +208,19 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         reasons: [admission.reason, ...(selection?.reasons ?? [])],
       };
     }
-    case 'schedule': {
+    case 'schedule':
+    case 'workflow_dispatch': {
       const tree = sources.tree();
       return {
         ...base,
-        event: 'schedule',
+        event: input.eventName,
         admission: null,
-        jobs: jobsFor(minimumOf('schedule')),
+        jobs: jobsFor(minimumOf(input.eventName)),
         linuxTests: null,
         linuxParts: partsFor('linux', tree),
         windowsParts: partsFor('windows', tree),
         typecheck: false,
-        reasons: ['Full nightly suites on Linux and Windows'],
+        reasons: ['Full suites on Linux and Windows'],
       };
     }
     case 'merge_group': {

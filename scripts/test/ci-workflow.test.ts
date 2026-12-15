@@ -190,7 +190,7 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
 test('ci.yml: triggers, concurrency and the plan outputs; no push, no mode, no tree-check', () => {
   assert.match(
     CI,
-    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}schedule:\n {4}- cron: '17 2 \* \* \*'\n\n/,
+    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}schedule:\n {4}- cron: '17 2 \* \* \*'\n {2}workflow_dispatch:\n\n/,
   );
   assert.doesNotMatch(CI, /^ {2}push:/m);
   for (const gone of ['CI_MODE', 'tree-check', 'legacy', "event_name == 'push'"])
@@ -321,7 +321,7 @@ const WINDOWS = ['windows-test-part', 'windows-proof'];
 const GROUP = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
 
 interface Scenario {
-  readonly eventName: 'pull_request' | 'merge_group' | 'schedule';
+  readonly eventName: 'pull_request' | 'merge_group' | 'schedule' | 'workflow_dispatch';
   readonly verified?: boolean;
   readonly draft?: boolean;
   /** The plan job fails before it writes anything (a runner fault, a broken script). */
@@ -408,6 +408,7 @@ function eventOf(scenario: Scenario): Record<string, unknown> {
         },
       };
     case 'schedule':
+    case 'workflow_dispatch':
       return {};
     case 'merge_group':
       return { merge_group: { head_sha: SHA, base_sha: BASE, base_ref: 'refs/heads/main' } };
@@ -801,17 +802,19 @@ test('an ordinary protected group leaves Linux to V and a repair keeps its CI ru
   assert.equal(repair['test-part'], 'failure');
   assert.equal(repair['ci-gate'], 'failure');
 });
-test('nightly requires full Linux and Windows coverage and the Windows proof', async () => {
-  const nightly = await run({ eventName: 'schedule' });
-  assert.deepEqual(jobsThatRan(nightly), [
-    'ci-gate',
-    'plan',
-    'test-part',
-    'windows-proof',
-    'windows-test-part',
-  ]);
-  assert.equal(nightly['ci-gate'], 'success');
-  assert.equal(nightly[`test-part: ${GITLEAKS}`], 'ran');
-  for (const job of ['test-part', ...WINDOWS])
-    assert.equal((await run({ eventName: 'schedule', failing: [job] }))['ci-gate'], 'failure');
-});
+for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
+  test(`${eventName} requires full Linux and Windows coverage and the Windows proof`, async () => {
+    const full = await run({ eventName });
+    assert.deepEqual(jobsThatRan(full), [
+      'ci-gate',
+      'plan',
+      'test-part',
+      'windows-proof',
+      'windows-test-part',
+    ]);
+    assert.equal(full['ci-gate'], 'success');
+    assert.equal(full[`test-part: ${GITLEAKS}`], 'ran');
+    for (const job of ['test-part', ...WINDOWS])
+      assert.equal((await run({ eventName, failing: [job] }))['ci-gate'], 'failure');
+  });
+}
