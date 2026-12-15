@@ -7,6 +7,7 @@ import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/cor
 import {
   githubCapabilities,
   PlatformUnavailable,
+  readPersonalTarget,
   readQueueSettings,
   type QueueSettingsFinding,
   type QueueSettingsReport,
@@ -136,6 +137,7 @@ export async function platformChecks(
   if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
 
+  let needsServer = team;
   let report: QueueSettingsReport;
   try {
     const runner = host.github?.(request.gh) ?? ghCommand({ program: request.gh });
@@ -149,28 +151,43 @@ export async function platformChecks(
       if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
       if (auth.exit !== 0)
         return [finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', { action: 'gh auth login' })];
+      for (const config of configurations) {
+        const stage = queueGateStage(config);
+        if (stage.status === 'refused')
+          return [finding(VCS_SETTINGS_CHECK, 'queue_gate_stage_refused', {})];
+        if (stage.stage === 'required') needsServer = true;
+      }
+      if (!needsServer) {
+        const target = await readPersonalTarget({ repository: request.repository, runner });
+        if (target !== 'queue') {
+          const available = target === 'fast-forward';
+          return [
+            finding(VCS_SETTINGS_CHECK, available ? null : target, {
+              repository: request.repository,
+              target: 'main',
+              path: available ? target : 'blocked',
+            }),
+          ];
+        }
+      }
     }
     report = await readQueueSettings({ repository: request.repository, runner });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
     const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
-    return [finding(VCS_SETTINGS_CHECK, reason, {})];
+    return [finding(VCS_SETTINGS_CHECK, reason, needsServer ? {} : { path: 'blocked' })];
   }
-  // A failed read gives no evidence about the queue or either protection.
-  if (report.problems.some(({ code }) => code === 'settings_unreadable'))
-    return [settingsCheck(report)];
   if (!team) {
-    for (const config of configurations) {
-      const stage = queueGateStage(config);
-      if (stage.status === 'refused')
-        return [finding(VCS_SETTINGS_CHECK, 'queue_gate_stage_refused', {})];
-      if (stage.stage === 'required') return [settingsCheck(report)];
-    }
-    const problems = report.problems.filter(({ code }) => code !== 'required_workflow_missing');
-    const path = problems.some(({ code }) => code === 'queue_missing') ? 'blocked' : 'queue';
+    const problems = needsServer
+      ? report.problems
+      : report.problems.filter(({ code }) => code !== 'required_workflow_missing');
+    const path = problems.length ? 'blocked' : 'queue';
     return [finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, { ...report, problems, path })];
   }
 
+  // A failed read gives no evidence about the queue or either protection.
+  if (report.problems.some(({ code }) => code === 'settings_unreadable'))
+    return [settingsCheck(report)];
   // In team mode the merge-path check owns queue_missing. Keep every other finding in order.
   const queue = !report.problems.some(({ code }) => code === 'queue_missing');
   const problems = report.problems.filter(({ code }) => code !== 'queue_missing');

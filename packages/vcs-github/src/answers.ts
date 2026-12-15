@@ -346,3 +346,41 @@ export function readQueueAnswer(document: Json): PlatformQueue {
   if (new Set(read.map((entry) => entry.id)).size !== read.length) throw invalid();
   return { tip, entries: read };
 }
+
+export const PERSONAL_QUERY =
+  'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
+  'viewerPermission mergeQueue(branch: "main") { id } defaultBranchRef { name target { oid } ' +
+  'branchProtectionRule { id } refUpdateRule { __typename } rules(first: 1) { totalCount } } } }';
+
+function unprotectedMain(branch: Json): string {
+  exactly(branch, 'name', 'target', 'branchProtectionRule', 'refUpdateRule', 'rules');
+  if (branch.name !== 'main') throw new AdapterRefusal('wrong_target');
+  if (
+    branch.branchProtectionRule !== null ||
+    branch.refUpdateRule !== null ||
+    exactly(nested(branch, 'rules'), 'totalCount').totalCount !== 0
+  )
+    throw new AdapterRefusal('queue_required');
+  return oidOf(nested(branch, 'target'));
+}
+
+/** A read-only account or an unreadable branch cannot establish a personal landing path. */
+export function personalTarget(document: Json) {
+  const data = nested(exactly(document, 'data'), 'data');
+  const repo = exactly(
+    nested(exactly(data, 'repository'), 'repository'),
+    'viewerPermission',
+    'mergeQueue',
+    'defaultBranchRef',
+  );
+  const permission = repo.viewerPermission;
+  if (permission !== 'WRITE' && permission !== 'MAINTAIN' && permission !== 'ADMIN')
+    return 'write_access_required';
+  const queue = optional(repo, 'mergeQueue');
+  if (queue) {
+    text(exactly(queue, 'id'), 'id', entryId);
+    return 'queue';
+  }
+  unprotectedMain(nested(repo, 'defaultBranchRef'));
+  return 'fast-forward';
+}
