@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { operationSettings, resolveConfig } from '@temrax/core/config';
+import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { makeHost } from './support/world.ts';
@@ -30,6 +31,8 @@ test('init preserves project text and writes the same single-user files only onc
   const snapshot = files.map(p.read);
   const config = resolveConfig({ project: p.read('temrax.config.json') });
   assert.equal(operationSettings(config).mode, 'single-user');
+  assert.equal(evidenceSettings(config).verify.effectLevel, 'required');
+  assert.equal(mergeGovernanceSettings(config).gate.effectLevel, 'required');
   assert.ok(p.read('AGENTS.md').startsWith(own));
   assert.match(p.read('AGENTS.md'), /<!-- temrax:start -->[\s\S]+<!-- temrax:end -->/u);
   assert.ok(p.read('CLAUDE.md').startsWith(own));
@@ -65,6 +68,17 @@ test('init refuses foreign settings or a changed block before writing anything',
       [name],
     );
   }
+});
+
+test('setup does not append through a second name for another document', async (t) => {
+  const p = project(t);
+  const other = p.path('project-notes.md');
+  writeFileSync(other, 'Keep these notes.');
+  linkSync(other, p.path('AGENTS.md'));
+  assert.equal(await p.init(), EXIT.refused);
+  assert.equal(p.answer().refusal, 'init_conflict');
+  assert.equal(p.read('project-notes.md'), 'Keep these notes.');
+  assert.ok(!existsSync(p.path('temrax.config.json')));
 });
 
 test('the client directory cannot redirect setup to another folder', async (t) => {

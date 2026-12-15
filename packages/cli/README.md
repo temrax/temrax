@@ -1,7 +1,8 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers eight commands:
+`temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
+- `init` sets up a single-user project.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -78,6 +79,17 @@ The file is read only when a key is needed (`api-first`), in dotenv form, and is
 (`key_missing`) and never switches to the subscription. Key values never appear in the output, in
 `result.json` or in the answer file; the CLI child under API billing receives its one key as its
 provider's variable. The key file is a denied path of every CLI reviewer.
+
+## `temrax init`
+
+Run `temrax init` in the project root or use `temrax init --repository <absolute-directory>`.
+The new single-user configuration requires verification and the local gate. It leaves review
+paths empty. The command appends the delivery procedure to `AGENTS.md`, imports it from
+`CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+
+Run it again to check the installation. Identical files stay unchanged. A different configuration,
+a different settings file or an edited procedure block stops setup with `init_conflict` before
+any file changes.
 
 ## `temrax route`
 
