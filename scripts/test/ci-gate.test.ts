@@ -284,7 +284,7 @@ test('plan: drafts, unknown events and short commits are refused', async () => {
   const draft = pullRequestEvent();
   (draft.event as { pull_request: { draft: boolean } }).pull_request.draft = true;
   await assert.rejects(plan(draft, sources()), PlanRefused);
-  for (const eventName of ['workflow_dispatch', 'push'])
+  for (const eventName of ['repository_dispatch', 'push'])
     await assert.rejects(plan({ ...pullRequestEvent(), eventName }, sources()), PlanRefused);
   await assert.rejects(plan({ ...mergeGroupEvent(), sha: 'abc' }, sources()), PlanRefused);
 });
@@ -718,32 +718,39 @@ test('only the protected base can assign the Linux selection to the queue verifi
     true,
   );
 });
-test('nightly requires both Node lines and cannot substitute a selection or a skipped job', async () => {
-  const nightly = await plan({ eventName: 'schedule', sha: SHA, event: {} }, sources());
-  assert.deepEqual(requiredJobs(nightly), ['test-part', ...WINDOWS]);
-  assert.equal(nightly.linuxTests, null);
-  assert.deepEqual(JSON.parse(testMatrixOutput(nightly)).line, ['24.12', '26']);
-  assert.equal(gate(needsOf(nightly), 'schedule').passed, true);
-  for (const result of ['skipped', 'failure', 'cancelled']) {
-    assert.equal(gate(needsOf(nightly, { 'test-part': result }), 'schedule').passed, false);
-  }
-  for (const job of WINDOWS) {
-    for (const result of ['failure', 'skipped', 'cancelled'])
-      assert.equal(gate(needsOf(nightly, { [job]: result }), 'schedule').passed, false);
-    const narrowed = {
-      ...nightly,
-      jobs: { ...nightly.jobs, [job]: false },
-      windowsParts: job === 'windows-test-part' ? null : nightly.windowsParts,
-    };
-    assert.equal(gate(needsOf(narrowed), 'schedule').passed, false);
-  }
-  const short = { ...nightly, linuxTests: ['scripts/test/ci-gate.test.ts'] };
-  assert.equal(gate(needsOf(short), 'schedule').passed, false);
-  const empty = { ...nightly, jobs: { ...nightly.jobs, 'test-part': false }, linuxParts: null };
-  assert.equal(gate(needsOf(empty), 'schedule').passed, false);
-  const wrong = needsOf(nightly);
-  const outputs = (wrong.plan as { outputs: Record<string, string> }).outputs;
-  outputs['test-matrix'] = JSON.stringify({ ...JSON.parse(outputs['test-matrix']!), line: ['26'] });
-  assert.equal(gate(wrong, 'schedule').passed, false);
-  assert.equal(gate(needsOf(nightly), 'merge_group').passed, false);
-});
+for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
+  test(`${eventName} requires both Node lines and refuses selections or skipped jobs`, async () => {
+    const full = await plan({ eventName, sha: SHA, ref: 'refs/heads/main', event: {} }, sources());
+    assert.deepEqual(requiredJobs(full), ['test-part', ...WINDOWS]);
+    assert.equal(full.linuxTests, null);
+    assert.deepEqual(JSON.parse(testMatrixOutput(full)).line, ['24.12', '26']);
+    assert.equal(gate(needsOf(full), eventName).passed, true);
+    for (const result of ['skipped', 'failure', 'cancelled']) {
+      assert.equal(gate(needsOf(full, { 'test-part': result }), eventName).passed, false);
+    }
+    for (const job of WINDOWS) {
+      for (const result of ['failure', 'skipped', 'cancelled'])
+        assert.equal(gate(needsOf(full, { [job]: result }), eventName).passed, false);
+      const narrowed = {
+        ...full,
+        jobs: { ...full.jobs, [job]: false },
+        windowsParts: job === 'windows-test-part' ? null : full.windowsParts,
+      };
+      assert.equal(gate(needsOf(narrowed), eventName).passed, false);
+    }
+    const short = { ...full, linuxTests: ['scripts/test/ci-gate.test.ts'] };
+    assert.equal(gate(needsOf(short), eventName).passed, false);
+    const empty = { ...full, jobs: { ...full.jobs, 'test-part': false }, linuxParts: null };
+    assert.equal(gate(needsOf(empty), eventName).passed, false);
+    const wrong = needsOf(full);
+    const outputs = (wrong.plan as { outputs: Record<string, string> }).outputs;
+    outputs['test-matrix'] = JSON.stringify({
+      ...JSON.parse(outputs['test-matrix']!),
+      line: ['26'],
+    });
+    assert.equal(gate(wrong, eventName).passed, false);
+    for (const other of ['merge_group', 'pull_request', 'schedule', 'workflow_dispatch']) {
+      if (other !== eventName) assert.equal(gate(needsOf(full), other).passed, false);
+    }
+  });
+}

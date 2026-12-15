@@ -11,6 +11,7 @@ on:
     types: [checks_requested]
   schedule:
     - cron: '17 2 * * *'
+  workflow_dispatch:
 
 permissions: {}
 
@@ -43,7 +44,7 @@ concurrency:
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract. The gate checks selected Windows jobs at PR admission. Merge groups retain
 # static, secret and integration checks. The verifier runs Linux for ordinary groups.
-# Scheduled runs require full Linux and Windows coverage, including the Windows proof.
+# Scheduled and manual runs require full Linux and Windows coverage and the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See

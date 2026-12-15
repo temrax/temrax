@@ -73,8 +73,12 @@ test('isForkPullRequest: only a pull request whose head repository differs is a 
   assert.equal(isForkPullRequest('merge_group', other, REPOSITORY), false);
 });
 
-/** Runs scripts/ci/plan.ts on a merge group of the checkout, with `CI_RUNNER` as given. */
-function runPlan(variable: string | undefined): {
+/** Runs the actual planner at the checkout's commit with the given runner and event. */
+function runPlan(
+  variable: string | undefined,
+  eventName = 'merge_group',
+  ref?: string,
+): {
   status: number | null;
   stdout: string;
   output: string;
@@ -86,15 +90,19 @@ function runPlan(variable: string | undefined): {
     const outputPath = path.join(folder, 'output.txt');
     writeFileSync(
       eventPath,
-      JSON.stringify({
-        merge_group: { head_sha: sha, base_sha: 'd'.repeat(40), base_ref: 'refs/heads/main' },
-      }),
+      JSON.stringify(
+        eventName === 'merge_group'
+          ? {
+              merge_group: { head_sha: sha, base_sha: 'd'.repeat(40), base_ref: 'refs/heads/main' },
+            }
+          : {},
+      ),
     );
     writeFileSync(outputPath, '');
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? '',
       ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot ?? '' } : {}),
-      GITHUB_EVENT_NAME: 'merge_group',
+      GITHUB_EVENT_NAME: eventName,
       GITHUB_EVENT_PATH: eventPath,
       GITHUB_SHA: sha,
       GITHUB_REPOSITORY: REPOSITORY,
@@ -102,6 +110,7 @@ function runPlan(variable: string | undefined): {
       TEMP: folder,
       TMP: folder,
     };
+    if (ref !== undefined) env.GITHUB_REF = ref;
     if (variable !== undefined) env.CI_RUNNER = variable;
     const result = spawnSync(process.execPath, ['scripts/ci/plan.ts'], {
       cwd: ROOT,
@@ -117,6 +126,30 @@ function runPlan(variable: string | undefined): {
     rmSync(folder, { recursive: true, force: true });
   }
 }
+
+test('a manual start writes the scheduled plan with its own event', () => {
+  function outputs(event: string) {
+    const result = runPlan('ubuntu-latest', event, 'refs/heads/main');
+    assert.equal(result.status, 0, result.stdout);
+    const lines = result.output.trim().split('\n');
+    const contract = JSON.parse(lines.shift()!.slice('contract='.length));
+    assert.equal(contract.event, event);
+    assert.equal(contract.linuxTests, null);
+    for (const job of ['test-part', 'windows-test-part', 'windows-proof'])
+      assert.ok(lines.includes(`${job}=true`), job);
+    return { contract: { ...contract, event: undefined }, lines };
+  }
+  assert.deepEqual(outputs('workflow_dispatch'), outputs('schedule'));
+});
+
+test('manual runs cannot post a green gate on another branch, a tag or an unknown ref', () => {
+  for (const ref of ['refs/heads/feature', 'refs/tags/main', 'main', undefined]) {
+    const result = runPlan('ubuntu-latest', 'workflow_dispatch', ref);
+    assert.equal(result.status, 1, String(ref));
+    assert.match(result.stdout, /manual runs require refs\/heads\/main/);
+    assert.equal(result.output, '');
+  }
+});
 
 test('plan.ts writes the runner as the output linux-runner for each allowed value', () => {
   for (const label of ALLOWED) {
