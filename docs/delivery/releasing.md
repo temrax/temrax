@@ -91,8 +91,11 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
   exercise the [full test matrix](merge-queue.md#events).
 - `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
   ready pull request that changes the release tooling listed in its
-  [path filter](../../.github/workflows/release-candidate.yml). Job
-  `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
+  [path filter](../../.github/workflows/release-candidate.yml). On a pull request only, the
+  disposable build checkout uses `<run ID>.0.0` for the packages and their workspace pins.
+  npm checks even a dry run against `latest`, so the run ID goes first. The same npm
+  integrity check and dry run apply. These test builds cannot supply a tag's release evidence.
+  Job `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
   then the workflows and the types; it packs, records the tarball digests in the run summary and
   dry-runs. Job `suite` runs the packed suite on Node 24.12 and 26, and job `windows-install` the
   Windows install proof on both lines. No job requests an OIDC token, reads a secret or uses an
