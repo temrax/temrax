@@ -11,7 +11,7 @@ import { RouterRefusal } from './refusal.ts';
 import { providerDataOf, releasedSecurity, releaseFor } from './release.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
-import { spendLimit } from './spend.ts';
+import { addUsd, spendLimit } from './spend.ts';
 import { OPERATIONS, OUTCOMES, ROUTES, report } from './types.ts';
 import type {
   AttemptRelease,
@@ -537,7 +537,11 @@ export async function dispatch(
     let spend: SpendLimit | undefined;
     if (billing === 'api' && request.budgetUsd !== undefined) {
       if (entry === null) return stopped('budget');
-      spend = spendLimit(entry, request.budgetUsd - spentUsd);
+      const remaining =
+        adapter.id === 'gemini-api'
+          ? addUsd(request.budgetUsd, -spentUsd)
+          : request.budgetUsd - spentUsd;
+      spend = spendLimit(entry, remaining);
     }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
@@ -641,13 +645,15 @@ export async function dispatch(
     const cost = attemptCost(unknown ? null : charged, entry, billing);
     // What the attempt spent: the priced usage, or the adapter's own account when that is higher,
     // as for a response whose usage is missing and counts at its worst case.
-    if (billing === 'api')
-      spentUsd += Math.max(
+    if (billing === 'api') {
+      const debit = Math.max(
         cost.amountPaidUsd ?? cost.apiEquivalentUsd ?? 0,
         reported.spentUsd !== undefined && Number.isFinite(reported.spentUsd)
           ? reported.spentUsd
           : 0,
       );
+      spentUsd = adapter.id === 'gemini-api' ? addUsd(spentUsd, debit) : spentUsd + debit;
+    }
     attempts.push({
       profile: profile.id,
       channel: adapter.id,

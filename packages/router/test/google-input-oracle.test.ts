@@ -2,7 +2,7 @@
 // read rate 0.15 and the output rate 15. No production pricing helper is used.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { call, exercise, first, reply, usage, verdict } from './support/google.ts';
+import { call, carbon, exercise, first, google, reply, usage, verdict } from './support/google.ts';
 import { LIMITS } from './support/jobs.ts';
 
 const budget = (job: number) => ({ request: { limits: { ...LIMITS, budgetUsd: { job } } } });
@@ -118,6 +118,47 @@ test('rounding billed microdollars cannot move an exact total over the ceiling',
   );
   assert.equal(reports[0]!.spentUsd, 0.492368);
   assert.equal(result.status, 'finished');
+});
+
+test('a paid attempt before model fallback leaves exactly the remaining microdollars', async () => {
+  // 100 * 3.75 + 6 * 15 = 465 before the free 503. On the second model
+  // a count of 100 reserves 655860. 108 * 5 + 32768 * 20 costs 655900.
+  for (const ceiling of [0.656365, 0.656364, 0.6563649]) {
+    const { result, requests, reports, answer } = await exercise(
+      [
+        generation(100, 6, [first('a')]),
+        () => Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503 }),
+        () =>
+          Response.json(
+            reply(
+              [verdict],
+              'STOP',
+              {
+                promptTokenCount: 108,
+                candidatesTokenCount: 32768,
+                totalTokenCount: 32876,
+              },
+              carbon,
+            ),
+          ),
+      ],
+      { request: { ...budget(ceiling).request, profiles: [google(), google(carbon)] } },
+    );
+    assert.equal(requests.length, 6);
+    assert.equal(answer.switches[0]?.kind, 'model');
+    assert.deepEqual(
+      reports.map((r) => r.spentUsd),
+      [0.000465, 0.6559],
+    );
+    if (ceiling === 0.656365) {
+      assert.equal(result.status, 'finished');
+      assert.equal(reports[1]!.outcome, 'completed');
+    } else {
+      assert.equal(result.status, 'blocked');
+      assert.equal(result.cause, 'budget_exceeded');
+      assert.equal(reports[1]!.budgetReached, true);
+    }
+  }
 });
 
 test('a count difference never excuses excessive output or inconsistent totals', async () => {

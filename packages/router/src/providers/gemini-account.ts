@@ -1,6 +1,6 @@
 import { readGoogleUsage } from '@temrax/pricing';
 import type { GoogleCharge, GoogleEntry, GoogleTokens } from '@temrax/pricing';
-import { googleSpendUsd, responseBoundUsd, responseUsd } from '../spend.ts';
+import { addUsd, googleSpendUsd, responseBoundUsd, responseUsd } from '../spend.ts';
 import { count, report } from '../types.ts';
 import type { AttemptReport, Outcome, RequestReceipt, SpendLimit } from '../types.ts';
 import { field } from './process.ts';
@@ -23,16 +23,6 @@ function add(total: GoogleTokens, next: GoogleTokens): GoogleTokens | null {
         total.input_tokens_details.cached_tokens + next.input_tokens_details.cached_tokens,
     },
   };
-}
-
-// Standard response prices are rounded up to microdollars. Sum those exactly
-// at the ceiling, without rounding away any finer reservation or tier rate.
-function addUsd(before: number, amount: number): number {
-  const left = Math.round(before * 1e6);
-  const right = Math.round(amount * 1e6);
-  if (left / 1e6 === before && right / 1e6 === amount && Number.isSafeInteger(left + right))
-    return (left + right) / 1e6;
-  return before + amount;
 }
 
 export interface Reservation {

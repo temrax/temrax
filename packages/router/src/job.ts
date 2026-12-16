@@ -11,6 +11,7 @@ import type { FileWorkspaceGuard, QaWrite } from './qa.ts';
 import { RouterRefusal } from './refusal.ts';
 import { dispatchedResult, refusedResult } from './result.ts';
 import type { Binding, ResultHead } from './result.ts';
+import { addUsd } from './spend.ts';
 import type { Billing, ModelProfile, Operation, Outcome, RequestReceipt, Route } from './types.ts';
 import type { BoundRequest } from './view/request.ts';
 
@@ -160,13 +161,11 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   }
 
   let limit: LimitCause | undefined;
-  const spent = dispatched.attempts.reduce(
-    (sum, attempt) =>
-      attempt.billing === 'api'
-        ? sum + (attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0)
-        : sum,
-    0,
-  );
+  const spent = dispatched.attempts.reduce((sum, attempt) => {
+    if (attempt.billing !== 'api') return sum;
+    const debit = attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0;
+    return attempt.channel === 'gemini-api' ? addUsd(sum, debit) : sum + debit;
+  }, 0);
   if (spent > limits.budgetUsd.job) limit = 'budget_exceeded';
   // A job whose deadline passed is late however its last attempt ended, unless the attempt stopped
   // for a reason of its own (a refusal, an invalid answer and the like keep their cause).

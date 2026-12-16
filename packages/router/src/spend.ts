@@ -3,6 +3,22 @@ import type { CostRates, GoogleEntry, GoogleTier, PriceEntry, Usage } from '@tem
 import { count } from './types.ts';
 import type { SpendLimit, SpendRates } from './types.ts';
 
+// Standard Google response prices are rounded up to microdollars. Sum those exactly
+// at the ceiling, without rounding away any finer reservation or tier rate.
+export function addUsd(before: number, amount: number): number {
+  const left = Math.round(before * 1e6);
+  const right = Math.round(amount * 1e6);
+  if (
+    Number.isSafeInteger(left) &&
+    Number.isSafeInteger(right) &&
+    left / 1e6 === before &&
+    right / 1e6 === amount &&
+    Number.isSafeInteger(left + right)
+  )
+    return (left + right) / 1e6;
+  return before + amount;
+}
+
 const highest = (rates: (number | undefined)[]) =>
   Math.max(...rates.filter((rate): rate is number => typeof rate === 'number'));
 
