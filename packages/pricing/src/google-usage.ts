@@ -98,7 +98,10 @@ function readCounts(fields: Fields, inputOnly: boolean): GoogleTokens | 'invalid
   const [prompt, tools, candidates, thoughts] = values;
   if (prompt === undefined) return null;
   if (cached !== undefined && cached > prompt) return 'invalid';
-  if (cached === undefined && prompt !== 0) return null;
+  // Google omits a zero cache count. Charge all input at the uncached bound
+  // unless a modality reports hits without a usable aggregate.
+  const hits = fields.cacheTokensDetails as { tokenCount: number }[] | undefined;
+  if (cached === undefined && hits?.some((item) => item.tokenCount > 0)) return null;
   if (tools === undefined || candidates === undefined || thoughts === undefined) {
     if (!inputOnly) return null;
     // A safety stop only bills input. Keep any independently reported output.

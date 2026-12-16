@@ -37,6 +37,60 @@ const read = (result: Awaited<ReturnType<typeof exercise>>['result']) => {
   return result.attempts[0]!;
 };
 
+test('a read and answer without cache hits retain the full input bound and the raw omissions', async () => {
+  const { result, answer } = await exercise([
+    () =>
+      Response.json(
+        reply([first('a')], 'STOP', {
+          promptTokenCount: 80,
+          candidatesTokenCount: 3,
+          thoughtsTokenCount: 7,
+          totalTokenCount: 90,
+        }),
+      ),
+    () =>
+      Response.json(
+        reply([verdict], 'STOP', {
+          promptTokenCount: 100,
+          candidatesTokenCount: 5,
+          totalTokenCount: 105,
+        }),
+      ),
+  ]);
+  const attempt = read(result);
+  assert.equal(result.status, 'finished');
+  assert.equal(attempt.costCoverage, 'whole');
+  assert.deepEqual(attempt.billableUsage, {
+    inputTokens: 180,
+    cachedInputTokens: 0,
+    outputTokens: 15,
+  });
+  // 180 inputs at 3.75 and 15 outputs at 15 give 900 microdollars.
+  assert.equal(attempt.apiEquivalentCostUsd, 0.0009);
+  assert.equal(attempt.amountPaidUsd, null);
+  assert.deepEqual(
+    answer.requests!.map((item) => item.cachedInput),
+    [null, null],
+  );
+});
+
+test('unresolved cache hits reserve the full amount and prevent a second request', async () => {
+  const native = {
+    promptTokenCount: 80,
+    cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 30 }],
+    candidatesTokenCount: 10,
+    totalTokenCount: 90,
+  };
+  const { result, reports, requests } = await exercise([
+    () => Response.json(reply([first('a')], 'STOP', native)),
+    () => Response.json(reply()),
+  ]);
+  assert.equal(read(result).costCoverage, 'partial');
+  assert.equal(reports[0]!.detail, 'unknown_cost');
+  assert.equal(reports[0]!.spentUsd, 0.491895);
+  assert.equal(requests.length, 2);
+});
+
 test('two paid read rounds then free tokens: measured, billable and paid are three different quantities', async () => {
   const { result, answer, reports } = await exercise([
     round1,

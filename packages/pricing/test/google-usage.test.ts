@@ -65,12 +65,38 @@ test('no total cannot settle missing thoughts or tool prompts, and positive rema
     omit('thoughtsTokenCount', 'totalTokenCount'),
     omit('toolUsePromptTokenCount', 'totalTokenCount'),
     omit('candidatesTokenCount', 'thoughtsTokenCount'),
-    omit('cachedContentTokenCount'),
+    {
+      ...omit('cachedContentTokenCount'),
+      cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 5 }],
+    },
   ]) {
     const usage = readGoogleUsage(value, 'all');
     assert.equal(usage.invalid, false);
     assert.equal(usage.billable, null);
   }
+});
+
+test('an omitted cache counter gives no discount when no cache hits are reported', () => {
+  const fullPrice = { ...measured, input_tokens_details: { cached_tokens: 0 } };
+  for (const details of [
+    {},
+    { cacheTokensDetails: [] },
+    { cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 0 }] },
+  ]) {
+    const usage = { ...omit('cachedContentTokenCount'), ...details };
+    const result = readGoogleUsage(usage, 'all');
+    assert.equal(result.invalid, false);
+    assert.deepEqual(result.measured, fullPrice);
+    assert.deepEqual(result.billable, fullPrice);
+    assert.deepEqual(readGoogleUsage(usage, 'input').billable, { ...fullPrice, output_tokens: 0 });
+    assert.deepEqual(readGoogleUsage(usage, 'free').billable, zero);
+    assert.equal(readGoogleUsage(usage, 'unknown').billable, null);
+  }
+  assert.equal(
+    readGoogleUsage(omit('cachedContentTokenCount', 'thoughtsTokenCount', 'totalTokenCount'), 'all')
+      .billable,
+    null,
+  );
 });
 
 test('a safety stop needs only prompt and cache for the charge, and a free response keeps its measurements', () => {
@@ -97,6 +123,8 @@ test('only nonnegative integers and coherent totals can serve as token evidence'
   const details = { modality: 'TEXT', tokenCount: 120 };
   for (const change of [
     { cachedContentTokenCount: 121 },
+    { cachedContentTokenCount: null },
+    { cachedContentTokenCount: -2 },
     { totalTokenCount: 149 },
     { totalTokenCount: 151 },
     { promptTokenCount: null },
