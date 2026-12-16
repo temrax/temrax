@@ -354,6 +354,7 @@ const TREE: RepositoryTree = {
     'packages/router/test/own-view.test.ts',
     'scripts/test/ci-select.test.ts',
     'test/support-modules.test.mjs',
+    'test/workspace-inputs.test.mjs',
     'scripts/windows-proof/run.ts',
     'scripts/checked-gh.ts',
     'scripts/test/checked-gh.test.ts',

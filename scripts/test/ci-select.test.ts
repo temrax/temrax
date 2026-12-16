@@ -72,11 +72,13 @@ const FILES: Readonly<Record<string, string>> = {
   'scripts/build-package.ts': "copy('LICENSE');\n",
   '.claude/settings.json': '{}\n',
   '.codex/hooks.json': '{}\n',
+  '.agents/hooks.json': '{}\n',
   // A script test that names a settings file in parts.
   'scripts/test/hooks-config.test.ts': "read(path.join(ROOT, '.codex', 'hooks.json'));\n",
   // Tests that read the repository as a whole.
   'packages/router/test/own-view.test.ts': "spawnSync('git', ['ls-files']);\n",
   'test/support-modules.test.mjs': "walk(new URL('../', import.meta.url));\n",
+  'test/workspace-inputs.test.mjs': "execFileSync('git', ['ls-files']);\n",
   'scripts/test/ci-select.test.ts': "execFileSync('git', ['ls-files']);\n",
   'CHANGELOG.md': '## 0.1.0\n',
   // A package test that imports a script: changed script code reaches Windows.
@@ -114,8 +116,7 @@ const PREFLIGHT = ['static', 'secrets'];
 const LINUX = [...PREFLIGHT, 'test-part'];
 const PRODUCT = OBLIGATIONS.filter((name) => name !== 'resources-docker');
 const ALL = 'whole suite';
-// The repository readers: every change outside the packages runs the first; code runs all three.
-const EVERY_FILE = ['packages/router/test/own-view.test.ts'];
+const EVERY_FILE = ['packages/router/test/own-view.test.ts', 'test/workspace-inputs.test.mjs'];
 const CODE_READERS = [
   ...EVERY_FILE,
   'scripts/test/ci-select.test.ts',
@@ -210,6 +211,12 @@ const ROWS: readonly Row[] = [
     changes: ['.claude/settings.json'],
     jobs: LINUX,
     tests: data('scripts/test/guard.test.ts'),
+  },
+  {
+    rule: '2 the session hook selects the repository readers',
+    changes: ['.agents/hooks.json'],
+    jobs: LINUX,
+    tests: data(),
   },
   {
     rule: '2 a settings file a test names in parts',
@@ -528,7 +535,7 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
   for (const folder of needed) assert.ok(DOCKER_PACKAGES.includes(folder), folder);
 });
 
-test('real tree: the settings and delivery table run the preflight and the whole-file reader', () => {
+test('real tree: the settings and delivery table run the preflight and the repository readers', () => {
   const selection = select([SETTINGS, TABLE], REAL);
   assert.deepEqual(
     OBLIGATIONS.filter((name) => selection.jobs[name]),
@@ -539,6 +546,7 @@ test('real tree: the settings and delivery table run the preflight and the whole
     // Named in parts, so that this file does not read as a reader of those tests.
     `${['scripts/test/config-version-oracle', 'test'].join('.')}.ts`,
     `${['scripts/test/queue-gate-wrapper', 'test'].join('.')}.ts`,
+    'test/workspace-inputs.test.mjs',
   ]);
 });
 
