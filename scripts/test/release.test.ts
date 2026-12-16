@@ -837,6 +837,26 @@ function packedCopy(
   return directory;
 }
 
+test('a supervisor tarball needs each Linux target and its pinned bytes', (t) => {
+  const fixture = sourcePackage(t);
+  const source = {
+    ...fixture,
+    manifest: { ...fixture.manifest, name: '@temrax/supervisor' },
+  };
+  const targets = ['dist/keeper-linux-x64', 'dist/keeper-linux-arm64'];
+  const files = [...EXPECTED, ...targets];
+  assert.deepEqual(expectedFiles(source.directory, source.manifest), files.sort());
+  const folder = packedCopy(t, source, files);
+  for (const target of targets) {
+    const changed = checkPacked(folder, source, '0.1.0');
+    assert.ok(changed.includes('missing or changed ' + target.slice('dist/'.length)));
+    rmSync(join(folder, target));
+    assert.ok(
+      checkPacked(folder, source, '0.1.0').includes('@temrax/supervisor: missing ' + target),
+    );
+  }
+});
+
 test('the shipped file list is derived from the sources, and the packed list must equal it', (t) => {
   const source = sourcePackage(t);
   assert.deepEqual(expectedFiles(source.directory, source.manifest), EXPECTED);

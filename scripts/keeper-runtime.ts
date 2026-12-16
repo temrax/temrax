@@ -130,7 +130,7 @@ function publishFile(path: string, bytes: Buffer): void {
 
 /** The pinned archive: from the cache when its digest matches, else downloaded and checked. */
 export async function pinnedArchive(
-  pin: RuntimePin,
+  pin: Pick<RuntimePin, 'archive'>,
   cache: string | undefined,
   fetcher: Fetcher = download,
 ): Promise<Buffer> {
