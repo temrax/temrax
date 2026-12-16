@@ -10,7 +10,7 @@ import type { FileWorkspaceGuard, QaWrite } from './qa.ts';
 import { RouterRefusal } from './refusal.ts';
 import { dispatchedResult, refusedResult } from './result.ts';
 import type { Binding, ResultHead } from './result.ts';
-import type { Billing, ModelProfile, Operation, Outcome, Route } from './types.ts';
+import type { Billing, ModelProfile, Operation, Outcome, RequestReceipt, Route } from './types.ts';
 import type { BoundRequest } from './view/request.ts';
 
 export interface JobRequest {
@@ -56,6 +56,10 @@ export interface JobResult {
   // Per attempt, in order, its profile, channel and billing: result.json version 1 records neither
   // the channel's billing nor a switch, so the caller keeps them in the job record.
   readonly attempts?: readonly JobAttempt[];
+  readonly requests?: readonly (RequestReceipt & {
+    readonly attempt: number;
+    readonly request: number;
+  })[];
   // The router's own message when it refused the job before any call (a missing key names the key
   // and that the job does not switch to the subscription); null otherwise. No secret is in it.
   readonly message?: string | null;
@@ -208,8 +212,13 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
       }
     }
   }
+  const requests = dispatched.attempts.flatMap(
+    ({ accounting }, attempt) =>
+      accounting?.requests?.map((receipt, request) => ({ attempt, request, ...receipt })) ?? [],
+  );
   return {
     result,
+    ...(requests.length ? { requests } : {}),
     text: dispatched.text,
     workspace,
     probeExceptions: dispatched.probeExceptions,

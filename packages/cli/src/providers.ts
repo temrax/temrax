@@ -3,6 +3,7 @@ import {
   claudeCliProvider,
   codexCliProvider,
   coversSubscription,
+  geminiApiProvider,
   nativeLauncher,
   responsesApiProvider,
   wslLauncher,
@@ -140,6 +141,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
       slot: input.nativeJobDirectory,
       codexHome: input.settings.codexHome,
     }));
+  if (providers.has('google')) adapters.push(geminiApiProvider({ transport: input.transport }));
   if (providers.has('openai')) {
     adapters.push(responsesApiProvider({ transport: input.transport }));
     const { codex, launcher, wsl } = input.settings;
