@@ -238,9 +238,10 @@ the command refuses and asks for `--git`.
 ```text
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
+             [--profile <id>] [--authors <file>]
              [--vcs github --gh <file>]
 temrax review run --repository <bare repository> --pull-request <n>
-             --repository-name <owner/name> --role <role> --authors <file>
+             --repository-name <owner/name> --role <role> --authors <file> [--profile <id>]
              --prompt-file <file> --result <new file> [--answer <new file>]
              [--probe-record <new file>] [--operation review|role] [--first-role <role>]
              [--locale en|de]
@@ -278,6 +279,18 @@ for `role`) and plan the round:
 - a round above `review.rounds`: `rounds_exhausted`, without a job.
 
 `status` writes the plan, the role's records and the newest record's answer, and runs no job.
+
+Use `--profile <id>` to run only that profile. It must belong to the role at the target
+base and be eligible for the declared authors. Otherwise the command refuses with
+`profile_not_eligible` before calling a provider. Without a selection the first eligible
+profile runs, with at most one fallback from its provider.
+
+To check an existing record, pass the same `--profile` and `--authors` to `status` as to
+`run`. Both commands compare the supplied profile with the one that produced the answer,
+including after a fallback. Each supplied author declaration must name the same head and set
+of author kinds, families and models. Order and repetitions do not matter. A mismatch with
+a current record returns `record_mismatch` (exit 3) without a job, report or new round.
+Before the first review, `status` needs `--authors` to check family eligibility.
 
 `run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",
 "model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that
