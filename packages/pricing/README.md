@@ -111,14 +111,15 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
 - `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
   reason. It reads each valuation by its exact shape (amounts are `bigint` of at least 0, an exact
   valuation has equal bounds, a gap names a known reason) and throws a `TypeError` for any other.
-  A subtotal adds a `partial_cost` gap, sets `method` to `lower` and leaves `maxNano` unknown.
-  Only guaranteed minima contribute to this lower bound.
+  A subtotal lacks complete billable usage. It adds a `missing_usage` gap, sets `method` to `lower` and leaves `maxNano` unknown.
+  Only guaranteed minima contribute to this lower bound. The report shows the minimum. The short
+  measurement line has no lower-bound format and marks the total unknown with partial coverage.
   Otherwise the method is `upper` when any part asserts only an upper bound (then `minNano` is
   `null`), `interval` when any part is an interval, `exact` otherwise, `null` when nothing was
   valued.
 
 A gap is `{ status: 'gap', reason }`, never an amount of 0: `model_not_in_catalog`,
-`provider_mismatch`, `missing_usage` (no input or output count), `invalid_usage` (a usage or count of
+`provider_mismatch`, `missing_usage` (incomplete measured or billable counts), `invalid_usage` (a usage or count of
 the wrong shape, or parts beyond their totals), `missing_rate` (tokens that hold a count but whose
 rate the catalog does not state, or is not exact at nano precision; a sum above two tier
 thresholds; a catalog entry whose provider, date or tier groups have another shape) and

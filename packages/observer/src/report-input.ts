@@ -32,7 +32,6 @@ const VALUATION_GAPS = [
   'invalid_usage',
   'missing_rate',
   'invalid_amount',
-  'partial_cost',
 ] as const;
 const COLLECT = [
   'collected',

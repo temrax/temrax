@@ -873,7 +873,6 @@ test('a sum keeps gaps beside the amount and never counts them as zero', () => {
       invalid_usage: 0,
       missing_rate: 0,
       invalid_amount: 0,
-      partial_cost: 0,
     },
     method: 'interval',
     minNano: 6_570_000n,

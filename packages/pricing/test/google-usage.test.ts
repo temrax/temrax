@@ -151,7 +151,7 @@ test('the observer keeps a subtotal as a lower bound, even beside an upper-only 
   assert.equal(whole.maxNano, 747000n);
   const total = sumValuations([whole, partial]);
   assert.deepEqual(
-    [total.method, total.maxNano, total.minNano, total.gaps.partial_cost],
+    [total.method, total.maxNano, total.minNano, total.gaps.missing_usage],
     // Remove at most 94 possible writes × 0.75 micro-USD and one rounding step.
     ['lower', null, 675500n, 1],
   );

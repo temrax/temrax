@@ -28,7 +28,6 @@ export type ValuationGap =
   | 'provider_mismatch'
   | 'missing_usage'
   | 'invalid_usage'
-  | 'partial_cost'
   | 'missing_rate'
   | 'invalid_amount';
 
@@ -121,7 +120,6 @@ const EMPTY_GAPS: Readonly<Record<ValuationGap, number>> = Object.freeze({
   provider_mismatch: 0,
   missing_usage: 0,
   invalid_usage: 0,
-  partial_cost: 0,
   missing_rate: 0,
   invalid_amount: 0,
 });
@@ -430,7 +428,7 @@ export function valueAttempt(
     return gap('invalid_usage');
   if (attempt.costCoverage === 'partial') {
     if (entry.provider !== 'google') return gap('invalid_usage');
-    if (recordedUsd === null) return gap('partial_cost');
+    if (recordedUsd === null) return gap('missing_usage');
     const subtotal = toNano(recordedUsd);
     if (subtotal === null || subtotal > bound + RECORDED_STEP) return gap('invalid_amount');
     // The subtotal rounds up and allows writes on every uncached billable token.
@@ -557,7 +555,7 @@ export function sumValuations(valuations: readonly Valuation[]): ValuationTotal 
     valued += 1;
     if (valuation.method === 'lower') {
       lowerParts += 1;
-      gaps.partial_cost += 1;
+      gaps.missing_usage += 1;
       min += valuation.minNano;
       continue;
     }

@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   analyze,
   buildReport,
+  measurementLine,
   renderReport,
   mergedWithRouterApprovalPredicate,
 } from '@temrax/observer';
@@ -92,14 +93,17 @@ for (const coverage of ['whole', 'partial']) {
     });
     const figure = report.deliveries[0]!.cost;
     assert.equal(figure.valued, 1);
+    const line = measurementLine(report, 'example-delivery-7')!;
     if (coverage === 'partial') {
+      assert.ok(line.includes('cost unknown (partial, none, valued 1, gaps missing_usage 1)'));
       assert.deepEqual(
-        [figure.state, figure.method, figure.minUsd, figure.maxUsd, figure.gaps.partial_cost],
+        [figure.state, figure.method, figure.minUsd, figure.maxUsd, figure.gaps.missing_usage],
         // 316 micro-USD less 34 possible write premiums and one rounding step.
         ['partial', 'lower', '0.000289500', null, 1],
       );
       assert.match(renderReport(report), /≥ 0\.0002895 USD/u);
     } else {
+      assert.ok(line.includes('cost ≤ 0.01 USD (known, upper, valued 1, gaps none)'));
       assert.deepEqual(
         [figure.state, figure.method, figure.maxUsd],
         ['known', 'upper', '0.000316000'],

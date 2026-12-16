@@ -820,9 +820,10 @@ const amountLine = (view: AmountView): string => {
   const gaps = Object.entries(view.gaps)
     .map(([reason, count]) => `${reason} ${count}`)
     .join(', ');
-  // The report's own money form: exact, an upper bound or a range, rounded outward to the cent.
-  const amount = view.state === 'unknown' ? 'unknown' : money(view, view.method);
-  return `${amount} (${view.state}, ${view.method ?? 'none'}, valued ${view.valued}, gaps ${gaps || 'none'})`;
+  // The short line cannot express an open upper end. Keep its partial state and gaps.
+  const amount = view.maxUsd === null ? 'unknown' : money(view, view.method);
+  const method = view.method === 'lower' ? 'none' : (view.method ?? 'none');
+  return `${amount} (${view.state}, ${method}, valued ${view.valued}, gaps ${gaps || 'none'})`;
 };
 
 /**
