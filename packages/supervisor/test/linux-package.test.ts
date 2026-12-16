@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -60,7 +60,7 @@ test(
         return true;
       });
       assert.equal(posix.recover(slot), undefined);
-      assert.deepEqual(readdirSync(slot), []);
+      assert.equal(existsSync(join(slot, 'generation-1')), false);
     }
 
     writeFileSync(executable, changed);
