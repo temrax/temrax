@@ -91,14 +91,18 @@ interface Bindings {
   readonly reviews: Map<string, ReviewWitness | null>;
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
+  readonly landingsByHead: Map<string, string | null>;
   readonly accounts?: Set<string>;
   readonly greens: Map<string, Set<string>>;
   awaiting: number;
 }
 
 function bindHead(bindings: Bindings, commit: string, head: string) {
+  // Preserve conflicts in both directions, even if another witness repeats an earlier claim.
   const previous = bindings.heads.get(commit);
   bindings.heads.set(commit, previous === undefined || previous === head ? head : null);
+  const landing = bindings.landingsByHead.get(head);
+  bindings.landingsByHead.set(head, landing === undefined || landing === commit ? commit : null);
 }
 
 function rememberGreen(bindings: Bindings, candidate: string, green: string | null) {
@@ -348,6 +352,7 @@ export async function collectRecords(
     merges,
     reviews: new Map(),
     heads: new Map(),
+    landingsByHead: new Map(),
     greens: new Map(),
     awaiting: 0,
   };
@@ -379,6 +384,13 @@ export async function collectRecords(
     reviews: bindings.reviews,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
+    // Router results name the reviewed head, whereas verification names the landed group.
+    routerDelivery(candidate: string): string | null {
+      const commit = bindings.landingsByHead.get(candidate);
+      if (!commit || bindings.heads.get(commit) !== candidate) return null;
+      const group = groups.get(commit);
+      return group?.head === candidate ? group.delivery : null;
+    },
     queueDelivery(record: TelemetryRecord, candidate: string) {
       const group = groups.get(candidate);
       if (group === undefined) return null;
