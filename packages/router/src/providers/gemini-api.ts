@@ -65,6 +65,7 @@ async function run(
     request.signal?.aborted
       ? ledger.finish('interrupted', 'aborted')
       : ledger.finish('limit_exceeded', 'turn_limit');
+  const budgetStop = () => ledger.finish('limit_exceeded', 'budget', { budgetReached: true });
   const failure = () => (expired() ? halt() : ledger.finish('interrupted', 'connection_lost'));
   const model = 'models/' + request.model;
   const post = async (method: 'countTokens' | 'generateContent', body: string) => {
@@ -131,7 +132,7 @@ async function run(
       const input = count(field(counted.json, 'totalTokens'));
       if (input === undefined) return ledger.finish('invalid_response', 'missing_input_count');
       const reservation = ledger.reserve(input);
-      if (!reservation) return ledger.finish('limit_exceeded', 'budget', { budgetReached: true });
+      if (!reservation) return budgetStop();
       if (expired()) return halt();
       let reply;
       try {
@@ -153,6 +154,7 @@ async function run(
       const response = completion(reply.json);
       const fault = ledger.settle(reservation, field(reply.json, 'usageMetadata'), response.charge);
       if (expired()) return halt();
+      if (fault === 'budget') return budgetStop();
       if (fault === 'reservation_exceeded' || fault === 'unexpected_service_tier')
         return ledger.finish('invalid_response', fault);
       if (response.end) return ledger.finish(response.end.outcome, response.end.detail);

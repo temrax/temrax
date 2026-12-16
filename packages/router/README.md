@@ -259,8 +259,14 @@ outcomes per operation after which the job may switch to the same provider's sub
 
 - `gemini-api` counts the full request with [countTokens](https://aistudio.google.com/api-reference/tokens/count-tokens)
   before each [generateContent](https://aistudio.google.com/api-reference/generate-content/generate-content)
-  call. A call reserves the counted input at the highest input rate and the catalog output limit,
-  including thinking. The adapter requests standard service with `store: false`. The provider's
+  call. The remaining job budget must cover the counted input at the highest input rate and
+  the catalog output limit including thinking. A generation can report more input than the
+  preliminary count, especially after a tool result. The router debits the billable usage
+  once and records the difference. If the charge takes the job over budget, it stops before
+  another read, generation or verdict. An in-flight charge can therefore exceed the budget.
+  Excessive output still blocks the result.
+
+  The adapter requests standard service with `store: false`. The provider's
   abuse monitoring and implicit caching can still apply. Only the released read functions are
   available. The adapter returns model parts and signatures in order and answers each call by ID.
   An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
@@ -271,8 +277,10 @@ outcomes per operation after which the job may switch to the same provider's sub
   service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
   and the applicable tier factor. The CLI writes a receipt per generation alongside the result
   in `<result-file>.requests.jsonl` when that file is available. Each line gives the zero-based
-  attempt and request, counted input, reservation in USD, previous spend in USD, reported cache
-  reads and whether the response exceeded the reservation. It contains no conversation data.
+  attempt and request, preliminary count (`countedInput`), billable input (`billableInput`,
+  null when unknown), reservation in USD, previous spend in USD and reported cache reads.
+  The `exceeded` flag records input above the count or output above the limit. Input variance
+  alone allows a valid verdict. Receipts contain no conversation data.
 
 - `agy-cli` runs a Google review on a marked personal host through the native supervisor.
   The [headless client](https://antigravity.google/docs/cli/headless/) receives the prompt over

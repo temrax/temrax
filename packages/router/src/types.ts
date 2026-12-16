@@ -109,6 +109,7 @@ export type ProbeDiagnostic = {
 // One generation request, with no prompt, answer or model parts.
 export interface RequestReceipt {
   readonly countedInput: number;
+  readonly billableInput: number | null;
   readonly reservationUsd: number;
   readonly accountBeforeUsd: number;
   readonly cachedInput: number | null;

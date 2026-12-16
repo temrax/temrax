@@ -197,17 +197,20 @@ test('a missing finish is uncertain, a present other reason has a known zero bil
   assert.equal(inputOnly.costCoverage, 'whole');
 });
 
-test('an overrun is accounted and marked even if the remaining counters are missing', async () => {
-  for (const [native, minimum] of [
-    [{ ...usage, toolUsePromptTokenCount: 21, totalTokenCount: 111 }, 0.49189875],
-    [{ ...usage, thoughtsTokenCount: 32762, totalTokenCount: 32869 }, 0.49191],
-    [{ promptTokenCount: 101 }, 0.49189875],
+test('excess output and unpriced input still block and consume at least the enlarged reserve', async () => {
+  for (const [native, minimum, reason] of [
+    [
+      { ...usage, thoughtsTokenCount: 32762, totalTokenCount: 32869 },
+      0.49191,
+      'reservation_exceeded',
+    ],
+    [{ promptTokenCount: 101 }, 0.49189875, 'unknown_cost'],
   ] as const) {
     const { reports, requests, result, answer } = await exercise([
       () => Response.json(reply([first('a')], 'STOP', native)),
     ]);
     assert.equal(read(result).outcome, 'invalid_response');
-    assert.equal(reports[0]!.detail, 'reservation_exceeded');
+    assert.equal(reports[0]!.detail, reason);
     assert.ok(reports[0]!.spentUsd! >= minimum);
     assert.equal(answer.requests?.[0]?.exceeded, true);
     assert.equal(requests.length, 2);
