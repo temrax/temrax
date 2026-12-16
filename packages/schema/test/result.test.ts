@@ -45,12 +45,61 @@ for (const decision of decisions) {
   });
 }
 
-test('v1 readers keep the historical examples readable and distinguish future versions', () => {
+test('the reader keeps historical results separate from work and future versions', () => {
   for (const name of ['review', 'qa', 'role', 'refusal']) {
     const historical = historicalExample(name);
     assert.deepEqual(parseResult(historical), JSON.parse(historical));
-    refused(JSON.stringify({ ...JSON.parse(historical), schemaVersion: 2 }), 'unsupported_version');
+    for (const schemaVersion of [2, 4])
+      refused(JSON.stringify({ ...JSON.parse(historical), schemaVersion }), 'unsupported_version');
   }
+});
+
+test('a free response can report tokens without adding to the billable sum', () => {
+  const old = JSON.parse(historicalExample('review'));
+  const usage = { inputTokens: 120, cachedInputTokens: 30, outputTokens: 12 };
+  const zero = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  const attempt = {
+    ...old.attempts[0],
+    channel: 'gemini-api',
+    usage,
+    billableUsage: zero,
+    costCoverage: 'whole',
+    apiEquivalentCostUsd: 0,
+    amountPaidUsd: 0,
+  };
+  const document = { ...old, route: 'api-first', schemaVersion: 3, attempts: [attempt] };
+  assert.deepEqual(parseResult(JSON.stringify(document)), document);
+  const check = (changes: object) =>
+    refused(
+      JSON.stringify({ ...document, attempts: [{ ...attempt, ...changes }] }),
+      'invalid_document',
+    );
+  for (const changes of [
+    { costCoverage: undefined },
+    { costCoverage: 'partial' },
+    { costCoverage: 'unknown' },
+    { channel: 'codex-cli' },
+    { usage: { ...usage, cachedInputTokens: 121 } },
+    { usage: { ...usage, cachedInputTokens: 0.5 } },
+    { usage: { ...usage, extra: 1 } },
+    { billableUsage: undefined },
+    { billableUsage: { ...zero, cachedInputTokens: 1 } },
+    { billableUsage: { ...usage, inputTokens: 121 }, amountPaidUsd: null },
+    { billableUsage: { ...usage, cachedInputTokens: 31 }, amountPaidUsd: null },
+    { billableUsage: { ...usage, cachedInputTokens: 0 }, amountPaidUsd: null },
+    { billableUsage: { ...usage, outputTokens: 13 }, amountPaidUsd: null },
+    { amountPaidUsd: 1 },
+    { requestSha256: 'a'.repeat(64) },
+  ])
+    check(changes);
+  for (const changes of [
+    { route: 'subscription-only' },
+    { schemaVersion: 1 },
+    { attempts: old.attempts },
+    { binding: null },
+    { attempts: [] },
+  ])
+    refused(JSON.stringify({ ...document, ...changes }), 'invalid_document');
 });
 
 test('an unknown keyword, reference or dialect cannot silently weaken the reader', () => {

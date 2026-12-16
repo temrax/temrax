@@ -393,7 +393,7 @@ interop-disabled WSL2 distribution.
 ## Jobs and `result.json`
 
 `runJob(request, context)` runs one job and returns a schema-valid `result.json` value of
-`@temrax/schema` (version 1), the redacted answer text as evidence for the caller, and for `qa`
+[`@temrax/schema`](../schema/README.md) (version 1 or 3), the redacted answer text as evidence for the caller, and for `qa`
 what happened to the workspace. The request carries the job id, operation, route, profiles,
 prompt, the request bound to its view by `bindRequest` from that prompt, image count, limits and
 the **binding** of that view: base, candidate and the hashes of diff, view and request. A binding,

@@ -446,14 +446,8 @@ test('claim 8: the written result.json is read back; an invalid twin and an unkn
   );
 });
 
-test('claim 8: the router never builds a result the schema refuses', async () => {
-  const head = { job: 'invented-job', operation: 'review' as const, route: 'api-first' as const };
-  assert.throws(() => refusedResult(head, null, 'Not A Cause'), TypeError);
-  assert.throws(
-    () => refusedResult(head, { ...binding(), viewSha256: 'not-a-digest' }, 'no_view'),
-    ResultRefusal,
-  );
-  const dispatched = {
+function sampleDispatch() {
+  return {
     status: 'finished' as const,
     route: 'api-first' as const,
     attempts: [
@@ -492,6 +486,16 @@ test('claim 8: the router never builds a result the schema refuses', async () =>
       omissions: [],
     },
   };
+}
+
+test('claim 8: the router never builds a result the schema refuses', async () => {
+  const head = { job: 'invented-job', operation: 'review' as const, route: 'api-first' as const };
+  assert.throws(() => refusedResult(head, null, 'Not A Cause'), TypeError);
+  assert.throws(
+    () => refusedResult(head, { ...binding(), viewSha256: 'not-a-digest' }, 'no_view'),
+    ResultRefusal,
+  );
+  const dispatched = sampleDispatch();
   assert.throws(
     () => dispatchedResult({ head, binding: binding(), dispatched, priceCatalog: null }),
     TypeError,
@@ -503,6 +507,63 @@ test('claim 8: the router never builds a result the schema refuses', async () =>
     priceCatalog: null,
   });
   assert.equal(resultText(result), `${JSON.stringify(result, null, 2)}\n`);
+});
+
+test('the API result keeps the charge separate on both success and interruption', () => {
+  const head = { job: 'api-call', operation: 'review' as const, route: 'api-first' as const };
+  const base = sampleDispatch();
+  const usage = { input_tokens: 32, output_tokens: 14, input_tokens_details: { cached_tokens: 8 } };
+  const attempt = {
+    ...base.attempts[0]!,
+    channel: 'gemini-api',
+    usage,
+    cost: { ...base.attempts[0]!.cost, amountPaidUsd: null },
+    accounting: {
+      billableUsage: { ...usage, input_tokens: 27, output_tokens: 12 },
+      costCoverage: 'whole' as const,
+    },
+  };
+  const input = { head, binding: binding(), priceCatalog: 'toy-price-list' };
+  const clean = dispatchedResult({ ...input, dispatched: { ...base, attempts: [attempt] } });
+  assert.equal(clean.schemaVersion, 3);
+  const [record] = clean.attempts;
+  assert.equal(record.costCoverage, 'whole');
+  assert.deepEqual(record.usage, { inputTokens: 32, outputTokens: 14, cachedInputTokens: 8 });
+  assert.deepEqual(record.billableUsage, {
+    inputTokens: 27,
+    outputTokens: 12,
+    cachedInputTokens: 8,
+  });
+  const stopped = dispatchedResult({
+    ...input,
+    dispatched: {
+      ...base,
+      status: 'stopped',
+      outcome: 'interrupted',
+      text: null,
+      attempts: [
+        {
+          ...attempt,
+          outcome: 'interrupted',
+          accounting: { ...attempt.accounting, costCoverage: 'partial' },
+        },
+      ],
+    },
+  });
+  assert.equal(stopped.schemaVersion, 3);
+  assert.equal(stopped.status, 'blocked');
+  assert.equal(stopped.attempts[0].costCoverage, 'partial');
+  assert.equal(stopped.attempts[0].apiEquivalentCostUsd, record.apiEquivalentCostUsd);
+  for (const changed of [
+    { ...attempt, channel: 'codex-cli' },
+    { ...attempt, usage: { input_tokens: 32, output_tokens: 14 } },
+    { ...attempt, billing: 'subscription' as const },
+    { ...base.attempts[0]!, channel: 'gemini-api' },
+  ])
+    assert.throws(
+      () => dispatchedResult({ ...input, dispatched: { ...base, attempts: [changed] } }),
+      TypeError,
+    );
 });
 
 // ---- Limits and budgets ----
