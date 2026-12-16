@@ -79,10 +79,10 @@ for (const scenario of ['foreign release', 'no key', 'released']) {
                     },
                   ],
                   usageMetadata: {
-                    promptTokenCount: 120,
+                    promptTokenCount: 128,
                     cachedContentTokenCount: 20,
                     candidatesTokenCount: 8,
-                    totalTokenCount: 128,
+                    totalTokenCount: 136,
                   },
                 },
           );
@@ -112,10 +112,11 @@ for (const scenario of ['foreign release', 'no key', 'released']) {
       attempt: 0,
       request: 0,
       countedInput: 120,
+      billableInput: 128,
       reservationUsd: 0.49197,
       accountBeforeUsd: 0,
       cachedInput: 20,
-      exceeded: false,
+      exceeded: true,
     });
   });
 }

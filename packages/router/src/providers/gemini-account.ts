@@ -25,6 +25,16 @@ function add(total: GoogleTokens, next: GoogleTokens): GoogleTokens | null {
   };
 }
 
+// Standard response prices are rounded up to microdollars. Sum those exactly
+// at the ceiling, without rounding away any finer reservation or tier rate.
+function addUsd(before: number, amount: number): number {
+  const left = Math.round(before * 1e6);
+  const right = Math.round(amount * 1e6);
+  if (left / 1e6 === before && right / 1e6 === amount && Number.isSafeInteger(left + right))
+    return (left + right) / 1e6;
+  return before + amount;
+}
+
 export interface Reservation {
   readonly countedInput: number;
   readonly reservationUsd: number;
@@ -49,7 +59,7 @@ export class GoogleAccount {
 
   reserve(countedInput: number): Reservation | null {
     const reservationUsd = responseBoundUsd(this.limit, countedInput, this.entry.maxOutputTokens);
-    if (!(this.spentUsd + reservationUsd <= this.limit.remainingUsd)) return null;
+    if (!(addUsd(this.spentUsd, reservationUsd) <= this.limit.remainingUsd)) return null;
     return { countedInput, reservationUsd };
   }
 
@@ -65,7 +75,8 @@ export class GoogleAccount {
         ? 0
         : (billable?.output_tokens ??
           tokens('candidatesTokenCount') + tokens('thoughtsTokenCount'));
-    const exceeded = input > countedInput || output > this.entry.maxOutputTokens;
+    const outputExceeded = output > this.entry.maxOutputTokens;
+    const exceeded = input > countedInput || outputExceeded;
     const bound = exceeded
       ? responseBoundUsd(
           this.limit,
@@ -75,17 +86,21 @@ export class GoogleAccount {
       : reservationUsd;
     this.requests.push({
       ...reservation,
+      billableInput: billable?.input_tokens ?? null,
       accountBeforeUsd: this.spentUsd,
       cachedInput: count(field(native, 'cachedContentTokenCount')) ?? null,
       exceeded,
     });
     const price = billable ? responseUsd(this.limit, billable) : null;
-    this.spentUsd += googleSpendUsd(
+    // A larger prompt is evidence of a low estimate. Use the reported charge
+    // when known. Unpriced responses still consume the enlarged reservation.
+    const debit = googleSpendUsd(
       this.entry,
       tier,
-      exceeded ? Math.max(price ?? 0, bound) : price,
+      outputExceeded ? Math.max(price ?? 0, bound) : price,
       bound,
     );
+    this.spentUsd = addUsd(this.spentUsd, debit);
     if (price === null || tier !== 'standard') this.partial = true;
     const observed = measured ? add(this.measured ?? zero, measured) : this.measured;
     const billed = billable ? add(this.billable, billable) : this.billable;
@@ -97,9 +112,10 @@ export class GoogleAccount {
     this.billable = billed;
     if (tier !== 'standard') return 'unexpected_service_tier';
     this.standard = billed;
-    if (exceeded) return 'reservation_exceeded';
+    if (outputExceeded) return 'reservation_exceeded';
     if (invalid) return 'invalid_usage';
-    return billable === null || price === null ? 'unknown_cost' : null;
+    if (billable === null || price === null) return 'unknown_cost';
+    return this.spentUsd > this.limit.remainingUsd ? 'budget' : null;
   }
 
   finish(
