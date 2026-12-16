@@ -772,7 +772,9 @@ async function readResults(
         : (bound.get(candidate) ??
           (verify
             ? witnesses.queueDelivery(record, candidate)
-            : witnesses.routerDelivery(candidate)));
+            : work
+              ? null
+              : witnesses.routerDelivery(candidate)));
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
     if (candidate !== null && resolved === null) {

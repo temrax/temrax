@@ -408,8 +408,14 @@ test('a queue head places router costs exactly once after a squash on a newer ba
   assert.equal(other.awaiting, 1);
   assert.deepEqual(router(other), []);
 
+  let firstCost;
   for (let pass = 0; pass < 2; pass++) {
     const reading = await collect([...queue, ...results('approve')]);
+    if (pass === 0) firstCost = reading.delivery.cost;
+    else {
+      assert.equal(reading.line.appended, 0);
+      assert.deepEqual(reading.delivery.cost, firstCost);
+    }
     assert.equal(reading.awaiting, 0);
     // These amounts and the delivery are literal facts of the toy result and Git history.
     const usage = router(reading).flatMap((event) =>
@@ -423,6 +429,63 @@ test('a queue head places router costs exactly once after a squash on a newer ba
     assert.deepEqual(usage, [['TOY.1', 4000]]);
     assert.deepEqual(costs, [['TOY.1', 0.0123]]);
   }
+});
+
+test('a queue head does not place a work result on the same commit', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { world, subject, options } = collect;
+  const work = fixtureObject('router-work-result-v2.json');
+  work.binding.head = subject.head;
+  world.file('results/result.json', JSON.stringify(work));
+  const reading = await collect([
+    ...options.slice(0, 4),
+    '--router-results',
+    join(world.root, 'results'),
+  ]);
+  assert.equal(reading.awaiting, 1);
+});
+
+test('a queue head with incompatible landing claims stays unassigned', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { world, project, options, group, subject } = collect;
+  const args = [...options.slice(0, 4), '--router-results', join(project.runs, 'approve')];
+  const run = (name: string) => JSON.parse(readFileSync(join(world.root, 'queue', name), 'utf8'));
+  const entry = run('queue-run.json');
+  const gate = run('decision.json');
+  const pending = async () => {
+    const reading = await collect(args);
+    assert.equal(reading.awaiting, 1);
+    assert.ok(!reading.events.some((event) => event.source.adapter === 'router-result'));
+  };
+  const moved = structuredClone(entry);
+  moved.entry.last.entry.entry = 'different';
+  world.file('queue/queue-run.json', JSON.stringify(moved));
+  await pending();
+  world.file('queue/queue-run.json', JSON.stringify(entry));
+
+  git(project.repository, null, 'commit', '--allow-empty', '-m', 'TOY.2 Another landing (#12)');
+  const second = git(project.repository, null, 'rev-parse', 'main');
+  // The empty commit has the same tree as its parent. Neither tree is the reviewed tree.
+  function addClaim(folder: string, head: string) {
+    const pair = structuredClone(entry);
+    const decision = structuredClone(gate);
+    const change = { head, base: group, pullRequest: 12 };
+    Object.assign(decision.subject, change);
+    Object.assign(pair, change, { group: second });
+    for (const read of [pair.entry.first, pair.entry.last])
+      Object.assign(read.entry, { pull: 12, head });
+    pair.decision.digest = governanceRecordDigest(
+      parseGovernanceRecord(JSON.stringify(decision), 'gate-decision'),
+    );
+    mkdirSync(join(world.root, 'queue', folder));
+    world.file('queue/' + folder + '/queue-run.json', JSON.stringify(pair));
+    world.file('queue/' + folder + '/decision.json', JSON.stringify(decision));
+  }
+  addClaim('second', subject.head);
+  await pending();
+  // A disagreement about the second landing cannot erase its earlier claim on this head.
+  addClaim('conflict', project.open);
+  await pending();
 });
 
 function baseline(collect: Project) {
