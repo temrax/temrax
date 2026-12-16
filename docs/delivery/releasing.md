@@ -9,8 +9,8 @@ The release set is the CLI package `temrax` and `@temrax/router` with every work
 depend on, through `dependencies` and `optionalDependencies`, in one version (lockstep), each
 internal dependency pinned to that exact version. A package ships `package.json`, its README,
 `dist/LICENSE`, `dist/NOTICE`, and per source module a `.js` and a `.d.ts` file under `dist/src/`,
-plus the JSON files its exports name. No TypeScript source, test or map ships. Only `temrax` has a
-binary, named `temrax`.
+plus the JSON files its exports name. No TypeScript source, test or map ships. Only `temrax` registers
+a command on PATH. The supervisor carries its own Linux helpers.
 
 The one optional dependency is the platform package `@temrax/keeper-win32-x64` of the supervisor
 (record 0017, decision 13 and its amendment of 2026-12-06). npm installs it only on Windows x64
@@ -31,6 +31,16 @@ When every declaration file of both compilers is byte-equal, the package ships t
 build; otherwise it ships the 5.9.3 build, and the build record lists the differing files. The
 record of each package is part of `release.json` and of the dry-run output; for the platform
 package the record names the runtime version and the archive digest instead.
+
+[The Linux build](../../scripts/linux-keeper.ts) uses Zig 0.15.2 to cross-compile the same
+C source for x64 and arm64 with static musl, without build IDs or clock macros. It checks the
+[compiler archive](https://ziglang.org/download/index.json) against the pinned SHA-256 before
+extraction. On a cache miss the build tries two [community mirrors](https://ziglang.org/download/community-mirrors/)
+and then the original download, once each with a 90-second limit. Only matching bytes enter
+the cache. A verified archive can be reused from the temporary directory's `temrax-build`
+folder. The toolchain and musl notices ship in `dist/NOTICE`. Both the build and the extracted
+supervisor tarball must match [the executable pins](../../packages/supervisor/src/posix/linux-pins.ts).
+After a source or compiler change, reproduce both outputs independently before updating those pins.
 
 ## Tooling
 

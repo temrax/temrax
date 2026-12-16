@@ -153,7 +153,7 @@ function wslWorld(t: test.TestContext, shell: string) {
 test('WSL with Windows interop enabled is not qualified and its launcher never runs', async (t) => {
   const { host, wsl, executions } = wslWorld(
     t,
-    `status=enabled\nwindows-registration=WSLInterop\ncc=present\nheaders=present\n${WSL2}\n`,
+    `status=enabled\nwindows-registration=WSLInterop\n${WSL2}\n`,
   );
   const checks: Check[] = [];
   const steps: string[] = [];
@@ -165,11 +165,8 @@ test('WSL with Windows interop enabled is not qualified and its launcher never r
   assert.match(steps[0]!, /Disable Windows interop in the WSL distribution Invented-Linux/u);
 });
 
-test('WSL with interop disabled and a keeper compiler is qualified by its own process tree', async (t) => {
-  const { world, host, wsl, executions } = wslWorld(
-    t,
-    `status=disabled\ncc=present\nheaders=present\n${WSL2}\n`,
-  );
+test('WSL without a compiler and with interop disabled is qualified by its own process tree', async (t) => {
+  const { world, host, wsl, executions } = wslWorld(t, `status=disabled\n${WSL2}\n`);
   const checks: Check[] = [];
   const qualified = await qualifyWsl(host, wsl, checks, [], world.temporary);
   assert.deepEqual(
@@ -183,14 +180,10 @@ test('WSL with interop disabled and a keeper compiler is qualified by its own pr
   assert.equal(executions(), 1);
 });
 
-test('WSL without the keeper compiler or with a variable that reaches Windows is not qualified', async (t) => {
+test('WSL1 and WSL with an interop variable remain unqualified', async (t) => {
   for (const [shell, reason] of [
-    [`status=disabled\ncc=present\n${WSL2}\n`, 'compiler_unavailable'],
-    [
-      `status=disabled\ninterop-variable=set\ncc=present\nheaders=present\n${WSL2}\n`,
-      'windows_interop_enabled',
-    ],
-    ['status=disabled\ncc=present\nheaders=present\nkernel=4.4.0-invented-Microsoft\n', 'not_wsl2'],
+    [`status=disabled\ninterop-variable=set\n${WSL2}\n`, 'windows_interop_enabled'],
+    ['status=disabled\nkernel=4.4.0-invented-Microsoft\n', 'not_wsl2'],
   ] as const) {
     const { host, wsl, executions } = wslWorld(t, shell);
     const checks: Check[] = [];
@@ -746,16 +739,14 @@ test('doctor runs the helper verbs from the artifact the product uses', async (t
 
 test('a helper whose process creation is refused is named by its class; nothing is kept', async (t) => {
   const world = makeWorld(t);
-  // A store of the test's own: Windows has its version and refuses the helper's first verb; Linux
-  // has none and its compiler cannot be started to build one. Both as Node reports a process that
-  // was never created.
+  // Refuse the first invocation of the keeper itself, before publication on Linux.
   freshHelperStore(t);
   if (process.platform === 'win32') provisionCurrentHelper();
   const refused = (file: string, args?: readonly string[]) =>
     process.platform === 'win32'
       ? // The keeper's verb follows `-I -S -B keeper.py`.
         basename(file) === 'python.exe' && args?.[4] === 'birth'
-      : file === 'cc' && args?.[0] !== '-v';
+      : basename(file) === 'keeper' && args?.length === 0;
   const original = childProcess.spawnSync;
   childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
     refused(file, args)
@@ -786,7 +777,7 @@ test('a helper whose process creation is refused is named by its class; nothing 
     failure: { cause: { code: string; call: string } };
   }[];
   assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
-  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'compile');
+  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'verify');
   // The launcher's job was proven never started: its class, not an unconfirmed end, and the
   // disposable folder goes.
   const launcher = find(result, 'native.launcher');

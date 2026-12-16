@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { provisionHelper } from '../artifact.ts';
 import type { HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
+import { linuxKeepers } from './linux-pins.ts';
 import { keeperSource } from './keeper-source.ts';
 
 const flags = ['-x', 'c', '-', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror'];
@@ -40,11 +42,32 @@ export function checkPrivateFolder(folder: string): void {
     throw new Error('not owned by the user alone, or writable by others: ' + folder);
 }
 
-/** The Linux keeper, built from its embedded C source with the local `cc`. */
+// Only contributors running the TypeScript source use cc. Every emitted module
+// needs a pinned binary, even when the package or a store entry is incomplete.
+const source = import.meta.filename.endsWith('.ts');
+const arch = process.arch;
+const pin = arch === 'x64' || arch === 'arm64' ? linuxKeepers[arch] : undefined;
+const binary = new URL(`../../keeper-linux-${arch}`, import.meta.url);
+
+function checkedBytes(path: URL | string): Buffer {
+  if (!pin) throw new Error('unsupported-linux-architecture');
+  if (!lstatSync(path).isFile()) throw new Error('invalid-linux-keeper');
+  const bytes = readFileSync(path);
+  if (createHash('sha256').update(bytes).digest('hex') !== pin)
+    throw new Error('invalid-linux-keeper');
+  return bytes;
+}
+
 export const posixBuilder: HelperBuilder = {
   variant: `linux-${process.arch}`,
   executable: 'keeper',
-  identity: () => JSON.stringify([keeperSource, compilerIdentity(), flags]),
+  ...(source ? {} : { authorised: pin ? [pin] : [] }),
+  identity() {
+    if (source) return JSON.stringify([keeperSource, compilerIdentity(), flags]);
+    // Reject a damaged installation even when the user already has a warm store.
+    checkedBytes(binary);
+    return `static-musl-${pin}`;
+  },
   createFolder: (folder) => {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   },
@@ -53,6 +76,10 @@ export const posixBuilder: HelperBuilder = {
   checkFolder: checkPrivateFolder,
   build(temporary) {
     const output = join(temporary, 'keeper');
+    if (!source) {
+      writeFileSync(output, checkedBytes(binary), { flag: 'wx', mode: 0o700 });
+      return output;
+    }
     const since = Date.now();
     const result = spawnSync('cc', [...flags, '-o', output], {
       input: keeperSource,
@@ -65,6 +92,7 @@ export const posixBuilder: HelperBuilder = {
     return output;
   },
   verify(file) {
+    if (!source) checkedBytes(file);
     // Without a job's arguments the keeper starts nothing and exits with 2.
     const since = Date.now();
     const result = spawnSync(file, [], { encoding: 'utf8', timeout: 5000 });

@@ -81,7 +81,7 @@ export function compareDeclarations(primary: string, reference: string): string[
   });
 }
 
-export function buildPackage(directory: string): BuildRecord {
+export async function buildPackage(directory: string): Promise<BuildRecord> {
   if (dirname(directory) !== packages) throw new Error('Build a workspace package only');
   const primary = primaryCompiler();
   const reference = referenceCompiler();
@@ -95,6 +95,10 @@ export function buildPackage(directory: string): BuildRecord {
     rmSync(output, { recursive: true, force: true });
     cpSync(differing.length === 0 ? built : checked, output, { recursive: true });
     for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
+    if (basename(directory) === 'supervisor') {
+      const { buildLinuxKeepers } = await import('./linux-keeper.ts');
+      await buildLinuxKeepers(output, scratch);
+    }
     const record: BuildRecord = {
       folder: basename(directory),
       checkedWith: primary.version,
@@ -120,5 +124,5 @@ export function buildPackage(directory: string): BuildRecord {
 if (import.meta.main) {
   const directory = process.cwd();
   if (dirname(directory) !== packages) throw new Error('Run prepack from a workspace package');
-  buildPackage(directory);
+  await buildPackage(directory);
 }

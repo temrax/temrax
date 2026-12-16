@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import fs, { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { nativeExecution, UnconfirmedEnd } from '../src/execution.ts';
 import { HelperFailure, recordFirstCause } from '../src/helper.ts';
 import { terminalStates } from '../src/host.ts';
@@ -256,18 +256,19 @@ test(
 );
 
 test(
-  'Linux: a keeper build that cannot start is helper_start_failed and reserves nothing',
+  'Linux: a keeper that cannot start during verification is helper_start_failed and reserves nothing',
   onLinux,
   async (t) => {
     const folder = jobDirectory(t);
     // A store of the test's own: the failed build is recorded there, not in the file's store.
     freshHelperStore(t);
-    const refused = {
+    let executable = '';
+    const refused = () => ({
       record: {
         outcome: 'helper_start_failed',
         cause: {
-          call: 'compile',
-          executable: 'cc',
+          call: 'verify',
+          executable,
           code: 'ENOENT',
           errno: -2,
           status: null,
@@ -277,20 +278,23 @@ test(
         evidence: 'not_offered',
         policy: null,
       },
-    };
+    });
     await assert.rejects(
       injected(
         {
-          spawnSync: (original, file, args, ...rest) =>
-            file === 'cc' && (args as string[])[0] !== '-v'
-              ? refusedSync('cc', 'ENOENT', -2)
-              : (original as Call)(file, args as string[], ...rest),
+          spawnSync: (original, file, args, ...rest) => {
+            if (basename(file) === 'keeper' && (args as string[]).length === 0) {
+              executable = file;
+              return refusedSync(file, 'ENOENT', -2);
+            }
+            return (original as Call)(file, args as string[], ...rest);
+          },
         },
         () => nativeExecution(folder)(job(folder)),
       ),
       (error) => {
         assert.ok(error instanceof HelperFailure);
-        assert.deepEqual(error.record, refused.record);
+        assert.deepEqual(error.record, refused().record);
         return true;
       },
     );
@@ -299,7 +303,7 @@ test(
     // reserves nothing either.
     await assert.rejects(nativeExecution(folder)(job(folder)), (error) => {
       assert.ok(error instanceof HelperFailure);
-      assert.deepEqual(error.record, refused.record);
+      assert.deepEqual(error.record, refused().record);
       return true;
     });
     assert.equal(posix.recover(folder), undefined);

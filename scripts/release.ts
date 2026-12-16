@@ -25,6 +25,7 @@ import { buildPackage, type BuildRecord } from './build-package.ts';
 import type { BuiltPackages } from './built-package-hooks.ts';
 import { install as installRuntime, runtimeProblems } from './keeper-runtime.ts';
 import { checkWorkflows } from './release-workflows.ts';
+import { linuxFiles, linuxProblems } from './linux-keeper.ts';
 
 // Release tooling. Verbs (each builds its own argument vectors; nothing is passed through):
 //   pack --out <dir>              build, pack and check the release set; write <dir>/release.json
@@ -338,6 +339,7 @@ function walk(directory: string, prefix = ''): string[] {
  */
 export function expectedFiles(directory: string, manifest: Manifest): string[] {
   const files = new Set<string>(['package.json', 'dist/LICENSE', 'dist/NOTICE']);
+  if (manifest.name === '@temrax/supervisor') for (const file of linuxFiles) files.add(file);
   for (const name of readdirSync(directory))
     if (/^readme(\.|$)/i.test(name) && statSync(join(directory, name)).isFile()) files.add(name);
   for (const file of walk(join(directory, 'src')))
@@ -403,6 +405,7 @@ export function checkPacked(
   for (const script of INSTALL_SCRIPTS)
     if (packed.scripts?.[script] !== undefined)
       problems.push(`${at}: packed manifest runs the ${script} script on install`);
+  if (at === '@temrax/supervisor') problems.push(...linuxProblems(join(extracted, 'dist')));
   const pins = PLATFORM_PINS.get(at);
   if (pins !== undefined)
     problems.push(...platformContentProblems(extracted, pins).map((line) => `${at}: ${line}`));
@@ -557,7 +560,7 @@ export async function pack(out: string): Promise<ReleaseManifest> {
   for (const entry of set) {
     const pins = PLATFORM_PINS.get(entry.manifest.name);
     const build =
-      pins === undefined ? buildPackage(entry.directory) : await preparePlatform(entry, pins);
+      pins === undefined ? await buildPackage(entry.directory) : await preparePlatform(entry, pins);
     // dist was just built and recorded; packing must not rebuild it behind the record.
     run(
       'pnpm',
