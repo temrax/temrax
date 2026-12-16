@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { installedProblems } from '../release-install.ts';
+import {
+  pendingPackages,
+  RELEASE_ROOTS,
+  type Manifest,
+  type PackedPackage,
+  type ReleaseManifest,
+  type RegistryState,
+  type WorkspacePackage,
+} from '../release.ts';
+
+const registry = 'https://registry.npmjs.org/';
+const fields = ['dependencies', 'optionalDependencies'] as const;
+type Read = (url: string) => Promise<Response>;
+const request: Read = (url) =>
+  fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+interface Version extends Manifest {
+  dist: {
+    integrity: string;
+    tarball: string;
+    attestations?: { provenance?: { predicateType: string } };
+  };
+  _npmUser?: { trustedPublisher?: { id: string } };
+}
+interface PackageRecord {
+  name: string;
+  versions: Record<string, Version>;
+  'dist-tags': { latest: string };
+}
+const trusted = (v: Version) =>
+  v._npmUser?.trustedPublisher?.id === 'github' &&
+  v.dist.attestations?.provenance?.predicateType === 'https://slsa.dev/provenance/v1';
+
+class Delayed extends Error {
+  retryAt = 0;
+}
+
+async function bytes(read: Read, url: string, limit: number) {
+  assert(new URL(url).origin === new URL(registry).origin, 'foreign npm URL');
+  let response: Response;
+  try {
+    response = await read(url);
+  } catch {
+    throw new Delayed('registry transport');
+  }
+  if ([404, 408, 429].includes(response.status) || response.status >= 500) {
+    const error = new Delayed('HTTP ' + response.status);
+    const header = response.headers.get('retry-after');
+    if (header)
+      error.retryAt = /^\d+$/.test(header)
+        ? Date.now() + Number(header) * 1000
+        : Date.parse(header) || 0;
+    await response.body?.cancel();
+    throw error;
+  }
+  assert(
+    response.status === 200 && !response.redirected && response.body,
+    'unexpected registry response ' + response.status,
+  );
+  let size = 0;
+  const parts: Uint8Array[] = [];
+  try {
+    for await (const part of response.body) {
+      size += part.length;
+      assert(size <= limit, 'oversize npm response');
+      parts.push(part);
+    }
+  } catch (error) {
+    if (size > limit) throw error;
+    throw new Delayed('interrupted download');
+  }
+  return Buffer.concat(parts);
+}
+
+async function metadata(name: string, read: Read) {
+  const record = JSON.parse(
+    (await bytes(read, registry + encodeURIComponent(name), 8 * 1024 * 1024)).toString('utf8'),
+  ) as PackageRecord;
+  assert(
+    record.name === name && typeof record['dist-tags'].latest === 'string' && record.versions,
+    'unexpected npm record for ' + name,
+  );
+  return record;
+}
+
+export function checkPins(source: Manifest, packed: Manifest) {
+  let count = 0;
+  for (const field of fields) {
+    const wanted = Object.fromEntries(
+      Object.entries(source[field] ?? {}).map(([name, version]) => {
+        if (version.startsWith('workspace:')) count++;
+        return [name, version.replace(/^workspace:/, '')];
+      }),
+    );
+    assert.deepEqual(packed[field] ?? {}, wanted, source.name + ' has unexpected ' + field);
+  }
+  return count;
+}
+
+// These names first appeared in 0.8.0. Only that transition can use
+// hand-published predecessors. Public metadata cannot prove live permissions.
+const manual = new Set([
+  '@temrax/gate',
+  '@temrax/review',
+  '@temrax/vcs-github',
+  '@temrax/vcs-local',
+]);
+export async function preflight(
+  set: readonly WorkspacePackage[],
+  previous: string,
+  artifact?: ReleaseManifest,
+  read: Read = request,
+) {
+  const before = new Map<string, Version>();
+  const states = new Map<string, RegistryState>();
+  const setup: string[] = [];
+  for (const {
+    manifest: { name, version },
+  } of set) {
+    const record = await metadata(name, read);
+    const prior = record.versions[previous];
+    assert(
+      prior && prior.name === name && prior.version === previous,
+      'publisher onboarding required for ' + name,
+    );
+    if (!trusted(prior)) {
+      assert(
+        previous === '0.8.0' &&
+          manual.has(name) &&
+          !prior._npmUser?.trustedPublisher &&
+          !prior.dist.attestations?.provenance,
+        'unproven publisher for ' + name,
+      );
+      setup.push(name);
+    }
+    before.set(name, prior);
+    const existing = record.versions[version];
+    const latest = record['dist-tags'].latest;
+    assert(
+      latest === previous || (latest === version && existing),
+      'unexpected latest for ' + name,
+    );
+    if (existing)
+      assert(
+        artifact && existing.name === name && existing.version === version,
+        'version already present for ' + name,
+      );
+    states.set(
+      name,
+      existing ? { published: true, integrity: existing.dist.integrity } : { published: false },
+    );
+  }
+  const reached = new Set(RELEASE_ROOTS);
+  for (const name of reached) {
+    const prior = before.get(name);
+    assert(prior, 'removed package ' + name);
+    for (const field of fields)
+      for (const [dependency, pin] of Object.entries(prior[field] ?? {})) {
+        if (dependency.startsWith('@temrax/') || dependency === 'temrax') {
+          assert(pin === previous, 'unexpected predecessor pin');
+          reached.add(dependency);
+        }
+      }
+  }
+  assert.deepEqual(reached, new Set(before.keys()), 'changed release set');
+  const pending = artifact ? pendingPackages(artifact, states).length : set.length;
+  return { setup, pending, present: set.length - pending };
+}
+
+interface Row {
+  name: string;
+  version: string;
+  expected: string;
+  registry?: string;
+  downloaded?: string;
+  latest?: string;
+  provenance?: boolean;
+  github?: boolean;
+  edges?: number;
+  issue?: string;
+}
+const sha512 = (body: Buffer) => 'sha512-' + createHash('sha512').update(body).digest('base64');
+
+async function checkVersion(read: Read, source: Manifest, row: Row) {
+  const record = await metadata(row.name, read);
+  row.latest = record['dist-tags'].latest;
+  const entry = record.versions[row.version];
+  if (!entry) throw new Delayed('version pending');
+  assert(entry.name === row.name && entry.version === row.version, 'unexpected version');
+  row.registry = entry.dist.integrity;
+  assert(row.registry === row.expected, 'integrity conflict');
+  row.edges = checkPins(source, entry);
+  row.provenance =
+    entry.dist.attestations?.provenance?.predicateType === 'https://slsa.dev/provenance/v1';
+  row.github = entry._npmUser?.trustedPublisher?.id === 'github';
+  const expectedURL =
+    registry + row.name + '/-/' + row.name.split('/').at(-1) + '-' + row.version + '.tgz';
+  assert(entry.dist.tarball === expectedURL, 'unexpected tarball URL');
+  row.downloaded = sha512(await bytes(read, entry.dist.tarball, 64 * 1024 * 1024));
+  assert(row.downloaded === row.expected, 'download conflict');
+  if (row.latest !== row.version) {
+    assert(
+      row.latest === '0.0.0-stage' || older(row.latest, row.version),
+      'unexpected latest version',
+    );
+    throw new Delayed('latest pending');
+  }
+  if (!trusted(entry)) row.issue = 'trusted provenance missing';
+}
+
+export function older(left: string, right: string) {
+  if (!/^\d+\.\d+\.\d+$/.test(left)) return false;
+  const values = right.split('.').map(Number);
+  for (const [i, n] of left.split('.').map(Number).entries())
+    if (n !== values[i]) return n < values[i]!;
+  return false;
+}
+
+export async function reconcile(
+  set: readonly WorkspacePackage[],
+  packages: readonly PackedPackage[],
+  until: number,
+  read: Read = request,
+  wait: (ms: number) => Promise<unknown> = sleep,
+) {
+  const rows: Row[] = packages.map((p) => ({
+    name: p.name,
+    version: p.version,
+    expected: p.sha512,
+  }));
+  let pending = rows.map((_, i) => i);
+  let backoff = 10_000;
+  while (pending.length) {
+    const delayed: number[] = [];
+    let retryAt = 0;
+    let conflict = false;
+    for (const index of pending) {
+      const row = rows[index]!;
+      delete row.issue;
+      try {
+        await checkVersion(read, set[index]!.manifest, row);
+      } catch (error) {
+        row.issue = error instanceof Error ? error.message : 'unreadable registry';
+        if (error instanceof Delayed) {
+          delayed.push(index);
+          retryAt = Math.max(retryAt, error.retryAt);
+          if (retryAt > Date.now()) {
+            for (const remaining of pending.slice(pending.indexOf(index) + 1)) {
+              rows[remaining]!.issue = 'waiting for registry';
+              delayed.push(remaining);
+            }
+            break;
+          }
+        } else conflict = true;
+      }
+    }
+    if (!delayed.length || conflict) break;
+    const pause = Math.max(
+      retryAt - Date.now(),
+      Math.min(60_000, backoff + Math.floor(Math.random() * 1000)),
+    );
+    if (Date.now() + pause >= until) break;
+    await wait(pause);
+    backoff = Math.min(60_000, backoff * 2);
+    pending = delayed;
+  }
+  return rows;
+}
+
+// Only npm runs. Do not inherit the operator's npm configuration or execute
+// lifecycle scripts, the installed CLI or any package binary.
+export function install(packages: readonly PackedPackage[]) {
+  assert(
+    process.platform === 'win32' && process.arch === 'x64',
+    'Windows x64 required for registry installation',
+  );
+  const cli = packages.find((p) => p.name === 'temrax');
+  assert(cli && /^\d+\.\d+\.\d+$/.test(cli.version), 'missing CLI version');
+  const project = mkdtempSync(join(tmpdir(), 'release-install-'));
+  try {
+    writeFileSync(
+      join(project, 'package.json'),
+      JSON.stringify({ name: 'release-consumer', private: true }),
+    );
+    const npm = join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    for (const command of [
+      ['install', '--save-exact', '--include=optional', 'temrax@' + cli.version],
+      ['ls', '--all'],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          npm,
+          ...command,
+          '--ignore-scripts',
+          '--no-audit',
+          '--no-fund',
+          '--registry=' + registry,
+          '--cache=cache',
+          '--userconfig=empty-user.ini',
+          '--globalconfig=empty-global.ini',
+        ],
+        {
+          cwd: project,
+          timeout: 180_000,
+          env: {
+            SystemRoot: process.env.SystemRoot,
+            PATH: dirname(process.execPath),
+            TEMP: project,
+            TMP: project,
+            USERPROFILE: project,
+            HOME: project,
+            APPDATA: project,
+            LOCALAPPDATA: project,
+          },
+        },
+      );
+      assert(result.status === 0, 'npm ' + command[0] + ' failed');
+    }
+    const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { version: string; integrity: string; resolved: string }>;
+    };
+    for (const pkg of packages) {
+      const installed = lock.packages['node_modules/' + pkg.name];
+      assert(
+        installed &&
+          installed.version === pkg.version &&
+          installed.integrity === pkg.sha512 &&
+          installed.resolved.startsWith(registry),
+        'lock mismatch at ' + pkg.name,
+      );
+    }
+    assert.deepEqual(installedProblems(project, packages), [], 'installed contents differ');
+    return 'Windows x64 install and npm ls passed';
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+}
