@@ -10,7 +10,7 @@ import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
 export type Binding = Exclude<Result['binding'], null>;
 type SchemaAttempt = Result['attempts'][number];
 type SchemaOutcome = SchemaAttempt['outcome'];
-type LegacyChannel = Exclude<SchemaAttempt['channel'], 'gemini-api'>;
+type LegacyChannel = Exclude<SchemaAttempt['channel'], 'gemini-api' | 'agy-cli'>;
 
 // The attempt outcome of the result schema for each router outcome. The six outcomes the schema
 // lacks are stops, never switch reasons, so they are always the last attempt; the result's cause
@@ -84,6 +84,20 @@ function attemptOf(
     apiEquivalentCostUsd: amount(record.cost.apiEquivalentUsd),
   };
   const { channel, accounting, cost } = record;
+  if (channel === 'agy-cli') {
+    if (record.billing !== 'subscription' || accounting || cost.amountPaidUsd !== null)
+      throw new TypeError('result: invalid subscription accounting');
+    const usage = record.usage === null ? null : cachedUsage(record.usage);
+    return {
+      ...facts,
+      channel,
+      usage,
+      // The token basis for the equivalent API price, never an actual subscription charge.
+      billableUsage: usage ?? { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+      costCoverage: usage ? 'whole' : 'partial',
+      amountPaidUsd: null,
+    };
+  }
   if (channel === 'gemini-api') {
     if (
       record.billing !== 'api' ||
@@ -192,7 +206,11 @@ export function dispatchedResult(input: DispatchedInput): Result {
       index === records.length - 1 ? lastOutcome(record) : SCHEMA_OUTCOME[record.outcome],
     ),
   );
-  const schemaVersion = attempts.some((attempt) => attempt.channel === 'gemini-api') ? 3 : 1;
+  const schemaVersion = attempts.some(
+    (attempt) => attempt.channel === 'gemini-api' || attempt.channel === 'agy-cli',
+  )
+    ? 3
+    : 1;
   if (!blocked) {
     if (reading === null || !('fields' in reading)) throw new Error('unreachable');
     return checked({

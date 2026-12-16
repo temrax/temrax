@@ -56,3 +56,38 @@ test('one unavailable API attempt may precede a result, a billing refusal may no
   refused(record([unavailable, unavailable, attempt]));
   refused(record([unavailable, { ...attempt, sentViewSha256: 'f'.repeat(64) }]));
 });
+
+test('only the permitted Google billing and fallback chains can end in a review verdict', () => {
+  const api = { ...attempt, outcome: 'completed' };
+  const down = { ...api, outcome: 'unavailable' };
+  const empty = { ...api, outcome: 'credit_exhausted' };
+  const sub = { ...api, channel: 'agy-cli', amountPaidUsd: null, billableUsage: api.usage };
+  const plan = (items: unknown[]) =>
+    JSON.stringify({ ...review, schemaVersion: 3, route: 'subscription-only', attempts: items });
+  for (const valid of [
+    plan([sub]),
+    record([empty, sub]),
+    record([{ ...empty, outcome: 'spending_limit' }, sub]),
+    record([down, empty, sub]),
+  ])
+    assert.deepEqual(parseResult(valid), JSON.parse(valid));
+  for (const chain of [
+    [sub],
+    [empty, api],
+    [down, sub],
+    [empty, sub, api],
+    [empty, empty, sub],
+    [down, down, api],
+  ])
+    refused(record(chain));
+  for (const change of [
+    { model: 'other' },
+    { effort: 'different' },
+    { amountPaidUsd: 0 },
+    { costCoverage: 'partial' },
+    { usage: null },
+    { billableUsage: api.billableUsage },
+  ])
+    refused(record([empty, { ...sub, ...change }]));
+  for (const chain of [[api], [empty, sub], [sub, sub]]) refused(plan(chain));
+});

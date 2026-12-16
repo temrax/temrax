@@ -13,6 +13,7 @@ const maximumResultBytes = 1024 * 1024;
 // The channels that start a command-line client; the router runs its read-profile probe before the
 // first start of each of them in a job.
 const CLI_CHANNELS: ReadonlySet<Result['attempts'][number]['channel']> = new Set([
+  'agy-cli',
   'claude-cli',
   'codex-cli',
 ]);
@@ -23,7 +24,6 @@ const CLI_CHANNELS: ReadonlySet<Result['attempts'][number]['channel']> = new Set
  * it). Result version 1 records no probe cost, so each is a cost gap.
  */
 export function probeGates(result: Result): number {
-  if (result.schemaVersion === 3) return 0;
   const started = new Set(
     result.attempts
       .map((attempt) => attempt.channel)

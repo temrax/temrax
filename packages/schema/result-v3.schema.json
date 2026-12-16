@@ -13,7 +13,7 @@
       "enum": ["review", "qa", "role"]
     },
     "route": {
-      "const": "api-first"
+      "enum": ["api-first", "subscription-only"]
     },
     "status": {
       "enum": ["finished", "blocked"]
@@ -27,7 +27,7 @@
         "$ref": "#/$defs/attempt"
       },
       "minItems": 1,
-      "maxItems": 2
+      "maxItems": 3
     },
     "verdictLine": {
       "enum": ["VERDICT: APPROVE", "VERDICT: REQUEST_CHANGES"]
@@ -196,7 +196,7 @@
           "$ref": "#/$defs/text"
         },
         "channel": {
-          "const": "gemini-api"
+          "enum": ["gemini-api", "agy-cli"]
         },
         "outcome": {
           "enum": [

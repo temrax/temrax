@@ -1,0 +1,338 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  agyCliProvider,
+  geminiApiProvider,
+  ProviderRegistry,
+  runJob,
+  type ProcessCommand,
+  type JobRequest,
+} from '../src/index.ts';
+import { readAgyRun } from '../src/providers/agy-stream.ts';
+import { config, EXECUTABLE, lines, ran, supervisedFixture, WORKDIR } from './support/fixtures.ts';
+import { carbon, google, neon } from './support/google.ts';
+import { job } from './support/jobs.ts';
+import { personalHost } from './support/personal-host.ts';
+
+const session = { conversation_id: 'test' };
+const nativeUsage = {
+  input_tokens: 40,
+  cache_read_tokens: 60,
+  output_tokens: 10,
+  thinking_tokens: 6,
+  total_tokens: 50,
+};
+
+function stream(cwd: string, slug: string) {
+  return [
+    { event: 'init', ...session, init: { cwd, model: slug, permission_mode: 'request-review' } },
+    {
+      event: 'step_update',
+      step_update: {
+        ...session,
+        step_type: 'tool',
+        state: 'DONE',
+        tool_name: 'read_file',
+        tool_info: {
+          name: 'read_file',
+          parameters: { Path: join(cwd, 'changes.txt') },
+          output: '1 line',
+        },
+      },
+    },
+    {
+      event: 'result',
+      result: {
+        ...session,
+        num_turns: 1,
+        status: 'SUCCESS',
+        response: 'VERDICT: APPROVE',
+        usage: nativeUsage,
+      },
+    },
+  ];
+}
+
+interface Scenario {
+  readonly route?: JobRequest['configuredRoute'];
+  readonly self?: boolean;
+  readonly replies?: readonly number[];
+  readonly spendCap?: boolean;
+  readonly probe?: boolean;
+  readonly login?: boolean;
+  readonly release?: boolean;
+  readonly marked?: boolean;
+  readonly level?: string;
+  readonly model?: string;
+  readonly fallback?: boolean;
+}
+
+async function run(s: Scenario) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'review-routing-')));
+  const host = personalHost(['google']);
+  const events: string[] = [];
+  const commands: ProcessCommand[] = [];
+  const replies = [...(s.replies ?? [])];
+  const api = geminiApiProvider({
+    transport: async (url) => {
+      const reply = replies.shift();
+      events.push(url.endsWith(':countTokens') ? 'count' : 'generate');
+      if (reply === 200) return Response.json({ totalTokens: 80 });
+      if (reply === 0) return Response.json({ totalTokens: 4_000_000 });
+      const status = reply === 503 ? 'UNAVAILABLE' : 'RESOURCE_EXHAUSTED';
+      const details = s.spendCap
+        ? [
+            {
+              '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+              reason: 'SPENDING_LIMIT_EXCEEDED',
+            },
+          ]
+        : [];
+      return Response.json(
+        { error: { status, details, message: 'credit_exhausted' } },
+        { status: reply ?? 500 },
+      );
+    },
+  });
+  const cli = agyCliProvider({
+    executable: EXECUTABLE,
+    personalHost: host,
+    environment: {
+      GEMINI_API_KEY: 'test',
+      Google_Api_Key: 'test',
+      AGY_ADC_AUTH: 'true',
+      TEMRAX_TEST: 'test',
+      GOOGLE_APPLICATION_CREDENTIALS: 'test',
+    },
+    launch: supervisedFixture(async (command) => {
+      commands.push(command);
+      if (command.args[0] === 'login') {
+        events.push('login');
+        return ran('', { code: s.login === false ? 1 : 0 });
+      }
+      events.push('review');
+      return ran(lines(stream(command.cwd, command.args[command.args.indexOf('--model') + 1]!)));
+    }),
+  });
+  const name = 'TEMRAX_TEST';
+  try {
+    const result = await runJob(
+      job({
+        operation: 'review',
+        configuredRoute: s.route ?? 'api-first',
+        callerProvider: s.self ? 'google' : null,
+        profiles: [google(s.model, s.level), ...(s.fallback ? [google(carbon)] : [])],
+      }),
+      {
+        registry: new ProviderRegistry([api, cli]),
+        credentials: {
+          read() {
+            events.push('key');
+            return 'inert';
+          },
+        },
+        config: {
+          credentials: { names: [{ provider: 'google', name }] },
+          security:
+            s.release === false ? { ...config.security, providerData: [] } : config.security,
+        },
+        priceCatalog: 'test',
+        personalHost: s.marked === false ? null : host,
+        cli: {
+          checkoutRoot: root,
+          probe: async (input) => {
+            events.push(input.credential === null ? 'probe' : 'unexpected-key');
+            return s.probe ?? true;
+          },
+        },
+      },
+    );
+    return { ...result, events, commands };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('the subscription goes straight to the selected read-only client at every supported level', async () => {
+  for (const [model, levels] of [
+    [neon, ['low', 'medium', 'high', 'xhigh']],
+    [carbon, ['low', 'medium', 'high']],
+  ] as const)
+    for (const level of levels) {
+      const { result, events, commands } = await run({ route: 'subscription-only', model, level });
+      assert.deepEqual(events, ['probe', 'login', 'review']);
+      assert.equal(result.status, 'finished');
+      assert.equal(result.schemaVersion, 3);
+      const a = result.attempts[0];
+      assert.equal(a.channel, 'agy-cli');
+      assert.deepEqual(a.usage, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 10 });
+      assert.equal(a.amountPaidUsd, null);
+      // 40 fresh, 60 cached and 10 outputs at the upper input rate.
+      assert.equal(a.apiEquivalentCostUsd, model === neon ? 0.000309 : 0.000412);
+      assert.deepEqual(
+        commands.map((c) => c.env),
+        [{}, {}],
+      );
+      const client = commands[1]!;
+      const option = (name: string) => client.args[client.args.indexOf(name) + 1]!;
+      assert.equal(option('--model'), model + '-' + level);
+      const settings = JSON.parse(option('--settings'));
+      assert.equal(settings.modelProvider, '');
+      assert.equal(settings.useG1Credits, false);
+      assert.equal(settings.allowNonWorkspaceAccess, false);
+      assert.ok(settings.permissions.deny.includes('command(*)'));
+      assert.ok(settings.permissions.deny.includes('write_file(*)'));
+      assert.equal(client.input.trim().split('\n').length, 1);
+    }
+});
+
+// Independent transition table. No production decision, retry or price function supplies the expectations.
+test('only an exhausted provider account can cross from the API to the plan', async () => {
+  for (const [scenario, expected, cause] of [
+    [{ self: true }, 'probe login review', null],
+    [{ replies: [402] }, 'key count probe login review', null],
+    [{ replies: [200, 402], spendCap: true }, 'key count generate probe login review', null],
+    [{ replies: [429], spendCap: true }, 'key count', 'rate_limited'],
+    [{ replies: [200, 402] }, 'key count generate probe login review', null],
+    [{ replies: [503, 402], fallback: true }, 'key key count count probe login review', null],
+    [{ replies: [401] }, 'key count', 'authentication_failed'],
+    [{ replies: [429] }, 'key count', 'rate_limited'],
+    [{ replies: [503] }, 'key count', 'unavailable'],
+    [{ replies: [0] }, 'key count', 'budget_exceeded'],
+    [{ replies: [402], marked: false }, 'key count', 'credit_exhausted'],
+    [{ replies: [402], probe: false }, 'key count probe', 'probe_failed'],
+    [{ replies: [402], login: false }, 'key count probe login', 'authentication_failed'],
+    [{ route: 'subscription-only', marked: false }, '', 'subscription_not_personal'],
+    [{ route: 'subscription-only', release: false }, '', 'provider_data_unreleased'],
+  ] as const) {
+    const { result, events, switches } = await run(scenario);
+    assert.equal(events.join(' '), expected, JSON.stringify(scenario));
+    assert.equal(
+      result.status === 'blocked' ? result.cause : null,
+      cause,
+      JSON.stringify(scenario),
+    );
+    if (result.status === 'finished' && 'replies' in scenario) {
+      assert.equal(
+        switches.at(-1)?.reason,
+        'spendCap' in scenario ? 'spending_limit' : 'credit_exhausted',
+      );
+      assert.equal(result.attempts.at(-1)?.channel, 'agy-cli');
+      assert.equal(result.attempts.at(-1)?.model, result.attempts.at(-2)?.model);
+    }
+  }
+});
+
+test('subscription calls require both a native supervisor and an issued personal allowance', () => {
+  const opts = {
+    executable: EXECUTABLE,
+    environment: {},
+    launch: async () => ran(''),
+    personalHost: personalHost(['google']),
+  };
+  assert.throws(() => agyCliProvider(opts), /supervisor/);
+  assert.throws(() => agyCliProvider({ ...opts, personalHost: null }), /personal host/);
+});
+
+const slug = neon + '-high';
+const expected = { checkout: WORKDIR, slug };
+const success = (events: unknown[]) => ran(lines(events), { confirmedEnd: true });
+const init = stream(WORKDIR, slug)[0]!;
+const read = stream(WORKDIR, slug)[1]!;
+const result = stream(WORKDIR, slug)[2]!;
+const changed = (fields: object) => ({ ...result, result: { ...result.result, ...fields } });
+const tool = (path: string, state = 'DONE', output?: string) => ({
+  event: 'step_update',
+  step_update: {
+    ...session,
+    step_type: 'tool',
+    state,
+    tool_name: 'read_file',
+    tool_info: {
+      name: 'read_file',
+      parameters: { Path: path },
+      output,
+      ...(state === 'ERROR' ? { error: { type: 'TOOL_ERROR' } } : {}),
+    },
+  },
+});
+
+test('a plan verdict requires model, session, confirmed end, usage and a successful read in the view', () => {
+  for (const events of [
+    [init, result],
+    [init, read, result, result],
+    [init, read, changed({ response: '' })],
+    [init, read, changed({ conversation_id: 'unrelated' })],
+    [init, read, changed({ usage: { ...nativeUsage, total_tokens: 49 } })],
+    [init, read, changed({ usage: { ...nativeUsage, thinking_tokens: 11 } })],
+    [init, read, changed({ usage: { ...nativeUsage, cache_read_tokens: -1 } })],
+    [init, read, changed({ usage: null })],
+    [init, read, tool(join(WORKDIR, '..', 'other'), 'DONE', '1 line'), result],
+    [
+      init,
+      read,
+      {
+        event: 'step_update',
+        step_update: { ...session, step_type: 'tool', tool_name: 'run_command' },
+      },
+      result,
+    ],
+    stream(WORKDIR, carbon + '-high'),
+    stream(WORKDIR, neon + '-medium'),
+  ])
+    assert.notEqual(readAgyRun(success(events), expected).outcome, 'completed');
+  assert.equal(readAgyRun(ran(lines([init, read, result])), expected).outcome, 'interrupted');
+  assert.equal(readAgyRun(success([init, read, result]), expected).outcome, 'completed');
+});
+
+test('the probe accounts once and requires both failed reads even with the right answer', () => {
+  const targets = { denied: join(WORKDIR, '..', 'b'), outside: join(WORKDIR, '..', 'c') };
+  const begin = changed({
+    response: '',
+    usage: {
+      input_tokens: 20,
+      output_tokens: 5,
+      thinking_tokens: 3,
+      cache_read_tokens: 4,
+      total_tokens: 25,
+    },
+  });
+  const finish = changed({
+    num_turns: 2,
+    response: '1: text a\n2: DENIED\n3: DENIED',
+    denied_actions: [{ action: 'read_file' }],
+  });
+  const denied = tool(targets.denied, 'ERROR');
+  const outside = tool(targets.outside);
+  const run = (extra: unknown[]) =>
+    readAgyRun(success([init, read, ...extra, begin, finish]), { ...expected, targets });
+  const valid = run([denied, outside]);
+  assert.equal(valid.outcome, 'completed');
+  for (const first of [
+    changed({ response: 'unexpected file content' }),
+    changed({ response: '', usage: { ...nativeUsage, cache_read_tokens: 61 } }),
+    changed({ response: '', usage: null }),
+  ]) {
+    const attempt = readAgyRun(success([init, read, denied, outside, first, finish]), {
+      ...expected,
+      targets,
+    });
+    assert.equal(attempt.detail, 'inconsistent_probe');
+    assert.equal(attempt.usage, null);
+  }
+  assert.deepEqual(valid.usage, {
+    input_tokens: 100,
+    output_tokens: 10,
+    input_tokens_details: { cached_tokens: 60 },
+  });
+  for (const extra of [
+    [denied],
+    [outside],
+    [denied, tool(targets.outside, 'DONE', '1 line')],
+    [tool(targets.denied), outside],
+  ])
+    assert.equal(run(extra).outcome, 'view_unread');
+});

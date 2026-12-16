@@ -43,7 +43,46 @@ function consistentCharge(
   );
 }
 
+type GoogleResult = Extract<Result, { schemaVersion: 3 }>;
+type GoogleAttempt = GoogleResult['attempts'][number];
+
+function subscriptionCharge(attempt: GoogleAttempt): boolean {
+  const { usage, billableUsage, apiEquivalentCostUsd, amountPaidUsd, costCoverage } = attempt;
+  if (amountPaidUsd !== null) return false;
+  if (!usage)
+    return (
+      attempt.outcome !== 'completed' && costCoverage === 'partial' && apiEquivalentCostUsd === null
+    );
+  return (
+    costCoverage === 'whole' &&
+    usage.inputTokens === billableUsage.inputTokens &&
+    usage.cachedInputTokens === billableUsage.cachedInputTokens &&
+    usage.outputTokens === billableUsage.outputTokens
+  );
+}
+
+// At most one API fallback and one change of billing. A plan call is terminal
+// and must keep the model and effort of the refused request.
+function googleChain(result: GoogleResult): boolean {
+  const { attempts, route } = result;
+  if ((route === 'subscription-only') !== (attempts[0].channel === 'agy-cli')) return false;
+  return attempts.every((attempt, index) => {
+    if (!consistentCharge(attempt)) return false;
+    const next = attempts[index + 1];
+    if (attempt.channel === 'agy-cli')
+      return result.operation === 'review' && !next && subscriptionCharge(attempt);
+    if (!next) return true;
+    if (next.channel === 'gemini-api') return index === 0 && attempt.outcome === 'unavailable';
+    return (
+      (attempt.outcome === 'credit_exhausted' || attempt.outcome === 'spending_limit') &&
+      next.model === attempt.model &&
+      next.effort === attempt.effort
+    );
+  });
+}
+
 function hasConsistentEvidence(result: Result): boolean {
+  if (result.schemaVersion === 3 && !googleChain(result)) return false;
   const { binding, attempts } = result;
   if (!binding) return true; // The schema allows only an empty pre-dispatch refusal here.
   if (binding.base.length !== binding.candidate.length) return false;
@@ -53,10 +92,8 @@ function hasConsistentEvidence(result: Result): boolean {
       attempt.requestSha256 !== binding.requestSha256
     )
       return false;
-    if (attempt.channel === 'gemini-api' && !consistentCharge(attempt)) return false;
     if (index === attempts.length - 1)
       return (attempt.outcome === 'completed') === (result.status === 'finished');
-    if (attempt.channel === 'gemini-api') return attempt.outcome === 'unavailable';
     return ['unavailable', 'credit_exhausted', 'spending_limit'].includes(attempt.outcome);
   });
 }

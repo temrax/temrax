@@ -266,7 +266,7 @@ test('no count or interrupted count never reaches generation', async () => {
   }
 });
 
-test('402 stops with both fallbacks present; only typed 503 can try another API model', async () => {
+test('402 stops without a host mark and only typed 503 can try another API model', async () => {
   for (const [status, code, cause] of [
     [402, 'RESOURCE_EXHAUSTED', 'credit_exhausted'],
     [402, 'OTHER', 'invalid_response'],
@@ -281,7 +281,10 @@ test('402 stops with both fallbacks present; only typed 503 can try another API 
   ] as const) {
     const { result, subscriptions, answer, requests } = await exercise(
       [http(status, code), () => Response.json(reply([verdict], 'STOP', usage, carbon))],
-      { request: { profiles: [google(), google(carbon)] } },
+      {
+        unmarked: status === 402 && code === 'RESOURCE_EXHAUSTED',
+        request: { profiles: [google(), google(carbon)] },
+      },
     );
     assert.equal(subscriptions, 0);
     assert.equal(requests.length, cause ? 2 : 4);

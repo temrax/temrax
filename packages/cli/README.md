@@ -96,7 +96,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
              [--probe-record <new file>] [--read-confinement strict|non-strict]
              [--operation review|role] [--route api-first|subscription-only]
              [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
-             [--claude <file>] [--codex <file>] [--codex-home <dir>] [--launcher native|wsl]
+             [--claude <file>] [--codex <file>] [--agy <file>] [--codex-home <dir>] [--launcher native|wsl]
              [--wsl-distribution <name> --wsl-node <path> --wsl-bridge <path> --wsl-slot <path>
               [--wsl-codex-home <path>] [--wsl-executable <file>]]
 ```
@@ -118,8 +118,14 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    that embeds a raw diff or withheld content is refused before any call (`request_refused`); so is
    an operation whose required items are withheld (`view_incomplete`).
 5. **Adapters**: the Responses API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
-   the Claude CLI (`--claude`) under API and subscription billing on the native launcher. A CLI
-   whose path is not given is not registered; a job that needs it is refused (`route_unsupported`).
+   the Claude CLI (`--claude`) under API and subscription billing on the native launcher,
+   and the Google API with the native Antigravity CLI (`--agy`) for personal subscriptions.
+   Pass an absolute executable path. For Google on Windows the default is the installed
+   `AppData/Local/agy/bin/agy.exe` under the user's home. The router never searches PATH.
+   Sign in with the plan and include `google` in the personal host mark. The
+   `subscription-only` route starts directly on the plan. The `api-first` route can switch on
+   a provider billing refusal. Both routes require the base's Google review release.
+   Without a usable client a required CLI route is blocked.
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
    temporary folders, search path, locale); the adapters remove account and key variables once
    more, and a child under API billing gets its one key.

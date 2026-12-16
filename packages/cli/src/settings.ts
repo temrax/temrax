@@ -11,6 +11,7 @@ import type { ClientSettings } from './providers.ts';
 export const CLIENT_OPTIONS: OptionSpec = {
   '--git': 'value',
   '--claude': 'value',
+  '--agy': 'value',
   '--codex': 'value',
   '--codex-home': 'value',
   '--launcher': 'value',
@@ -102,10 +103,13 @@ export function clientSettings(
   const wsl = wslSettings(host, options);
   if (launcher === 'wsl' && wsl === null)
     throw new CliRefusal('missing_option', `the wsl launcher needs ${WSL_OPTIONS.join(', ')}`);
+  const agy = options.value('--agy');
   const claude = options.value('--claude');
   const codex = options.value('--codex');
   return {
     launcher,
+    agy: agy === undefined ? undefined : hostPath(host, agy, '--agy'),
+    agyHome: host.platform === 'win32' ? host.home : undefined,
     claude: claude === undefined ? undefined : hostPath(host, claude, '--claude'),
     codex:
       codex === undefined

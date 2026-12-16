@@ -48,6 +48,7 @@ export const reply = (
 type Reply = () => Response | Promise<Response>;
 type Options = {
   readonly request?: Partial<JobRequest>;
+  readonly unmarked?: boolean;
   readonly count?: Reply;
   readonly limits?: GeminiApiOptions['limits'];
   readonly clock?: () => number;
@@ -79,6 +80,7 @@ export async function exercise(replies: Reply[], options: Options = {}) {
   };
   const subscription: ProviderAdapter = {
     ...api,
+    switchReasons: {},
     id: 'test-subscription',
     billing: 'subscription',
     async attempt() {
@@ -94,7 +96,7 @@ export async function exercise(replies: Reply[], options: Options = {}) {
       config: { ...config, credentials: { names: [{ provider: 'google', name }] } },
       credentials: environmentCredentials({ [name]: 'invented-for-the-stub' }),
       priceCatalog: 'test-prices',
-      personalHost: personalHost(['google']),
+      personalHost: options.unmarked ? null : personalHost(['google']),
       ...(options.clock ? { clock: options.clock } : {}),
     },
   );
