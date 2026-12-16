@@ -81,6 +81,9 @@ function stagePackages(stage) {
   ]) {
     cpSync(join(root, file), join(stage, file));
   }
+  // This offline fixture exercises JavaScript, declarations and replay. No native job runs.
+  // The release suite builds both pinned executables and tests the installed supervisor.
+  writeFileSync(join(stage, 'scripts/linux-keeper.ts'), 'export function buildLinuxKeepers() {}\n');
   // Only the pinned development tools are shared. Package sources and links belong to staging.
   symlinkSync(join(root, 'node_modules'), join(stage, 'node_modules'), 'junction');
   for (const folder of folders) {
