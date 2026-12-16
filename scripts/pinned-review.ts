@@ -25,17 +25,17 @@ import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 // never from the candidate or a working tree; this file itself must equal its copy at the base, so
 // a pull request cannot change the starter that reviews it.
 //
-//   node scripts/pinned-review.ts --author claude|codex --repository <dir> --base <commit>
+//   node scripts/pinned-review.ts --author claude|codex|antigravity --repository <dir> --base <commit>
 //        --candidate <commit> --prompt-file <file> --out <new dir> --tool <dir>
 //        [--pull-request <n>] [--author-model <model>] [--git <file>] [--gh <file>]
-//        [--claude <file>] [--codex <file>] [--check]
+//        [--profile <id>] [--claude <file> | --codex <file>] [--check]
 //
 // Two paths, decided from the base alone (`docs/design/review-starter.md`): while the base's
 // stage plan has no `review` record in use, `temrax route` runs as it always did. Once it has one,
 // `temrax review run` of the pinned tool reviews the platform's pull request and writes the
 // verdict record into the records repository (`--repository`) under the role `review`, the same for
 // every author; a pin without that command, a base configuration before version 5, or one whose
-// `review` role does not leave only a reviewer of the other provider refuses, and a failing review
+// `review` role leaves no independent reviewer refuses, and a failing review
 // path never falls back to route or to the author's role. The starter builds its own argument list;
 // nothing the caller supplies is passed through.
 // While the base's stage plan has slots `observing`, the review waits in arrival order for a load
@@ -65,6 +65,7 @@ const OPTIONS = {
   '--tool': 'value',
   '--pull-request': 'value',
   '--author-model': 'value',
+  '--profile': 'value',
   '--git': 'value',
   '--gh': 'value',
   '--claude': 'value',
@@ -75,6 +76,7 @@ type OptionName = keyof typeof OPTIONS;
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const PIN_TAG = /^pin-[1-9][0-9]{0,5}$/u;
+const PROFILE_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
 const PULL_REQUEST = /^[1-9][0-9]{0,9}$/u;
 // A model name as configurations write it, within the form of the governance records.
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
@@ -82,11 +84,11 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
 const ORIGIN_URL =
   /^(?:https:\/\/|ssh:\/\/git@|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
 
-// Who wrote the change decides the reviewer: the other provider, over its API. On the route path
-// the role follows the author too; the review path names one role for every author.
+// The author declares the caller and family. Only the base assigns the reviewer.
 export const AUTHORS = {
-  claude: { provider: 'anthropic', role: 'review-of-claude', reviewer: 'openai' },
-  codex: { provider: 'openai', role: 'review-of-codex', reviewer: 'anthropic' },
+  claude: { provider: 'anthropic', family: 'claude' },
+  codex: { provider: 'openai', family: 'gpt' },
+  antigravity: { provider: 'google', family: 'gemini' },
 } as const;
 export type Author = keyof typeof AUTHORS;
 
@@ -133,6 +135,7 @@ export interface StarterInput {
   // The platform's pull request and the model that implemented it: required on the review path.
   readonly pullRequest: string | null;
   readonly authorModel: string | null;
+  readonly profile: string | null;
   readonly git: string;
   // The GitHub CLI the review path's adapter reads the pull request with.
   readonly gh: string;
@@ -224,29 +227,24 @@ export function parseOptions(
     return resolve(value);
   };
   const author = required('--author');
-  if (author !== 'claude' && author !== 'codex')
-    throw new StarterRefusal('invalid_option', 'option --author takes claude or codex');
+  if (author !== 'claude' && author !== 'codex' && author !== 'antigravity')
+    throw new StarterRefusal(
+      'invalid_option',
+      'option --author takes claude, codex or antigravity',
+    );
+  const profile = text('--profile');
+  if (profile !== null && !PROFILE_ID.test(profile))
+    throw new StarterRefusal('invalid_option', 'option --profile takes a profile identifier');
   const commit = (name: OptionName): string => {
     const value = required(name);
     if (!OBJECT_ID.test(value))
       throw new StarterRefusal('invalid_option', `option ${name} takes a full commit id`);
     return value;
   };
-  // The Claude CLI is the Anthropic reviewer's client; an OpenAI reviewer runs over the API only.
   const claude = text('--claude');
-  if (author === 'codex' && claude === null)
-    throw new StarterRefusal('invalid_option', 'a Codex author needs --claude for the reviewer');
-  if (author === 'claude' && claude !== null)
-    throw new StarterRefusal('invalid_option', 'a Claude author has an API reviewer; no --claude');
-  // The Codex CLI is the OpenAI reviewer's subscription client: only for a Claude author, whose
-  // reviewer runs over the API first, and only on the launcher it is qualified on here (native
-  // Windows). For a Codex author it would review its own provider's work.
   const codex = text('--codex');
-  if (codex !== null && author !== 'claude')
-    throw new StarterRefusal(
-      'invalid_option',
-      'a Codex author has an Anthropic reviewer; no --codex',
-    );
+  if (claude !== null && codex !== null)
+    throw new StarterRefusal('invalid_option', 'choose at most one reviewer client');
   if (codex !== null && platform !== 'win32')
     throw new StarterRefusal(
       'invalid_option',
@@ -280,6 +278,7 @@ export function parseOptions(
     tool: path('--tool'),
     pullRequest,
     authorModel,
+    profile,
     git,
     gh,
     claude: claude === null ? null : path('--claude'),
@@ -419,9 +418,16 @@ export function checkRouterInUse(config: unknown): void {
     );
 }
 
-// The profiles of `role`'s router assignment at the base, each with its model profile (`null`
-// when its id names no model object); a role without a non-empty profile list refuses.
-function roleProfiles(config: unknown, role: string): (Record<string, unknown> | null)[] {
+type Provider = (typeof AUTHORS)[Author]['provider'];
+interface Reviewer {
+  readonly id: string;
+  readonly provider: Provider;
+  readonly family: string;
+}
+
+// Keep the assignment order. An unresolved entry invalidates the list, including
+// when the caller selected a different profile.
+function roleProfiles(config: unknown, role: string): Reviewer[] {
   const assignments =
     isRecord(config) && isRecord(config.router) ? config.router.assignments : null;
   const assignment = Array.isArray(assignments)
@@ -436,32 +442,37 @@ function roleProfiles(config: unknown, role: string): (Record<string, unknown> |
   const models = isRecord(config) && Array.isArray(config.models) ? config.models : [];
   return assignment.profiles.map((profile) => {
     const model = models.find((entry) => isRecord(entry) && entry.id === profile);
-    return isRecord(model) ? model : null;
+    if (
+      typeof profile !== 'string' ||
+      !isRecord(model) ||
+      typeof model.family !== 'string' ||
+      !model.family ||
+      (model.provider !== 'openai' && model.provider !== 'anthropic' && model.provider !== 'google')
+    )
+      throw new StarterRefusal(
+        'reviewer_not_allowed',
+        `every profile of ${role} must name a supported reviewer`,
+      );
+    return { id: profile, family: model.family, provider: model.provider };
   });
 }
 
-// The route path's role, the author's own, from the base configuration. The full configuration
-// check is the router's own loader; this only enforces the cross-family allow-list: every profile
-// of the role is a model of the other provider.
-export function reviewRole(config: unknown, author: Author): string {
-  const { role, reviewer } = AUTHORS[author];
-  if (roleProfiles(config, role).some((model) => model === null || model.provider !== reviewer))
-    throw new StarterRefusal(
-      'reviewer_not_allowed',
-      `every profile of ${role} must be a ${reviewer} model`,
-    );
-  return role;
+// Route passes its entire list to dispatch. A fallback must have the primary
+// provider and both profiles must be independent of the caller.
+function routeReviewer(config: unknown, author: Author) {
+  const role = `review-of-${author}`;
+  const profiles = roleProfiles(config, role);
+  const { provider } = profiles[0]!;
+  const caller = AUTHORS[author];
+  if (
+    provider === caller.provider ||
+    profiles.some((entry) => entry.provider !== provider || entry.family === caller.family)
+  )
+    throw new StarterRefusal('reviewer_not_allowed', `${role} needs one independent provider`);
+  return { role, provider };
 }
 
-/**
- * The review path's role, `review` for every author (`docs/design/review-starter.md`, "The role").
- * Its family policy at the base must be `other-family` under the cross-family mode, so the review
- * command never assigns a profile of the author's family (`review_role_unconfigured`). The
- * allow-list judges the role that is passed: every profile of it names a model, every one whose
- * family is not the author's `family` is a model of the other provider, and one is left
- * (`reviewer_not_allowed`). The author's own route role is not read.
- */
-export function neutralRole(config: unknown, author: Author, family: string): string {
+function neutralReviewer(config: unknown, family: string, profile: string | null) {
   const review = isRecord(config) && isRecord(config.review) ? config.review : null;
   const policies = review !== null && Array.isArray(review.familyPolicy) ? review.familyPolicy : [];
   const policy = policies.find((entry) => isRecord(entry) && entry.role === NEUTRAL_ROLE);
@@ -474,32 +485,48 @@ export function neutralRole(config: unknown, author: Author, family: string): st
       'review_role_unconfigured',
       `the base configuration gives ${NEUTRAL_ROLE} no other-family policy in the cross-family mode`,
     );
-  const { reviewer } = AUTHORS[author];
-  const models = roleProfiles(config, NEUTRAL_ROLE);
-  if (models.some((model) => model === null))
-    throw new StarterRefusal(
-      'reviewer_not_allowed',
-      `every profile of ${NEUTRAL_ROLE} must name a model`,
-    );
-  // The profiles the policy leaves for this author: those of another family than the author's.
-  const left = models.filter((model) => model!.family !== family);
-  if (left.length === 0 || left.some((model) => model!.provider !== reviewer))
-    throw new StarterRefusal(
-      'reviewer_not_allowed',
-      `every profile of ${NEUTRAL_ROLE} left for a ${author} author must be a ${reviewer} model, and one must be left`,
-    );
-  return NEUTRAL_ROLE;
+  // Under this policy the review command skips exactly the author's family.
+  // Leave the default implicit so the pinned command retains its own fallback.
+  const eligible = roleProfiles(config, NEUTRAL_ROLE).filter((entry) => entry.family !== family);
+  const selected = profile === null ? eligible[0] : eligible.find((entry) => entry.id === profile);
+  if (!selected) {
+    if (profile !== null)
+      throw new StarterRefusal(
+        'profile_not_eligible',
+        'the selected profile is not eligible for this review',
+      );
+    throw new StarterRefusal('reviewer_not_allowed', 'the review role has no independent profile');
+  }
+  return { role: NEUTRAL_ROLE, provider: selected.provider };
 }
 
-/**
- * The role of the review on the decided path: the author's role on route, `review` on the review
- * path after the author's family (`author_family_unknown`). A refusal never falls back to the
- * other path's role.
- */
+// Keep the role-only entry points for callers that inspect a base without launching.
+export function reviewRole(config: unknown, author: Author): string {
+  return routeReviewer(config, author).role;
+}
+
+export function neutralRole(config: unknown, author: Author, family: string): string {
+  if (family !== authorFamily(config, author))
+    throw new StarterRefusal('author_family_unknown', 'the family does not match the author');
+  return neutralReviewer(config, family, null).role;
+}
+
+function selectReviewer(
+  config: unknown,
+  author: Author,
+  path: StarterPath,
+  profile: string | null,
+) {
+  if (path === 'route') {
+    if (profile !== null)
+      throw new StarterRefusal('invalid_option', '--profile requires the review path');
+    return routeReviewer(config, author);
+  }
+  return neutralReviewer(config, authorFamily(config, author), profile);
+}
+
 export function chooseRole(config: unknown, author: Author, path: StarterPath): string {
-  return path === 'route'
-    ? reviewRole(config, author)
-    : neutralRole(config, author, authorFamily(config, author));
+  return selectReviewer(config, author, path, null).role;
 }
 
 // The stage of slots in the base's stage plan, from its last record. While slots are `observing`
@@ -558,18 +585,17 @@ export function choosePath(config: unknown, pin: Pin): Decision {
 
 /** The one family of the author's provider among the base's models; none or several refuse. */
 export function authorFamily(config: unknown, author: Author): string {
-  const { provider } = AUTHORS[author];
+  const { provider, family } = AUTHORS[author];
   const models = isRecord(config) && Array.isArray(config.models) ? config.models : [];
   const families = new Set(
     models
       .filter((model) => isRecord(model) && model.provider === provider)
       .map((model) => (model as Record<string, unknown>).family),
   );
-  const [family] = families;
-  if (families.size !== 1 || typeof family !== 'string')
+  if (families.size !== 1 || !families.has(family))
     throw new StarterRefusal(
       'author_family_unknown',
-      `the base configuration names no single model family of the ${provider} provider`,
+      `the base must name only the declared family for ${provider}`,
     );
   return family;
 }
@@ -697,7 +723,33 @@ export function checkPinnedTool(
   checkKeeperRuntime(tool, platform);
 }
 
-// Every check before any model call. Returns the argument list of `temrax route`.
+function checkClient(
+  input: StarterInput,
+  provider: Provider,
+  host: { readonly platform: NodeJS.Platform; readonly repository: string; readonly tool: string },
+): void {
+  if (provider === 'anthropic' && input.claude === null)
+    throw new StarterRefusal('invalid_option', 'an Anthropic reviewer requires --claude');
+  if (input.claude !== null && provider !== 'anthropic')
+    throw new StarterRefusal('invalid_option', '--claude requires an Anthropic reviewer');
+  if (input.codex === null) return;
+  if (provider !== 'openai' || host.platform !== 'win32')
+    throw new StarterRefusal('invalid_option', '--codex requires an OpenAI reviewer on Windows');
+  if (!existsSync(input.codex.executable))
+    throw new StarterRefusal('codex_missing', 'the Codex CLI is not at the given place');
+  const codexHome = realDirectory(input.codex.home, 'codex_home_missing');
+  if (
+    [host.repository, host.tool].some(
+      (checkout) => inside(checkout, codexHome) || inside(codexHome, checkout),
+    )
+  )
+    throw new StarterRefusal(
+      'codex_home_inside_checkout',
+      'the Codex home must lie outside both checkouts',
+    );
+}
+
+// Check both the trusted input and the resolved client before taking a slot.
 export function prepare(
   input: StarterInput,
   self: Buffer,
@@ -722,20 +774,6 @@ export function prepare(
       'the output folder must lie outside both checkouts',
     );
   if (!existsSync(input.promptFile)) throw new StarterRefusal('prompt_missing', 'no prompt file');
-  if (input.codex !== null) {
-    if (!existsSync(input.codex.executable))
-      throw new StarterRefusal('codex_missing', 'the Codex CLI is not at the given place');
-    const codexHome = realDirectory(input.codex.home, 'codex_home_missing');
-    if (
-      [repository, tool].some(
-        (checkout) => inside(checkout, codexHome) || inside(codexHome, checkout),
-      )
-    )
-      throw new StarterRefusal(
-        'codex_home_inside_checkout',
-        'the Codex home must lie outside both checkouts',
-      );
-  }
 
   // The base is a commit of main; the candidate builds on it.
   if (
@@ -781,7 +819,7 @@ export function prepare(
     if (!existsSync(input.gh))
       throw new StarterRefusal('gh_missing', 'the GitHub CLI is not at the given place');
     const name = originName(git, repository);
-    const family = authorFamily(config, input.author);
+    const { family } = AUTHORS[input.author];
     review = {
       pullRequest: input.pullRequest,
       name,
@@ -791,7 +829,8 @@ export function prepare(
       },
     };
   }
-  const role = chooseRole(config, input.author, decision.path);
+  const { role, provider } = selectReviewer(config, input.author, decision.path, input.profile);
+  checkClient(input, provider, { platform, repository, tool });
 
   checkPinHistory(git, repository, base, pin);
   checkPinnedTool(git, tool, pin, platform);
@@ -830,14 +869,15 @@ export function prepare(
       role,
       '--git',
       git,
+      '--authors',
+      join(input.out, 'authors.json'),
+      ...(input.profile === null ? [] : ['--profile', input.profile]),
     ];
     const argv = [
       cli,
       'review',
       'run',
       ...target,
-      '--authors',
-      join(input.out, 'authors.json'),
       '--prompt-file',
       input.promptFile,
       '--result',
@@ -1653,6 +1693,8 @@ async function review(args: readonly string[]): Promise<number> {
   mkdirSync(input.out);
   const { decision } = prepared;
   const authorsFile = join(input.out, 'authors.json');
+  if (prepared.authors !== null)
+    writeFileSync(authorsFile, `${JSON.stringify(prepared.authors, null, 2)}\n`, { flag: 'wx' });
   const record = {
     starter: STARTER_PATH,
     mode: input.check ? 'check' : 'review',
@@ -1708,8 +1750,6 @@ async function review(args: readonly string[]): Promise<number> {
     }
     return exit;
   }
-  if (prepared.authors !== null)
-    writeFileSync(authorsFile, `${JSON.stringify(prepared.authors, null, 2)}\n`, { flag: 'wx' });
   const runStartedAt = new Date().toISOString();
   write({ slot: taken.record, runStartedAt });
   let exit = 4;
