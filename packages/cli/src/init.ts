@@ -38,7 +38,8 @@ const deny = [
 
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
-const block = [start, procedure, end].join('\n');
+const block = [start, '', procedure, end].join('\n');
+const compact = [start, procedure, end].join('\n');
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 function conflict(name: string): never {
@@ -54,7 +55,7 @@ export function procedureState(previous: string) {
   if (
     text.split(start).length !== 2 ||
     text.split(end).length !== 2 ||
-    !('\n' + text + '\n').includes('\n' + block + '\n')
+    ![block, compact].some((layout) => ('\n' + text + '\n').includes('\n' + layout + '\n'))
   )
     return 'changed';
   return 'current';

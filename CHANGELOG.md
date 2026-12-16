@@ -9,6 +9,21 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## Unreleased
+
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| `init` sets up required verification and a required local gate for a new single-user project. It detects conflicting files before writing and leaves a matching setup unchanged. | Mechanics | [Setup](packages/cli/README.md#temrax-init) |
+| The single-user GitHub gate runs verification or rechecks the supplied green record before landing. | Mechanics | [Gate command](packages/cli/README.md#temrax-gate) |
+| Without a queue, the gate can update an unprotected default branch `main` only from the checked head of a ready same-repository pull request that includes the current base. A changed base stops the update. | Mechanics | [GitHub adapter](docs/design/vcs-github.md) |
+| SPEC asks the author to map a broad request to usable deliveries and name remaining work. | Text rule | [SPEC](AGENTS.md#spec) |
+| DEFINE asks the author to state the acceptance check, refusal and valid counterpart before changing a public contract or protective function. | Text rule | [DEFINE](AGENTS.md#define) |
+
+The [client runs](docs/delivery/client-runs.md) do not establish the effect of SPEC or DEFINE on delivery quality, time or cost.
+
 ## 0.8.0
 
 Versions 0.5.0, 0.6.0 and 0.7.0 were skipped. No packages were published under those

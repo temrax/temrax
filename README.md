@@ -17,15 +17,50 @@ npm install --save-dev --save-exact temrax@0.8.0
 npx temrax doctor
 ```
 
-Use [`doctor`][doctor] to check the host and `host` to mark a personal machine for subscription use. [`route`][route] dispatches jobs, `slot` manages capacity and `observe` reports delivery data. Use `verify` for checks, `review` for a pull request verdict and `gate` for the merge decision. The [GitHub adapter](docs/design/vcs-github.md) needs a merge queue for single-user landing.
+Use [`doctor`][doctor] to check the host and `host` to mark a personal machine for subscription use. [`route`][route] dispatches jobs, `slot` manages capacity and `observe` reports delivery data. Use `verify` for checks, `review` for a pull request verdict and `gate` for the merge decision. In 0.8.0 the [GitHub adapter](docs/design/vcs-github.md) needs a merge queue for single-user landing.
 
-Commit the project's [provider data release](docs/design/config-v6-provider-data.md#the-release-of-a-route) before routing jobs. Node static checks support [npm lockfile version 3 and pnpm lockfile version 9](packages/stack-node/README.md#static-checks). Vitest and Playwright need installed launchers during planning.
+Commit the project's [provider data release](docs/design/config-v6-provider-data.md#the-release-of-a-route) before routing jobs. Node static checks support [npm lockfile version 3 and pnpm lockfile version 9](packages/stack-node/README.md#static-checks). In 0.8.0 Vitest and Playwright need installed launchers during planning.
 
 Install any [individual package](CHANGELOG.md#packages) at the same version. The [router library][library] can run independently of the CLI.
 
 ```sh
 npm install --save-exact @temrax/router@0.8.0
 ```
+
+## First pull request from source
+
+The development CLI adds `init` and single-user landing without a queue. For this example, use a GitHub project with Vitest, an npm version 3 lockfile and an unprotected default branch `main`. Sign in with `gh` as a user who can update the branch. Teams still use the queue.
+
+Start in a separate Temrax checkout. On Windows, also run `node scripts/keeper-runtime.ts install` there after installing dependencies.
+
+```sh
+pnpm install --frozen-lockfile
+tool="$PWD/packages/cli/src/main.ts"
+cd /path/to/project
+node "$tool" init
+```
+
+Inspect and commit `temrax.config.json`, `AGENTS.md`, `CLAUDE.md` and `.claude/settings.json` on the base. [Setup](packages/cli/README.md#temrax-init) requires verification and the local gate. It selects no review paths by default.
+
+In a separate worktree, open a draft pull request against the same repository. Start the title with the package ID and put the order in the description. Implement and test it, push the branch and mark it ready. Obtain any reviews required by the base.
+
+From the clean worktree at the pushed head, include the current base and run
+
+```sh
+git fetch origin main &&
+  git merge-base --is-ancestor origin/main HEAD &&
+  npm ci &&
+  node "$tool" verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+```
+
+Stop on failure. Set `green` to the returned green digest, `repo` to `owner/name` and `pr` to the pull request number. The next command can land the change.
+
+```sh
+node "$tool" gate --vcs github --repository "$PWD" --repository-name "$repo" \
+  --pull-request "$pr" --gh "$(command -v gh)" --green "$green"
+```
+
+If the base changes, update the branch and verify again. On `update_unconfirmed`, inspect the pull request and `main` before any further write. For projects that need no installed tools, [the gate](packages/cli/README.md#temrax-gate) can run verification itself when you omit `--green`. See the [three assisted first merges](docs/delivery/client-runs.md).
 
 ## Support matrix
 
