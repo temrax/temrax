@@ -376,8 +376,8 @@ trailing dots and spaces of each name removed: `configuration` (`temrax.config.j
 `temrax.pin.json` at the root, `.temrax` and anything below it), `ci` (`.github` and below), `hooks`
 (`.githooks` or `.husky` and below) and `rule_text`. The last kind covers
 
-- `.claude`, `.codex` and `.agents` at the root and everything below them
-- `.gemini` at any workspace depth and everything below it
+- `.claude` and `.codex` at the root and everything below them
+- `.gemini`, `.agents`, `.agent`, `_agents` and `_agent` at any workspace depth and everything below them
 - `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` in any folder
 
 A folder's own name counts because a link can replace the folder.
