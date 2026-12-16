@@ -177,6 +177,24 @@ test('release.yml runs on final tags only and publishes after the suite and the 
   );
 });
 
+test('the Linux keeper inputs select the packed proof and only a PR can change the version', () => {
+  for (const path of [
+    'scripts/linux-keeper.ts',
+    'packages/supervisor/src/posix/keeper-source.ts',
+    'packages/supervisor/src/posix/linux-pins.ts',
+    'packages/supervisor/src/posix/compiler.ts',
+    'packages/supervisor/test/linux-package.test.ts',
+  ])
+    assert.ok(candidateYml.split('permissions:')[0]!.includes("      - '" + path + "'"), path);
+
+  const condition = "        if: github.event_name == 'pull_request'\n";
+  for (const guard of ['', "        if: github.event_name == 'push'\n"]) {
+    const changedGuard = changed(candidateYml, condition, guard);
+    assert.ok(checkCandidateWorkflow(changedGuard).some((p) => p.includes('disposable version')));
+  }
+  assert.ok(!releaseYml.includes('release.ts version'));
+});
+
 test('the candidate workflow publishes nothing and runs only on rc tags and ready tooling pull requests', () => {
   const refused = (text: string, reason: RegExp) =>
     assert.ok(

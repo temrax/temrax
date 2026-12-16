@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
  */
 export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
   'release.yml': '08f753b9e9f964278b2d3f65ce710f92adb8aaacd076791f7885b9f58f7c3b8f',
-  'release-candidate.yml': '0b6d14fea0ee307d1a551ba43bc7c95ea3e5ade9a131ed3e7accdc58eb8d1a79',
+  'release-candidate.yml': '2e1f8c0fbfa7bb23879e251436c73412641f86dee798525fd088b4f6e1c1afbe',
 };
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
@@ -353,6 +353,16 @@ export function checkCandidateWorkflow(text: string): string[] {
     if (guard !== "        if: github.event_name == 'push'")
       problems.push(`job build must run ${step.slice('run: '.length)} on a tag`);
   }
+  // A tag must pack the exact version it checked. Only a tooling PR can change that version.
+  const version = build.indexOf(
+    '        run: node scripts/release.ts version "0.0.$GITHUB_RUN_ID"',
+  );
+  if (
+    version < 2 ||
+    build[version - 2] !== "        if: github.event_name == 'pull_request'" ||
+    lines.filter((line) => line.includes('release.ts version')).length !== 1
+  )
+    problems.push('job build must set a disposable version only on a pull request');
   if (build.some((line) => line.includes('release.ts check-tag')))
     problems.push('job build must not accept a final tag');
   return problems;
