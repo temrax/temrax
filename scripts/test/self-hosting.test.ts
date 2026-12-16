@@ -27,12 +27,44 @@ test('the pin record names a full commit', () => {
   assert.match(pin.commit, /^[0-9a-f]{40}$/u);
 });
 
+const googleReviewers = [
+  'google-neon-high',
+  'google-carbon-high',
+  'google-neon-low',
+  'google-neon-medium',
+  'google-neon-xhigh',
+  'google-carbon-low',
+  'google-carbon-medium',
+];
+
+test('each Google review profile names the corresponding model and thinking level', () => {
+  const profiles = config.models.filter(({ provider }) => provider === 'google');
+  assert.equal(profiles.length, googleReviewers.length);
+  for (const id of googleReviewers) {
+    const [, variant, effort] = id.split('-');
+    const profile = profiles.find((entry) => entry.id === id);
+    assert.ok(profile, id);
+    assert.equal(profile.family, 'gemini');
+    assert.equal(profile.model, 'gemini-4-' + variant);
+    assert.equal(profile.effort, effort);
+    assert.equal(profile.credentialName, 'TEMRAX_GOOGLE_API_KEY');
+  }
+});
+
 test('the starter and review command give each author a reviewer from another family', () => {
   const raw: unknown = JSON.parse(text);
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
   const { path } = choosePath(raw, pin);
   assert.equal(path, 'review');
-  for (const author of ['claude', 'codex'] as const) {
+  assert.ok(fromVersion7(config));
+  for (const [author, eligible, route] of [
+    ['claude', ['openai-review', ...googleReviewers], ['openai-review']],
+    ['codex', [...googleReviewers, 'anthropic-review'], ['google-neon-high', 'google-carbon-high']],
+    ['antigravity', ['openai-review', 'anthropic-review'], ['openai-review']],
+  ] as const) {
+    const role = chooseRole(raw, author, 'route');
+    assert.deepEqual(config.router.assignments.find((a) => a.role === role)?.profiles, route);
+    assert.equal(config.review.familyPolicy.find((p) => p.role === role)?.policy, 'other-family');
     const family = authorFamily(raw, author);
     const model = config.models.find((profile) => profile.family === family);
     assert.ok(model);
@@ -44,9 +76,34 @@ test('the starter and review command give each author a reviewer from another fa
       config,
     );
     assert.equal(result.status, 'assigned');
-    assert.ok(result.eligible.length > 0);
+    assert.deepEqual(
+      result.eligible.map(({ profile }) => profile.id),
+      eligible,
+    );
     for (const { profile } of result.eligible) assert.notEqual(profile.family, family);
   }
+});
+
+test('joint authors leave only independent profiles and can exhaust the list', () => {
+  const entries = ['claude', 'gpt', 'gemini'].map((family) => {
+    const profile = config.models.find((model) => model.family === family);
+    assert.ok(profile);
+    return { kind: 'author' as const, family, model: profile.model };
+  });
+  const assign = (count: number) =>
+    assignReview(
+      inputOf({ role: NEUTRAL_ROLE, authors: { candidate, entries: entries.slice(0, count) } }),
+      config,
+    );
+  const pair = assign(2);
+  assert.equal(pair.status, 'assigned');
+  assert.deepEqual(
+    pair.eligible.map(({ profile }) => profile.id),
+    googleReviewers,
+  );
+  const all = assign(3);
+  assert.equal(all.status, 'blocked');
+  assert.equal(all.reason.code, 'no_eligible_profile');
 });
 
 test('the starter refuses a review role without a family policy', () => {
@@ -195,6 +252,12 @@ test('assignments stay within the approved data release and workers cannot take 
     },
     {
       provider: 'anthropic',
+      operations: ['review'],
+      sides: ['base', 'candidate'],
+      attachments: false,
+    },
+    {
+      provider: 'google',
       operations: ['review'],
       sides: ['base', 'candidate'],
       attachments: false,
