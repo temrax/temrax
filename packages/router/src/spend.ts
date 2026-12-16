@@ -145,9 +145,12 @@ export function googleSpendUsd(
   standardUsd: number | null,
   reservationUsd: number,
 ): number {
-  if (standardUsd === null) return reservationUsd;
-  if (tier === 'standard') return standardUsd;
+  if (tier === 'standard') return standardUsd ?? reservationUsd;
   const factor =
-    tier === 'priority' ? entry.priorityMultiplier : tier === 'flex' ? entry.flexMultiplier : 1;
-  return Math.max(reservationUsd, standardUsd * factor);
+    tier === 'priority'
+      ? entry.priorityMultiplier
+      : tier === 'flex'
+        ? entry.flexMultiplier
+        : Math.max(1, entry.priorityMultiplier, entry.flexMultiplier);
+  return Math.max(reservationUsd, reservationUsd * factor, (standardUsd ?? 0) * factor);
 }

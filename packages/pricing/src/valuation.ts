@@ -433,11 +433,15 @@ export function valueAttempt(
     if (recordedUsd === null) return gap('partial_cost');
     const subtotal = toNano(recordedUsd);
     if (subtotal === null || subtotal > bound + RECORDED_STEP) return gap('invalid_amount');
+    // The subtotal rounds up and allows writes on every uncached billable token.
+    // Those tokens are a subset of the measured ones, so the full measured
+    // spread covers their largest possible surcharge, even after free calls.
+    const overstatement = roundUp(range.high - range.low) + RECORDED_STEP;
     return {
       status: 'valued',
       basis: 'attempt',
       method: 'lower',
-      minNano: subtotal,
+      minNano: subtotal > overstatement ? subtotal - overstatement : 0n,
       maxNano: null,
       source: 'recorded',
       longContext: 'excluded',

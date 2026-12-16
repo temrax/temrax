@@ -95,9 +95,10 @@ for (const coverage of ['whole', 'partial']) {
     if (coverage === 'partial') {
       assert.deepEqual(
         [figure.state, figure.method, figure.minUsd, figure.maxUsd, figure.gaps.partial_cost],
-        ['partial', 'lower', '0.000316000', null, 1],
+        // 316 micro-USD less 34 possible write premiums and one rounding step.
+        ['partial', 'lower', '0.000289500', null, 1],
       );
-      assert.match(renderReport(report), /≥ 0\.000316 USD/u);
+      assert.match(renderReport(report), /≥ 0\.0002895 USD/u);
     } else {
       assert.deepEqual(
         [figure.state, figure.method, figure.maxUsd],

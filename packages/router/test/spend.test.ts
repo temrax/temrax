@@ -157,7 +157,15 @@ test('a review reserves all possible writes and the output cap and accounts for 
     assert.equal(responseBoundUsd(limit, 1000, entry.maxOutputTokens), bound);
     const tier = readGoogleUsage({ serviceTier: 'priority' }, 'all').tier;
     assert.equal(googleSpendUsd(entry, tier, 1, bound), 1.8);
-    assert.equal(googleSpendUsd(entry, tier, 0.01, bound), bound);
+    const priorityBound = model === 'gemini-4-neon' ? 0.891486 : 1.188648;
+    for (const unexpected of [tier, 'unknown'] as const) {
+      for (const charge of [null, 0.01, 0.4]) {
+        assert.ok(
+          Math.abs(googleSpendUsd(entry, unexpected, charge, bound) - priorityBound) < 1e-12,
+        );
+      }
+      assert.equal(googleSpendUsd(entry, unexpected, 1, bound), 1.8);
+    }
     assert.equal(googleSpendUsd(entry, 'flex', 0.01, bound), bound);
     assert.equal(googleSpendUsd(entry, 'standard', null, bound), bound);
     assert.equal(googleSpendUsd(entry, 'standard', 0.01, bound), 0.01);

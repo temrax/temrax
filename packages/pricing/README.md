@@ -91,7 +91,9 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
 - `valueAttempt(catalog, { usage, recordedUsd, costCoverage })` values a router attempt from its summed usage, for
   use only where no per-response usage of that attempt exists. A partial Google estimate gives
   a lower bound on the total API equivalent. Its recorded subtotal includes only the priced
-  requests. The observer recovers the coverage from the gap ID for `attempt-<n>-partial-cost`.
+  requests. To obtain a floor, subtract the maximum possible cache surcharge on the measured
+  input and a micro-USD for rounding, stopping at zero. The observer recovers the coverage
+  from the gap ID for `attempt-<n>-partial-cost`.
   A whole attempt gives an upper bound. The usage is read and checked as a response's is (unknown model, missing usage
   and missing rates are gaps), and a sum above two tier thresholds is a gap, since one response may
   have reached both. The bound is the highest amount the summed tokens can cost at the standard
