@@ -93,6 +93,30 @@ test('project instructions and client settings must be delivered separately from
   }
 });
 
+test('agent folders at any workspace depth are rules, including a link in place of a folder', () => {
+  const source = 'toy/src/alpha.ts';
+  for (const folder of ['.agent', '.agents', '_agent', '_agents']) {
+    for (const path of [
+      folder,
+      `${folder}/skills/toy/SKILL.md`,
+      `toy/${folder}`,
+      `toy/src/${folder.toUpperCase()} ./rules/toy.md`,
+    ]) {
+      assert.equal(ruleKindOf(path), 'rule_text', path);
+      assert.deepEqual(guard(path), { outcome: 'passed', kind: 'rule' }, path);
+      assert.deepEqual(
+        guard(path, source),
+        { outcome: 'refused', reason: 'mixed_change', rules: [path], product: [source] },
+        path,
+      );
+    }
+    assert.equal(ruleKindOf(`.github/${folder}/hooks.json`), 'ci');
+    const ordinary = `toy/src/${folder}-example/rules.md`;
+    assert.equal(ruleKindOf(ordinary), null);
+    assert.deepEqual(guard(ordinary, source), { outcome: 'passed', kind: 'product' });
+  }
+});
+
 test('a change mixing product code with rules is refused with both path lists', () => {
   assert.deepEqual(guard('toy/src/alpha.ts', '.github/workflows/ci.yml', 'docs/toy.md'), {
     outcome: 'refused',

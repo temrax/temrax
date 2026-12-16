@@ -22,8 +22,14 @@ const ruleTextNames: ReadonlySet<string> = new Set([
   'claude.local.md',
   'gemini.md',
 ]);
-// The workspace can start in a subfolder. A link can replace the settings folder itself.
-const workspaceFolders: ReadonlySet<string> = new Set(['.gemini']);
+// A workspace can start in a subfolder. A link can replace any of these folders.
+const workspaceFolders: ReadonlySet<string> = new Set([
+  '.gemini',
+  '.agents',
+  '.agent',
+  '_agents',
+  '_agent',
+]);
 const rootFolders: ReadonlyMap<string, RuleKind> = new Map([
   ['.temrax', 'configuration'],
   ['.github', 'ci'],
@@ -31,7 +37,6 @@ const rootFolders: ReadonlyMap<string, RuleKind> = new Map([
   ['.husky', 'hooks'],
   ['.claude', 'rule_text'],
   ['.codex', 'rule_text'],
-  ['.agents', 'rule_text'],
 ]);
 const rootFiles: ReadonlyMap<string, RuleKind> = new Map([
   ['temrax.config.json', 'configuration'],
