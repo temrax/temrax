@@ -1,6 +1,27 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "models": {
+    "gpt-6.3-astra": {
+      "provider": "openai",
+      "inputPerMillion": 8,
+      "outputPerMillion": 40,
+      "reasoningPerMillion": 40,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.4,
+      "cacheWrite30mPerMillion": 10,
+      "cacheWrite12hPerMillion": 20,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 16,
+        "cachedInputPerMillion": 0.8,
+        "cacheWrite30mPerMillion": 20,
+        "cacheWrite12hPerMillion": 40,
+        "outputPerMillion": 60
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-12-16",
+      "notes": "Standard text rates. Long-context rates apply to the full request above 272,000 input tokens. See https://developers.openai.com/api/docs/models/gpt-6.3-astra for the long rates. A small container is 1 GB for 20 minutes."
+    },
     "gpt-6.2-astra": {
       "provider": "openai",
       "inputPerMillion": 8,
@@ -191,6 +212,38 @@
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "retrievedAt": "2026-11-08",
       "notes": "Rates for prompts up to 100,000 tokens; promptThreshold holds the rates of a request whose prompt (input, cache reads and writes) is over 100,000 tokens. A session is priced only while its summed prompt stays at or below the threshold. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $0.125, 1h cache writes $0.20, cache hits $0.01."
+    },
+    "gemini-4-neon": {
+      "provider": "google",
+      "inputPerMillion": 3,
+      "outputPerMillion": 15,
+      "reasoningPerMillion": 15,
+      "cachedInputPerMillion": 0.15,
+      "cacheWritePerMillion": 3.75,
+      "priorityMultiplier": 1.8,
+      "flexMultiplier": 0.5,
+      "thinkingLevels": ["low", "medium", "high", "xhigh"],
+      "modelVersions": ["gemini-4-neon"],
+      "maxOutputTokens": 32768,
+      "source": "https://aistudio.google.com/docs/pricing#gemini-4-neon",
+      "retrievedAt": "2026-12-16",
+      "notes": "Standard text rates include thinking in output. The bound uses the cache write price announced for 2027-01-12. The output limit is the review budget per response."
+    },
+    "gemini-4-carbon": {
+      "provider": "google",
+      "inputPerMillion": 4,
+      "outputPerMillion": 20,
+      "reasoningPerMillion": 20,
+      "cachedInputPerMillion": 0.2,
+      "cacheWritePerMillion": 5,
+      "priorityMultiplier": 1.8,
+      "flexMultiplier": 0.5,
+      "thinkingLevels": ["low", "medium", "high"],
+      "modelVersions": ["gemini-4-carbon"],
+      "maxOutputTokens": 32768,
+      "source": "https://aistudio.google.com/docs/pricing#gemini-4-carbon",
+      "retrievedAt": "2026-12-16",
+      "notes": "Standard text rates include thinking in output. The bound uses the cache write price announced for 2027-01-12. The output limit is the review budget per response."
     }
   }
 }

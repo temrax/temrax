@@ -5,7 +5,7 @@
 // below, not from the implementation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseCatalog } from '@temrax/pricing';
+import { bundledCatalog, parseCatalog, readGoogleUsage } from '@temrax/pricing';
 import type { PriceEntry } from '@temrax/pricing';
 import {
   claudeCliProvider,
@@ -15,7 +15,7 @@ import {
   Secret,
 } from '../src/index.ts';
 import type { AttemptReport, AttemptRequest, SpendLimit } from '../src/index.ts';
-import { responseBoundUsd, responseUsd, spendLimit } from '../src/spend.ts';
+import { googleSpendUsd, responseBoundUsd, responseUsd, spendLimit } from '../src/spend.ts';
 import { report } from '../src/types.ts';
 import { call, counted, json, message, reasoning, response, transport } from './support/openai.ts';
 import {
@@ -145,6 +145,32 @@ async function attempt(
   const kinds = t.requests.map((item) => (item.url.endsWith('/input_tokens') ? 'count' : 'create'));
   return { result, kinds, requests: t.requests };
 }
+
+test('a review reserves all possible writes and the output cap and accounts for an unexpected tier', () => {
+  for (const [model, bound] of [
+    ['gemini-4-neon', 0.49527],
+    ['gemini-4-carbon', 0.66036],
+  ] as const) {
+    const entry = bundledCatalog.models[model];
+    assert.equal(entry?.provider, 'google');
+    const limit = spendLimit(entry, 5);
+    assert.equal(responseBoundUsd(limit, 1000, entry.maxOutputTokens), bound);
+    const tier = readGoogleUsage({ serviceTier: 'priority' }, 'all').tier;
+    assert.equal(googleSpendUsd(entry, tier, 1, bound), 1.8);
+    assert.equal(googleSpendUsd(entry, tier, 0.01, bound), bound);
+    assert.equal(googleSpendUsd(entry, 'flex', 0.01, bound), bound);
+    assert.equal(googleSpendUsd(entry, 'standard', null, bound), bound);
+    assert.equal(googleSpendUsd(entry, 'standard', 0.01, bound), 0.01);
+    assert.equal(
+      responseUsd(limit, {
+        input_tokens: 1000,
+        output_tokens: 0,
+        input_tokens_details: { cached_tokens: 1000 },
+      }),
+      model === 'gemini-4-neon' ? 0.00015 : 0.0002,
+    );
+  }
+});
 
 test('spend limit: the highest input-side and output-side rate of an entry, and the rates of a reported usage', () => {
   const entries = parseCatalog(

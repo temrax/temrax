@@ -53,7 +53,7 @@ const extraFiles = {
   )
     .filter((entry) => entry.endsWith('.schema.json'))
     .map((entry) => entry.slice(2)),
-  pricing: ['price-catalog.json', 'price-catalog-v1.schema.json'],
+  pricing: ['price-catalog.json', 'price-catalog-v1.schema.json', 'price-catalog-v2.schema.json'],
   supervisor: ['check-storage.js'],
 };
 const compiler = fileURLToPath(
@@ -164,7 +164,7 @@ function verifyInstalledEntries(stage, consumer) {
     assert.deepEqual(Object.keys(packed.exports ?? {}), Object.keys(source.exports ?? {}));
     for (const [key, target] of Object.entries(packed.exports ?? {})) {
       if (typeof target === 'string') {
-        assert.ok(existsSync(join(installed, target)));
+        assert.ok(existsSync(join(installed, target)), `${source.name} missing ${target}`);
         continue;
       }
       assert.match(target.types, /\.d\.ts$/);

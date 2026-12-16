@@ -6,23 +6,40 @@ and imports no other Temrax package.
 
 ## Catalog
 
-`price-catalog.json` is data next to the code; a catalog update changes no code. Version 1 is
-described by `price-catalog-v1.schema.json`: `schemaVersion` 1 and `models`, one entry per model
-id. Each entry names its `provider` (`openai` or `anthropic`), its rates in USD per million tokens,
+`price-catalog.json` ships with the package. The reader accepts the original
+[`openai` and `anthropic` entries](price-catalog-v1.schema.json) and
+[version 2](price-catalog-v2.schema.json), which also supports `google`.
+`catalogSchema` describes the bundled version. Each model entry lists its provider, USD rates per million tokens,
 the `source` page (https) and the date `retrievedAt` it was read. A cache group is optional but all
 or nothing: OpenAI cache reads, 30-minute and 12-hour writes and the long-context rates above
 `thresholdInputTokens`; Anthropic cache reads, 5-minute and 1-hour writes. `promptThreshold` holds
 the rates of a request whose prompt is above its token count.
 
+Google entries require the exact response identifiers in `modelVersions`, allowed
+[`thinkingLevels`](https://aistudio.google.com/docs/thinking?generate-content=true) and the
+[per-request output limit](https://aistudio.google.com/docs/long-decode?generate-content=true).
+Reviews cap combined thinking and output at 32,768 tokens. The reservation allows for
+[implicit cache writes](https://aistudio.google.com/docs/caching?generate-content=true)
+at the announced January 2027 rate on every uncached token. This is conservative before
+the surcharge takes effect. The [tier multipliers](https://aistudio.google.com/docs/pricing)
+let the router account for an unexpected service tier before stopping.
+
 - `parseCatalog(text)` checks catalog text at a file or process boundary; `checkCatalog(value)`
   checks a decoded document. Every entry is checked. A refusal is a `CatalogRefusal` with the code
-  `invalid_json`, `invalid_document` or `unsupported_version` (an integer version other than 1).
+  `invalid_json`, `invalid_document` or `unsupported_version` (an integer version above 2).
   Unknown fields are refused. A changed field meaning needs a new version.
 - `bundledCatalog` is the shipped catalog, checked when the module loads.
 - `priceEntry(catalog, model)` returns the entry or `null`; `modelProvider` returns its provider
   or `null`. A model without an entry has no price, never a price of 0.
 
 ## Cost
+
+`readGoogleUsage(metadata, charge)` checks
+[response counters](https://aistudio.google.com/api-reference/generate-content).
+One missing count takes the remainder of the total at its own rate. Multiple missing counts
+require a zero remainder. A safety stop can establish the input charge from prompt and
+cache counts alone. A free response keeps its measured counts. The billable counts
+alone determine the API equivalent. A Google payment is unknown except for a known zero.
 
 Usage uses the provider-neutral form of `Usage`: `input_tokens` counts every prompt token, cache
 reads and writes included; `output_tokens` includes reasoning tokens. Tokens × rate per million is
@@ -71,9 +88,11 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
   whose kind the usage leaves open (cache writes, whose tier no source reports; an unreported part)
   may take any rate its kind allows, so the result is an `interval` from its lowest to its highest
   rate; otherwise it is `exact`. The result names the tier and the entry's `retrievedAt`.
-- `valueAttempt(catalog, { usage, recordedUsd })` values a router attempt from its summed usage, for
-  use only where no per-response usage of that attempt exists. It asserts an upper bound only
-  (method `upper`). The usage is read and checked as a response's is (unknown model, missing usage
+- `valueAttempt(catalog, { usage, recordedUsd, costCoverage })` values a router attempt from its summed usage, for
+  use only where no per-response usage of that attempt exists. A partial Google estimate gives
+  a lower bound on the total API equivalent. Its recorded subtotal includes only the priced
+  requests. The observer recovers the coverage from the gap ID for `attempt-<n>-partial-cost`.
+  A whole attempt gives an upper bound. The usage is read and checked as a response's is (unknown model, missing usage
   and missing rates are gaps), and a sum above two tier thresholds is a gap, since one response may
   have reached both. The bound is the highest amount the summed tokens can cost at the standard
   rates and at the tier the sum passed (`source: 'usage'`). A recorded amount narrows that bound
@@ -81,14 +100,18 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
   take: the router prices the sum like `costEstimate`, every output token at the output rate, so an
   entry whose reasoning rate is above its output rate keeps the usage's bound; and it records whole
   micro-USD, rounded to the nearest when exact and up for a range, so the narrowed bound is the
-  recorded amount plus half a micro-USD, never above the usage's bound. A recorded amount more than
+  recorded amount plus half a micro-USD, never above the usage's bound. Google estimates already
+  round up for unknown writes. A recorded amount more than
   one micro-USD above the usage's bound contradicts its usage (`invalid_amount`). The recorded
   amount carries the rates of the catalog the router priced with. `longContext` is `possible` when the summed input passed a tier
   threshold: the bound then prices every token at the higher tier, although single responses may
   have stayed below it, an overstatement the report names; otherwise `excluded`.
 - `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
   reason. It reads each valuation by its exact shape (amounts are `bigint` of at least 0, an exact
-  valuation has equal bounds, a gap names a known reason) and throws a `TypeError` for any other. Its `method` is `upper` when any part asserts only an upper bound (then `minNano` is
+  valuation has equal bounds, a gap names a known reason) and throws a `TypeError` for any other.
+  A subtotal adds a `partial_cost` gap, sets `method` to `lower` and leaves `maxNano` unknown.
+  Only guaranteed minima contribute to this lower bound.
+  Otherwise the method is `upper` when any part asserts only an upper bound (then `minNano` is
   `null`), `interval` when any part is an interval, `exact` otherwise, `null` when nothing was
   valued.
 
@@ -100,6 +123,6 @@ thresholds; a catalog entry whose provider, date or tier groups have another sha
 `invalid_amount` (a recorded amount that is not a number exact at nano precision, or lies more than
 one micro-USD above the bound of its usage). A part with a count of 0 needs no rate.
 
-Limits: catalog version 1 records the date each entry's rates were read, not the period they
+The catalog records the date each entry's rates were read, without the period they
 applied, so every response is valued at the entry's current rates and the result names that date.
 Only token prices are valued; per-session charges such as containers are not.

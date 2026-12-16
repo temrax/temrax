@@ -28,6 +28,7 @@ export type ValuationGap =
   | 'provider_mismatch'
   | 'missing_usage'
   | 'invalid_usage'
+  | 'partial_cost'
   | 'missing_rate'
   | 'invalid_amount';
 
@@ -64,7 +65,18 @@ export interface ValuationGapResult {
   readonly reason: ValuationGap;
 }
 
-export type Valuation = ResponseValuation | AttemptValuation | ValuationGapResult;
+export interface PartialAttemptValuation {
+  readonly status: 'valued';
+  readonly basis: 'attempt';
+  readonly method: 'lower';
+  readonly minNano: bigint;
+  readonly maxNano: null;
+  readonly source: 'recorded';
+  readonly longContext: 'excluded';
+}
+
+export type Valuation =
+  ResponseValuation | AttemptValuation | PartialAttemptValuation | ValuationGapResult;
 
 type TokenName = keyof TokenCounts;
 type Counts = Readonly<Record<TokenName, bigint | null>>;
@@ -109,6 +121,7 @@ const EMPTY_GAPS: Readonly<Record<ValuationGap, number>> = Object.freeze({
   provider_mismatch: 0,
   missing_usage: 0,
   invalid_usage: 0,
+  partial_cost: 0,
   missing_rate: 0,
   invalid_amount: 0,
 });
@@ -189,7 +202,9 @@ function entryFits(entry: PriceEntry): boolean {
   >;
   const longContext = (entry as unknown as Readonly<Record<string, unknown>>).longContext;
   return (
-    (provider === 'openai' || (provider === 'anthropic' && longContext === undefined)) &&
+    (provider === 'openai' ||
+      (provider === 'anthropic' && longContext === undefined) ||
+      (provider === 'google' && longContext === undefined && promptThreshold === undefined)) &&
     typeof retrievedAt === 'string' &&
     (longContext === undefined || isObject(longContext)) &&
     (promptThreshold === undefined || isObject(promptThreshold))
@@ -216,7 +231,9 @@ function standardGroup(entry: PriceEntry): RateGroup {
   const writes =
     entry.provider === 'openai'
       ? ([entry.cacheWrite30mPerMillion, entry.cacheWrite12hPerMillion] as const)
-      : ([entry.cacheWrite5mPerMillion, entry.cacheWrite1hPerMillion] as const);
+      : entry.provider === 'google'
+        ? [entry.cacheWritePerMillion, entry.cacheWritePerMillion]
+        : [entry.cacheWrite5mPerMillion, entry.cacheWrite1hPerMillion];
   return {
     input: toNano(entry.inputPerMillion),
     cachedInput: toNano(entry.cachedInputPerMillion),
@@ -371,8 +388,8 @@ export function valueResponse(catalog: PriceCatalog, usage: unknown): Valuation 
 }
 
 /**
- * Values one router attempt from its summed usage, where no per-response usage exists. Only an
- * upper bound is asserted. The usage must be readable and priced like a response's: an unknown
+ * Values one router attempt from its summed usage, where no per-response usage exists. A partial
+ * attempt reports the subtotal as a floor. A whole attempt gives a ceiling. An unknown
  * model, missing usage and a rate the catalog does not state are gaps, and so is a sum that passed
  * two tiers, since one response may have reached both. The bound is the highest amount the summed
  * tokens can cost at the standard rates and at the tier the sum passed.
@@ -387,7 +404,11 @@ export function valueResponse(catalog: PriceCatalog, usage: unknown): Valuation 
  */
 export function valueAttempt(
   catalog: PriceCatalog,
-  attempt: { readonly usage: unknown; readonly recordedUsd: unknown },
+  attempt: {
+    readonly usage: unknown;
+    readonly recordedUsd: unknown;
+    readonly costCoverage?: 'whole' | 'partial';
+  },
 ): Valuation {
   const { usage, recordedUsd } = attempt;
   if (usage === null) return gap('missing_usage');
@@ -401,6 +422,27 @@ export function valueAttempt(
   if (range === null) return gap('missing_rate');
   const bound = roundUp(range.high);
   const longContext = above.length === 0 ? 'excluded' : 'possible';
+  if (
+    attempt.costCoverage !== undefined &&
+    attempt.costCoverage !== 'whole' &&
+    attempt.costCoverage !== 'partial'
+  )
+    return gap('invalid_usage');
+  if (attempt.costCoverage === 'partial') {
+    if (entry.provider !== 'google') return gap('invalid_usage');
+    if (recordedUsd === null) return gap('partial_cost');
+    const subtotal = toNano(recordedUsd);
+    if (subtotal === null || subtotal > bound + RECORDED_STEP) return gap('invalid_amount');
+    return {
+      status: 'valued',
+      basis: 'attempt',
+      method: 'lower',
+      minNano: subtotal,
+      maxNano: null,
+      source: 'recorded',
+      longContext: 'excluded',
+    };
+  }
   if (recordedUsd === null)
     return {
       status: 'valued',
@@ -412,7 +454,8 @@ export function valueAttempt(
     };
   const recorded = toNano(recordedUsd);
   if (recorded === null || recorded > bound + RECORDED_STEP) return gap('invalid_amount');
-  const recordedBound = recorded + RECORDED_STEP / 2n;
+  // Only the API's billable subset enters its recorded upper estimate, rounded up.
+  const recordedBound = entry.provider === 'google' ? recorded : recorded + RECORDED_STEP / 2n;
   if (!routerCovers(entry) || recordedBound >= bound)
     return {
       status: 'valued',
@@ -448,6 +491,13 @@ function isValuation(value: unknown): value is Valuation {
   if (value.status === 'gap')
     return typeof value.reason === 'string' && Object.hasOwn(EMPTY_GAPS, value.reason);
   if (value.status !== 'valued') return false;
+  if (value.basis === 'attempt' && value.method === 'lower')
+    return (
+      amount(value.minNano) &&
+      value.maxNano === null &&
+      value.source === 'recorded' &&
+      value.longContext === 'excluded'
+    );
   if (value.basis === 'attempt')
     return (
       value.method === 'upper' &&
@@ -470,11 +520,11 @@ export interface ValuationTotal {
   readonly valued: number;
   /** Gaps by reason; never part of the amount. */
   readonly gaps: Readonly<Record<ValuationGap, number>>;
-  /** `null` when nothing was valued; `upper` when any part asserts only its upper bound. */
-  readonly method: 'exact' | 'interval' | 'upper' | null;
-  /** `null` when nothing was valued or any part asserts only its upper bound. */
+  /** A partial subtotal precludes any upper bound on the total. */
+  readonly method: 'exact' | 'interval' | 'upper' | 'lower' | null;
+  /** An upper-only part contributes no guaranteed minimum. */
   readonly minNano: bigint | null;
-  /** `null` when nothing was valued. */
+  /** `null` when nothing was valued or a subtotal is incomplete. */
   readonly maxNano: bigint | null;
   /** Attempt bounds that may price responses below a threshold at the higher tier. */
   readonly longContextPossible: number;
@@ -490,6 +540,7 @@ export function sumValuations(valuations: readonly Valuation[]): ValuationTotal 
   const gaps: Record<ValuationGap, number> = { ...EMPTY_GAPS };
   let valued = 0;
   let upperParts = 0;
+  let lowerParts = 0;
   let intervalParts = 0;
   let longContextPossible = 0;
   let min = 0n;
@@ -500,6 +551,12 @@ export function sumValuations(valuations: readonly Valuation[]): ValuationTotal 
       continue;
     }
     valued += 1;
+    if (valuation.method === 'lower') {
+      lowerParts += 1;
+      gaps.partial_cost += 1;
+      min += valuation.minNano;
+      continue;
+    }
     max += valuation.maxNano;
     if (valuation.basis === 'attempt') {
       upperParts += 1;
@@ -510,13 +567,21 @@ export function sumValuations(valuations: readonly Valuation[]): ValuationTotal 
     }
   }
   const method =
-    valued === 0 ? null : upperParts > 0 ? 'upper' : intervalParts > 0 ? 'interval' : 'exact';
+    valued === 0
+      ? null
+      : lowerParts > 0
+        ? 'lower'
+        : upperParts > 0
+          ? 'upper'
+          : intervalParts > 0
+            ? 'interval'
+            : 'exact';
   return {
     valued,
     gaps,
     method,
-    minNano: valued === 0 || upperParts > 0 ? null : min,
-    maxNano: valued === 0 ? null : max,
+    minNano: valued === 0 || method === 'upper' ? null : min,
+    maxNano: valued === 0 || method === 'lower' ? null : max,
     longContextPossible,
   };
 }

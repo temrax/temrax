@@ -1,5 +1,5 @@
-import { costEstimate } from '@temrax/pricing';
-import type { CostRates, PriceEntry, Usage } from '@temrax/pricing';
+import { costEstimate, estimateRates } from '@temrax/pricing';
+import type { CostRates, GoogleEntry, GoogleTier, PriceEntry, Usage } from '@temrax/pricing';
 import { count } from './types.ts';
 import type { SpendLimit, SpendRates } from './types.ts';
 
@@ -20,6 +20,17 @@ const highest = (rates: (number | undefined)[]) =>
 // Anthropic: the Claude CLI bounds its own run; its limit keeps the highest rate of every tier.
 export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit {
   const output = highest([entry.outputPerMillion, entry.reasoningPerMillion]);
+  if (entry.provider === 'google')
+    return {
+      remainingUsd,
+      inputPerMillion: Math.max(
+        entry.inputPerMillion,
+        entry.cachedInputPerMillion,
+        entry.cacheWritePerMillion,
+      ),
+      outputPerMillion: output,
+      usage: estimateRates(entry)!,
+    };
   if (entry.provider === 'openai') {
     const long = entry.longContext;
     const usage: CostRates | undefined =
@@ -124,4 +135,19 @@ export function responseUsd(limit: SpendLimit, usage: Usage): number | null {
   if (limit.usage === undefined) return responseBoundUsd(limit, input, output);
   const { estimate } = costEstimate(usage, limit.usage, { upward: true });
   return estimate === null ? null : estimate.maxUsd;
+}
+
+// Unexpected tiers stop the request loop. Keep their account separate from the
+// standard-rate subtotal recorded for the attempt.
+export function googleSpendUsd(
+  entry: GoogleEntry,
+  tier: GoogleTier,
+  standardUsd: number | null,
+  reservationUsd: number,
+): number {
+  if (standardUsd === null) return reservationUsd;
+  if (tier === 'standard') return standardUsd;
+  const factor =
+    tier === 'priority' ? entry.priorityMultiplier : tier === 'flex' ? entry.flexMultiplier : 1;
+  return Math.max(reservationUsd, standardUsd * factor);
 }

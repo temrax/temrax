@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import {
+  analyze,
+  buildReport,
+  renderReport,
+  mergedWithRouterApprovalPredicate,
+} from '@temrax/observer';
+import { bundledCatalog } from '@temrax/pricing';
 import { readTelemetryRecord } from '@temrax/telemetry';
+import { journal } from '../../observer/test/support/events.ts';
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
 import { resultSources } from '../src/observe-sources.ts';
 
@@ -13,9 +21,11 @@ for (const coverage of ['whole', 'partial']) {
     const attempt = {
       ...previous.attempts[1],
       channel: 'gemini-api',
+      model: 'gemini-4-neon',
       usage: { inputTokens: 40, outputTokens: 18, cachedInputTokens: 6 },
       billableUsage: { inputTokens: 23, outputTokens: 16, cachedInputTokens: 3 },
       costCoverage: coverage,
+      apiEquivalentCostUsd: 0.000316,
       amountPaidUsd: null,
     };
     const text = JSON.stringify({ ...previous, schemaVersion: 3, attempts: [attempt] });
@@ -63,5 +73,36 @@ for (const coverage of ['whole', 'partial']) {
       sha(['router-result', digest, 'gap', 'attempt-0-' + suffix].join('\n')),
     );
     assert.equal(gap.payload.reason, 'missing_cost');
+    const journalLines = journal(events);
+    const analysis = analyze({
+      journalLines,
+      attribution: { attributed: [] },
+      deliveries: [{ delivery: 'example-delivery-7', merges: [] }],
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog: bundledCatalog,
+      expectedSources: ['router-result'],
+    });
+    const report = buildReport({
+      analysis,
+      journalLines,
+      stream: 'operational',
+      otherStreamEntries: 0,
+      observedAt: telemetry.observedAt,
+      run: null,
+    });
+    const figure = report.deliveries[0]!.cost;
+    assert.equal(figure.valued, 1);
+    if (coverage === 'partial') {
+      assert.deepEqual(
+        [figure.state, figure.method, figure.minUsd, figure.maxUsd, figure.gaps.partial_cost],
+        ['partial', 'lower', '0.000316000', null, 1],
+      );
+      assert.match(renderReport(report), /≥ 0\.000316 USD/u);
+    } else {
+      assert.deepEqual(
+        [figure.state, figure.method, figure.maxUsd],
+        ['known', 'upper', '0.000316000'],
+      );
+    }
   });
 }

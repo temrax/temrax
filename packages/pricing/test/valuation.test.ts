@@ -714,7 +714,10 @@ test('an attempt bound never falls below the per-response valuation of its respo
     });
     if (bound.status === 'gap') continue;
     compared += 1;
-    assert.ok(bound.maxNano >= real, `${model}: ${bound.maxNano} < ${real}`);
+    assert.ok(
+      bound.maxNano !== null && bound.maxNano >= real,
+      `${model}: ${bound.maxNano} < ${real}`,
+    );
   }
   assert.ok(compared > 300, `only ${compared} comparisons`);
 });
@@ -870,6 +873,7 @@ test('a sum keeps gaps beside the amount and never counts them as zero', () => {
       invalid_usage: 0,
       missing_rate: 0,
       invalid_amount: 0,
+      partial_cost: 0,
     },
     method: 'interval',
     minNano: 6_570_000n,
