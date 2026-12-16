@@ -74,6 +74,23 @@ test('a read and answer without cache hits retain the full input bound and the r
   );
 });
 
+test('unresolved cache hits reserve the full amount and prevent a second request', async () => {
+  const native = {
+    promptTokenCount: 80,
+    cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 30 }],
+    candidatesTokenCount: 10,
+    totalTokenCount: 90,
+  };
+  const { result, reports, requests } = await exercise([
+    () => Response.json(reply([first('a')], 'STOP', native)),
+    () => Response.json(reply()),
+  ]);
+  assert.equal(read(result).costCoverage, 'partial');
+  assert.equal(reports[0]!.detail, 'unknown_cost');
+  assert.equal(reports[0]!.spentUsd, 0.491895);
+  assert.equal(requests.length, 2);
+});
+
 test('two paid read rounds then free tokens: measured, billable and paid are three different quantities', async () => {
   const { result, answer, reports } = await exercise([
     round1,
