@@ -56,7 +56,12 @@ export async function observeNotices(folder: string) {
       elapsedMs,
       ...counts,
       observedNewWindows:
-        counts.panelSeen && !counts.unavailable && counts.centerActive === counts.samples
+        counts.panelSeen &&
+        counts.onConsole &&
+        counts.loginDone &&
+        !counts.lockFlag &&
+        !counts.unavailable &&
+        counts.centerActive === counts.samples
           ? counts.newWindows
           : null,
       matchingBackgroundEvents:

@@ -44,12 +44,14 @@ The script needs npm and the system compiler. It installs a disposable tarball f
 URL without running install scripts. The hosted run also checks a file installed from the public
 registry (`@temrax/supervisor@0.9.0`) in a separate folder. The registry file is a control for
 Internet delivery. It contains JavaScript. Only the local tarball contains the native proof keeper.
+Before packing, the proof adds an ad-hoc signature when the linker did not sign the keeper.
 The quarantine control is a separate marked file. No attribute of the installed keeper is cleared.
 
 A separate process samples on-screen window numbers about every 100 ms, starting before the first
 launchd experiment. Its small temporary panel checks visibility. It counts new window numbers of
-Notification Center relative to the initial sample. A missing control, missing window list or inactive
-Notification Center makes the observation unavailable. The script also counts system log entries
+Notification Center relative to the initial sample. A missing control, missing window list, absent desktop,
+reported screen lock or inactive Notification Center makes the observation unavailable. An absent
+lock flag leaves the lock state unknown. The script also counts system log entries
 from background task management that name the proof. Neither source can identify a banner's text.
 The submitted and accepted counts cover the coalition cases, excluding the exploratory jobs.
 

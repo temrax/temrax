@@ -35,6 +35,15 @@ export async function installedKeeper(folder: string, compiled: string) {
     join(source, 'package.json'),
     JSON.stringify({ name, version: '0.0.0', private: true, bin: 'keeper' }),
   );
+  const linkerSigned = system('/usr/bin/codesign', ['--verify', compiled]).status === 0;
+  // The Intel linker can leave the file unsigned. Use an ad-hoc signature for both trials.
+  if (!linkerSigned) {
+    assert.equal(
+      system('/usr/bin/codesign', ['--sign', '-', '--timestamp=none', compiled]).status,
+      0,
+      'could not sign the disposable keeper',
+    );
+  }
   copyFileSync(compiled, join(source, 'keeper'));
   writeFileSync(join(consumer, 'package.json'), '{"private":true}');
   const env = {
@@ -95,6 +104,7 @@ export async function installedKeeper(folder: string, compiled: string) {
       fileQuarantine,
       packageQuarantine: quarantined(pkg),
       registryQuarantine,
+      linkerSigned,
       adHoc: signature.stderr.includes('Signature=adhoc'),
       verified,
     },
