@@ -163,7 +163,7 @@
             "VERSION": "${{ matrix.tools.postgres.version }}",
             "DIGEST": "${{ matrix.tools.postgres.digest }}"
           },
-          "run": "docker pull \"postgres:$VERSION@sha256:$DIGEST\"\necho \"tool=postgres@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+          "run": "daemon=/etc/docker/daemon.json\nmirror=https://mirror.gcr.io\nsettings=\"$RUNNER_TEMP/docker-daemon.json\"\nif sudo test -e \"$daemon\"; then sudo cat \"$daemon\"; else echo '{}'; fi | MIRROR=\"$mirror\" node -e 'const fs = require(\"node:fs\"); const settings = JSON.parse(fs.readFileSync(0, \"utf8\")); if (settings === null || typeof settings !== \"object\" || Array.isArray(settings)) throw new Error(\"the Docker daemon settings are not an object\"); const mirrors = settings[\"registry-mirrors\"] ?? []; if (!Array.isArray(mirrors)) throw new Error(\"registry-mirrors is not a list\"); if (!mirrors.includes(process.env.MIRROR)) settings[\"registry-mirrors\"] = [...mirrors, process.env.MIRROR]; fs.writeFileSync(1, JSON.stringify(settings, null, 2) + \"\\n\");' > \"$settings\"\nsudo install -D -m 0644 \"$settings\" \"$daemon\"\nsudo systemctl restart docker\nmirrors=\"$(docker info --format '{{range .RegistryConfig.Mirrors}}{{println .}}{{end}}')\"\ngrep -Fqx -e \"$mirror\" -e \"$mirror/\" <<< \"$mirrors\" || { echo \"::error::Docker does not list the registry mirror $mirror\"; exit 1; }\nattempt=1\nuntil docker pull \"postgres:$VERSION@sha256:$DIGEST\"; do\n  case \"$attempt\" in\n    1) sleep 20 ;;\n    2) sleep 60 ;;\n    *) echo \"::error::the postgres image did not pull in $attempt attempts\"; exit 1 ;;\n  esac\n  attempt=$((attempt + 1))\ndone\necho \"tool=postgres@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
         },
         {
           "id": "pytest",
