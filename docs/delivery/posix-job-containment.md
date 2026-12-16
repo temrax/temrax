@@ -14,9 +14,10 @@ Keeper and reap compete for one exclusive binding file: only its winner may fork
 request whose caller has died. Unknown outcomes block replacement. This retains the Windows
 per-job form; checkout-wide scheduling belongs to the later slots consumer.
 
-**Kernel containment.** Ship C source embedded in JavaScript, compiled locally with `cc` once per
-user and version into the helper store, without root or additional libraries; each job records
-the keeper version it runs. Missing compiler, procfs or subreaper support refuses launch.
+**Kernel containment.** The package carries [two static keepers](releasing.md#build-req-dist-001).
+The supervisor checks the installation, copies the binary for the current architecture into
+the private store and verifies its pinned digest before launch. Each job records the version
+it runs. Missing procfs or subreaper support refuses launch.
 Before forking, the detached single-threaded keeper enables `PR_SET_CHILD_SUBREAPER`. The root
 calls `setsid` and waits on a launch pipe until its PID and procfs start ticks are recorded.
 Group/session changes preserve ancestry; orphans are adopted by this nearest living subreaper.
@@ -37,7 +38,7 @@ missing receipts or OS query errors remain unconfirmed. Use core's strict path e
 inputs and native realpath bytes, preserving supported names exactly and refusing unrepresentable
 paths before launch. No replacement decoding; no shell interprets workload arguments.
 
-**Evidence.** Linux CI and a WSL2 distribution with shell, Node and compiler run claim 9 pairs:
+**Evidence.** Linux CI and WSL2 run claim 9 pairs from the source checkout:
 separate group; abort through grandchild and session-changing orphan; EOF versus a surviving
 writer; identity across supervisor restart. Every refusal checks an absent replacement launch
 marker and every permitted twin observes a real replacement. Add lost-reply/concurrent-start

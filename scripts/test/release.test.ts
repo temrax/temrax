@@ -17,6 +17,7 @@ import {
   KEEPER_RUNTIME,
   KEEPER_SCRIPT,
 } from '../../packages/supervisor/src/windows/runtime-pin.ts';
+import { zigArchive } from '../linux-keeper.ts';
 import { compareDeclarations } from '../build-package.ts';
 import { builtTarget } from '../built-package-hooks.ts';
 import {
@@ -175,6 +176,45 @@ test('release.yml runs on final tags only and publishes after the suite and the 
       'job build must check the tag with scripts/release.ts check-tag',
     ),
   );
+});
+
+test('Zig tries each mirror once, then the origin, caching only the pinned bytes', async (t) => {
+  const cache = mkdtempSync(join(tmpdir(), 'zig-cache-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const good = Buffer.from('expected archive');
+  const bad = Buffer.from('wrong archive');
+  const digest = createHash('sha256').update(good).digest('hex');
+  const seen: [string, number | undefined][] = [];
+  const result = await zigArchive('tool.zip', digest, cache, async (url, ms) => {
+    seen.push([url, ms]);
+    if (seen.length === 1) throw new Error('timeout');
+    return seen.length === 2 ? bad : good;
+  });
+  assert.deepEqual(result, good);
+  assert.deepEqual(seen, [
+    ['https://pkg.hexops.org/zig/tool.zip?source=temrax', 90000],
+    ['https://zig.squirl.dev/tool.zip?source=temrax', 90000],
+    ['https://ziglang.org/download/0.15.2/tool.zip', 90000],
+  ]);
+  let calls = 0;
+  const reject = async () => {
+    calls++;
+    return bad;
+  };
+  assert.deepEqual(await zigArchive('tool.zip', digest, cache, reject), good);
+  assert.equal(calls, 0);
+  await assert.rejects(
+    zigArchive('other.zip', digest, cache, reject),
+    /downloaded archive has digest/,
+  );
+  assert.equal(calls, 3);
+  assert.throws(() => readFileSync(join(cache, 'other.zip')), { code: 'ENOENT' });
+  let hits = 0;
+  await zigArchive('other.zip', digest, cache, async () => {
+    hits++;
+    return good;
+  });
+  assert.equal(hits, 1);
 });
 
 test('the Linux keeper inputs select the packed proof and only a PR can change the version', () => {
@@ -856,6 +896,26 @@ function packedCopy(
   );
   return directory;
 }
+
+test('a supervisor tarball needs each Linux target and its pinned bytes', (t) => {
+  const fixture = sourcePackage(t);
+  const source = {
+    ...fixture,
+    manifest: { ...fixture.manifest, name: '@temrax/supervisor' },
+  };
+  const targets = ['dist/keeper-linux-x64', 'dist/keeper-linux-arm64'];
+  const files = [...EXPECTED, ...targets];
+  assert.deepEqual(expectedFiles(source.directory, source.manifest), files.sort());
+  const folder = packedCopy(t, source, files);
+  for (const target of targets) {
+    const changed = checkPacked(folder, source, '0.1.0');
+    assert.ok(changed.includes('missing or changed ' + target.slice('dist/'.length)));
+    rmSync(join(folder, target));
+    assert.ok(
+      checkPacked(folder, source, '0.1.0').includes('@temrax/supervisor: missing ' + target),
+    );
+  }
+});
 
 test('the shipped file list is derived from the sources, and the packed list must equal it', (t) => {
   const source = sourcePackage(t);

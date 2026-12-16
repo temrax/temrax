@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -151,7 +150,6 @@ const PROBE_MS = 60_000;
 // client, not a verified maximum charge.
 const PROBE_BUDGET_USD = 1;
 const LINUX_PATH = '/usr/local/bin:/usr/bin:/bin';
-const HEADER_PROBE = '#include <stdio.h>\n#include <sys/prctl.h>\nint main(void) { return 0; }\n';
 
 const check = (
   id: string,
@@ -346,35 +344,17 @@ function hostEnvironment(host: Host): Record<string, string> {
     : { PATH: LINUX_PATH };
 }
 
-// The Linux keeper is compiled at its first start: `cc` with the C library headers it includes.
-function keeperCompiler(): Check {
-  const result = spawnSync('cc', ['-x', 'c', '-fsyntax-only', '-'], {
-    input: HEADER_PROBE,
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
-  return result.status === 0
-    ? check('native.keeper-compiler', 'passed', null)
-    : check('native.keeper-compiler', 'blocked', 'compiler_unavailable');
-}
-
-// The environment of the WSL distribution, read by a shell inside it that the Windows supervisor
-// starts through the WSL executable. It mirrors the POSIX supervisor's own refusal: Windows
-// interop must be disabled, and the keeper needs `cc` and the headers.
+// The launch probe checks the real keeper. The shell only checks WSL containment.
 const WSL_ENVIRONMENT = [
   'r=/proc/sys/fs/binfmt_misc',
   '[ -r "$r/status" ] && echo "status=$(cat "$r/status")"',
   'for f in "$r"/*; do n=${f##*/}; case "$n" in status|register) continue;; esac; if [ "$(head -n 1 "$f" 2>/dev/null)" = enabled ] && grep -Eqi "^interpreter .*/init$|^magic 4d5a" "$f"; then echo "windows-registration=$n"; fi; done',
   '[ -n "$WSL_INTEROP" ] && echo "interop-variable=set"',
-  'command -v cc >/dev/null 2>&1 && echo "cc=present"',
-  `printf '${HEADER_PROBE.replaceAll('\n', '\\n')}' | cc -x c -fsyntax-only - >/dev/null 2>&1 && echo "headers=present"`,
   'echo "kernel=$(uname -r)"',
 ].join('\n');
 
 export interface WslEnvironment {
   readonly interopDisabled: boolean;
-  readonly compiler: boolean;
-  readonly headers: boolean;
   readonly wsl2: boolean;
 }
 
@@ -386,8 +366,6 @@ export function parseWslEnvironment(text: string): WslEnvironment {
   const registrations = lines.some((line) => line.startsWith('windows-registration='));
   return {
     interopDisabled: (statusDisabled || !registrations) && value('interop-variable') === undefined,
-    compiler: value('cc') === 'present',
-    headers: value('headers') === 'present',
     wsl2: /wsl2/iu.test(value('kernel') ?? ''),
   };
 }
@@ -596,7 +574,6 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const work = disposableWork(host);
   try {
     // The supervisor's helper, then the native launcher through it.
-    if (host.platform === 'linux') checks.push(keeperCompiler());
     checks.push(await helperCheck(host, work, steps));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
@@ -1293,9 +1270,7 @@ export interface WslQualification {
   readonly unconfirmed: boolean;
 }
 
-// Qualifies the `wsl` launcher: the distribution's environment first (interop disabled, keeper
-// compiler), then a process tree through the bridge in a disposable Linux job directory. Reports
-// only.
+// Check the distribution before running a process tree through the bridge.
 export async function qualifyWsl(
   host: Pick<Host, 'wslShell' | 'wslExecution'>,
   wsl: NonNullable<ClientSettings['wsl']>,
@@ -1318,9 +1293,7 @@ export async function qualifyWsl(
     ? 'not_wsl2'
     : !parsed.interopDisabled
       ? 'windows_interop_enabled'
-      : !parsed.compiler || !parsed.headers
-        ? 'compiler_unavailable'
-        : null;
+      : null;
   checks.push(
     check('wsl.environment', reason === null ? 'passed' : 'blocked', reason, {
       distribution: wsl.distribution,
@@ -1330,10 +1303,6 @@ export async function qualifyWsl(
   if (reason === 'windows_interop_enabled')
     steps.push(
       `Disable Windows interop in the WSL distribution ${wsl.distribution} ([interop] enabled=false in /etc/wsl.conf, then wsl --terminate ${wsl.distribution}). Temrax never changes this setting.`,
-    );
-  if (reason === 'compiler_unavailable')
-    steps.push(
-      `Install a C compiler (cc) and the C library headers in the WSL distribution ${wsl.distribution}.`,
     );
   if (reason !== null) return none;
   const linuxWork = `/var/tmp/temrax-doctor-${randomUUID()}`;

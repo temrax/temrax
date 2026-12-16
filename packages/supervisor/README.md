@@ -17,9 +17,9 @@ const ticket = await start(
 );
 ```
 
-The POSIX adapter requires Linux procfs, subreaper support and a local `cc` compiler with libc
-headers on first use. C source travels inside the package's JavaScript; no native binary ships.
-No root privileges or service installation are needed. WSL2 must have Windows interop disabled:
+The POSIX adapter requires Linux procfs and subreaper support. The npm package includes
+static musl keepers for x64 and arm64. No local compiler, headers, administrator rights
+or service installation are needed. WSL2 must have Windows interop disabled:
 Windows processes launched through interop cannot be contained by the Linux kernel. WSL1 and
 other POSIX kernels refuse before reservation. The environment must stay configured for Linux
 workloads throughout the job.
@@ -66,7 +66,7 @@ command cannot receive. The slots package uses this entry and never branches on 
 ## Helper failures
 
 Each platform runs a helper of its own (Windows: `keeper.py` on the `python.exe` of the pinned
-CPython embeddable runtime, below; Linux: the keeper built with `cc`). A helper call that does not
+CPython embeddable runtime, below; Linux: the selected keeper). A helper call that does not
 start or gives no usable answer keeps what Node and the operating system reported, unchanged: the
 call (`birth`, `identity`, `seal`, `cleanup`, `stream`, `file`, `keeper`, or a provisioning step
 `provision`, `owner`, `owner-check`, `compiler`, `compile`, `verify`),
@@ -115,8 +115,10 @@ version's digest in `sha256`.
   `helper-runtime-changed`, before any reservation and without a record: in a checkout,
   `node scripts/keeper-runtime.ts install` puts the pinned runtime into the platform package, the
   only step that downloads it.
-- **Linux.** A version is named by the SHA-256 of the variant, the embedded source, the compiler's
-  identity (`cc -v`) and the flags, and holds the executable; its digest is the executable's.
+- **Linux.** The release pins each executable's SHA-256 in `src/posix/linux-pins.ts`.
+  Even with a cached copy, a missing or changed installed file refuses a new job before
+  reservation. Only contributors running TypeScript directly build from source with
+  `cc` and libc headers. The source build has a separate cache key.
 
 Store folders are created with an access of their own (Windows: only the
 user) and checked like job directories (owned by the user, writable by no one else, not redirected).
