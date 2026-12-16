@@ -3,7 +3,7 @@
 <!-- prettier-ignore -->
 | ID | Requirement | Priority | Release and phase | Acceptance | Architecture |
 | --- | --- | --- | --- | --- | --- |
-| REQ-CLIENT-001 | Support the stock CLI clients through project instructions and the Temrax CLI. Record the client version as an attribute. | Must | V1 · P5 | Run a first delivery from Codex and Claude Code. Report other clients separately. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
+| REQ-CLIENT-001 | Support Codex, Claude Code and Antigravity through project instructions and the Temrax CLI. Record the client version. | Must | V1 · P5 | Run a first delivery from each client. Report the app and CLI separately. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
 | REQ-CLIENT-002 | Let `temrax init` install the shared instructions and the client import and restrictions without overwriting project files. | Must | V1 · P5 | Read the files before and after two initializations. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
 | REQ-CLIENT-003 | Withdrawn. Record missing capabilities in the client run instead of generating a substitute. | Withdrawn | Withdrawn | The identifier remains reserved. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
 | REQ-CLIENT-004 | Qualify only the surface used in the run. | Must | V1 · P5 | Record the client, surface, version, observed result and gaps. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
