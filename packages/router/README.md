@@ -4,7 +4,7 @@
 which billing, what follows an attempt that did not complete, and where the key comes from. It
 depends only on `@temrax/schema`, `@temrax/core`, `@temrax/pricing` and `@temrax/supervisor`, and
 opens no socket of its own: the CLI adapters run their commands through a supervised launcher, and
-the API adapter through an injected transport. Every request is bound to a review view of a commit
+the API adapters through an injected transport. Every request is bound to a review view of a commit
 pair. The CLI `temrax route` uses this library; this page is for programs that call it directly.
 
 ## Use as a library
@@ -245,15 +245,32 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
 
 ## Providers
 
-| Adapter             | Provider    | Billing                                    | Operations       | Usage format         |
-| ------------------- | ----------- | ------------------------------------------ | ---------------- | -------------------- |
-| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`   |
-| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`    |
-| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json` |
+| Adapter             | Provider    | Billing                                    | Operations       | Usage format              |
+| ------------------- | ----------- | ------------------------------------------ | ---------------- | ------------------------- |
+| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`        |
+| `gemini-api`        | `google`    | `api`                                      | `review`         | `google-generate-content` |
+| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`         |
+| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json`      |
 
 An adapter registers its provider, billing, operations, usage format and, for API billing, the
 outcomes per operation after which the job may switch to the same provider's subscription
 (`ProviderRegistry`). A new provider is a new adapter; the router does not change.
+
+- `gemini-api` counts the full request with [countTokens](https://aistudio.google.com/api-reference/tokens/count-tokens)
+  before each [generateContent](https://aistudio.google.com/api-reference/generate-content/generate-content)
+  call. A call reserves the counted input at the highest input rate and the catalog output limit,
+  including thinking. The adapter requests standard service with `store: false`. The provider's
+  abuse monitoring and implicit caching can still apply. Only the released read functions are
+  available. The adapter returns model parts and signatures in order and answers each call by ID.
+  An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
+  Exhausted credit stops the job. Neither outcome can switch billing.
+
+  The result keeps measured and billable tokens separately. Unknown charges and unexpected
+  service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
+  and the applicable tier factor. The CLI writes a receipt per generation alongside the result
+  in `<result-file>.requests.jsonl` when that file is available. Each line gives the zero-based
+  attempt and request, counted input, reservation in USD, previous spend in USD, reported cache
+  reads and whether the response exceeded the reservation. It contains no conversation data.
 
 - `openai-agents-api` (the channel keeps the name result schema version 1 gives it) runs the OpenAI
   Responses API (`POST /responses`) with exactly the read functions it is given as tools. Every

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
@@ -59,7 +59,7 @@ export function writeJobRecordOf(
     readonly probeExceptions: readonly ProbeException[];
     readonly deny: DenyEvidence;
     // The router's answer of a job that ran; null when it was refused before dispatch.
-    readonly job: Pick<JobResult, 'attempts' | 'switches'> | null | undefined;
+    readonly job: Pick<JobResult, 'attempts' | 'switches' | 'requests'> | null | undefined;
   },
   readConfinement: ReadConfinement,
 ): { readonly file: string | null; readonly record: RouterJobRecord } {
@@ -75,6 +75,38 @@ export function writeJobRecordOf(
     switches: job.job?.switches ?? [],
   });
   const file = jobRecordPath(resultFile, named);
+  const requests = job.job?.requests;
+  if (requests?.length && file !== resultFile + '.requests.jsonl') {
+    // Only numeric evidence. The answer, model parts, tool results and signatures stay out.
+    const lines = requests.map(
+      ({
+        attempt,
+        request,
+        countedInput,
+        reservationUsd,
+        accountBeforeUsd,
+        cachedInput,
+        exceeded,
+      }) =>
+        JSON.stringify({
+          attempt,
+          request,
+          countedInput,
+          reservationUsd,
+          accountBeforeUsd,
+          cachedInput,
+          exceeded,
+        }),
+    );
+    try {
+      writeFileSync(resultFile + '.requests.jsonl', lines.join('\n') + '\n', {
+        flag: 'wx',
+        mode: 0o600,
+      });
+    } catch {
+      // Like the job record, additional evidence may never replace a file or change the verdict.
+    }
+  }
   return {
     file: writeJobRecord(
       file,
