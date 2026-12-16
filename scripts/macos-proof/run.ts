@@ -8,13 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCases } from './cases.ts';
 import { compile, measureFacts } from './facts.ts';
+import { installedKeeper } from './install.ts';
+import { observeNotices } from './notices.ts';
 import type { Tools } from './supervision.ts';
 
 const folder = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-macos-proof-'));
 let failed = true;
+let stop: Awaited<ReturnType<typeof observeNotices>> | undefined;
 try {
   const helper = compile(folder, 'probe');
-  const keeper = compile(folder, 'keeper');
+  const { keeper, observation: installation } = await installedKeeper(
+    folder,
+    compile(folder, 'keeper'),
+  );
+  stop = await observeNotices(folder);
   const facts = await measureFacts(folder, helper);
   const launchd = facts.launchd as { domain?: string; freshCoalition?: boolean };
   const tools: Tools = {
@@ -32,6 +39,9 @@ try {
     ? await runCases(tools, 'coalition', coalitionCases)
     : undefined;
   const group = await runCases(tools, 'group', groupCases);
+  const finish = stop;
+  stop = undefined;
+  const notices = await finish();
   failed =
     !coalition ||
     coalition.failed.length > 0 ||
@@ -48,6 +58,8 @@ try {
         verdict: failed
           ? 'coalition mechanism missed the oracle'
           : 'coalition mechanism met the oracle',
+        installation,
+        notices,
         facts,
         cases: { coalition, group },
       },
@@ -56,6 +68,7 @@ try {
     ),
   );
 } finally {
+  await stop?.();
   rmSync(folder, { recursive: true, force: true });
 }
 process.exitCode = failed ? 1 : 0;

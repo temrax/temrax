@@ -40,6 +40,19 @@ interval. A window is a signal to investigate. No window observed in a hosted se
 the question open for a standard account with system integrity protection enabled. The proof
 does not change notification settings or request screen recording.
 
+The script needs npm and the system compiler. It installs a disposable tarball from a loopback
+URL without running install scripts. The hosted run also checks a file installed from the public
+registry (`@temrax/supervisor@0.9.0`) in a separate folder. The registry file is a control for
+Internet delivery. It contains JavaScript. Only the local tarball contains the native proof keeper.
+The quarantine control is a separate marked file. No attribute of the installed keeper is cleared.
+
+A separate process samples on-screen window numbers about every 100 ms, starting before the first
+launchd experiment. Its small temporary panel checks visibility. It counts new window numbers of
+Notification Center relative to the initial sample. A missing control, missing window list or inactive
+Notification Center makes the observation unavailable. The script also counts system log entries
+from background task management that name the proof. Neither source can identify a banner's text.
+The submitted and accepted counts cover the coalition cases, excluding the exploratory jobs.
+
 ## Environments
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
@@ -168,8 +181,7 @@ Rejected:
   false end.
 - Every job is a launchd job with its own label in the user's `gui` domain, so a logged-in session
   is needed. The `user` domain refused the bootstrap from the runner's session. Whether a headless
-  login can supply a domain is open. So is whether a desktop shows a background-item notification
-  for such jobs.
+  login can supply a domain is open. Whether a standard account sees a notice per job stays open.
 - The hosted runners have system integrity protection disabled and an administrator account. No
   step uses a privilege, but no run with protection enabled and a standard account is recorded.
 - Abort and `reap` signal a member by PID right after reading its coalition. A PID reused in that
