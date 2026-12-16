@@ -10,7 +10,8 @@ Never read, print or copy `.env*`, key or identity files, `auth.json` or anythin
 ## Project work
 
 - Keep the main checkout on `main`. Name outside worktrees after packages.
-  Branch by opening client with `claude/<topic>` or `codex/<topic>`.
+  Branch by opening client with `claude/<topic>`, `codex/<topic>` or `antigravity/<topic>`.
+  Use only Google models for Temrax in Antigravity.
 - Before each worktree's first commit run `git var GIT_AUTHOR_IDENT` and
   `git config --show-origin --get-all core.hooksPath`. Stop and report unless the configured
   noreply address and every hook path match this checkout.

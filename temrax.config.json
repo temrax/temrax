@@ -226,6 +226,7 @@
       {
         "role": "review",
         "paths": [
+          ".agents/hooks.json",
           ".claude/settings.json",
           ".codex/hooks.json",
           ".githooks/commit-msg",
