@@ -259,6 +259,25 @@ test(
 );
 
 test(
+  'a settings file whose mirrors are null stops the step before the settings are installed or Docker restarts',
+  { skip: LINUX_ONLY },
+  () => {
+    const settings = '{ "registry-mirrors": null, "debug": false }\n';
+    const outcome = runStep({ settings, pulls: ['pulled'] });
+    assert.notEqual(outcome.exitCode, 0, outcome.trace);
+    assert.equal(outcome.settings, settings);
+    assert.deepEqual(
+      outcome.calls.filter((call) => call.startsWith('sudo install')),
+      [],
+      outcome.trace,
+    );
+    assert.equal(restartAt(outcome), -1, outcome.trace);
+    assert.deepEqual(pullsOf(outcome), []);
+    assert.equal(outcome.output, '');
+  },
+);
+
+test(
   'two refused pulls and a third that succeeds exit 0 after exactly three pulls and write the tool line once',
   { skip: LINUX_ONLY },
   () => {
