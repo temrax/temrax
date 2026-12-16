@@ -109,11 +109,13 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
     outside normal operation and unsupported under Smart App Control or an enforced App Control
     policy. Until prebuilt helpers ship, today's runtime compilation stays in effect, and no release
     claims normal installation.
-13. Ship the helpers prebuilt as separate npm packages, one per operating system, architecture and,
-    on Linux, C library, each declaring them in `os`, `cpu` and `libc`. Before every use the runtime checks the helper's SHA-256 against the
-    value pinned in the installed release. It refuses any other file, and it never compiles in
-    place of a missing helper package. Windows and macOS helpers are signed. Linux helpers are
-    unsigned and carry the pinned hash and build provenance.
+13. Ship the Linux x64 and arm64 keepers in `@temrax/supervisor`. Link musl statically so each
+    architecture uses one binary across C libraries. Build both reproducibly from the same source
+    with a pinned toolchain. The candidate and final tarballs must match byte for byte. The Linux
+    helpers carry a pinned SHA-256 and build provenance. Windows and macOS use signed helpers in
+    platform packages selected by `os` and `cpu`. Before every use check the helper against the
+    hash pinned in the installed release. Refuse missing or changed files without compiling a
+    replacement. The Windows amendment below specifies which files carry the signature.
 
 ### Trust mechanisms per operating system
 
