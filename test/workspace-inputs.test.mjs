@@ -10,10 +10,9 @@ function unexpected(path, mode) {
     return mode !== '100644' && mode !== '100755';
   const parts = path.split('/').map((part) => part.replace(/[. ]+$/u, '').toLowerCase());
   return (
-    parts[0] === '.gemini' ||
     parts.at(-1) === 'agents.md' ||
     parts.at(-1) === 'gemini.md' ||
-    parts.some((name) => ['.agents', '.agent', '_agents', '_agent'].includes(name))
+    parts.some((name) => ['.gemini', '.agents', '.agent', '_agents', '_agent'].includes(name))
   );
 }
 
@@ -44,6 +43,7 @@ test('alternate rule names and links cannot add another instruction source', () 
     'sub/AGENTS.md',
     'sub/GEMINI.md.',
     '.gemini/config.json',
+    'sub/.GeMiNi ./settings.json',
     '.agents',
     '.agents/hooks.JSON',
     '.agents/rules.json',
@@ -53,6 +53,8 @@ test('alternate rule names and links cannot add another instruction source', () 
     '_agent/skills/x/SKILL.md',
   ])
     assert.equal(unexpected(path, '100644'), true, path);
+  for (const path of ['sub/.gemini', 'sub/.agents', '_agent'])
+    assert.equal(unexpected(path, '120000'), true, path);
   for (const path of ['AGENTS.md', '.agents/hooks.json']) {
     assert.equal(unexpected(path, '120000'), true, path);
     assert.equal(unexpected(path, '100644'), false, path);
