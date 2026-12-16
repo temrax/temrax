@@ -34,7 +34,6 @@ const VERSION = '17.2';
 const DIGEST = '0123456789abcdef'.repeat(4);
 const REFERENCE = 'postgres:17.2@sha256:' + DIGEST;
 const TOOL_LINE = 'tool=postgres@17.2:' + DIGEST + '\n';
-const MIRROR = 'https://mirror.gcr.io';
 /** The settings GitHub's Ubuntu image ships in /etc/docker/daemon.json: two keys. */
 const RUNNER_SETTINGS =
   '{ "exec-opts": ["native.cgroupdriver=cgroupfs"], "cgroup-parent": "/actions_job" }\n';

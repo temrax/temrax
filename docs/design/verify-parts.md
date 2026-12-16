@@ -122,7 +122,9 @@ The original calls keep version 1. The matrix uses all three version 2 calls tog
   against the plan and its own tool policy and checks that the programs are executable.
   The Python identity pins the setup action and interpreter version. The pytest digest covers
   the complete wheel requirements file. The other two digests cover the Linux gitleaks archive
-  and the postgres image. The `host` list names additional runner programs.
+  and the postgres image. V pulls that image by its digest through the registry mirror
+  `mirror.gcr.io`, with Docker Hub as Docker's fallback, in at most three attempts. The digest
+  makes both sources deliver the same image. The `host` list names additional runner programs.
 - Use the same home and original PATH for P and all V jobs. Under that home install
   `.temrax/suite/bin/gitleaks` and `.temrax/suite/venv/bin/{python,pytest}` only where needed.
   The CLI sets the paths and Docker settings for the union of requirements in the plan.
