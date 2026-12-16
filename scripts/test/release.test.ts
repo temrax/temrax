@@ -192,6 +192,8 @@ test('the Linux keeper inputs select the packed proof and only a PR can change t
     const changedGuard = changed(candidateYml, condition, guard);
     assert.ok(checkCandidateWorkflow(changedGuard).some((p) => p.includes('disposable version')));
   }
+  const lower = changed(candidateYml, '$GITHUB_RUN_ID.0.0', '0.0.$GITHUB_RUN_ID');
+  assert.ok(checkCandidateWorkflow(lower).some((p) => p.includes('disposable version')));
   assert.ok(!releaseYml.includes('release.ts version'));
 });
 

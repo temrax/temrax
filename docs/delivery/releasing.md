@@ -84,8 +84,8 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
 - `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
   ready pull request that changes the release tooling listed in its
   [path filter](../../.github/workflows/release-candidate.yml). On a pull request only, the
-  disposable build checkout uses `0.0.<run ID>` for the packages and their workspace pins.
-  This tests changed contents without colliding with the last published version. The same npm
+  disposable build checkout uses `<run ID>.0.0` for the packages and their workspace pins.
+  npm checks even a dry run against `latest`, so the run ID goes first. The same npm
   integrity check and dry run apply. These test builds cannot supply a tag's release evidence.
   Job `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
   then the workflows and the types; it packs, records the tarball digests in the run summary and

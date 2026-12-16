@@ -82,7 +82,7 @@ jobs:
       - name: Use a disposable workspace version for the tooling proof
         if: github.event_name == 'pull_request'
         shell: bash
-        run: node scripts/release.ts version "0.0.$GITHUB_RUN_ID"
+        run: node scripts/release.ts version "$GITHUB_RUN_ID.0.0"
       # The pack step fetches the Windows keeper's runtime by its pinned digest and checks every
       # file against the pins; Git never holds the runtime.
       - name: Build, pack and check every shipped file
