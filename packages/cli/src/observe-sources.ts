@@ -87,7 +87,8 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
     try {
       const version = routerResultSource.observeVersion(record);
       if (version === '2') return workReading(input, record);
-      if (version !== '1') return { candidate: null, sources: [routerResultSource] };
+      if (version !== '1' && version !== '3')
+        return { candidate: null, sources: [routerResultSource] };
       const result = parseResult(textOf(record));
       const known = input.covered.get(digest);
       return {

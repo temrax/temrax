@@ -11,10 +11,11 @@ import { RouterRefusal } from './refusal.ts';
 import { providerDataOf, releasedSecurity, releaseFor } from './release.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
-import { spendLimit } from './spend.ts';
+import { addUsd, spendLimit } from './spend.ts';
 import { OPERATIONS, OUTCOMES, ROUTES, report } from './types.ts';
 import type {
   AttemptRelease,
+  AttemptAccounting,
   AttemptReport,
   Billing,
   ModelProfile,
@@ -126,6 +127,8 @@ export interface AttemptRecord {
   readonly outcome: Outcome;
   readonly evidencedModel: string | null;
   readonly usage: Usage | null;
+  /** An API can report measured usage for a response it does not charge. */
+  readonly accounting?: AttemptAccounting;
   readonly cost: AttemptCost;
   readonly detail: string | null;
   readonly viewSha256: string;
@@ -530,11 +533,15 @@ export async function dispatch(
       throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     // An API attempt of a job with a budget gets what is left of it and the model's highest
     // rates. A model the catalog cannot price cannot be bounded, so no such attempt starts.
+    const entry = priceEntry(catalog, profile.model);
     let spend: SpendLimit | undefined;
     if (billing === 'api' && request.budgetUsd !== undefined) {
-      const priced = priceEntry(catalog, profile.model);
-      if (priced === null) return stopped('budget');
-      spend = spendLimit(priced, request.budgetUsd - spentUsd);
+      if (entry === null) return stopped('budget');
+      const remaining =
+        adapter.id === 'gemini-api'
+          ? addUsd(request.budgetUsd, -spentUsd)
+          : request.budgetUsd - spentUsd;
+      spend = spendLimit(entry, remaining);
     }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
@@ -590,6 +597,7 @@ export async function dispatch(
         signal: request.signal,
         deadline: request.deadline,
         spend,
+        ...(adapter.id === 'gemini-api' ? { price: entry } : {}),
       });
     } catch (error) {
       if (error instanceof UnconfirmedEnd) {
@@ -607,24 +615,45 @@ export async function dispatch(
       : 'invalid_response';
     // A completed answer counts only from the requested model, evidenced by the provider; any
     // other evidenced model stops every attempt except a refusal, which stops anyway.
+    const evidenced = reported.evidencedModel;
+    const matches =
+      adapter.id === 'gemini-api' && entry?.provider === 'google'
+        ? evidenced !== null && entry.modelVersions.includes(evidenced)
+        : evidenced === profile.model;
     if (
-      (outcome === 'completed' && reported.evidencedModel !== profile.model) ||
-      (outcome !== 'model_refused' &&
-        reported.evidencedModel !== null &&
-        reported.evidencedModel !== profile.model)
+      !matches &&
+      (outcome === 'completed' || (outcome !== 'model_refused' && evidenced !== null))
     )
       outcome = 'model_mismatch';
-    const entry = priceEntry(catalog, profile.model);
-    const cost = attemptCost(reported.usage, entry, billing);
+    const accounting =
+      adapter.id === 'gemini-api'
+        ? (reported.accounting ?? {
+            billableUsage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              input_tokens_details: { cached_tokens: 0 },
+            },
+            costCoverage: 'partial' as const,
+          })
+        : undefined;
+    if (adapter.id === 'gemini-api' && !reported.accounting) outcome = 'invalid_response';
+    const charged = accounting?.standardUsage ?? accounting?.billableUsage ?? reported.usage;
+    const unknown =
+      accounting?.costCoverage === 'partial' &&
+      charged?.input_tokens === 0 &&
+      charged.output_tokens === 0;
+    const cost = attemptCost(unknown ? null : charged, entry, billing);
     // What the attempt spent: the priced usage, or the adapter's own account when that is higher,
     // as for a response whose usage is missing and counts at its worst case.
-    if (billing === 'api')
-      spentUsd += Math.max(
+    if (billing === 'api') {
+      const debit = Math.max(
         cost.amountPaidUsd ?? cost.apiEquivalentUsd ?? 0,
         reported.spentUsd !== undefined && Number.isFinite(reported.spentUsd)
           ? reported.spentUsd
           : 0,
       );
+      spentUsd = adapter.id === 'gemini-api' ? addUsd(spentUsd, debit) : spentUsd + debit;
+    }
     attempts.push({
       profile: profile.id,
       channel: adapter.id,
@@ -634,6 +663,7 @@ export async function dispatch(
       outcome,
       evidencedModel: clean(reported.evidencedModel),
       usage: reported.usage,
+      ...(accounting ? { accounting } : {}),
       cost,
       detail: clean(reported.detail),
       viewSha256: bound.binding.viewSha256,

@@ -185,18 +185,18 @@ export function costEstimate(
 // long-context rates equal its standard rates and the threshold is never reached.
 export function estimateRates(entry: PriceEntry): CostRates | null {
   if (entry.provider === 'openai') return entry.longContext === undefined ? null : entry;
-  const { cachedInputPerMillion, cacheWrite5mPerMillion, cacheWrite1hPerMillion } = entry;
-  if (
-    cachedInputPerMillion === undefined ||
-    cacheWrite5mPerMillion === undefined ||
-    cacheWrite1hPerMillion === undefined
-  )
-    return null;
+  // Google has one implicit write price. Either bucket gives the same bound.
+  const { cachedInputPerMillion } = entry;
+  const short =
+    entry.provider === 'google' ? entry.cacheWritePerMillion : entry.cacheWrite5mPerMillion;
+  const long =
+    entry.provider === 'google' ? entry.cacheWritePerMillion : entry.cacheWrite1hPerMillion;
+  if (cachedInputPerMillion === undefined || short === undefined || long === undefined) return null;
   const group = {
     inputPerMillion: entry.inputPerMillion,
     cachedInputPerMillion,
-    cacheWrite30mPerMillion: cacheWrite5mPerMillion,
-    cacheWrite12hPerMillion: cacheWrite1hPerMillion,
+    cacheWrite30mPerMillion: short,
+    cacheWrite12hPerMillion: long,
     outputPerMillion: entry.outputPerMillion,
   };
   return {
@@ -266,6 +266,13 @@ export function attemptCost(
   // still checks the usage and rounds the amount.
   const nearest = costEstimate(known, rates ?? flatRates(entry));
   if (nearest.estimate === null) return unknown('USAGE_INCONSISTENT');
+  if (entry.provider === 'google' && known.input_tokens === 0 && known.output_tokens === 0)
+    return {
+      apiEquivalentUsd: 0,
+      apiEquivalentMethod: 'exact',
+      amountPaidUsd: subscription ? null : 0,
+      note: null,
+    };
   if (rates === null)
     return {
       apiEquivalentUsd: nearest.estimate.uncachedEquivalentUsd,
@@ -274,7 +281,7 @@ export function attemptCost(
       note: null,
     };
   // A write count without its split into tiers may hold writes of either tier.
-  if (nearest.estimate.method === 'exact')
+  if (nearest.estimate.method === 'exact' && entry.provider !== 'google')
     return {
       apiEquivalentUsd: nearest.estimate.exactUsd,
       apiEquivalentMethod: 'exact',

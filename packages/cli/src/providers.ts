@@ -1,8 +1,11 @@
-import { posix } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import {
+  agyCliProvider,
   claudeCliProvider,
   codexCliProvider,
   coversSubscription,
+  geminiApiProvider,
   nativeLauncher,
   responsesApiProvider,
   wslLauncher,
@@ -25,6 +28,8 @@ export type LauncherName = (typeof LAUNCHERS)[number];
 export interface ClientSettings {
   // Absolute path of the Claude CLI on this host; without it no Claude adapter is registered.
   readonly claude?: string | undefined;
+  readonly agy?: string | undefined;
+  readonly agyHome?: string | undefined;
   // Absolute path of the Codex CLI where the chosen launcher runs it (a Linux path under `wsl`).
   readonly codex?: string | undefined;
   // The launcher of the Codex CLI. The Claude CLI always runs native.
@@ -140,6 +145,25 @@ export function jobAdapters(input: AdapterInput): Adapters {
       slot: input.nativeJobDirectory,
       codexHome: input.settings.codexHome,
     }));
+  if (providers.has('google')) {
+    adapters.push(geminiApiProvider({ transport: input.transport }));
+    if (coversSubscription(input.personalHost, 'google')) {
+      const { agy, agyHome } = input.settings;
+      const installed = agyHome && join(agyHome, 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
+      const executable = agy ?? (installed && existsSync(installed) ? installed : undefined);
+      if (executable) {
+        const binding = nativeBinding();
+        const adapter = agyCliProvider({
+          executable,
+          environment: input.environment,
+          launch: binding.launch,
+          personalHost: input.personalHost,
+        });
+        adapters.push(adapter);
+        launchers.set(adapter, binding);
+      }
+    }
+  }
   if (providers.has('openai')) {
     adapters.push(responsesApiProvider({ transport: input.transport }));
     const { codex, launcher, wsl } = input.settings;

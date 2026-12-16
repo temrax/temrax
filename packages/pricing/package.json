@@ -1,6 +1,6 @@
 {
   "name": "@temrax/pricing",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -14,7 +14,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./price-catalog.json": "./price-catalog.json",
-    "./price-catalog-v1.schema.json": "./price-catalog-v1.schema.json"
+    "./price-catalog-v1.schema.json": "./price-catalog-v1.schema.json",
+    "./price-catalog-v2.schema.json": "./price-catalog-v2.schema.json"
   },
   "files": [
     "dist"
@@ -30,7 +31,8 @@
         "default": "./dist/src/index.js"
       },
       "./price-catalog.json": "./dist/price-catalog.json",
-      "./price-catalog-v1.schema.json": "./dist/price-catalog-v1.schema.json"
+      "./price-catalog-v1.schema.json": "./dist/price-catalog-v1.schema.json",
+      "./price-catalog-v2.schema.json": "./dist/price-catalog-v2.schema.json"
     }
   }
 }

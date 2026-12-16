@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
+import { billingRoute } from './billing.ts';
 import { dispatch } from './dispatch.ts';
 import type { DispatchContext, DispatchResult, ProbeException, Switch } from './dispatch.ts';
 import { checkLimits } from './limits.ts';
@@ -10,7 +11,8 @@ import type { FileWorkspaceGuard, QaWrite } from './qa.ts';
 import { RouterRefusal } from './refusal.ts';
 import { dispatchedResult, refusedResult } from './result.ts';
 import type { Binding, ResultHead } from './result.ts';
-import type { Billing, ModelProfile, Operation, Outcome, Route } from './types.ts';
+import { addUsd } from './spend.ts';
+import type { Billing, ModelProfile, Operation, Outcome, RequestReceipt, Route } from './types.ts';
 import type { BoundRequest } from './view/request.ts';
 
 export interface JobRequest {
@@ -56,6 +58,10 @@ export interface JobResult {
   // Per attempt, in order, its profile, channel and billing: result.json version 1 records neither
   // the channel's billing nor a switch, so the caller keeps them in the job record.
   readonly attempts?: readonly JobAttempt[];
+  readonly requests?: readonly (RequestReceipt & {
+    readonly attempt: number;
+    readonly request: number;
+  })[];
   // The router's own message when it refused the job before any call (a missing key names the key
   // and that the job does not switch to the subscription); null otherwise. No secret is in it.
   readonly message?: string | null;
@@ -83,7 +89,14 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   const head: ResultHead = {
     job: request.job,
     operation: request.operation,
-    route: request.configuredRoute,
+    route:
+      request.profiles[0]?.provider === 'google'
+        ? billingRoute({
+            configured: request.configuredRoute,
+            callerProvider: request.callerProvider,
+            modelProvider: 'google',
+          })
+        : request.configuredRoute,
   };
   const { binding } = request;
   const limits = checkLimits(request.limits);
@@ -148,13 +161,11 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   }
 
   let limit: LimitCause | undefined;
-  const spent = dispatched.attempts.reduce(
-    (sum, attempt) =>
-      attempt.billing === 'api'
-        ? sum + (attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0)
-        : sum,
-    0,
-  );
+  const spent = dispatched.attempts.reduce((sum, attempt) => {
+    if (attempt.billing !== 'api') return sum;
+    const debit = attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0;
+    return attempt.channel === 'gemini-api' ? addUsd(sum, debit) : sum + debit;
+  }, 0);
   if (spent > limits.budgetUsd.job) limit = 'budget_exceeded';
   // A job whose deadline passed is late however its last attempt ended, unless the attempt stopped
   // for a reason of its own (a refusal, an invalid answer and the like keep their cause).
@@ -208,8 +219,13 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
       }
     }
   }
+  const requests = dispatched.attempts.flatMap(
+    ({ accounting }, attempt) =>
+      accounting?.requests?.map((receipt, request) => ({ attempt, request, ...receipt })) ?? [],
+  );
   return {
     result,
+    ...(requests.length ? { requests } : {}),
     text: dispatched.text,
     workspace,
     probeExceptions: dispatched.probeExceptions,

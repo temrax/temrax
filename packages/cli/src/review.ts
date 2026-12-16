@@ -40,7 +40,14 @@ import {
   writeRoleResult,
   writeVerdict,
 } from '@temrax/review';
-import type { DomainAnswer, DomainBlockCode, Locale, RoundPlan } from '@temrax/review';
+import type {
+  AuthorDeclaration,
+  DeclaredAuthor,
+  DomainAnswer,
+  DomainBlockCode,
+  Locale,
+  RoundPlan,
+} from '@temrax/review';
 import {
   findingLines,
   readPersonalHost,
@@ -98,6 +105,8 @@ const PULL_OPTIONS = {
   '--repository-name': 'value',
   '--role': 'value',
   '--operation': 'value',
+  '--profile': 'value',
+  '--authors': 'value',
   ...VCS_OPTIONS,
   ...APP_OPTIONS,
 } as const;
@@ -107,7 +116,6 @@ export const REVIEW_STATUS_OPTIONS = PULL_OPTIONS;
 export const REVIEW_RUN_OPTIONS = {
   ...CLIENT_OPTIONS,
   ...PULL_OPTIONS,
-  '--authors': 'value',
   '--prompt-file': 'value',
   '--result': 'value',
   '--answer': 'value',
@@ -137,6 +145,7 @@ interface PullTarget {
   readonly name: string;
   readonly number: number;
   readonly role: string;
+  readonly profile: string | null;
   readonly operation: 'review' | 'role';
   readonly adapter: PullVcsChoice;
   readonly ci: CiChoice;
@@ -144,12 +153,14 @@ interface PullTarget {
 
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
   const operation = choice(options, '--operation', OPERATIONS, 'review');
+  const profile = options.value('--profile');
   return {
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
     name: repositoryName(requiredValue(options, '--repository-name')),
     number: pullRequestNumber(requiredValue(options, '--pull-request')),
     role: identifier(requiredValue(options, '--role'), '--role'),
+    profile: profile === undefined ? null : identifier(profile, '--profile'),
     operation,
     adapter: pullVcsChoice(host, options),
     ci: ciChoice(options),
@@ -445,12 +456,116 @@ function reportBody(
   });
 }
 
+function ineligible(): never {
+  throw new CliRefusal(
+    'profile_not_eligible',
+    'the selected profile must be eligible for this role at the target base',
+  );
+}
+
+// The assignment binds a set of triples. Neither file order nor duplicate entries
+// identify another author. A writer and an author remain distinct.
+function sameAuthors(left: readonly DeclaredAuthor[], right: readonly DeclaredAuthor[]): boolean {
+  const keys = (entries: readonly DeclaredAuthor[]) =>
+    new Set(entries.map(({ kind, family, model }) => JSON.stringify([kind, family, model])));
+  const a = keys(left);
+  const b = keys(right);
+  return a.size === b.size && [...a].every((key) => b.has(key));
+}
+
+// Use the same base policy and author validation in a status check, in the
+// planning view and in the chosen provider's narrower view.
+async function assignmentFor(
+  { config, pair, plan }: Planned,
+  target: PullTarget,
+  authors: AuthorDeclaration,
+  firstRole: string | null,
+) {
+  const first = await firstReview({ target, firstRole }, config);
+  return ({ diffSha256, view }: { readonly diffSha256: string; readonly view: ReviewView }) => {
+    const assignment = assignReview(
+      {
+        role: target.role,
+        base: pair.base,
+        candidate: pair.head,
+        diff: diffSha256,
+        view,
+        scope: plan?.status === 'review' ? plan.scope : [],
+        authors,
+        firstReview: first,
+      },
+      config,
+    );
+    if (
+      target.profile !== null &&
+      assignment.status !== 'assigned' &&
+      ['no_eligible_profile', 'role_unassigned', 'role_without_policy'].includes(
+        assignment.reason.code,
+      )
+    )
+      ineligible();
+    return assignment;
+  };
+}
+
+// Check the record before reporting it or returning a current plan. A fallback
+// binds the profile that actually produced the answer.
+async function checkSelection(
+  planned: Planned,
+  target: PullTarget,
+  authors: AuthorDeclaration | null,
+  firstRole: string | null,
+): Promise<void> {
+  const { config, plan, newest, pair } = planned;
+  const record = plan?.status === 'current' ? newest!.record : null;
+  if (
+    record &&
+    ((target.profile !== null && target.profile !== record.profile.used.id) ||
+      (authors &&
+        (authors.candidate !== pair.head || !sameAuthors(authors.entries, record.binding.authors))))
+  )
+    throw new CliRefusal(
+      'record_mismatch',
+      'the current record has a different profile or author set',
+    );
+  if (authors && authors.candidate !== pair.head)
+    throw new CliRefusal('authors_unbound', 'the author declaration must name the current head');
+  if (target.profile === null || 'cause' in planned.read) return;
+  requireReadRole(config, target.role);
+  const declaration =
+    authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
+  if (!declaration) {
+    // Without a declaration a new round can check only the role list.
+    const listed = config.router.assignments.find((entry) => entry.role === target.role)?.profiles;
+    if (!listed?.includes(target.profile)) ineligible();
+    return;
+  }
+  const assign = await assignmentFor(planned, target, declaration, firstRole);
+  const assignment = assign(planned.read);
+  if (assignment.status !== 'assigned')
+    throw new CliRefusal(assignment.reason.code, 'review assignment refused');
+  const chosen = jobProfiles(assignment.eligible, target.profile)[0]!;
+  const used = record?.profile.used;
+  if (
+    used &&
+    (used.provider !== chosen.provider ||
+      used.model !== chosen.model ||
+      used.family !== chosen.family ||
+      used.effort !== chosen.effort)
+  )
+    throw new CliRefusal('record_mismatch', 'the selected profile has changed since this review');
+}
+
 // `status`: the role's records, the newest one's standing and the next round; no job, no write.
 async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_STATUS_OPTIONS);
   const target = pullTarget(host, options);
   const places = placesOf(host.home);
   const planned = await planReview(host, places, target);
+  const file = options.value('--authors');
+  const authors =
+    file === undefined ? null : parseAuthors(utf8File(hostPath(host, file, '--authors')));
+  await checkSelection(planned, target, authors, null);
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   host.write(
     JSON.stringify({
@@ -547,7 +662,7 @@ function overrideText(
 // The first review an `other-model` role differs from: the newest verdict of `--first-role`, or of
 // the one `other-family` role with a verdict on the pull request.
 async function firstReview(
-  request: RunRequest,
+  request: Pick<RunRequest, 'target' | 'firstRole'>,
   config: EffectiveConfig,
 ): Promise<{ family: string; model: string } | null> {
   const settings = reviewSettings(config);
@@ -585,9 +700,16 @@ async function firstReview(
     : { family: newest.record.profile.used.family, model: newest.record.profile.used.model };
 }
 
-// The role list's profiles the router may run: the first eligible profile and, at most, the next
-// eligible one of the same provider as its fallback.
-function jobProfiles(eligible: readonly { readonly profile: ModelProfile }[]): ModelProfile[] {
+// A selection runs alone. The default may fall back within one provider.
+function jobProfiles(
+  eligible: readonly { readonly profile: ModelProfile }[],
+  selected: string | null,
+): ModelProfile[] {
+  if (selected !== null) {
+    const chosen = eligible.find((entry) => entry.profile.id === selected);
+    if (!chosen) ineligible();
+    return [chosen.profile];
+  }
   const [first, ...rest] = eligible.map((entry) => entry.profile);
   if (first === undefined) return [];
   const fallback = rest.find((profile) => profile.provider === first.provider);
@@ -670,7 +792,9 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...answerSummary(answer),
     });
   }
+  const authors = parseAuthors(utf8File(request.authorsFile));
   if (plan.status === 'current') {
+    await checkSelection(planned, target, authors, request.firstRole);
     // No job: the effective record answers, and is reported from the record alone.
     const stored = planned.newest!;
     const answer = recordAnswer(stored.record, config);
@@ -684,22 +808,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     });
   }
 
-  const authors = parseAuthors(utf8File(request.authorsFile));
-  const firstReviewRecord = await firstReview(request, config);
-  const assign = (view: { readonly diffSha256: string; readonly view: ReviewView }) =>
-    assignReview(
-      {
-        role: target.role,
-        base: pair.base,
-        candidate: pair.head,
-        diff: view.diffSha256,
-        view: view.view,
-        scope: plan.scope,
-        authors,
-        firstReview: firstReviewRecord,
-      },
-      config,
-    );
+  const assign = await assignmentFor(planned, target, authors, request.firstRole);
   const first = assign(read);
   if (first.status !== 'assigned')
     return out(EXIT.refused, { status: 'blocked', reason: first.reason });
@@ -707,7 +816,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   // rules (a side, or exclusions of its own), the view is read again under it, and the assignment
   // is made again on it, so the assignment, the job and the verdict hold one view. Eligibility does
   // not depend on the view; were the provider another, dispatch would refuse the view as unbound.
-  const provider = jobProfiles(first.eligible)[0]?.provider ?? null;
+  const provider = jobProfiles(first.eligible, target.profile)[0]?.provider ?? null;
   const jobRead =
     rulesDigest(jobSecurity(config, provider)) === rulesDigest(config.security)
       ? read
@@ -725,7 +834,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (assigned.status !== 'assigned')
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
-  const profiles = jobProfiles(assigned.eligible);
+  const profiles = jobProfiles(assigned.eligible, target.profile);
   const prompt = scopedPrompt(request.prompt, scopeBlock(target.role, plan, review.rounds));
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,

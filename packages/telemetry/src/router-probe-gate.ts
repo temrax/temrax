@@ -13,6 +13,7 @@ const maximumResultBytes = 1024 * 1024;
 // The channels that start a command-line client; the router runs its read-profile probe before the
 // first start of each of them in a job.
 const CLI_CHANNELS: ReadonlySet<Result['attempts'][number]['channel']> = new Set([
+  'agy-cli',
   'claude-cli',
   'codex-cli',
 ]);
@@ -37,7 +38,7 @@ function decodeProbeGates(
   formatVersion: string,
   telemetry: TelemetryContext,
 ): string[] {
-  if (formatVersion !== '1') throw new TelemetryRecordRefusal();
+  if (formatVersion !== '1' && formatVersion !== '3') throw new TelemetryRecordRefusal();
   const { text } = readJsonObject(record, maximumResultBytes);
   let result: Result;
   try {
@@ -46,6 +47,7 @@ function decodeProbeGates(
     if (error instanceof ResultRefusal) throw new TelemetryRecordRefusal();
     throw error;
   }
+  if (String(result.schemaVersion) !== formatVersion) throw new TelemetryRecordRefusal();
   const gates = probeGates(result);
   if (gates === 0) return [];
   const frame: RecordFrame = {
@@ -71,7 +73,7 @@ export const routerProbeGateSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
   reading: 'versioned',
-  formatVersions: Object.freeze(['1']),
+  formatVersions: Object.freeze(['1', '3']),
   observeVersion: (record: TelemetryRecord) =>
     schemaVersionOf(readJsonObject(record, maximumResultBytes)),
   decode: decodeProbeGates,

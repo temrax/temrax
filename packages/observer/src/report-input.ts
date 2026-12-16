@@ -205,7 +205,11 @@ export function copyTotal(value: unknown, where: string): ValuationTotal {
     gaps: Object.fromEntries(
       VALUATION_GAPS.map((reason) => [reason, count(gaps[reason], `${where}.gaps.${reason}`)]),
     ) as ValuationTotal['gaps'],
-    method: oneOf(total.method, ['exact', 'interval', 'upper', null] as const, `${where}.method`),
+    method: oneOf(
+      total.method,
+      ['exact', 'interval', 'upper', 'lower', null] as const,
+      `${where}.method`,
+    ),
     minNano: nano(total.minNano, `${where}.minNano`),
     maxNano: nano(total.maxNano, `${where}.maxNano`),
     longContextPossible: count(total.longContextPossible, `${where}.longContextPossible`),

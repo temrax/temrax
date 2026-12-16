@@ -322,7 +322,7 @@ function amountOf(total: ValuationTotal): AmountView {
     Object.entries(total.gaps).filter(([, count]) => count > 0),
   ) as Partial<Record<ValuationGap, number>>;
   return {
-    state: total.maxNano === null ? 'unknown' : Object.keys(gaps).length > 0 ? 'partial' : 'known',
+    state: total.valued === 0 ? 'unknown' : Object.keys(gaps).length > 0 ? 'partial' : 'known',
     method: total.method,
     minUsd: usd(total.minNano),
     maxUsd: usd(total.maxNano),
@@ -355,7 +355,7 @@ function figureOf(
     addCount(gapCounts, gapKeyOf(gap), gap.payload.records);
   }
   const complete = summed.filter((item) => item.coverage.complete).length;
-  const costUnknown = summed.filter((item) => item.cost.maxNano === null).length;
+  const costUnknown = summed.filter((item) => item.cost.valued === 0).length;
   const coverage = {
     complete,
     incomplete: summed.length - complete,
@@ -364,7 +364,7 @@ function figureOf(
   };
   return {
     state:
-      per === null || per.maxNano === null
+      per === null || total.state === 'unknown'
         ? 'unknown'
         : total.state === 'partial' || coverage.incomplete > 0 || costUnknown > 0
           ? 'partial'
@@ -631,6 +631,7 @@ function money(
   view: { readonly minUsd: string | null; readonly maxUsd: string | null },
   method: ValuationTotal['method'],
 ) {
+  if (method === 'lower' && view.minUsd !== null) return `≥ ${exact(view.minUsd)} USD`;
   const high = cents(view.maxUsd, true);
   if (high === null || view.maxUsd === null) return '`unknown`';
   if (method === 'upper' || view.minUsd === null) return `≤ ${high} USD`;
@@ -819,9 +820,10 @@ const amountLine = (view: AmountView): string => {
   const gaps = Object.entries(view.gaps)
     .map(([reason, count]) => `${reason} ${count}`)
     .join(', ');
-  // The report's own money form: exact, an upper bound or a range, rounded outward to the cent.
+  // The short line cannot express an open upper end. Keep its partial state and gaps.
   const amount = view.maxUsd === null ? 'unknown' : money(view, view.method);
-  return `${amount} (${view.state}, ${view.method ?? 'none'}, valued ${view.valued}, gaps ${gaps || 'none'})`;
+  const method = view.method === 'lower' ? 'none' : (view.method ?? 'none');
+  return `${amount} (${view.state}, ${method}, valued ${view.valued}, gaps ${gaps || 'none'})`;
 };
 
 /**
