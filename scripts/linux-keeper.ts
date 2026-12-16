@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { keeperSource } from '../packages/supervisor/src/posix/keeper-source.ts';
 import { linuxKeepers } from '../packages/supervisor/src/posix/linux-pins.ts';
-import { pinnedArchive } from './keeper-runtime.ts';
+import { download, pinnedArchive } from './keeper-runtime.ts';
 
 const version = '0.15.2';
 // Official archive digests from https://ziglang.org/download/index.json.
@@ -37,6 +37,26 @@ export function linuxProblems(dist: string): string[] {
   return problems;
 }
 
+// Two fixed entries from https://ziglang.org/download/community-mirrors.txt.
+// Bound all three transfers together below the old five-minute download budget.
+export async function zigArchive(name: string, sha256: string, cache: string, read = download) {
+  const url = `https://ziglang.org/download/${version}/${name}`;
+  const timeout = 90_000;
+  return pinnedArchive({ archive: { name, url, sha256 } }, cache, async (origin) => {
+    for (const mirror of ['https://pkg.hexops.org/zig', 'https://zig.squirl.dev']) {
+      try {
+        const bytes = await read(`${mirror}/${name}?source=temrax`, timeout);
+        if (createHash('sha256').update(bytes).digest('hex') === sha256) return bytes;
+        console.warn(`Zig archive digest mismatch at ${mirror}`);
+      } catch {
+        console.warn(`Zig archive download failed at ${mirror}`);
+      }
+    }
+    // pinnedArchive checks the final bytes before writing any cache entry.
+    return read(origin, timeout);
+  });
+}
+
 async function compiler(scratch: string): Promise<string> {
   const os =
     process.platform === 'win32'
@@ -51,11 +71,7 @@ async function compiler(scratch: string): Promise<string> {
   if (!sha256) throw new Error('No pinned Linux cross compiler for ' + host);
   const folder = `zig-${host}-${version}`;
   const archive = folder + (os === 'windows' ? '.zip' : '.tar.xz');
-  const url = `https://ziglang.org/download/${version}/${archive}`;
-  const bytes = await pinnedArchive(
-    { archive: { name: archive, url, sha256 } },
-    join(tmpdir(), 'temrax-build'),
-  );
+  const bytes = await zigArchive(archive, sha256, join(tmpdir(), 'temrax-build'));
   const file = join(scratch, archive);
   writeFileSync(file, bytes, { flag: 'wx' });
   execFileSync('tar', ['-xf', archive], { cwd: scratch });

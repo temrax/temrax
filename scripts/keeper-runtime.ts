@@ -110,11 +110,11 @@ export function runtimeProblems(folder: string, files: readonly PinnedFile[]): s
 /** Fetches a URL's bytes; replaced in tests, which never use the network. */
 export type Fetcher = (url: string) => Promise<Buffer>;
 
-const download: Fetcher = async (url) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
+export async function download(url: string, timeoutMs = 300_000): Promise<Buffer> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error('download failed: HTTP ' + response.status);
   return Buffer.from(await response.arrayBuffer());
-};
+}
 
 // Writes `bytes` to `path` through a temporary sibling, so a reader never sees a partial file.
 function publishFile(path: string, bytes: Buffer): void {

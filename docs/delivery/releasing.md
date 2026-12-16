@@ -35,7 +35,9 @@ package the record names the runtime version and the archive digest instead.
 [The Linux build](../../scripts/linux-keeper.ts) uses Zig 0.15.2 to cross-compile the same
 C source for x64 and arm64 with static musl, without build IDs or clock macros. It checks the
 [compiler archive](https://ziglang.org/download/index.json) against the pinned SHA-256 before
-extraction. A verified archive can be reused from the temporary directory's `temrax-build`
+extraction. On a cache miss the build tries two [community mirrors](https://ziglang.org/download/community-mirrors/)
+and then the original download, once each with a 90-second limit. Only matching bytes enter
+the cache. A verified archive can be reused from the temporary directory's `temrax-build`
 folder. The toolchain and musl notices ship in `dist/NOTICE`. Both the build and the extracted
 supervisor tarball must match [the executable pins](../../packages/supervisor/src/posix/linux-pins.ts).
 After a source or compiler change, reproduce both outputs independently before updating those pins.
