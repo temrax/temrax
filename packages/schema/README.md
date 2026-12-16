@@ -14,7 +14,8 @@ Version 1 is frozen. Any widening or narrowing of accepted instances or change i
 ## API results with separate charge evidence
 
 Version 3 is for jobs dispatched to `gemini-api`. The route is `api-first` and every
-attempt uses that channel. Existing channels and refusals before dispatch stay on version 1.
+attempt uses that channel. Only an unavailable service permits a single fallback attempt.
+Existing channels and refusals before dispatch stay on version 1.
 The price catalog identifier follows the catalog used for the job and changes when that catalog changes.
 
 - `usage` reports measured input and output, including cached input as part of input. It is

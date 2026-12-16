@@ -26,7 +26,8 @@
       "items": {
         "$ref": "#/$defs/attempt"
       },
-      "minItems": 1
+      "minItems": 1,
+      "maxItems": 2
     },
     "verdictLine": {
       "enum": ["VERDICT: APPROVE", "VERDICT: REQUEST_CHANGES"]

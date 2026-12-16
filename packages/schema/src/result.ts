@@ -56,6 +56,7 @@ function hasConsistentEvidence(result: Result): boolean {
     if (attempt.channel === 'gemini-api' && !consistentCharge(attempt)) return false;
     if (index === attempts.length - 1)
       return (attempt.outcome === 'completed') === (result.status === 'finished');
+    if (attempt.channel === 'gemini-api') return attempt.outcome === 'unavailable';
     return ['unavailable', 'credit_exhausted', 'spending_limit'].includes(attempt.outcome);
   });
 }
