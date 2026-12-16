@@ -714,7 +714,10 @@ test('an attempt bound never falls below the per-response valuation of its respo
     });
     if (bound.status === 'gap') continue;
     compared += 1;
-    assert.ok(bound.maxNano >= real, `${model}: ${bound.maxNano} < ${real}`);
+    assert.ok(
+      bound.maxNano !== null && bound.maxNano >= real,
+      `${model}: ${bound.maxNano} < ${real}`,
+    );
   }
   assert.ok(compared > 300, `only ${compared} comparisons`);
 });

@@ -127,7 +127,7 @@ test('REQ-PRICE-001: the bundled catalog is dated, schema-checked and gives a ha
   document.models['gpt-6.1-sol'].inputPerMillion = -2;
   assert.throws(() => parseCatalog(JSON.stringify(document)), refusal('invalid_document'));
   assert.throws(
-    () => parseCatalog(JSON.stringify({ ...JSON.parse(catalogText), schemaVersion: 2 })),
+    () => parseCatalog(JSON.stringify({ ...JSON.parse(catalogText), schemaVersion: 3 })),
     refusal('unsupported_version'),
   );
 });
@@ -138,6 +138,7 @@ test('REQ-PRICE-001: the JSON Schema states the fields the reader accepts', () =
   const keys = (name: string) => Object.keys(schema.$defs[name]!.properties);
   assert.deepEqual(keys('openai').sort(), [...ENTRY_FIELDS.openai].sort());
   assert.deepEqual(keys('anthropic').sort(), [...ENTRY_FIELDS.anthropic].sort());
+  assert.deepEqual(keys('google').sort(), [...ENTRY_FIELDS.google].sort());
   assert.deepEqual(keys('longContext'), [...LONG_CONTEXT_FIELDS]);
   assert.deepEqual(keys('promptThreshold'), [...PROMPT_THRESHOLD_FIELDS]);
   assert.deepEqual(schema.$defs.longContext!.required, [...LONG_CONTEXT_FIELDS]);

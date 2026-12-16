@@ -43,7 +43,7 @@ export function journal(events: readonly ObserverEvent[]): string[] {
   let previous: string | null = null;
   for (const [sequence, item] of events.entries()) {
     const line: string = JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: item.schemaVersion,
       sequence,
       recordedAt: '2026-02-01T00:00:01Z',
       previous,

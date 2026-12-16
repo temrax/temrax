@@ -275,6 +275,7 @@ function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, Att
 
 interface RouterAttempt {
   readonly usage: Of<'usage'>;
+  readonly partial?: boolean;
   /** Only attempts attached to a review outcome have a result digest. */
   readonly result?: string;
   readonly recordedUsd: number | null;
@@ -548,6 +549,10 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
         attempts.set(usage.eventId, {
           usage,
           result: digest,
+          partial:
+            adapter === ROUTER &&
+            usage.source.formatVersion === '3' &&
+            byId.get(id('gap', `${place}-partial-cost`))?.kind === 'gap',
           recordedUsd:
             cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
               ? cost.payload.amountUsd
@@ -883,6 +888,7 @@ export function analyze(
       valuation = valueAttempt(input.catalog, {
         usage: event.payload,
         recordedUsd: attempt?.recordedUsd ?? null,
+        costCoverage: attempt?.partial ? 'partial' : 'whole',
       });
       part = partOf(attempt?.operation);
     } else {
