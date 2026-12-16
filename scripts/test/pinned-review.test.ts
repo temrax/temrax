@@ -104,14 +104,14 @@ function config(fields: { stage?: string; claudeReviewer?: string } = {}): strin
         {
           id: 'first',
           provider: fields.claudeReviewer ?? 'openai',
-          family: 'f',
+          family: 'gpt',
           model: 'example-model-a',
           effort: 'high',
         },
         {
           id: 'second',
           provider: 'anthropic',
-          family: 'g',
+          family: 'claude',
           model: 'example-model-b',
           effort: 'high',
         },
@@ -282,6 +282,7 @@ function fixture(
       tool,
       pullRequest: null,
       authorModel: null,
+      profile: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
       claude: null,
@@ -418,13 +419,17 @@ test('the starter reads pin and configuration at the base and builds its own arg
   assert.ok(!codex.includes('--codex'));
 });
 
-test('the Codex CLI joins only as the subscription fallback of a Claude author, in its own home', (t) => {
+test('an OpenAI reviewer can use a native Windows fallback with a separate home', (t) => {
   const f = fixture(t);
   const executable = join(f.root, 'codex.exe');
   write(f.root, 'codex.exe', 'invented client\n');
   const home = codexHomeOf(join(f.root, 'user'));
   mkdirSync(home, { recursive: true });
-  const argv = prepare(f.input({ codex: { executable, home } }), STARTER).argv;
+  const argv = prepare(f.input({ codex: { executable, home } }), STARTER, 'win32').argv;
+  assert.equal(
+    refusal(() => prepare(f.input({ codex: { executable, home } }), STARTER, 'linux')),
+    'invalid_option',
+  );
   const option = (name: string) => argv[argv.indexOf(name) + 1];
   // The job still starts on the API: route, caller and role are those of a Claude author.
   assert.equal(option('--route'), 'api-first');
@@ -443,24 +448,24 @@ test('the Codex CLI joins only as the subscription fallback of a Claude author, 
 
   assert.equal(
     refusal(() =>
-      prepare(f.input({ codex: { executable: join(f.root, 'none.exe'), home } }), STARTER),
+      prepare(f.input({ codex: { executable: join(f.root, 'none.exe'), home } }), STARTER, 'win32'),
     ),
     'codex_missing',
   );
   assert.equal(
     refusal(() =>
-      prepare(f.input({ codex: { executable, home: join(f.root, 'no-home') } }), STARTER),
+      prepare(f.input({ codex: { executable, home: join(f.root, 'no-home') } }), STARTER, 'win32'),
     ),
     'codex_home_missing',
   );
   const inCheckout = join(f.candidate, '.temrax', 'codex-native');
   mkdirSync(inCheckout, { recursive: true });
   assert.equal(
-    refusal(() => prepare(f.input({ codex: { executable, home: inCheckout } }), STARTER)),
+    refusal(() => prepare(f.input({ codex: { executable, home: inCheckout } }), STARTER, 'win32')),
     'codex_home_inside_checkout',
   );
   assert.equal(
-    refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER)),
+    refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER, 'win32')),
     'codex_home_inside_checkout',
   );
   assert.ok(!existsSync(join(f.root, 'out')));
@@ -606,7 +611,7 @@ test('options are an allow-list with absolute paths and full commit ids', () => 
   const refused = (args: string[], platform: NodeJS.Platform = process.platform) =>
     refusal(() => parseOptions(args, platform));
 
-  // The Codex fallback: a Claude author on Windows, with the home fixed below the user's home.
+  // The Codex fallback on Windows has its home fixed below the user's home.
   const withCodex = [...good, '--codex', join(root, 'c.exe')];
   assert.deepEqual(parseOptions(withCodex, 'win32', join(root, 'u')).codex, {
     executable: join(root, 'c.exe'),
@@ -630,11 +635,13 @@ test('options are an allow-list with absolute paths and full commit ids', () => 
   assert.equal(refused([...good, '--config-dir', join(root, 'c')]), 'invalid_option');
   assert.equal(refused([...good, 'positional']), 'invalid_option');
   assert.equal(refused([...good, '--author', 'claude']), 'invalid_option');
-  assert.equal(refused([...good, '--claude', join(root, 'c')]), 'invalid_option');
-  assert.equal(
-    refused(good.map((value) => (value === 'claude' ? 'codex' : value))),
-    'invalid_option',
-  );
+  // The client is checked against the base selection, after parsing.
+  assert.equal(parseOptions([...good, '--claude', join(root, 'c')]).claude, join(root, 'c'));
+  assert.equal(parseOptions([...good, '--profile', 'example-1']).profile, 'example-1');
+  for (const id of ['', 'Bad', '-bad', 'bad name', 'a'.repeat(65)])
+    assert.equal(refused([...good, '--profile', id]), 'invalid_option');
+  assert.equal(refused([...good, '--profile', 'first', '--profile', 'second']), 'invalid_option');
+  assert.equal(refused(good.map((arg) => (arg === 'claude' ? 'unknown' : arg))), 'invalid_option');
   assert.equal(refused(good.map((value) => (value === id ? 'abc123' : value))), 'invalid_option');
   assert.equal(
     refused(good.map((value) => (value === join(root, 'r') ? 'relative/path' : value))),
@@ -983,14 +990,14 @@ test('review path: the starter builds the review command line, the status check 
     'review',
     '--git',
     GIT,
+    '--authors',
+    join(f.root, 'out', 'authors.json'),
   ];
   assert.deepEqual(prepared.argv, [
     cli,
     'review',
     'run',
     ...target,
-    '--authors',
-    join(f.root, 'out', 'authors.json'),
     '--prompt-file',
     join(f.root, 'prompt.md'),
     '--result',
@@ -1006,7 +1013,7 @@ test('review path: the starter builds the review command line, the status check 
   // The author set is bound to the candidate; its family is the one of the author's provider.
   assert.deepEqual(prepared.authors, {
     candidate: f.head,
-    entries: [{ kind: 'author', family: 'g', model: 'example-model-c' }],
+    entries: [{ kind: 'author', family: 'claude', model: 'example-model-c' }],
   });
   // A Codex author: the same role, the Anthropic reviewer through the Claude CLI, its family the
   // OpenAI one.
@@ -1017,7 +1024,7 @@ test('review path: the starter builds the review command line, the status check 
   assert.equal(codex.checkArgv![codex.checkArgv!.indexOf('--role') + 1], 'review');
   assert.equal(codex.argv[codex.argv.indexOf('--caller-provider') + 1], 'openai');
   assert.deepEqual(codex.argv.slice(-2), ['--claude', claudeCli]);
-  assert.equal(codex.authors?.entries[0]?.family, 'f');
+  assert.equal(codex.authors?.entries[0]?.family, 'gpt');
   // The route path's own options never reach the review command.
   for (const never of ['--base', '--candidate', '--probe-record', '--config-dir'])
     assert.ok(!prepared.argv.includes(never), never);
@@ -1032,6 +1039,7 @@ test('review path: the argument lists are what the CLI of the merged main reads'
   assert.equal(run.value('--pull-request'), '42');
   const status = parseCliOptions(prepared.checkArgv!.slice(3), REVIEW_STATUS_OPTIONS);
   assert.equal(status.value('--repository-name'), 'example-org/example-repo');
+  assert.equal(status.value('--authors'), run.value('--authors'));
   // Twin: the route path's list is no review command line.
   const route = prepare(fixture(t).input(), STARTER).argv;
   assert.throws(() => parseCliOptions(route.slice(2), REVIEW_RUN_OPTIONS));
@@ -1086,7 +1094,7 @@ test('review path: its inputs are required there and refused in another form', (
     refusal(() => prepare(two.input(reviewInput), STARTER)),
     'author_family_unknown',
   );
-  assert.equal(authorFamily(document, 'claude'), 'g');
+  assert.equal(authorFamily(document, 'claude'), 'claude');
   assert.equal(
     refusal(() => authorFamily({ ...document, models: [document.models[0]] }, 'claude')),
     'author_family_unknown',
@@ -1140,7 +1148,7 @@ test('review path: the review writes through the pinned review command, hands it
   assert.deepEqual(rest, []);
   assert.deepEqual(only?.authors, {
     candidate: f.head,
-    entries: [{ kind: 'author', family: 'g', model: 'example-model-c' }],
+    entries: [{ kind: 'author', family: 'claude', model: 'example-model-c' }],
   });
   const written = json(join(f.root, 'out', 'starter.json'));
   assert.equal(written.path, 'review');
@@ -1213,7 +1221,10 @@ test('review path: --check reads through the pinned review status and runs no re
   const [only, ...rest] = calls(record);
   assert.equal(only?.call, 'review status');
   assert.deepEqual(rest, []);
-  assert.ok(!existsSync(join(f.root, 'out', 'authors.json')));
+  assert.deepEqual(only?.authors, {
+    candidate: f.head,
+    entries: [{ kind: 'author', family: 'claude', model: 'example-model-c' }],
+  });
   const [checked] = starterLines(check.stdout);
   assert.equal(checked?.starter, 'checked');
   assert.equal(checked?.path, 'review');
@@ -1242,9 +1253,7 @@ test('review path: --check reads through the pinned review status and runs no re
   assert.deepEqual(calls(routeRecord), []);
 });
 
-// The role (M7.R): the review path passes `review` for every author, the route path keeps the
-// author's role, and a base whose `review` role does not leave only a reviewer of the other
-// provider refuses before anything starts, never falling back to the author's role.
+// The review path uses the shared role. Route uses one role per author.
 test('role: a Claude and a Codex author both get review on the review path, the route path keeps theirs', (t) => {
   const f = reviewFixture(t);
   const claudeCli = join(f.root, 'claude.exe');
@@ -1258,8 +1267,7 @@ test('role: a Claude and a Codex author both get review on the review path, the 
       assert.equal(argv[argv.indexOf('--role') + 1], 'review', author);
   }
   assert.equal(NEUTRAL_ROLE, 'review');
-  // The caller and the client still follow the author: an OpenAI reviewer for the Claude author,
-  // the Anthropic reviewer through the Claude CLI for the Codex author.
+  // The caller follows the author. The client follows the first eligible profile.
   const caller = (argv: readonly string[]) => argv[argv.indexOf('--caller-provider') + 1];
   assert.equal(caller(byAuthor.claude.argv), 'anthropic');
   assert.equal(caller(byAuthor.codex.argv), 'openai');
@@ -1290,7 +1298,7 @@ test('role: the review path judges the role it passes, and the old roles do not 
       throw error;
     }
   };
-  // The fixture: `first` is the OpenAI profile of family f, `second` the Anthropic one of family g.
+  // The fixture lists the OpenAI profile first and the Anthropic profile second.
   assert.equal(decide(configV5(), 'claude', 'review'), 'review');
   assert.equal(decide(configV5(), 'codex', 'review'), 'review');
   // Only the Anthropic profile: nothing is left for a Claude author; a Codex author keeps it.
@@ -1411,4 +1419,168 @@ test('the router stage is read exactly: a value that is no text is never convert
     assert.deepEqual(calls(record), []);
     assert.ok(!existsSync(join(f.root, 'out')));
   }
+});
+
+// These expected clients are an independent decision table for the list below.
+// A dash means that a review must work with no subscription client. None of the
+// expectations come from the starter, the router or the assignment code.
+function threeProviders(order: string[] = ['first', 'blue', 'green', 'second']) {
+  const base = JSON.parse(configV5({ profiles: order }));
+  for (const id of ['blue', 'green', 'outside']) {
+    base.models.push({
+      id,
+      provider: 'google',
+      family: 'gemini',
+      model: 'example-' + id,
+      effort: 'high',
+    });
+  }
+  base.router.assignments.push({ role: 'review-of-antigravity', profiles: ['first'] });
+  return base;
+}
+
+test('client oracle: the first eligible or explicit profile determines the permitted client', (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders()), {
+    candidateConfig: JSON.stringify(threeProviders(['outside', 'second'])),
+  });
+  const executable = join(f.root, 'client');
+  write(f.root, 'client', 'stand-in');
+  const codexHome = codexHomeOf(f.root);
+  mkdirSync(codexHome, { recursive: true });
+  const rows = [
+    // author, selection, caller, allowed clients on Windows
+    ['codex', null, 'openai', ['-']],
+    ['codex', 'green', 'openai', ['-']],
+    ['codex', 'second', 'openai', ['claude']],
+    ['claude', null, 'anthropic', ['-', 'codex']],
+    ['claude', 'blue', 'anthropic', ['-']],
+    ['antigravity', null, 'google', ['-', 'codex']],
+    ['antigravity', 'first', 'google', ['-', 'codex']],
+    ['antigravity', 'second', 'google', ['claude']],
+  ] as const;
+  for (const [author, profile, caller, allowed] of rows) {
+    for (const client of ['-', 'claude', 'codex']) {
+      const args = f.args(join(f.root, 'out'), ...reviewArgs);
+      args[1] = author;
+      if (profile) args.push('--profile', profile);
+      if (client !== '-') args.push('--' + client, executable);
+      const input = parseOptions(args, 'win32', f.root);
+      const where = JSON.stringify({ author, profile, client });
+      if (!allowed.some((value) => value === client)) {
+        assert.equal(
+          refusal(() => prepare(input, STARTER, 'win32')),
+          'invalid_option',
+          where,
+        );
+        continue;
+      }
+      const { argv, checkArgv } = prepare(input, STARTER, 'win32');
+      assert.equal(argv[argv.indexOf('--caller-provider') + 1], caller, where);
+      const run = parseCliOptions(argv.slice(3), REVIEW_RUN_OPTIONS);
+      const status = parseCliOptions(checkArgv!.slice(3), REVIEW_STATUS_OPTIONS);
+      assert.equal(run.value('--profile') ?? null, profile, where);
+      assert.equal(status.value('--profile') ?? null, profile, where);
+      assert.equal(argv.includes('--claude'), client === 'claude', where);
+      assert.equal(argv.includes('--codex'), client === 'codex', where);
+      assert.ok(
+        !checkArgv!.some((arg) => ['--claude', '--codex', '--caller-provider'].includes(arg)),
+      );
+      for (const cmd of [argv, checkArgv!]) {
+        assert.equal(cmd.includes('--profile'), profile !== null, where);
+        if (profile) assert.equal(cmd[cmd.indexOf('--profile') + 1], profile, where);
+        assert.equal(cmd[cmd.indexOf('--authors') + 1], join(f.root, 'out', 'authors.json'), where);
+      }
+    }
+  }
+  for (const [author, profile] of [
+    ['claude', 'second'],
+    ['codex', 'first'],
+    ['antigravity', 'blue'],
+    ['codex', 'outside'],
+    ['codex', 'absent'],
+  ] as const) {
+    const input = f.input({ ...reviewInput, author, profile });
+    assert.equal(
+      refusal(() => prepare(input, STARTER)),
+      'profile_not_eligible',
+      profile,
+    );
+  }
+  assert.ok(!existsSync(join(f.root, 'out')));
+});
+
+test('client oracle: changing the base order changes the default without a fixed author pair', (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders(['second', 'blue', 'first'])));
+  const input = f.input({ ...reviewInput, author: 'antigravity' });
+  assert.equal(
+    refusal(() => prepare(input, STARTER)),
+    'invalid_option',
+  );
+  const result = prepare({ ...input, claude: join(f.root, 'client') }, STARTER);
+  assert.equal(result.role, 'review');
+  assert.ok(!result.argv.includes('--profile'));
+  assert.equal(result.authors?.entries[0]?.family, 'gemini');
+  const old = reviewFixture(t);
+  assert.equal(
+    refusal(() => prepare(old.input({ ...reviewInput, author: 'antigravity' }), STARTER)),
+    'author_family_unknown',
+  );
+});
+
+test('client oracle: status and run hand the inert tool the same selection and author', async (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders()));
+  const record = join(f.root, 'calls.jsonl');
+  for (const mode of ['status', 'run']) {
+    const args = f.args(
+      join(f.root, mode),
+      ...reviewArgs,
+      '--profile',
+      'second',
+      '--claude',
+      join(f.root, 'client'),
+    );
+    args[1] = 'antigravity';
+    if (mode === 'status') args.push('--check');
+    const result = await starter(args, join(f.root, 'home'), '', { FIXTURE_CALLS: record });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  const seen = calls(record);
+  assert.deepEqual(
+    seen.map((entry) => entry.call),
+    ['review status', 'review run'],
+  );
+  for (const { args, authors } of seen) {
+    assert.equal(args[args.indexOf('--profile') + 1], 'second');
+    assert.deepEqual(authors, {
+      candidate: f.head,
+      entries: [{ kind: 'author', family: 'gemini', model: 'example-model-c' }],
+    });
+  }
+});
+
+test('client oracle: the route list can change provider but cannot select a profile or mix providers', (t) => {
+  const base = threeProviders();
+  base.delivery.stages = base.delivery.stages.filter(
+    (stage: { component: string }) => stage.component !== 'review',
+  );
+  base.router.assignments[1].profiles = ['blue', 'green'];
+  const f = reviewFixture(t, JSON.stringify(base));
+  const input = f.input({ author: 'codex' });
+  const route = prepare(input, STARTER);
+  assert.equal(route.role, 'review-of-codex');
+  assert.ok(!route.argv.includes('--claude'));
+  assert.equal(prepare(f.input({ author: 'antigravity' }), STARTER).role, 'review-of-antigravity');
+  assert.equal(
+    refusal(() => prepare({ ...input, profile: 'blue' }, STARTER)),
+    'invalid_option',
+  );
+  assert.equal(
+    refusal(() => prepare({ ...input, claude: join(f.root, 'client') }, STARTER)),
+    'invalid_option',
+  );
+  base.router.assignments[1].profiles = ['blue', 'second'];
+  assert.equal(
+    refusal(() => chooseRole(base, 'codex', 'route')),
+    'reviewer_not_allowed',
+  );
 });

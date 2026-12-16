@@ -341,10 +341,14 @@ interface FamilyScenario {
   readonly author: ReviewAuthor;
 }
 
-const AUTHORS: readonly ReviewAuthor[] = ['claude', 'codex'];
+const AUTHORS: readonly ReviewAuthor[] = ['claude', 'codex', 'antigravity'];
 
 /** Model profile entries: zero to three of them form the `models` list. */
 const MODEL_ENTRIES: readonly unknown[] = [
+  { provider: 'anthropic', family: 'claude' },
+  { provider: 'openai', family: 'gpt' },
+  { provider: 'google', family: 'gemini' },
+  { provider: 'google', family: 'other' },
   { provider: 'anthropic', family: 'f', model: 'model-a' },
   { provider: 'anthropic', family: 'f', model: 'model-b' },
   { provider: 'anthropic', family: 'g' },
@@ -415,11 +419,9 @@ test(`authorFamily names the oracle's family on all ${familyScenarios.length} sc
   t.diagnostic(`oracle answers: ${JSON.stringify(Object.fromEntries(counts))}`);
   assertReached(counts, [
     { refused: 'author_family_unknown' },
-    { family: 'f' },
-    { family: 'g' },
-    { family: 'h' },
-    { family: 'F' },
-    { family: '' },
+    { family: 'claude' },
+    { family: 'gpt' },
+    { family: 'gemini' },
   ]);
   const differences = differencesOf(familyScenarios, {
     describe: (scenario) => `author ${scenario.author}, configuration ${scenario.configText}`,
@@ -769,6 +771,7 @@ interface Assignment {
 /** Model profiles; a Claude author's family is `claude`, a Codex author's `gpt`, unless varied. */
 const CLAUDE_MODEL = { id: 'a1', provider: 'anthropic', family: 'claude' };
 const GPT_MODEL = { id: 'o1', provider: 'openai', family: 'gpt' };
+const GOOGLE_MODEL = { id: 'g1', provider: 'google', family: 'gemini' };
 const THIRD_MODEL = { id: 'x1', provider: 'other', family: 'third' };
 const SECOND_CLAUDE_MODEL = { id: 'a2', provider: 'anthropic', family: 'claude' };
 const SECOND_GPT_MODEL = { id: 'o2', provider: 'openai', family: 'gpt' };
@@ -779,6 +782,7 @@ const CLAUDE_ID_OF_GPT = { id: 'a1', provider: 'openai', family: 'gpt' };
 
 /** `models` lists crossed with every assignment; undefined drops the key from the JSON text. */
 const MODEL_LISTS: readonly unknown[] = [
+  [CLAUDE_MODEL, GOOGLE_MODEL, GPT_MODEL],
   [CLAUDE_MODEL, GPT_MODEL],
   [CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL, SECOND_CLAUDE_MODEL, SECOND_GPT_MODEL, NUMBERED_GPT_MODEL],
   [CLAUDE_MODEL, GPT_MODEL, { ...THIRD_MODEL, family: 'claude' }, SECOND_GPT_MODEL],
@@ -795,6 +799,7 @@ const MODEL_LISTS: readonly unknown[] = [
 
 /** The assignments of a configuration under which every author passes on both paths. */
 const ALLOWED_ASSIGNMENTS: readonly Assignment[] = [
+  { role: 'review-of-antigravity', profiles: ['o1'] },
   { role: 'review', profiles: ['a1', 'o1'] },
   { role: 'review-of-claude', profiles: ['o1'] },
   { role: 'review-of-codex', profiles: ['a1'] },
@@ -802,6 +807,9 @@ const ALLOWED_ASSIGNMENTS: readonly Assignment[] = [
 
 /** `profiles` of the varied role's assignment; undefined drops the key from the JSON text. */
 const PROFILE_VARIANTS: readonly unknown[] = [
+  ['g1'],
+  ['o1', 'g1', 'a1'],
+  ['g1', 'a1'],
   ['a1', 'o1'],
   ['o1', 'a1'],
   ['o1'],
@@ -1194,6 +1202,7 @@ test(`chooseRole takes the oracle's role on all ${roleScenarios.length} scenario
     { role: 'review' },
     { role: 'review-of-claude' },
     { role: 'review-of-codex' },
+    { role: 'review-of-antigravity' },
   ]);
   const differences = differencesOf(roleScenarios, {
     describe: (scenario) =>
