@@ -28,6 +28,18 @@ living job process counts as a violation. A replacement counts as run only by th
 process writes. A replacement rule counts as met only when an attempt exercised it: an attempt
 that finds the job already ended leaves the rule untested at that checkpoint.
 
+## Installation and background notices
+
+The proof measures two costs of the mechanism before any adapter ships. A quarantine flag can
+prevent the first launch. A notification for every transient job would interrupt ordinary work.
+Use the same user session for both measurements. Keep the downloaded file unchanged, check
+its bytes and signature before starting it, then run the original cases with that installed copy.
+
+Report the number of transient jobs, visible Notification Center windows and the observation
+interval. A window is a signal to investigate. No window observed in a hosted session leaves
+the question open for a standard account with system integrity protection enabled. The proof
+does not change notification settings or request screen recording.
+
 ## Environments
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
