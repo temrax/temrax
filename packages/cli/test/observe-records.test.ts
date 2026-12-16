@@ -76,10 +76,10 @@ test('M7.6c: the journal reproduces the recorded agreement of pull request 212',
 function projectWithRecords(
   t: TestContext,
   mode: 'required' | 'observing',
-  change?: 'missing' | 'moved' | 'conflict' | 'damaged' | 'other-tree' | 'unknown',
+  change?: 'missing' | 'moved' | 'conflict' | 'damaged' | 'other-tree' | 'unknown' | 'advanced',
 ) {
   const world = makeWorld(t);
-  const project = observed(world, { schemaVersion: 2 });
+  const project = observed(world, { schemaVersion: 2 }, {}, change === 'advanced');
   for (const folder of ['queue', 'results']) mkdirSync(join(world.root, folder));
   const { repository, merged: head } = project;
   const rev = (name: string) => git(repository, null, 'rev-parse', name);
@@ -106,7 +106,7 @@ function projectWithRecords(
   Object.assign(gate, { decision: 'merge', effectLevel: 'required', disclosures: [], reasons: [] });
   gate.inputs.verify = sha(proof);
   const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
-  store(repository, 'decisions', [canonicalGovernanceText(decision)]);
+  if (change !== 'advanced') store(repository, 'decisions', [canonicalGovernanceText(decision)]);
   const queue = fixtureObject('queue-run-212.json');
   Object.assign(queue, subject, { group, tree: { group: tree, merge: tree } });
   queue.records.recorded.repository = subject.repository;
@@ -181,6 +181,7 @@ function projectWithRecords(
       delivery: report.deliveries[0]!,
       events: journal.entries.map((item) => item.event),
       sources: report.run!.sources,
+      awaiting: report.run!.routerResultsAwaitingBinding,
       group,
       head,
     };
@@ -385,6 +386,43 @@ test('only the last round of a store-only assignment decides the review', async 
     ),
   );
   assert.ok(reviews.every((event) => event.occurredAt === null));
+});
+
+test('a queue head places router costs exactly once after a squash on a newer base', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { project, options, subject } = collect;
+  const tree = (commit: string) => git(project.repository, null, 'rev-parse', commit + '^{tree}');
+  assert.notEqual(tree(subject.head), tree(collect.group));
+
+  // Only the queue can connect this result to pull 11. No local decision was stored.
+  const results = (name: string) => ['--router-results', join(project.runs, name)];
+  const router = (reading: Reading) =>
+    reading.events.filter((event) => event.source.adapter === 'router-result');
+  const missing = await collect(results('approve'));
+  assert.equal(missing.awaiting, 1);
+  assert.deepEqual(router(missing), []);
+
+  // An unrelated candidate must not inherit the same queue entry.
+  const queue = options.slice(0, 4);
+  const other = await collect([...queue, ...results('open')]);
+  assert.equal(other.awaiting, 1);
+  assert.deepEqual(router(other), []);
+
+  for (let pass = 0; pass < 2; pass++) {
+    const reading = await collect([...queue, ...results('approve')]);
+    assert.equal(reading.awaiting, 0);
+    // These amounts and the delivery are literal facts of the toy result and Git history.
+    const usage = router(reading).flatMap((event) =>
+      event.kind === 'usage' ? [[event.context.delivery, event.payload.tokens.input]] : [],
+    );
+    const costs = router(reading).flatMap((event) =>
+      event.kind === 'cost' && event.payload.basis === 'api_equivalent'
+        ? [[event.context.delivery, event.payload.amountUsd]]
+        : [],
+    );
+    assert.deepEqual(usage, [['TOY.1', 4000]]);
+    assert.deepEqual(costs, [['TOY.1', 0.0123]]);
+  }
 });
 
 function baseline(collect: Project) {

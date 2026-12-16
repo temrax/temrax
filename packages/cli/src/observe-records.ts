@@ -379,6 +379,16 @@ export async function collectRecords(
     reviews: bindings.reviews,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
+    // Router results name the reviewed head, whereas verification names the landed group.
+    routerDelivery(candidate: string): string | null {
+      let delivery: string | null = null;
+      for (const [commit, group] of groups) {
+        if (group?.head !== candidate) continue;
+        if (bindings.heads.get(commit) !== candidate || delivery !== null) return null;
+        delivery = group.delivery;
+      }
+      return delivery;
+    },
     queueDelivery(record: TelemetryRecord, candidate: string) {
       const group = groups.get(candidate);
       if (group === undefined) return null;
