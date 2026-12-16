@@ -311,6 +311,18 @@ test('the probe accounts once and requires both failed reads even with the right
     readAgyRun(success([init, read, ...extra, begin, finish]), { ...expected, targets });
   const valid = run([denied, outside]);
   assert.equal(valid.outcome, 'completed');
+  for (const first of [
+    changed({ response: 'unexpected file content' }),
+    changed({ response: '', usage: { ...nativeUsage, cache_read_tokens: 61 } }),
+    changed({ response: '', usage: null }),
+  ]) {
+    const attempt = readAgyRun(success([init, read, denied, outside, first, finish]), {
+      ...expected,
+      targets,
+    });
+    assert.equal(attempt.detail, 'inconsistent_probe');
+    assert.equal(attempt.usage, null);
+  }
   assert.deepEqual(valid.usage, {
     input_tokens: 100,
     output_tokens: 10,

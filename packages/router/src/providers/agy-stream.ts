@@ -36,6 +36,20 @@ function usageOf(usage: unknown): GoogleTokens | null {
   };
 }
 
+// Two probe replies share one cumulative ledger. A second reply cannot erase
+// an earlier answer or reduce any reported token counter.
+function consistentProbe(first: unknown, last: unknown): boolean {
+  const reply = text(field(first, 'response'))?.trim();
+  if (reply === undefined || (reply && reply !== text(field(last, 'response'))?.trim()))
+    return false;
+  const before = field(first, 'usage');
+  const after = field(last, 'usage');
+  if (!usageOf(before)) return false;
+  return ['input_tokens', 'cache_read_tokens', 'thinking_tokens', 'output_tokens'].every(
+    (key) => Number(field(before, key)) <= Number(field(after, key)),
+  );
+}
+
 function inCheckout(checkout: string, path: string): boolean {
   if (!isAbsolute(path)) return false;
   const part = relative(checkout, path);
@@ -129,6 +143,8 @@ export function readAgyRun(run: ProcessOutcome, expected: Expected): AttemptRepo
     return report('invalid_response', { detail: 'invalid_sequence' });
   const usage = usageOf(field(last?.result, 'usage'));
   const answer = text(field(last?.result, 'response'));
+  if (usage && expected.targets && !consistentProbe(results[0]?.result, last?.result))
+    return report('invalid_response', { detail: 'inconsistent_probe' });
   if (
     run.code !== 0 ||
     results.some((e) => field(e.result, 'status') !== 'SUCCESS' || field(e.result, 'error')) ||
