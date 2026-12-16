@@ -10,7 +10,7 @@ Clients and adapters in other languages need stable entry points and readable ar
 
 ## Decision
 
-1. The `temrax` CLI is the primary contract. Its commands are `verify`, `gate`, `review`, `route`, `slot`, `observe`, `init` and `doctor`. Use `route` for the standalone router.
+1. The `temrax` CLI is the primary contract. The [1.0 compatibility list](../../delivery/compatibility.md) names its commands, flags, configuration keys and published record versions. Use `route` for the standalone router.
 2. Version 1 exposes no MCP interface. Clients invoke the same CLI through their shell.
 3. `schema` holds versioned JSON schemas for configuration, contract head, report, `result.json` with diff hash, observer event, verification base plan, plan scaffold, plan approval, step record, green record, dispatch and step.
 4. On reading a message or file across a process or file boundary, validate it against its schema. This includes adapter responses, approvals, receipts, `result.json` and job files. Never use invalid content or an unknown version. Block on every path that provides protection, including verification, the gate, the router, approvals and verdicts. The observer excludes the record and reports a measurement gap. Amendment (2026-12-11): for a record written by a client, a line outside the closed reading is the gap; a client version never decides (record 0013, decisions 5 and 11).
