@@ -9,7 +9,30 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
-## Unreleased
+## 0.9.0
+
+A single user can set up a project with `temrax init` and land a verified pull request on
+GitHub without a merge queue. Teams still use the queue.
+
+### Packages
+
+The same 23 packages as in [0.8.0](#080) ship together at 0.9.0. The release includes the
+`temrax` CLI, `@temrax/router`, their dependencies and the optional Windows x64 keeper.
+
+### Breaking changes and migration
+
+- Replace checks for `command_not_in_phase` on `render` with `unknown_command`. Remove
+  `--operation qa` from CLI calls. It now returns `invalid_option`. The router library
+  retains its restricted writing operation.
+- Call `runEnvironmentProbes(probes, clock)` without a client version table. Remove imports
+  of `ClientCapability` and stop reading `qualified` in probe and doctor output. Check the
+  [read-profile probe](packages/cli/README.md#temrax-doctor) for the actual launcher.
+- Before the first review, supply `--authors` to `review status`. To check a current record,
+  use the same authors and selected profile as `review run`. A mismatch stops with
+  `record_mismatch`.
+- For a single-user project that previously relied on `queue_required`, check branch
+  protection before running `gate`. An eligible unprotected `main` can now advance.
+  Keep a required queue to enforce server checks.
 
 ### Guarantees
 
@@ -21,8 +44,49 @@ enforced), the non-promises, the qualified environments and the gaps.
 | Without a queue, the gate can update an unprotected default branch `main` only from the checked head of a ready same-repository pull request that includes the current base. A changed base stops the update. | Mechanics | [GitHub adapter](docs/design/vcs-github.md) |
 | SPEC asks the author to map a broad request to usable deliveries and name remaining work. | Text rule | [SPEC](AGENTS.md#spec) |
 | DEFINE asks the author to state the acceptance check, refusal and valid counterpart before changing a public contract or protective function. | Text rule | [DEFINE](AGENTS.md#define) |
+| With a supported lockfile, verification plans Vitest and Playwright before installation and checks the installed launchers before listing or running tests. | Mechanics | [Node adapter](packages/stack-node/README.md) |
+| `review run --profile` checks the chosen profile against the role and authors. `review status` can check an existing record without starting another job. | Mechanics | [Review](packages/cli/README.md#temrax-review) |
 
-The [client runs](docs/delivery/client-runs.md) do not establish the effect of SPEC or DEFINE on delivery quality, time or cost.
+In single-user mode, `verify run` executes the full selection without a separate plan
+approval. `doctor` reports drift in the delivery instructions without changing files.
+
+The project configuration recognizes the Google credential name. The router includes a
+Google review adapter with per-request budget checks. The
+[price catalog](packages/pricing/README.md) accounts for cached input. The
+[result reader](packages/schema/README.md) accepts versions 1 and 3. Version 3 separates
+measured usage from billable usage and marks partial costs. The [observer](packages/telemetry/README.md)
+records the gap. The repository pins the review tools containing these changes.
+No Google review profile is enabled in this project.
+
+### Non-promises
+
+- A local decision does not establish what a future queue group will contain. Verification
+  covers the selected checks. Projects choose their own required reviews and server checks.
+- The [three assisted first merges](docs/delivery/client-runs.md) do not establish the effect
+  of SPEC or DEFINE on quality, time or cost. A partial cost is a lower bound. An API
+  equivalent does not establish the amount paid.
+- Non-strict review can read the host file system. Use strict confinement for read isolation.
+
+### Qualified environments
+
+- Node.js 24.x from 24.12.0 and 26.x. Process supervision covers Windows 11 and Windows
+  Server 2025 on x64, Linux x64 in CI and WSL2 with Windows interop disabled.
+- The [first merges](docs/delivery/client-runs.md) used local packages on Windows x64
+  with Node.js 24.14.0, Vitest 4.1.10 and npm lockfile version 3. The [client probes](docs/delivery/router-evidence.md#client-qualification)
+  apply to the recorded launchers and environments.
+
+### Gaps
+
+- Google review is not enabled or qualified for live use here. The adapter, cost accounting
+  and profile selection alone do not authorize project data or establish a live review.
+- Vitest and Playwright need installed tools for listing and execution. Image checks still
+  need browser and capture evidence. A live team merge on GitHub remains unproven.
+- Linux and WSL need `cc` and C library headers. Native Linux lacks a live client review.
+  Linux arm64 and containers lack qualification. Windows arm64, WSL1, WSL2 with Windows
+  interop enabled and macOS are refused before reservation.
+- The [Windows install proof](docs/delivery/releasing.md#windows-install-proof) covers
+  startup and supervision. Full qualification of the shipped keeper under
+  [record 0017](docs/architecture/adr/0017-platform-scope-and-installation.md) remains open.
 
 ## 0.8.0
 
