@@ -1,6 +1,6 @@
 // Sets and verifies `core.hooksPath` for the repository and every live worktree.
 //
-//   node scripts/bootstrap-hooks.ts [--check] [--switch] [--claude-hook]
+//   node scripts/bootstrap-hooks.ts [--check | --switch] [--claude-hook | --antigravity-hook]
 //
 // The hooks are the `.githooks/` folder of the main worktree, as an absolute path: every worktree
 // runs the checks of the main worktree, also one whose branch predates the hooks, and never a
@@ -17,10 +17,10 @@
 //   --check        change nothing; exit 1 if the state is not right
 //   --switch       replace a foreign repository-level hook folder
 //   --claude-hook  print the result as JSON for a Claude Code SessionStart hook
+//   --antigravity-hook  send the verdict as a SessionStart system message
 //
 // Needs Git 2.36 or later (`worktree list -z`). Exit codes: 0 hooks active as expected (also when
-// a foreign hook folder was kept), 1 failed. With --claude-hook the exit code is always 0 and a
-// failure is a warning shown to user and agent.
+// a foreign hook folder was kept), 1 failed. Session hooks return 0 so the client reads the warning.
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -377,7 +377,7 @@ export function bootstrap(cwd: string, options: Options): Report {
 }
 
 function parseOptions(args: readonly string[]): Options {
-  const known = new Set(['--check', '--switch', '--claude-hook']);
+  const known = new Set(['--check', '--switch', '--claude-hook', '--antigravity-hook']);
   const unknown = args.filter((arg) => !known.has(arg));
   if (unknown.length > 0) throw new BootstrapFailed(`unknown option ${unknown.join(' ')}`);
   const options = {
@@ -385,6 +385,8 @@ function parseOptions(args: readonly string[]): Options {
     allowSwitch: args.includes('--switch'),
     claudeHook: args.includes('--claude-hook'),
   };
+  if (options.claudeHook && args.includes('--antigravity-hook'))
+    throw new BootstrapFailed('choose one session hook format');
   if (options.checkOnly && options.allowSwitch) {
     throw new BootstrapFailed('--check and --switch exclude each other');
   }
@@ -408,15 +410,30 @@ function printClaudeHookResult(report: Report): void {
   process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 
+function printAntigravityHookResult(report: Report): void {
+  // Worktree names and Git diagnostics must never become system instructions.
+  const systemMessage =
+    report.problems.length === 0
+      ? 'Git hooks verified.'
+      : 'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.';
+  const injectSteps = [{ systemMessage: { systemMessage } }];
+  process.stdout.write(`${JSON.stringify({ injectSteps })}\n`);
+}
+
 function main(): number {
+  const args = process.argv.slice(2);
   let options: Options = { checkOnly: false, allowSwitch: false, claudeHook: false };
   let report: Report;
   try {
-    options = parseOptions(process.argv.slice(2));
+    options = parseOptions(args);
     report = bootstrap(process.cwd(), options);
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
     report = { notes: [], problems: [reason] };
+  }
+  if (args.includes('--antigravity-hook')) {
+    printAntigravityHookResult(report);
+    return 0;
   }
   if (options.claudeHook) {
     // Claude Code reads the JSON only on exit 0; the failure reaches user and agent through it.
