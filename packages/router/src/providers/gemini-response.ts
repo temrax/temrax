@@ -32,8 +32,11 @@ export function httpEnd(status: number, body: unknown): End {
       'invalid_response',
       code === 'FAILED_PRECONDITION' ? 'provider_precondition' : 'request_rejected',
     );
-  if (status === 402 && code === 'RESOURCE_EXHAUSTED')
+  if (status === 402 && code === 'RESOURCE_EXHAUSTED') {
+    if (reasons.includes('SPENDING_LIMIT_EXCEEDED'))
+      return stop('spending_limit', 'spending_limit');
     return stop('credit_exhausted', 'credit_exhausted');
+  }
   if (status === 429) return stop('rate_limited', 'rate_limited');
   if (status === 503 && code === 'UNAVAILABLE') return stop('unavailable', 'unavailable');
   if ([499, 500, 504].includes(status)) return stop('interrupted', 'request_interrupted');

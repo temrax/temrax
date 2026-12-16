@@ -195,6 +195,7 @@ export function geminiApiProvider(options: GeminiApiOptions): ProviderAdapter {
     provider: 'google',
     billing: 'api',
     operations: ['review'],
+    switchReasons: { review: ['credit_exhausted', 'spending_limit'] },
     usageFormat: 'google-generate-content',
     readsView: 'functions',
     endpoint: base,

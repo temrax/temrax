@@ -19,6 +19,7 @@ const maximumResultBytes = 1024 * 1024;
 
 const providerOf: Readonly<Record<Attempt['channel'], string>> = {
   'gemini-api': 'google',
+  'agy-cli': 'google',
   'openai-agents-api': 'openai',
   'codex-cli': 'openai',
   'claude-cli': 'anthropic',
@@ -197,7 +198,9 @@ const decodeResultWith =
           providerOf[attempt.channel],
           attempt.channel === 'gemini-api'
             ? 'api'
-            : (known?.[index]?.billing ?? billingOf(result.route, attempt.channel)),
+            : attempt.channel === 'agy-cli'
+              ? 'subscription'
+              : (known?.[index]?.billing ?? billingOf(result.route, attempt.channel)),
         ),
       ),
     ];

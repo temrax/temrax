@@ -111,3 +111,55 @@ for (const coverage of ['whole', 'partial']) {
     }
   });
 }
+
+test('the observer counts one plan probe and preserves both billings on a switch', () => {
+  const previous = fixtureObject('router-result-v1.json');
+  const zero = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+  const usage = { inputTokens: 100, cachedInputTokens: 60, outputTokens: 10 };
+  const api = {
+    ...previous.attempts[1],
+    channel: 'gemini-api',
+    model: 'gemini-4-neon',
+    outcome: 'credit_exhausted',
+    usage: null,
+    billableUsage: zero,
+    costCoverage: 'whole',
+    apiEquivalentCostUsd: 0,
+    amountPaidUsd: 0,
+  };
+  const plan = {
+    ...api,
+    channel: 'agy-cli',
+    outcome: 'completed',
+    usage,
+    billableUsage: usage,
+    apiEquivalentCostUsd: 0.000309,
+    amountPaidUsd: null,
+  };
+  for (const route of ['api-first', 'subscription-only']) {
+    const attempts = route === 'api-first' ? [api, plan] : [plan];
+    const text = JSON.stringify({ ...previous, schemaVersion: 3, route, attempts });
+    const record = recordOf(text);
+    const router = resultSources[0]!({
+      routerResults: [],
+      verifyResults: [],
+      covered: new Map(),
+      workTimes: () => null,
+    });
+    const reading = router.inspect(record, sha(text));
+    const events = eventsOf(
+      reading.sources.flatMap((source) => readTelemetryRecord(source, record, telemetry)),
+    );
+    assert.equal(events.filter((e) => e.source.adapter === 'router-probe-gate').length, 1);
+    assert.equal(events.filter((e) => e.kind === 'review_outcome').length, 1);
+    const tokens = events.filter((e) => e.kind === 'usage');
+    assert.equal(tokens.length, 1);
+    assert.equal(tokens[0]!.payload.provider, 'google');
+    assert.equal(tokens[0]!.payload.billing, 'subscription');
+    assert.equal(tokens[0]!.payload.tokens.cachedInput, 60);
+    assert.equal(
+      events.filter((e) => e.kind === 'cost' && e.payload.amountUsd === 0.000309).length,
+      1,
+    );
+  }
+});

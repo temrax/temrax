@@ -119,3 +119,49 @@ for (const scenario of ['foreign release', 'no key', 'released']) {
     });
   });
 }
+
+test('the subscription command never counts tokens and needs both host permission and a working client', async (t) => {
+  for (const personal of [null, ['google']]) {
+    const work = makeWorld(t, { config: installation, personal });
+    const file = join(work.root, 'result.json');
+    let requests = 0;
+    const exit = await run(
+      [
+        'route',
+        '--repository',
+        work.repository,
+        '--base',
+        work.base,
+        '--candidate',
+        work.candidate,
+        '--role',
+        'qa-check',
+        '--operation',
+        'review',
+        '--route',
+        'subscription-only',
+        '--prompt-file',
+        work.file('prompt.txt', PROMPT),
+        '--result',
+        file,
+        '--git',
+        gitPath(),
+        '--agy',
+        join(work.root, 'missing-client.exe'),
+      ],
+      {
+        ...work.host,
+        transport: async () => {
+          requests++;
+          throw new Error('unexpected API');
+        },
+      },
+    );
+    assert.equal(exit, EXIT.jobBlocked, work.lines.at(-1));
+    assert.equal(requests, 0);
+    const result = parseResult(readFileSync(file, 'utf8'));
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.cause, personal ? 'probe_failed' : 'subscription_not_personal');
+    assert.deepEqual(result.attempts, []);
+  }
+});

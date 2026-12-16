@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
+import { billingRoute } from './billing.ts';
 import { dispatch } from './dispatch.ts';
 import type { DispatchContext, DispatchResult, ProbeException, Switch } from './dispatch.ts';
 import { checkLimits } from './limits.ts';
@@ -87,7 +88,14 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   const head: ResultHead = {
     job: request.job,
     operation: request.operation,
-    route: request.configuredRoute,
+    route:
+      request.profiles[0]?.provider === 'google'
+        ? billingRoute({
+            configured: request.configuredRoute,
+            callerProvider: request.callerProvider,
+            modelProvider: 'google',
+          })
+        : request.configuredRoute,
   };
   const { binding } = request;
   const limits = checkLimits(request.limits);

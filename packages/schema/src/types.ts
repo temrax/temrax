@@ -50,7 +50,7 @@ interface CachedUsage extends TokenCounts {
 }
 
 interface GoogleAttempt extends AttemptFacts {
-  readonly channel: 'gemini-api';
+  readonly channel: 'gemini-api' | 'agy-cli';
   readonly usage: CachedUsage | null;
   readonly billableUsage: CachedUsage;
   readonly costCoverage: 'whole' | 'partial';
@@ -90,6 +90,5 @@ type Bound<A> = { readonly binding: Binding; readonly attempts: readonly [A, ...
 export type Result = Envelope &
   (
     | ({ readonly schemaVersion: 1 } & ((Bound<Attempt> & Completed) | (Refusal & RefusalEvidence)))
-    | ({ readonly schemaVersion: 3; readonly route: 'api-first' } & Bound<GoogleAttempt> &
-        (Completed | Refusal))
+    | ({ readonly schemaVersion: 3 } & Bound<GoogleAttempt> & (Completed | Refusal))
   );

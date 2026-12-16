@@ -8,6 +8,7 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import type { ReviewTiming } from '@temrax/schema/router-job-record';
 import { bundledCatalog } from '@temrax/pricing';
 import {
+  billingRoute,
   bindRequest,
   buildView,
   denyEntryMissing,
@@ -302,24 +303,33 @@ export async function runBoundJob(
   const { head, bound } = input;
   const limits = routerLimits(config.router);
   const probes: JobProbeEntry[] = [];
+  const planOnly =
+    input.profiles[0]?.provider === 'google' &&
+    billingRoute({
+      configured: config.router.route,
+      callerProvider: input.callerProvider,
+      modelProvider: input.profiles[0]?.provider ?? '',
+    }) === 'subscription-only';
   // A thrown message may name a key or a host path: redacted, the home folder written as `~`. The
   // keys are read only when there is a message to record.
   const scrub = (message: string) =>
-    recordedMessage(
-      message,
-      () => {
-        const source = cliCredentials({
-          environment: host.environment,
-          keyFile: places.keyFile,
-          names: configuredKeyNames(config),
-        });
-        return configuredKeyNames(config)
-          .map((name) => source.read(name))
-          .filter((value): value is string => typeof value === 'string');
-      },
-      host.home,
-      host.platform,
-    );
+    planOnly
+      ? 'message withheld on the subscription route'
+      : recordedMessage(
+          message,
+          () => {
+            const source = cliCredentials({
+              environment: host.environment,
+              keyFile: places.keyFile,
+              names: configuredKeyNames(config),
+            });
+            return configuredKeyNames(config)
+              .map((name) => source.read(name))
+              .filter((value): value is string => typeof value === 'string');
+          },
+          host.home,
+          host.platform,
+        );
   const codexJob = codexJobSettings(config, host.home, places, settings);
   const none: DenyEvidence = { leftOut: [], missing: [] };
   const strict = {
@@ -364,11 +374,13 @@ export async function runBoundJob(
     credentialsSplit === null
       ? codexJob.confinement
       : { kind: 'non-strict', credentials: credentialsSplit.kept };
-  const credentials = cliCredentials({
-    environment: host.environment,
-    keyFile: places.keyFile,
-    names: configuredKeyNames(config),
-  });
+  const credentials = planOnly
+    ? { read: () => undefined }
+    : cliCredentials({
+        environment: host.environment,
+        keyFile: places.keyFile,
+        names: configuredKeyNames(config),
+      });
   const { adapters, launchers } = jobAdapters({
     profiles: input.profiles,
     settings,

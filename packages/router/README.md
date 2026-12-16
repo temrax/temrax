@@ -249,6 +249,7 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
 | ------------------- | ----------- | ------------------------------------------ | ---------------- | ------------------------- |
 | `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`        |
 | `gemini-api`        | `google`    | `api`                                      | `review`         | `google-generate-content` |
+| `agy-cli`           | `google`    | `subscription`                             | `review`         | `agy-stream-json`         |
 | `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`         |
 | `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json`      |
 
@@ -263,7 +264,8 @@ outcomes per operation after which the job may switch to the same provider's sub
   abuse monitoring and implicit caching can still apply. Only the released read functions are
   available. The adapter returns model parts and signatures in order and answers each call by ID.
   An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
-  Exhausted credit stops the job. Neither outcome can switch billing.
+  A 402 with `RESOURCE_EXHAUSTED` can switch to the personal plan at the same model and effort.
+  A 429, a missing key, a login failure or a local budget stop cannot trigger that switch.
 
   The result keeps measured and billable tokens separately. Unknown charges and unexpected
   service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
@@ -271,6 +273,17 @@ outcomes per operation after which the job may switch to the same provider's sub
   in `<result-file>.requests.jsonl` when that file is available. Each line gives the zero-based
   attempt and request, counted input, reservation in USD, previous spend in USD, reported cache
   reads and whether the response exceeded the reservation. It contains no conversation data.
+
+- `agy-cli` runs a Google review on a marked personal host through the native supervisor.
+  The [headless client](https://antigravity.google/docs/cli/headless/) receives the prompt over
+  standard input. The session selects the plan and turns off extra AI credits. The adapter
+  requires the full read profile, passes literal deny paths and denies commands, writes,
+  web access and MCP. Use a trusted installation and account. The CLI can retain local
+  conversations and apply account settings. The client enforces its own permissions.
+  The probe checks the allowed read and both refusals. A second message in the same probe
+  asks for the three lines after a soft denial. The review itself has a single turn.
+  The final cumulative counters give the API equivalent. Add cache reads to fresh input
+  once and count thinking within output. The paid amount stays unknown.
 
 - `openai-agents-api` (the channel keeps the name result schema version 1 gives it) runs the OpenAI
   Responses API (`POST /responses`) with exactly the read functions it is given as tools. Every
@@ -312,7 +325,8 @@ profile of the same provider.
 3. **After each attempt** (`decide`): `completed` finishes; on `api-first` an API attempt switches
    to the same model on the subscription only for a declared switch reason (OpenAI review:
    exhausted credit, spending limit, unavailability; Anthropic review and QA: exhausted credit,
-   unavailability; role: none); an `unavailable` attempt falls back to the next profile, starting
+   unavailability; Google review: exhausted credit or spending limit; role: none); an
+   `unavailable` attempt falls back to the next profile, starting
    again with the route's first billing, or on the subscription once the job switched for exhausted
    credit or a spending limit (both hold for the whole account); every other outcome stops: authentication, rate limits,
    content rejection, model refusal, model mismatch, limits, interruptions and invalid answers.

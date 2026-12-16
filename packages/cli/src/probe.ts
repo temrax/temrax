@@ -466,6 +466,7 @@ async function probeRun(
       effort: profile.effort,
       prompt,
       credential,
+      probeTargets: targets,
       release: {
         viewSha256: 'probe',
         requestSha256: createHash('sha256').update(prompt).digest('hex'),

@@ -67,6 +67,7 @@ export { childEnvironment } from './providers/process.ts';
 export type { ProcessCommand, ProcessLauncher, ProcessOutcome } from './providers/process.ts';
 export { claudeCliProvider, CLAUDE_EFFORTS } from './providers/claude-cli.ts';
 export type { ClaudeCliOptions } from './providers/claude-cli.ts';
+export { agyCliProvider, type AgyCliOptions } from './providers/agy-cli.ts';
 export { geminiApiProvider } from './providers/gemini-api.ts';
 export type { GeminiApiOptions } from './providers/gemini-api.ts';
 export {
