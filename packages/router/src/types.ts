@@ -1,4 +1,4 @@
-import type { CostRates, Usage } from '@temrax/pricing';
+import type { CostRates, PriceEntry, Usage } from '@temrax/pricing';
 import type { Operation } from '@temrax/schema';
 import type { ConfigRoute, ModelConfig } from '@temrax/schema/config';
 import type { ReadFunctions } from './providers/openai-responses-api.ts';
@@ -54,10 +54,13 @@ export interface AttemptRequest {
   readonly prompt: string;
   readonly credential: Secret | null;
   readonly release: AttemptRelease;
+  // Optional probe paths for checking the client's private read trace.
+  readonly probeTargets?: { readonly denied: string; readonly outside: string };
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
   // Set only for an attempt under API billing in a job with a budget.
   readonly spend?: SpendLimit | undefined;
+  readonly price?: PriceEntry | null;
 }
 
 // Rates in US dollars per million tokens.
@@ -103,14 +106,33 @@ export type ProbeDiagnostic = {
   readonly [Field in keyof typeof PROBE_DIAGNOSTIC]: (typeof PROBE_DIAGNOSTIC)[Field][number];
 };
 
+// One generation request, with no prompt, answer or model parts.
+export interface RequestReceipt {
+  readonly countedInput: number;
+  readonly billableInput: number | null;
+  readonly reservationUsd: number;
+  readonly accountBeforeUsd: number;
+  readonly cachedInput: number | null;
+  readonly exceeded: boolean;
+}
+
+export interface AttemptAccounting {
+  readonly billableUsage: Usage;
+  readonly costCoverage: 'whole' | 'partial';
+  // A non-standard tier contributes to the account, but has no standard-rate subtotal.
+  readonly standardUsage?: Usage;
+  readonly requests?: readonly RequestReceipt[];
+}
+
 // What a provider reports. `evidencedModel` is the model the provider says answered, never the
-// requested one copied over; `usage` uses the provider-neutral form of `@temrax/pricing`.
+// requested one copied over. Usage uses the provider-neutral form of `@temrax/pricing`.
 export interface AttemptReport {
   readonly outcome: Outcome;
   readonly evidencedModel: string | null;
   readonly usage: Usage | null;
   readonly text: string | null;
   readonly detail: string | null;
+  readonly accounting?: AttemptAccounting;
   // The tool calls of a completed attempt, as the client's own session record holds them; only from an
   // adapter that declares `toolTrace`. Read by the profile probe; never written to a result.
   readonly toolCalls?: readonly ToolCall[];
@@ -218,6 +240,7 @@ export function report(
     detail: fields.detail ?? null,
     ...(fields.budgetReached === true ? { budgetReached: true } : {}),
     ...(typeof fields.spentUsd === 'number' ? { spentUsd: fields.spentUsd } : {}),
+    ...(fields.accounting ? { accounting: fields.accounting } : {}),
   };
 }
 

@@ -1,6 +1,6 @@
 # Router result contract
 
-`@temrax/schema` exports `parseResult(text: string): Result`, `ResultRefusal` and `./result-v1.schema.json`. Pass JSON text at the file or process boundary. A successful call returns the newly decoded, validated value. A refusal carries a `code` of `invalid_json`, `invalid_document` or `unsupported_version`. Only an explicit positive integer outside the supported versions selects the last reason. Integer, version and range checks use the original decimal tokens before conversion to JavaScript numbers. The reader has no I/O.
+`@temrax/schema` exports `parseResult(text: string): Result`, `ResultRefusal` and the result schemas for [version 1](result-v1.schema.json) and [version 3](result-v3.schema.json). Pass JSON text at the file or process boundary. A successful call returns the newly decoded, validated value. A refusal carries a `code` of `invalid_json`, `invalid_document` or `unsupported_version`. Only an explicit positive integer outside the supported versions selects the last reason. Integer, version and range checks use the original decimal tokens before conversion to JavaScript numbers. The reader has no I/O.
 
 The closed v1 object identifies the job, operation, requested route, technical status, binding and ordered dispatched attempts. The binding records the full base and candidate object IDs in the same Git format (40 or 64 lowercase hex digits). Under `evidence-bytes-v1`, SHA-256 digests identify the exact retained bytes of the original diff, permitted view manifest, request and each permitted attachment, in attachment order. Hash bytes before any decoding, reformatting or line-ending conversion. The view manifest identifies the released material by content. Each omission identifies the withheld item and its reason. Set `requiredForOperation` to true when the operation required that item as input. Such an omission permits only a technical refusal. The refusal preserves the omission for the gate. A finished result may record omitted optional material. The schema checks identity fields' shapes. The consumer with the original evidence verifies the digest.
 
@@ -10,6 +10,23 @@ Each attempt records its sent view and request digests, applied model and effort
 - Status `finished` requires at least one attempt. For `review`, the result carries a canonical verdict line for `APPROVE` or `REQUEST_CHANGES` and finding counts. For `qa` and `role`, it carries the independent report state `finished`, `owner_needed` or `blocked`. Technical status `blocked` requires a cause and forbids actionable results. A refusal before dispatch may have a null binding and zero attempts.
 
 Version 1 is frozen. Any widening or narrowing of accepted instances or change in field meaning requires a new integer version. Keep old readers and version-stamped examples. Hand-written discriminated types avoid a generator. JSON Schema defines structure, and unsupported schema keywords, references or dialects fail at reader initialization. A frozen fixture corpus, independently authored decision table and comparison with a reference JSON Schema evaluator test the contract without adding a package dependency.
+
+## API results with separate charge evidence
+
+Version 3 is for jobs dispatched to `gemini-api`. The route is `api-first` and every
+attempt uses that channel. Only an unavailable service permits a single fallback attempt.
+Existing channels and refusals before dispatch stay on version 1.
+The price catalog identifier follows the catalog used for the job and changes when that catalog changes.
+
+- `usage` reports measured input and output, including cached input as part of input. It is
+  null when there is no measurement. `billableUsage` counts only the tokens charged.
+  A free response can add to the first counts while adding zero to the second.
+- `costCoverage` is `whole` when every request has a known charge state and each charged
+  request has usable counts. Otherwise it is `partial`. A known subtotal then gives a lower
+  bound, with no claim about the omitted requests.
+- The API equivalent and the amount paid remain separate. Only a known zero charge can
+  set `amountPaidUsd` to zero. Unknown amounts stay null. If a job exits before writing
+  its result, none of its calls have a result record.
 
 ## Work results
 

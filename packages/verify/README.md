@@ -374,9 +374,13 @@ refuses `candidate_source`; a path that is not absolute or does not resolve refu
 `ruleKindOf(path)` names the rule paths of this installation, compared without case and with
 trailing dots and spaces of each name removed: `configuration` (`temrax.config.json` and
 `temrax.pin.json` at the root, `.temrax` and anything below it), `ci` (`.github` and below), `hooks`
-(`.githooks` or `.husky` and below) and `rule_text` (`.claude`, `.codex` or `.agents` and below,
-and any file named `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.local.md` in any
-folder). A root folder's own name counts, since a link of that name replaces the folder.
+(`.githooks` or `.husky` and below) and `rule_text`. The last kind covers
+
+- `.claude` and `.codex` at the root and everything below them
+- `.gemini`, `.agents`, `.agent`, `_agents` and `_agent` at any workspace depth and everything below them
+- `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` in any folder
+
+A folder's own name counts because a link can replace the folder.
 
 `mixedChangeGuard(changed, layout)` takes the changed paths and the stack adapter's layout of exactly
 those paths (each path once with a path class or `null`). The layout is read exactly: a list of

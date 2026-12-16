@@ -62,6 +62,13 @@ function report(world: World): DoctorReport {
 const find = (doctorReport: DoctorReport, id: string): Check | undefined =>
   doctorReport.checks.find((entry) => entry.id === id);
 
+test('doctor refuses a client it cannot probe before reporting a healthy host', async (t) => {
+  const world = makeWorld(t);
+  const exit = await run(['doctor', '--agy', process.execPath], world.host);
+  assert.equal(exit, EXIT.refused);
+  assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'invalid_option');
+});
+
 test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
   const world = makeWorld(t);
   const before = world.listing(world.root);

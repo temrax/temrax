@@ -23,7 +23,7 @@ The starter builds the argument list itself:
 ```text
 <tool>/packages/cli/src/main.ts review run --vcs github --gh <gh> --repository <--repository>
   --repository-name <owner/name> --pull-request <n> --role review --git <git>
-  --authors <out>/authors.json --prompt-file <prompt> --result <out>/result.json
+  --authors <out>/authors.json [--profile <id>] --prompt-file <prompt> --result <out>/result.json
   --answer <out>/answer.md --route api-first --caller-provider <provider>
   [--claude <file> | --codex <file> --codex-home <home> --launcher native]
 ```
@@ -44,8 +44,10 @@ The starter builds the argument list itself:
 - The review command reads its configuration at the platform's base tip, the starter at `--base`;
   they differ only across a change of the stage plan, where the command's own refusals hold. Nothing
   falls back to route.
-- `--check` on the review path runs the pinned `temrax review status` with the same target after the
-  slot: pin, configuration, the platform's read and the record store are proven without a model call.
+- `--check` runs the pinned `temrax review status` with the same target, authors file and
+  optional profile. It reads the pull request and the record store without starting a job.
+  Both commands refuse a current verdict for a different requested profile or set of authors
+  with `record_mismatch`. The profile used for the verdict counts even after a fallback.
 - The probe record of `route` (`probe-record.json`): `review run` takes `--probe-record` in the
   same form. The starter passes it only with a pin whose CLI has the option.
 
@@ -65,65 +67,57 @@ The starter writes `<out>/authors.json` before the review command starts:
 }
 ```
 
-The family is the one family of the author's provider (`anthropic` for a Claude author, `openai`
-for a Codex author) among the base's model profiles: the `family` values of the entries of `models`
-that are objects with that `provider`. No such entry, two different values, or a value that is no
-text refuses `author_family_unknown`; entries of other providers do not count. The candidate binds the set: a platform head other than
-`--candidate` is refused by the assignment (`authors_unbound`) before any job. That the declaration
-is true (the model, and no other author) stays a text rule in single-user mode.
+The starter binds the caller to the declared author. For the review path the base must
+contain a profile of that provider. All its profiles must declare the family shown below.
+A missing, different or ambiguous family fails with `author_family_unknown`.
+
+| Author        | Caller provider | Family   | Route role              |
+| ------------- | --------------- | -------- | ----------------------- |
+| `claude`      | `anthropic`     | `claude` | `review-of-claude`      |
+| `codex`       | `openai`        | `gpt`    | `review-of-codex`       |
+| `antigravity` | `google`        | `gemini` | `review-of-antigravity` |
+
+The declaration is bound to `--candidate`. The review command checks that it names the
+pull request head before a job. In single-user mode the author is responsible for the
+accuracy and completeness of the declaration.
 
 ## The role
 
-The role is chosen from the base configuration, the author and the path the table decided. Before
-it come the router-stage check, the slots stage and the table. On the review path the pull request,
-the GitHub CLI and `origin` come before it too. The other provider is `openai` for a Claude author
-and `anthropic` for a Codex author.
+Both paths read the first matching role in `router.assignments` at the base. Its profile
+list must be nonempty. Each entry must name a model by its exact string id in `models`.
+The first matching model must have a nonempty family and one of the providers below.
+A missing assignment, unresolved profile or unsupported provider fails with
+`reviewer_not_allowed`.
 
-**The profiles of a role** are read the same way on both paths. `router.assignments` must be a
-list. Its first entry that is an object with that `role` must have a `profiles` list with at least
-one entry. Each profile must name a model: the first entry of `models` (a list) that is an object
-with that `id`. No such assignment, an empty or missing list, or a profile that names no model
-refuses `reviewer_not_allowed`.
+**Review path.** Every author uses `review`. After the author check, the first entry for
+that role in `review.familyPolicy` must specify `other-family`. The `familyMode` field
+must be absent or `cross-family`. A different policy or mode fails with
+`review_role_unconfigured`. The starter skips profiles in the author's family and keeps
+the remaining profiles in list order. They can span several providers.
 
-Some forms count as "no such assignment" too: a configuration, `router` or entry that is no object
-(a list is none), and `assignments` that is no list. When `models` is no list, no profile names a
-model. Texts compare exactly, without case folding or trimming. A profile names a model when it is
-equal to its `id`, compared as `===` compares them.
+- Without `--profile` the first eligible profile determines the client. An empty eligible
+  list fails with `reviewer_not_allowed`. The starter leaves the option absent so that the
+  review command can use its usual fallback within the same provider.
+- With `--profile <id>` the selected profile must be eligible on this list or the starter
+  refuses with `profile_not_eligible`. The review command runs that profile alone.
+- Both commands use the shared role. A verdict under an author-specific route role does
+  not satisfy a required `review`.
 
-**Route path.** The role is the author's: `review-of-claude` for a Claude author, `review-of-codex`
-for a Codex author. Every model of its profiles must have the other provider as its `provider`;
-otherwise `reviewer_not_allowed`.
+**Route path.** The author's route role supplies the entire list to the router.
+Every entry must have a different family and provider from the caller. All entries
+must have the same provider as the first, including the fallback. A conflicting list
+fails with `reviewer_not_allowed`. This path refuses `--profile`.
 
-**Review path.** The role is `review`, the same for every author. The author's route role is not
-read. The checks run in this order:
+**Reviewer client.** The chosen provider controls which executable the operator can pass.
+The starter checks this before taking a slot and passes clients only to a job.
 
-1. The author's family, as in [the authors file](#the-authors-file) (`author_family_unknown`).
-2. The policy:
-   - `review` of the configuration is an object, and its `familyPolicy` is a list;
-   - the first entry of that list that is an object with `role` `review` has the text
-     `other-family` exactly as its `policy`;
-   - `review` has no key `familyMode`, or it has the text `cross-family` there (a key that holds
-     `null` is a key).
+| Reviewer provider | Accepted client options                                                             |
+| ----------------- | ----------------------------------------------------------------------------------- |
+| `anthropic`       | Require `--claude <file>` even with API-first billing.                              |
+| `openai`          | Optionally supply `--codex <file>` on Windows for the native subscription fallback. |
+| `google`          | Omit both client options.                                                           |
 
-   Anything else refuses `review_role_unconfigured`. Under this policy and mode, the review command
-   never assigns a profile of the author's family.
-
-3. The allow-list judges the role that is passed. The profiles of `review` are read as above
-   (`reviewer_not_allowed`), so a profile that names no model refuses before any family is
-   compared. The profiles left for the author are those whose model's `family` is
-   not the author's family; the comparison is exact, and a value that is no text never equals it.
-   At least one profile must be left, and every one left must have the other provider as its
-   `provider`; otherwise `reviewer_not_allowed`. A profile of the author's family is not judged,
-   since the policy skips it.
-
-The role is passed as `--role` to `route` on the route path, and to both `review run` and
-`review status` on the review path. No refusal falls back to the other path's role or to route.
-
-This repository's configuration names `review` with both reviewer profiles: a Claude author is left
-the OpenAI profile, a Codex author the Anthropic one. The configuration's required set names
-`review`, so it holds for every author. Verdict records written under `review-of-claude` or
-`review-of-codex` stay valid under their own role. They do not satisfy a required `review`, and
-`review run --role review` plans round 1 for a pull request that has only such records.
+Other combinations fail with `invalid_option`. The caller provider stays bound to the author.
 
 ## No silent fallback
 
@@ -167,11 +161,9 @@ of scope: values passed between Temrax modules.
   process): `review run --vcs github` writes a verdict bound to (merge base, head); the gate's
   validity rule keeps it effective while main moves outside the view and turns it stale when main
   moves inside, after which no round runs; `base_moved_in_view` before any job and its twin.
-- The role ([the role](#the-role)): a Claude author and a Codex author each get `--role review` in
-  both review-path argument lists, and the review command's assignment over this repository's
-  configuration leaves each one a reviewer of the other family. The route path under a base before
-  version 5 keeps the author's role. A base whose `review` has no `other-family` policy, the
-  single-family mode, or no allowed profile left refuses before any slot or call, and nothing is
-  started.
-- A counter-test with an oracle written by a separate author from this note only decides the
-  starter's table and its role choice.
+- [Role tests](#the-role) check the shared role in both commands and the author-specific
+  role on the route path. Missing policies, single-family mode and empty eligible lists
+  stop the starter before it acquires a slot or starts a job.
+- A separate oracle checks the path, author family and role decisions. A fixed client table
+  covers three authors, profile selection, reordered lists and the accepted and refused clients.
+  A recording tool checks the author and profile handed to both commands.

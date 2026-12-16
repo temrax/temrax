@@ -86,8 +86,13 @@ node scripts/pinned-review.ts --repository <main-checkout> --tool <tool-clone> \
   --pull-request <number> --prompt-file <request> --out <new-directory>
 ```
 
-The [starter](../design/review-starter.md) selects a different reviewer family. A refused or
-incomplete run gives no verdict. Fix blockers and majors. A single follow-up may examine those
+The [starter](../design/review-starter.md#the-role) uses the first eligible reviewer at
+the base. Add `--profile <id>` to select one eligible profile without fallback. Supply
+`--claude <file>` for an Anthropic reviewer. An OpenAI reviewer can use `--codex <file>`
+on Windows. Omit both for a Google reviewer. Add `--check` to check the same authors and
+profile against the stored verdict without a model call.
+
+A refused or incomplete run gives no verdict. Fix blockers and majors. A single follow-up may examine those
 fixes. Leave minors open and list them in the pull request. Protective changes need an
 independent counter-test.
 

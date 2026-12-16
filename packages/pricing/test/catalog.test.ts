@@ -220,7 +220,7 @@ test('fields and versions', async (t) => {
     for (const version of ['1', 0, -1, 1.5, null])
       assert.throws(() => parseCatalog(text(models, { schemaVersion: version })), invalid);
     assert.throws(
-      () => parseCatalog(text(models, { schemaVersion: 2 })),
+      () => parseCatalog(text(models, { schemaVersion: 3 })),
       refused('unsupported_version'),
     );
   });

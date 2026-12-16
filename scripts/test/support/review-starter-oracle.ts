@@ -4,7 +4,7 @@
 // read the starter.
 
 export type StarterPath = 'route' | 'review';
-export type ReviewAuthor = 'claude' | 'codex';
+export type ReviewAuthor = 'claude' | 'codex' | 'antigravity';
 export type PathAnswer = { readonly path: StarterPath } | { readonly refused: string };
 export type FamilyAnswer = { readonly family: string } | { readonly refused: string };
 export type RoleAnswer = { readonly role: string } | { readonly refused: string };
@@ -68,21 +68,20 @@ function pinNumber(pinTag: string): number {
   return Number(digits);
 }
 
-/** "`anthropic` for a Claude author, `openai` for a Codex author" */
-const PROVIDER_OF_AUTHOR: Readonly<Record<ReviewAuthor, string>> = {
-  claude: 'anthropic',
-  codex: 'openai',
-};
+// The three author declarations in the design. Each needs a witness at the
+// base and no contradictory declaration from the same provider.
+const DECLARATIONS = {
+  claude: ['anthropic', 'claude'],
+  codex: ['openai', 'gpt'],
+  antigravity: ['google', 'gemini'],
+} as const;
 
-/** The one family of the author's provider among the configuration's model profiles. */
 export function oracleFamily(config: unknown, author: ReviewAuthor): FamilyAnswer {
-  const families = familiesOfProvider(config, PROVIDER_OF_AUTHOR[author]);
-  const [family] = families;
-  // "No such entry, two different values, or a value that is no text refuses `author_family_unknown`"
-  if (typeof family !== 'string' || families.some((other) => other !== family)) {
-    return { refused: 'author_family_unknown' };
-  }
-  return { family };
+  const [provider, family] = DECLARATIONS[author];
+  const families = familiesOfProvider(config, provider);
+  return families.length > 0 && families.every((value) => value === family)
+    ? { family }
+    : { refused: 'author_family_unknown' };
 }
 
 /**
@@ -97,18 +96,10 @@ function familiesOfProvider(config: unknown, provider: string): readonly unknown
     .map((entry) => entry.family);
 }
 
-/** "The other provider is `openai` for a Claude author and `anthropic` for a Codex author." */
-const OTHER_PROVIDER: Readonly<Record<ReviewAuthor, string>> = {
-  claude: 'openai',
-  codex: 'anthropic',
-};
-/**
- * "The role is the author's: `review-of-claude` for a Claude author, `review-of-codex` for a Codex
- * author."
- */
 const ROUTE_ROLE: Readonly<Record<ReviewAuthor, string>> = {
   claude: 'review-of-claude',
   codex: 'review-of-codex',
+  antigravity: 'review-of-antigravity',
 };
 /** "The role is `review`, the same for every author." */
 const REVIEW_ROLE = 'review';
@@ -129,17 +120,20 @@ export function oracleRole(config: unknown, author: ReviewAuthor, path: StarterP
   return path === 'route' ? routeRole(config, author) : reviewRole(config, author);
 }
 
-/**
- * "**Route path.** The role is the author's ... Every model of its profiles must have the other
- * provider as its `provider`; otherwise `reviewer_not_allowed`."
- */
+// Route forwards the whole assignment. Its providers must form a singleton
+// independent of the author, and no profile may share the author's family.
 function routeRole(config: unknown, author: ReviewAuthor): RoleAnswer {
   const role = ROUTE_ROLE[author];
   const models = modelsOfRole(config, role);
   if (models === null) return REVIEWER_NOT_ALLOWED;
-  if (!models.every((model) => model.provider === OTHER_PROVIDER[author])) {
+  const [provider, family] = DECLARATIONS[author];
+  const providers = new Set(models.map((model) => model.provider));
+  if (
+    providers.size !== 1 ||
+    providers.has(provider) ||
+    models.some((model) => model.family === family)
+  )
     return REVIEWER_NOT_ALLOWED;
-  }
   return { role };
 }
 
@@ -153,18 +147,10 @@ function reviewRole(config: unknown, author: ReviewAuthor): RoleAnswer {
   if ('refused' in family) return family;
   // "2. The policy: ... Anything else refuses `review_role_unconfigured`."
   if (!hasOtherFamilyPolicy(config)) return REVIEW_ROLE_UNCONFIGURED;
-  // "3. ... The profiles of `review` are read as above (`reviewer_not_allowed`)."
+  // One independent family suffices. The other eligible profiles can belong
+  // to different providers.
   const models = modelsOfRole(config, REVIEW_ROLE);
-  if (models === null) return REVIEWER_NOT_ALLOWED;
-  // "The profiles left for the author are those whose model's `family` is not the author's family;
-  // the comparison is exact, and a value that is no text never equals it."
-  const left = models.filter((model) => model.family !== family.family);
-  // "At least one profile must be left, and every one left must have the other provider as its
-  // `provider`; otherwise `reviewer_not_allowed`."
-  if (left.length === 0) return REVIEWER_NOT_ALLOWED;
-  if (!left.every((model) => model.provider === OTHER_PROVIDER[author])) {
-    return REVIEWER_NOT_ALLOWED;
-  }
+  if (!models?.some((model) => model.family !== family.family)) return REVIEWER_NOT_ALLOWED;
   return { role: REVIEW_ROLE };
 }
 
@@ -201,14 +187,21 @@ function modelsOfRole(config: unknown, role: string): readonly JsonObject[] | nu
   const profiles: unknown = assignment.profiles;
   if (!Array.isArray(profiles) || profiles.length === 0) return null;
   const models = (profiles as readonly unknown[]).map((profile) => modelNamedBy(config, profile));
-  return models.every((model) => model !== undefined) ? (models as readonly JsonObject[]) : null;
+  const supported = new Set<unknown>(['google', 'anthropic', 'openai']);
+  for (const model of models) {
+    if (
+      !model ||
+      !supported.has(model.provider) ||
+      typeof model.id !== 'string' ||
+      typeof model.family !== 'string' ||
+      model.family.length === 0
+    )
+      return null;
+  }
+  return models as readonly JsonObject[];
 }
 
-/**
- * "Each profile must name a model: the first entry of `models` (a list) that is an object with that
- * `id`." The profile is the `id`, compared exactly; the note does not ask for a text, so a number
- * names the model whose `id` is that number, and a list or object profile names none.
- */
+/** A profile names the first model with the same id at the base. */
 function modelNamedBy(config: unknown, profile: unknown): JsonObject | undefined {
   const models: unknown = isJsonObject(config) ? config.models : undefined;
   if (!Array.isArray(models)) return undefined;

@@ -37,6 +37,7 @@ function planFor(changes: string[], extra: Record<string, string> = {}) {
     [wholeFile]: '',
     [config]: '{}',
     'test/support-modules.test.mjs': '',
+    'test/workspace-inputs.test.mjs': '',
     ...extra,
   };
   return localPlan(changes, { files: Object.keys(contents), read: (file) => contents[file]! });
@@ -109,6 +110,7 @@ test('the whole suite leaves a newly renamed unlisted test to CI and drops its o
     wholeFile,
     launcher,
     'test/support-modules.test.mjs',
+    'test/workspace-inputs.test.mjs',
   ]);
   assert.ok(!plan.run.includes(old));
 });
@@ -237,9 +239,10 @@ test('only the committed reader text changes selection for the same worktree pat
       [
         { path: reader, id },
         { path: wholeFile, id: empty },
+        { path: 'test/workspace-inputs.test.mjs', id: empty },
         { path: config, id: empty },
       ],
-      Buffer.from(record + blank + blank),
+      Buffer.from(record + blank + blank + blank),
     );
     return localPlan([config], tree).run;
   };
