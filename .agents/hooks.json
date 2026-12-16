@@ -1,0 +1,10 @@
+{
+  "temrax-bootstrap": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node scripts/bootstrap-hooks.ts --antigravity-hook"
+      }
+    ]
+  }
+}
