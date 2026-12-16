@@ -96,7 +96,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
              [--probe-record <new file>] [--read-confinement strict|non-strict]
              [--operation review|role] [--route api-first|subscription-only]
              [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
-             [--claude <file>] [--codex <file>] [--codex-home <dir>] [--launcher native|wsl]
+             [--claude <file>] [--codex <file>] [--agy <file>] [--codex-home <dir>] [--launcher native|wsl]
              [--wsl-distribution <name> --wsl-node <path> --wsl-bridge <path> --wsl-slot <path>
               [--wsl-codex-home <path>] [--wsl-executable <file>]]
 ```
@@ -118,8 +118,14 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    that embeds a raw diff or withheld content is refused before any call (`request_refused`); so is
    an operation whose required items are withheld (`view_incomplete`).
 5. **Adapters**: the Responses API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
-   the Claude CLI (`--claude`) under API and subscription billing on the native launcher. A CLI
-   whose path is not given is not registered; a job that needs it is refused (`route_unsupported`).
+   the Claude CLI (`--claude`) under API and subscription billing on the native launcher,
+   and the Google API with the native Antigravity CLI (`--agy`) for personal subscriptions.
+   Pass an absolute executable path. For Google on Windows the default is the installed
+   `AppData/Local/agy/bin/agy.exe` under the user's home. The router never searches PATH.
+   Sign in with the plan and include `google` in the personal host mark. The
+   `subscription-only` route starts directly on the plan. The `api-first` route can switch on
+   a provider billing refusal. Both routes require the base's Google review release.
+   Without a usable client a required CLI route is blocked.
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
    temporary folders, search path, locale); the adapters remove account and key variables once
    more, and a child under API billing gets its one key.
@@ -238,9 +244,10 @@ the command refuses and asks for `--git`.
 ```text
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
+             [--profile <id>] [--authors <file>]
              [--vcs github --gh <file>]
 temrax review run --repository <bare repository> --pull-request <n>
-             --repository-name <owner/name> --role <role> --authors <file>
+             --repository-name <owner/name> --role <role> --authors <file> [--profile <id>]
              --prompt-file <file> --result <new file> [--answer <new file>]
              [--probe-record <new file>] [--operation review|role] [--first-role <role>]
              [--locale en|de]
@@ -278,6 +285,18 @@ for `role`) and plan the round:
 - a round above `review.rounds`: `rounds_exhausted`, without a job.
 
 `status` writes the plan, the role's records and the newest record's answer, and runs no job.
+
+Use `--profile <id>` to run only that profile. It must belong to the role at the target
+base and be eligible for the declared authors. Otherwise the command refuses with
+`profile_not_eligible` before calling a provider. Without a selection the first eligible
+profile runs, with at most one fallback from its provider.
+
+To check an existing record, pass the same `--profile` and `--authors` to `status` as to
+`run`. Both commands compare the supplied profile with the one that produced the answer,
+including after a fallback. Each supplied author declaration must name the same head and set
+of author kinds, families and models. Order and repetitions do not matter. A mismatch with
+a current record returns `record_mismatch` (exit 3) without a job, report or new round.
+Before the first review, `status` needs `--authors` to check family eligibility.
 
 `run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",
 "model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that

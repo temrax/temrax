@@ -1,0 +1,436 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { archiveLimit } from './artifact.ts';
+
+export interface Cut {
+  readonly pr: number;
+  readonly sha: string;
+  readonly candidate: string;
+  readonly final: string;
+  readonly candidateRun?: number;
+  readonly finalRun?: number;
+}
+export type Get = (path: string) => unknown;
+const repository = 'temrax/temrax';
+const environment = 'npm-release';
+
+function request(endpoint: string) {
+  return execFileSync('gh', ['api', '-X', 'GET', endpoint], {
+    maxBuffer: archiveLimit,
+    timeout: 90_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+export const get: Get = (path) =>
+  JSON.parse(request(path === 'user' ? path : 'repos/' + repository + '/' + path).toString('utf8'));
+export function download(id: number) {
+  return request('repos/' + repository + '/actions/artifacts/' + positive(id) + '/zip');
+}
+
+function positive(id: number) {
+  assert(Number.isSafeInteger(id) && id > 0, 'missing or invalid GitHub id');
+  return id;
+}
+function one<T>(values: readonly T[], what: string): T {
+  assert(Array.isArray(values) && values.length === 1, 'expected exactly one ' + what);
+  return values[0]!;
+}
+
+export function pages<T>(read: Get, path: string, key: string): T[] {
+  const rows: T[] = [];
+  let count: number | undefined;
+  for (let page = 1; ; page++) {
+    const result = read(path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page) as {
+      total_count: number;
+    } & Record<string, unknown>;
+    count ??= result.total_count;
+    const part = result[key];
+    assert(
+      Number.isSafeInteger(count) &&
+        count === result.total_count &&
+        Array.isArray(part) &&
+        part.length === Math.min(count - rows.length, 100),
+      'incomplete page of ' + key,
+    );
+    rows.push(...part);
+    if (rows.length === count) return rows;
+  }
+}
+
+interface Actor {
+  type: string;
+  reviewer: { id: number };
+}
+interface Rule {
+  type: string;
+  reviewers: Actor[];
+  prevent_self_review: boolean;
+}
+interface Protection {
+  id: number;
+  name: string;
+  can_admins_bypass: boolean;
+  protection_rules: Rule[];
+  deployment_branch_policy: { custom_branch_policies: boolean; protected_branches: boolean };
+}
+interface TagRule {
+  enforcement: string;
+  target: string;
+  bypass_actors: unknown[];
+  conditions: { ref_name: { include: string[]; exclude: string[] } };
+  rules: { type: string }[];
+}
+export function protections(read: Get) {
+  const owner = positive((read('user') as { id: number }).id);
+  const path = 'environments/' + environment;
+  const env = read(path) as Protection;
+  assert(
+    env.name === environment &&
+      env.can_admins_bypass === false &&
+      env.deployment_branch_policy.custom_branch_policies === true &&
+      env.deployment_branch_policy.protected_branches === false,
+    'unsafe deployment policy',
+  );
+  const reviewers = one(
+    env.protection_rules.filter((r) => r.type === 'required_reviewers'),
+    'review rule',
+  );
+  const actor = one(reviewers.reviewers, 'reviewer');
+  assert(
+    actor.type === 'User' && actor.reviewer.id === owner && reviewers.prevent_self_review === false,
+    'unexpected deployment reviewer',
+  );
+  const policy = one(
+    pages<{ type: string; name: string }>(
+      read,
+      path + '/deployment-branch-policies',
+      'branch_policies',
+    ),
+    'deployment policy',
+  );
+  assert(
+    policy.type === 'tag' && policy.name === 'v*',
+    'deployment must be restricted to version tags',
+  );
+  const rules = read('rulesets?per_page=100') as {
+    id: number;
+    target: string;
+    enforcement: string;
+  }[];
+  assert(
+    rules
+      .filter((r) => r.target === 'tag' && r.enforcement === 'active')
+      .some((r) => {
+        const rule = read('rulesets/' + positive(r.id)) as TagRule;
+        const refs = rule.conditions.ref_name;
+        return (
+          rule.target === 'tag' &&
+          rule.enforcement === 'active' &&
+          refs.include.includes('refs/tags/v*') &&
+          refs.exclude.length === 0 &&
+          rule.bypass_actors.length === 0 &&
+          ['update', 'deletion'].every((t) => rule.rules.some((v) => v.type === t))
+        );
+      }),
+    'missing immutable tag protection',
+  );
+  return { owner, environmentId: positive(env.id) };
+}
+
+interface Check {
+  name: string;
+  head_sha: string;
+  status: string;
+  conclusion: string;
+  app: { slug: string };
+}
+interface Run {
+  id: number;
+  workflow_id: number;
+  path: string;
+  repository: { id: number; full_name: string };
+  head_repository: { id: number };
+  event: string;
+  head_sha: string;
+  head_branch: string;
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  html_url: string;
+}
+const green = (item: { status: string; conclusion: string | null }) =>
+  item.status === 'completed' && item.conclusion === 'success';
+
+export function checkLanding(read: Get, cut: Cut) {
+  const pr = read('pulls/' + cut.pr) as {
+    number: number;
+    merged: boolean;
+    merge_commit_sha: string;
+    base: { ref: string; repo: { full_name: string } };
+    head: { sha: string };
+  };
+  assert(
+    pr.merged === true &&
+      pr.number === cut.pr &&
+      pr.base.repo.full_name === repository &&
+      pr.base.ref === 'main' &&
+      pr.merge_commit_sha === cut.sha &&
+      /^[a-f0-9]{40}$/.test(pr.head.sha),
+    'expected the merged release or repair PR on main',
+  );
+  const checks = pages<Check>(read, 'commits/' + pr.head.sha + '/check-runs', 'check_runs');
+  for (const name of ['ci-gate', 'queue-gate']) {
+    const check = one(
+      checks.filter((c) => c.name === name && c.app.slug === 'github-actions'),
+      name,
+    );
+    assert(check.head_sha === pr.head.sha && green(check), 'failed ' + name);
+  }
+  const audit = one(
+    pages<Run>(
+      read,
+      'actions/workflows/main-audit.yml/runs?event=push&head_sha=' + cut.sha,
+      'workflow_runs',
+    ),
+    'main audit',
+  );
+  assert(
+    audit.repository.full_name === repository &&
+      audit.path === '.github/workflows/main-audit.yml' &&
+      audit.event === 'push' &&
+      audit.head_branch === 'main' &&
+      audit.head_sha === cut.sha &&
+      green(audit),
+    'main audit missing or failed',
+  );
+}
+
+interface Workflow {
+  id: number;
+  path: string;
+  state: string;
+}
+interface Job extends Pick<
+  Run,
+  'run_attempt' | 'head_sha' | 'head_branch' | 'status' | 'conclusion'
+> {
+  id: number;
+  name: string;
+  run_id: number;
+  completed_at: string;
+}
+interface Artifact {
+  id: number;
+  name: string;
+  digest: string;
+  size_in_bytes: number;
+  expired: boolean;
+  expires_at: string;
+  workflow_run: {
+    id: number;
+    head_sha: string;
+    head_branch: string;
+    repository_id: number;
+    head_repository_id: number;
+  };
+}
+type Stage = 'candidate' | 'waiting' | 'published';
+const proofNames = [
+  'build',
+  'suite (24.12)',
+  'suite (26)',
+  'windows-install (24.12)',
+  'windows-install (26)',
+];
+
+export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
+  assert(
+    jobs.length === proofNames.length + Number(stage !== 'candidate') &&
+      new Set(jobs.map((j) => positive(j.id))).size === jobs.length,
+    'unexpected job set',
+  );
+  for (const job of jobs) {
+    assert(
+      job.head_sha === run.head_sha &&
+        job.head_branch === run.head_branch &&
+        job.run_id === run.id &&
+        job.run_attempt === 1,
+      'wrong job identity',
+    );
+  }
+  for (const name of proofNames)
+    assert(
+      green(
+        one(
+          jobs.filter((j) => j.name === name),
+          name,
+        ),
+      ),
+      'missing proof: ' + name,
+    );
+  if (stage === 'candidate') return;
+  const publish = one(
+    jobs.filter((j) => j.name === 'publish'),
+    'publish job',
+  );
+  if (stage === 'waiting') {
+    assert(
+      ['waiting', 'queued', 'pending'].includes(publish.status) && publish.conclusion === null,
+      'publish is not waiting',
+    );
+  } else
+    assert(
+      publish.status === 'completed' &&
+        ['success', 'failure', 'cancelled', 'timed_out'].includes(publish.conclusion ?? ''),
+      'publish did not finish',
+    );
+  return publish;
+}
+
+function checkRun(run: Run, workflow: Workflow, cut: Cut, stage: Stage) {
+  const candidate = stage === 'candidate';
+  const id = candidate ? cut.candidateRun : cut.finalRun;
+  assert(
+    run.id === id &&
+      run.repository.full_name === repository &&
+      run.head_repository.id === positive(run.repository.id) &&
+      run.workflow_id === workflow.id &&
+      run.path === workflow.path &&
+      run.event === 'push' &&
+      run.run_attempt === 1 &&
+      run.head_branch === (candidate ? cut.candidate : cut.final) &&
+      run.head_sha === cut.sha &&
+      run.html_url === 'https://github.com/' + repository + '/actions/runs/' + id,
+    'wrong run or attempt',
+  );
+  assert(
+    stage === 'waiting'
+      ? run.status === 'waiting' && run.conclusion === null
+      : stage === 'published'
+        ? run.status === 'completed' && run.conclusion !== null
+        : green(run),
+    'unexpected ' + stage + ' run state',
+  );
+}
+
+export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
+  const file = stage === 'candidate' ? 'release-candidate.yml' : 'release.yml';
+  const path = 'actions/workflows/' + file;
+  const workflow = read(path) as Workflow;
+  assert(
+    workflow.path === '.github/workflows/' + file &&
+      workflow.state === 'active' &&
+      positive(workflow.id),
+    'unexpected workflow',
+  );
+  const ref = stage === 'candidate' ? cut.candidate : cut.final;
+  const run = one(
+    pages<Run>(read, path + '/runs?event=push&branch=' + ref, 'workflow_runs'),
+    'tag push',
+  );
+  checkRun(run, workflow, cut, stage);
+  const base = 'actions/runs/' + positive(run.id);
+  const attempt = base + '/attempts/1';
+  checkRun(read(attempt) as Run, workflow, cut, stage);
+  const publish = checkJobs(pages<Job>(read, attempt + '/jobs', 'jobs'), run, stage);
+  if (publish && stage === 'published')
+    assert(green(run) === green(publish), 'run and publication disagree');
+  const artifact = one(pages<Artifact>(read, base + '/artifacts', 'artifacts'), 'release artifact');
+  const source = artifact.workflow_run;
+  assert(
+    artifact.name === 'release' &&
+      positive(artifact.id) &&
+      artifact.expired === false &&
+      Date.parse(artifact.expires_at) > now &&
+      positive(artifact.size_in_bytes) <= archiveLimit &&
+      source.id === run.id &&
+      source.head_sha === cut.sha &&
+      source.head_branch === ref &&
+      source.repository_id === run.repository.id &&
+      source.head_repository_id === run.repository.id,
+    'wrong or expired release artifact',
+  );
+  return { run, artifact, publish };
+}
+
+export function checkDeployment(
+  read: Get,
+  cut: Cut,
+  stage: 'waiting' | 'published',
+  access: ReturnType<typeof protections>,
+) {
+  const path = 'actions/runs/' + positive(cut.finalRun!);
+  const same = (env: { id: number; name: string }) =>
+    env.id === access.environmentId && env.name === environment;
+  const pending = read(path + '/pending_deployments') as {
+    environment: { id: number; name: string };
+    reviewers: Actor[];
+  }[];
+  if (stage === 'waiting') {
+    const job = one(pending, 'pending deployment');
+    const reviewer = one(job.reviewers, 'pending reviewer');
+    assert(
+      same(job.environment) && reviewer.type === 'User' && reviewer.reviewer.id === access.owner,
+      'wrong pending deployment',
+    );
+    return;
+  }
+  assert(Array.isArray(pending) && !pending.length, 'deployment still waiting');
+  const approval = one(
+    read(path + '/approvals') as {
+      state: string;
+      user: { id: number };
+      environments: { id: number; name: string }[];
+    }[],
+    'deployment review',
+  );
+  assert(
+    approval.state === 'approved' &&
+      approval.user.id === access.owner &&
+      same(one(approval.environments, 'approved environment')),
+    'missing deployment approval',
+  );
+}
+
+// A competing push or another attempt can invalidate a snapshot while we read npm.
+export function checkHistory(read: Get, cut: Cut) {
+  const pushes = (file: string) =>
+    pages<Run>(read, 'actions/workflows/' + file + '.yml/runs?event=push', 'workflow_runs');
+  const finals = pushes('release');
+  const candidates = pushes('release-candidate');
+  for (const [runs, tag, id] of [
+    [finals, cut.final, cut.finalRun],
+    [candidates, cut.candidate, cut.candidateRun],
+  ] as const) {
+    const chosen = runs.filter((r) => r.head_branch === tag);
+    if (id === undefined) assert(chosen.length === 0, 'tag already used');
+    else {
+      const run = one(chosen, 'current push');
+      assert(
+        run.id === id && run.run_attempt === 1 && run.head_sha === cut.sha,
+        'superseded proof',
+      );
+    }
+    assert(!runs.some((r) => r.id !== id && r.status !== 'completed'), 'another release is active');
+  }
+  const last = finals.filter((r) => r.id !== cut.finalRun).sort((a, b) => b.id - a.id)[0];
+  assert(
+    last &&
+      green(last) &&
+      last.path === '.github/workflows/release.yml' &&
+      last.repository.full_name === repository &&
+      /^v\d+\.\d+\.\d+$/.test(last.head_branch),
+    'no successful preceding release',
+  );
+  assert(
+    !candidates.some(
+      (r) =>
+        r.id !== cut.candidateRun &&
+        r.id > last.id &&
+        green(r) &&
+        !finals.some((f) => f.head_branch === r.head_branch.split('-rc.')[0]),
+    ),
+    'another candidate is outstanding',
+  );
+  return last.head_branch.slice(1);
+}

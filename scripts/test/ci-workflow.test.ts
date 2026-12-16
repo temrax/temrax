@@ -190,7 +190,7 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
 test('ci.yml: triggers, concurrency and the plan outputs; no push, no mode, no tree-check', () => {
   assert.match(
     CI,
-    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}schedule:\n {4}- cron: '17 2 \* \* \*'\n {2}workflow_dispatch:\n\n/,
+    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}schedule:\n {4}- cron: '43 4 \* \* \*'\n {2}workflow_dispatch:\n\n/,
   );
   assert.doesNotMatch(CI, /^ {2}push:/m);
   for (const gone of ['CI_MODE', 'tree-check', 'legacy', "event_name == 'push'"])

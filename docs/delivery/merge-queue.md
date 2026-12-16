@@ -23,7 +23,7 @@ It runs for every push to main. A failure freezes other merges until the repair 
 | Ready PR             | Check the current head, target, live rules and selected Windows jobs | Validate the source and the proposed workflow                           |
 | Ordinary merge group | Static checks, secret scan and selected integration jobs             | Plan, run Linux verification and judge the exact group                  |
 | Single-user repair   | Keep the selected Linux work as well                                 | Check the subject and successor without launching the tool under repair |
-| Nightly at 02:17 UTC | Full Linux suite on Node 24.12 and 26, full Windows matrix and proof | No group to judge                                                       |
+| Nightly at 04:43 UTC | Full Linux suite on Node 24.12 and 26, full Windows matrix and proof | No group to judge                                                       |
 | Manual run           | The same full suites and proof                                       | No group to judge                                                       |
 | Push to main         | Main audit                                                           | No group to judge                                                       |
 

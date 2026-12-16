@@ -96,8 +96,11 @@ import {
 } from './job-directories.ts';
 import type { JobDirectoryReport } from './job-directories.ts';
 
+// A successful doctor run must not imply a check of a client with no probe.
+const { '--agy': _unprobed, ...probeOptions } = CLIENT_OPTIONS;
+
 export const DOCTOR_OPTIONS = {
-  ...CLIENT_OPTIONS,
+  ...probeOptions,
   '--claude-model': 'value',
   '--claude-effort': 'value',
   '--codex-model': 'value',

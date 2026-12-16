@@ -4,7 +4,7 @@
 which billing, what follows an attempt that did not complete, and where the key comes from. It
 depends only on `@temrax/schema`, `@temrax/core`, `@temrax/pricing` and `@temrax/supervisor`, and
 opens no socket of its own: the CLI adapters run their commands through a supervised launcher, and
-the API adapter through an injected transport. Every request is bound to a review view of a commit
+the API adapters through an injected transport. Every request is bound to a review view of a commit
 pair. The CLI `temrax route` uses this library; this page is for programs that call it directly.
 
 ## Use as a library
@@ -245,15 +245,53 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
 
 ## Providers
 
-| Adapter             | Provider    | Billing                                    | Operations       | Usage format         |
-| ------------------- | ----------- | ------------------------------------------ | ---------------- | -------------------- |
-| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`   |
-| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`    |
-| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json` |
+| Adapter             | Provider    | Billing                                    | Operations       | Usage format              |
+| ------------------- | ----------- | ------------------------------------------ | ---------------- | ------------------------- |
+| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`        |
+| `gemini-api`        | `google`    | `api`                                      | `review`         | `google-generate-content` |
+| `agy-cli`           | `google`    | `subscription`                             | `review`         | `agy-stream-json`         |
+| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`         |
+| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json`      |
 
 An adapter registers its provider, billing, operations, usage format and, for API billing, the
 outcomes per operation after which the job may switch to the same provider's subscription
 (`ProviderRegistry`). A new provider is a new adapter; the router does not change.
+
+- `gemini-api` counts the full request with [countTokens](https://aistudio.google.com/api-reference/tokens/count-tokens)
+  before each [generateContent](https://aistudio.google.com/api-reference/generate-content/generate-content)
+  call. The remaining job budget must cover the counted input at the highest input rate and
+  the catalog output limit including thinking. A generation can report more input than the
+  preliminary count, especially after a tool result. The router debits the billable usage
+  once and records the difference. If the charge takes the job over budget, it stops before
+  another read, generation or verdict. An in-flight charge can therefore exceed the budget.
+  Excessive output still blocks the result.
+
+  The adapter requests standard service with `store: false`. The provider's
+  abuse monitoring and implicit caching can still apply. Only the released read functions are
+  available. The adapter returns model parts and signatures in order and answers each call by ID.
+  An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
+  A 402 with `RESOURCE_EXHAUSTED` can switch to the personal plan at the same model and effort.
+  A 429, a missing key, a login failure or a local budget stop cannot trigger that switch.
+
+  The result keeps measured and billable tokens separately. Unknown charges and unexpected
+  service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
+  and the applicable tier factor. The CLI writes a receipt per generation alongside the result
+  in `<result-file>.requests.jsonl` when that file is available. Each line gives the zero-based
+  attempt and request, preliminary count (`countedInput`), billable input (`billableInput`,
+  null when unknown), reservation in USD, previous spend in USD and reported cache reads.
+  The `exceeded` flag records input above the count or output above the limit. Input variance
+  alone allows a valid verdict. Receipts contain no conversation data.
+
+- `agy-cli` runs a Google review on a marked personal host through the native supervisor.
+  The [headless client](https://antigravity.google/docs/cli/headless/) receives the prompt over
+  standard input. The session selects the plan and turns off extra AI credits. The adapter
+  requires the full read profile, passes literal deny paths and denies commands, writes,
+  web access and MCP. Use a trusted installation and account. The CLI can retain local
+  conversations and apply account settings. The client enforces its own permissions.
+  The probe checks the allowed read and both refusals. A second message in the same probe
+  asks for the three lines after a soft denial. The review itself has a single turn.
+  The final cumulative counters give the API equivalent. Add cache reads to fresh input
+  once and count thinking within output. The paid amount stays unknown.
 
 - `openai-agents-api` (the channel keeps the name result schema version 1 gives it) runs the OpenAI
   Responses API (`POST /responses`) with exactly the read functions it is given as tools. Every
@@ -295,7 +333,8 @@ profile of the same provider.
 3. **After each attempt** (`decide`): `completed` finishes; on `api-first` an API attempt switches
    to the same model on the subscription only for a declared switch reason (OpenAI review:
    exhausted credit, spending limit, unavailability; Anthropic review and QA: exhausted credit,
-   unavailability; role: none); an `unavailable` attempt falls back to the next profile, starting
+   unavailability; Google review: exhausted credit or spending limit; role: none); an
+   `unavailable` attempt falls back to the next profile, starting
    again with the route's first billing, or on the subscription once the job switched for exhausted
    credit or a spending limit (both hold for the whole account); every other outcome stops: authentication, rate limits,
    content rejection, model refusal, model mismatch, limits, interruptions and invalid answers.
@@ -393,7 +432,7 @@ interop-disabled WSL2 distribution.
 ## Jobs and `result.json`
 
 `runJob(request, context)` runs one job and returns a schema-valid `result.json` value of
-`@temrax/schema` (version 1), the redacted answer text as evidence for the caller, and for `qa`
+[`@temrax/schema`](../schema/README.md) (version 1 or 3), the redacted answer text as evidence for the caller, and for `qa`
 what happened to the workspace. The request carries the job id, operation, route, profiles,
 prompt, the request bound to its view by `bindRequest` from that prompt, image count, limits and
 the **binding** of that view: base, candidate and the hashes of diff, view and request. A binding,

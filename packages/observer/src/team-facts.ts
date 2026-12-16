@@ -51,7 +51,8 @@ export function failure(error: unknown): GapPayload {
 
 function charge(tokens: TeamUsage['tokens'], measurement?: UsageMeasurement): TeamUsage {
   const value = measurement?.valuation;
-  if (!value || value === 'superseded' || value.status === 'gap')
+  // Team events have no lower-only amount. Preserve the gap instead of claiming a ceiling.
+  if (!value || value === 'superseded' || value.status === 'gap' || value.method === 'lower')
     return {
       tokens,
       method: null,

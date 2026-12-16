@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 4, source: '3b24d777e95d8748dfa64fa2ac9701cbf8232ae16c4b1bca8843a2ccceee950a' },
+    { version: 5, source: '9f2cfb292453dc4bfe5b68e2226458e146cd85a5f6650d061e943007c22a2f36' },
   );
 });
 

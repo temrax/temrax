@@ -77,6 +77,7 @@ export function observed(
   world: World,
   config: unknown,
   lineFiles: Readonly<Record<string, string>> = {},
+  advanceBase = false,
 ): Observed {
   const repository = join(world.root, 'observed');
   mkdirSync(repository);
@@ -116,6 +117,8 @@ export function observed(
   }
   commit(worktree, '2030-01-01T01:30:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
   const merged = git(worktree, null, 'rev-parse', 'HEAD');
+  if (advanceBase)
+    commit(repository, '2030-01-02T00:00:00Z', 'parallel.txt', 'other work\n', 'base moved');
   git(repository, '2030-01-03T00:00:00Z', 'merge', '--squash', '--quiet', 'toy/one');
   git(
     repository,

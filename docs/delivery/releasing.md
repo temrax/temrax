@@ -1,8 +1,7 @@
 # Releasing
 
-How a Temrax version reaches npm. Nothing is published before the owner authorizes a release;
-until then the packages stay `private` at version `0.0.0`. A release candidate packs and tests
-exactly what a release would ship and publishes nothing.
+The owner authorizes the tags and approves publication on GitHub. A candidate
+packs and tests the release without publishing.
 
 ## What ships
 
@@ -83,9 +82,12 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
   secret, no publish. It checks pull requests and merge groups. Scheduled and manual runs
   exercise the [full test matrix](merge-queue.md#events).
 - `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
-  ready pull request that changes the release tooling (the workflows, `scripts/release*.ts`, the
-  build scripts, `scripts/keeper-runtime.ts`, the platform package or the runtime pins). Job
-  `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
+  ready pull request that changes the release tooling listed in its
+  [path filter](../../.github/workflows/release-candidate.yml). On a pull request only, the
+  disposable build checkout uses `<run ID>.0.0` for the packages and their workspace pins.
+  npm checks even a dry run against `latest`, so the run ID goes first. The same npm
+  integrity check and dry run apply. These test builds cannot supply a tag's release evidence.
+  Job `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
   then the workflows and the types; it packs, records the tarball digests in the run summary and
   dry-runs. Job `suite` runs the packed suite on Node 24.12 and 26, and job `windows-install` the
   Windows install proof on both lines. No job requests an OIDC token, reads a secret or uses an
@@ -112,103 +114,73 @@ before anything is published.
 
 ## Release steps
 
-1. The milestone is accepted, and the owner decides the version.
-2. A tooling pull request runs `version <x.y.z>`, `pnpm install --lockfile-only`, and adds the
-   `CHANGELOG.md` section with the four release items (guarantees, non-promises, qualified
-   environments, gaps), taken over from "Unreleased". In the same pull request, update the
-   [README](../../README.md) for every release. Match the maturity table to `delivery.stages`,
-   the installation instructions to the published package set and Node requirements, and the
-   support matrix to the release evidence and its gaps. The merge commit on `main` is the release
-   commit.
-3. The owner tags the release commit `v<x.y.z>-rc.<n>`. `release-candidate.yml` must be green: the
-   packed suite on both Node lines, the Windows install proof, the digests in its summary.
-4. On the owner's authorization, the tag `v<x.y.z>` goes on the same commit. `release.yml` builds,
-   tests and proves again; its digests must equal the candidate's. Then its `publish` job waits for
-   the environment's reviewer. Tags matching `v*` can be neither moved nor deleted.
+1. After milestone acceptance, propose a version. In one tooling PR run
+   `node scripts/release.ts version <x.y.z>` and `pnpm install --lockfile-only`. Move the guarantees,
+   non-promises, qualified environments and gaps from Unreleased to the new changelog section.
+   Update the [README](../../README.md) for the actual stages, packages, Node range and support
+   evidence. Check the merge, any repairs and the main audit. A version correction needs a PR.
+2. Work from the clean release commit on main history. Use the last release or repair PR number,
+   its full merge SHA and the exact candidate tag. The companion reads GitHub and npm. It never
+   pushes a tag, publishes a package or approves a deployment.
 
-## The first publication
+   ```sh
+   node scripts/release-check.ts inspect <pr> <sha> <vX.Y.Z-rc.N>
+   node scripts/release-check.ts inspect <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id>
+   node scripts/release-check.ts compare <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id> <final-run-id>
+   node scripts/release-check.ts verify <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id> <final-run-id>
+   ```
 
-npm's documentation, read on 2026-12-01: a trusted publisher can only be configured for a package
-that already exists on the registry. The page
-[npm trust](https://docs.npmjs.com/cli/v12/commands/npm-trust), section "Prerequisites", states
-that the package must already exist; the page
-[Trusted publishing](https://docs.npmjs.com/trusted-publishers) configures the publisher in the
-package's settings and names no other way. So the first version of each new package cannot be
-published through trusted publishing without a token. The order is:
+3. **Owner decision 1.** After `INSPECTED`, present the version, notes, full SHA, both exact tags,
+   package changes and any setup work. Ask once for the candidate and, conditional on its success,
+   the final tag on that same SHA. Recheck before each push. With explicit consent, push only the
+   candidate. Repeat `inspect` with its run ID. Only `CANDIDATE_PASSED` permits the final push.
+   Watch each tag push directly. A PR run cannot substitute for either proof.
+4. **Owner decision 2.** Run `compare` while `publish` waits. Both first attempts need a green build,
+   packed suites and Windows proofs on both Node lines. The manifest and every tarball digest must
+   match. Show the runs, SHA, digest results and present and pending counts. On `MATCHED`, link the
+   exact waiting run. On `SETUP_REQUIRED`, include the setup below and withhold approval until
+   resolved. Only the owner approves `npm-release` on GitHub. The shared account permits approval
+   technically. The agent must never approve or bypass it. GitHub cannot enforce the comparison.
+5. Observe through completion without a chat reply. Run `verify` on Windows x64. Report the runs,
+   times, digests, exact versions, latest tags, pins, downloaded bytes, provenance references and
+   clean install with scripts disabled. Only `VERIFIED` closes the release. Report signature
+   verification and private account settings as unchecked.
 
-1. **Protect the environment, before any tag.** The owner creates the environment `npm-release`
-   with a required reviewer and a deployment rule for tags `v*`. A workflow run that uses an
-   environment that does not exist creates it unprotected. **Done on 2026-12-07**, and checked
-   through the GitHub API: the required reviewer is the owner's account, administrators
-   cannot bypass the protection, and deployments are allowed only for tags matching `v*`. The
-   trademark search that record 0010 requires before the first npm package is complete, and the
-   owner cleared the name TEMRAX on the same day.
-2. **Tag.** The release steps above: the candidate tag, then, on the owner's word, the final tag
-   on the same commit.
-3. **Publish by hand from the run's artifacts.** Only after the owner's word and a green
-   `release.yml` run up to `publish`: the packed suite on both lines and the Windows install proof
-   passed, and the digests equal the candidate's. The owner rejects the run's `publish` job,
-   downloads the artifact `release` of that run, checks its `release.json` against the digests in
-   the run summary, and runs `node scripts/release.ts publish --from <downloaded artifact>` signed
-   in to npm with two-factor authentication. The first, hand-published version has no provenance.
-4. **Set up trusted publishing per name.** For each published package: a trusted publisher with
-   organization `temrax`, repository `temrax`, workflow `release.yml` and environment
-   `npm-release`; then two-factor authentication required and tokens disallowed. From the next
-   version on, `release.yml` publishes these names through trusted publishing, and npm adds
-   provenance on its own.
-5. **Handle a half-finished publication.** A publication that stopped part way (a network error,
-   a refused name, a rejected two-factor prompt) leaves some packages at the new version and some
-   not. Run `publish --from` again from the same artifact, by hand or by re-running the `publish`
-   job of the same run: the registry check skips every version npm holds with the checked digest
-   and publishes the rest in dependency order. Never re-pack for this; a tarball from another run
-   is another artifact. A version npm holds with another digest stops the publication: npm never
-   accepts a version twice, so that version is lost for the name, and the release goes on with the
-   next patch version through the release steps. Do not unpublish a version others may have
-   installed; deprecate it instead.
+## Publisher setup
+
+Keep the 19 connections validated at 0.8.0 when their inputs are unchanged. Four existing packages
+were published by hand at 0.8.0. For `@temrax/gate`, `@temrax/review`, `@temrax/vcs-github` and
+`@temrax/vcs-local`, give the owner all four package links together only after successful comparison
+while the final job waits. No second hand publication is needed.
+
+In each package's [trusted publisher settings](https://docs.npmjs.com/trusted-publishers/) the owner
+connects GitHub Actions, `temrax/temrax`, `release.yml`, `npm-release` and direct publishing.
+Staging alone is insufficient. Withhold approval on any doubt or if the first trusted publication
+cannot succeed within two days of the earliest new connection. Never substitute a token. After
+first use, require two-factor authentication and disallow tokens for each name.
 
 ## A release with new names
 
-A later release that adds a package name npm does not hold yet is half-finished by construction:
-trusted publishing publishes the names before it in dependency order and fails at the new one.
-`publish --from <dir> --new-names-only` avoids this. It asks the registry for each name of
-`release.json` (`npm view <name> name`) and publishes only those for which npm answers E404; a name
-the registry holds, with whatever versions, is left to the `publish` job, and an answer the tool
-cannot read stops it, as in the registry check. With `--dry-run` it prints exactly the names it
-would publish. The job `publish` needs no change: it skips every name the registry holds with the
-checked digest, so the hand-published names are skipped and the others are published through
-trusted publishing.
+A [new npm name](https://docs.npmjs.com/cli/v12/commands/npm-trust) requires separate onboarding.
+A changed set stops the routine path. Obtain separate approval and prove the final artifact
+against the candidate before any first publication. With the protected job waiting, the owner
+checks the exact new names and publishes only those with two-factor authentication.
 
-Two npm rules set the order. A trusted-publisher configuration that is newly created expires, and
-can then neither be used nor edited, unless a publish validates it within 2 days. And a
-configuration created after 2026-09-03 allows `npm publish` only if it was created with
-`--allow-publish`. The order for a release that contains new names:
+```sh
+node scripts/release.ts publish --from <artifact> --new-names-only --dry-run
+node scripts/release.ts publish --from <artifact> --new-names-only
+```
 
-1. **Trusted publishers for every existing name that has none yet**, created at most 2 days before
-   the final tag, with npm 11.15.0 or later (a new name cannot have one before step 3):
+Reconcile all names before approval. The job skips matching versions. Record missing provenance
+for hand publications and arrange first trusted use for the following release.
 
-   ```text
-   npm trust github <name> --file release.yml --repo temrax/temrax --env npm-release --allow-publish
-   ```
+## Recovery
 
-2. **Final tag**, as in the release steps.
-3. **Hand-publish the new names** from the artifact `release` of the run, once the run is green up
-   to `publish` and its digests are checked. First the dry run, which names exactly the names it
-   would publish, then the publication, signed in to npm with two-factor authentication. Nothing
-   else is published by hand:
-
-   ```text
-   node scripts/release.ts publish --from <artifact> --new-names-only --dry-run
-   node scripts/release.ts publish --from <artifact> --new-names-only
-   ```
-
-4. **Approve `publish`.** It publishes the other names through trusted publishing and skips the new
-   ones.
-5. **Trusted publishers for the new names**, created at most 2 days before the following release,
-   with the command of step 1.
-6. **After the first publish through trusted publishing**, set "Require two-factor authentication
-   and disallow tokens" for each of these names.
-
-A hand-published new name depends on packages that the `publish` job publishes afterwards; its
-dependencies resolve once that job is done. When a name is published for the first time, npm also
-creates a placeholder version `0.0.0-stage` ("Temporary package placeholder for staged
-publishing"). It is harmless: the registry check asks for the exact version of the release.
+- Stop on rejection, lost consent, a changed SHA or tag, a failed candidate or ambiguous evidence.
+  Read remote refs and runs after a lost response. Never repeat an uncertain push, move or delete a
+  release tag. Get fresh consent for outstanding writes after a restart. After both pushes, resume
+  observation only for a unique proven pair. Treat early approval as an incident.
+- A failed or mismatched final proof blocks the recommendation. A source fix needs a new version.
+  On partial publication reconcile every name. Retry only transient reads with backoff. Report
+  unresolved names 30 minutes after job completion. Recovery needs separate authorization and the
+  same checked final artifact. Never repack, overwrite a conflict or unpublish.

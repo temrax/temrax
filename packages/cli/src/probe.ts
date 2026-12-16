@@ -36,7 +36,8 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // a failed probe and records it; what passes is unchanged, and a remembered pass of version 1 is
 // probed once more. Version 3 records each probe's model call and provider. Version 4 runs the
 // adapter, profile and credential dispatch selected, under the job's controls.
-export const PROBE_CRITERIA_VERSION = 4;
+// Version 5 supplies both canary targets for checking a native client's read trace.
+export const PROBE_CRITERIA_VERSION = 5;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -466,6 +467,7 @@ async function probeRun(
       effort: profile.effort,
       prompt,
       credential,
+      probeTargets: targets,
       release: {
         viewSha256: 'probe',
         requestSha256: createHash('sha256').update(prompt).digest('hex'),

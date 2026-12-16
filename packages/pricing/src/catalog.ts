@@ -1,4 +1,4 @@
-export type Provider = 'openai' | 'anthropic';
+export type Provider = 'openai' | 'anthropic' | 'google';
 
 export interface LongContextRates {
   readonly thresholdInputTokens: number;
@@ -41,10 +41,22 @@ export interface AnthropicEntry extends EntryBase {
   readonly cacheWrite1hPerMillion?: number;
 }
 
-export type PriceEntry = OpenAiEntry | AnthropicEntry;
+export interface GoogleEntry extends EntryBase {
+  readonly provider: 'google';
+  readonly cachedInputPerMillion: number;
+  readonly cacheWritePerMillion: number;
+  readonly priorityMultiplier: number;
+  readonly flexMultiplier: number;
+  readonly thinkingLevels: readonly string[];
+  readonly modelVersions: readonly string[];
+  readonly maxOutputTokens: number;
+  readonly promptThreshold?: never;
+}
+
+export type PriceEntry = OpenAiEntry | AnthropicEntry | GoogleEntry;
 
 export interface PriceCatalog {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly models: Readonly<Record<string, PriceEntry>>;
 }
 
@@ -59,7 +71,7 @@ export class CatalogRefusal extends Error {
   }
 }
 
-// Field lists of version 1. The JSON Schema file of the package states the same lists; a test
+// Field lists of version 2. The JSON Schema file of the package states the same lists; a test
 // compares them.
 export const RATE_FIELDS = ['inputPerMillion', 'outputPerMillion', 'reasoningPerMillion'] as const;
 export const OPENAI_CACHE_FIELDS = [
@@ -97,6 +109,16 @@ const COMMON_FIELDS = [
 export const ENTRY_FIELDS: Readonly<Record<Provider, readonly string[]>> = {
   openai: [...COMMON_FIELDS, 'containerSmallPerSession', ...OPENAI_CACHE_FIELDS],
   anthropic: [...COMMON_FIELDS, ...ANTHROPIC_CACHE_FIELDS],
+  google: [
+    ...COMMON_FIELDS.filter((name) => name !== 'promptThreshold'),
+    'cachedInputPerMillion',
+    'cacheWritePerMillion',
+    'priorityMultiplier',
+    'flexMultiplier',
+    'thinkingLevels',
+    'modelVersions',
+    'maxOutputTokens',
+  ],
 };
 export const MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
 const maximumCatalogLength = 1024 * 1024;
@@ -148,12 +170,41 @@ function isHttpsUrl(text: unknown): boolean {
   }
 }
 
-function checkEntry(model: string, value: unknown): PriceEntry {
+function uniqueNames(value: unknown, accepts: (name: string) => boolean): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    new Set(value).size === value.length &&
+    Array.from(value).every((name) => typeof name === 'string' && accepts(name))
+  );
+}
+
+function checkGoogleEntry(value: Fields, where: string): void {
+  checkRates(value, ['cachedInputPerMillion', 'cacheWritePerMillion'], where);
+  for (const name of ['priorityMultiplier', 'flexMultiplier']) {
+    const factor = value[name];
+    if (!isRate(factor) || factor === 0) refuse(`${where}.${name} must be positive`);
+  }
+  if (!isTokenCount(value.maxOutputTokens) || value.maxOutputTokens > 32768)
+    refuse(`${where}.maxOutputTokens must be between 1 and 32768`);
+  if (
+    !uniqueNames(value.thinkingLevels, (name) => ['low', 'medium', 'high', 'xhigh'].includes(name))
+  )
+    refuse(`${where}.thinkingLevels must list distinct supported levels`);
+  if (!uniqueNames(value.modelVersions, (name) => MODEL_ID.test(name)))
+    refuse(`${where}.modelVersions must list distinct exact identifiers`);
+}
+
+function checkEntry(model: string, value: unknown, version: 1 | 2): PriceEntry {
   const where = `models.${model}`;
   if (!isObject(value)) refuse(`${where} must be an object`);
   const provider = value.provider;
-  if (provider !== 'openai' && provider !== 'anthropic')
-    refuse(`${where}.provider must be openai or anthropic`);
+  if (
+    provider !== 'openai' &&
+    provider !== 'anthropic' &&
+    !(version === 2 && provider === 'google')
+  )
+    refuse(`${where}.provider is unknown for this version`);
   checkKeys(value, ENTRY_FIELDS[provider], where);
   checkRates(value, RATE_FIELDS, where);
   if (!isHttpsUrl(value.source)) refuse(`${where}.source must be an https URL`);
@@ -172,7 +223,9 @@ function checkEntry(model: string, value: unknown): PriceEntry {
       refuse(`${where}.promptThreshold.inputTokens must be a positive integer`);
     checkRates(threshold, ['inputPerMillion', 'outputPerMillion'], `${where}.promptThreshold`);
   }
-  if (provider === 'anthropic') {
+  if (provider === 'google') {
+    checkGoogleEntry(value, where);
+  } else if (provider === 'anthropic') {
     if (checkGroup(value, ANTHROPIC_CACHE_FIELDS, where))
       checkRates(value, ANTHROPIC_CACHE_FIELDS, where);
   } else {
@@ -189,6 +242,8 @@ function checkEntry(model: string, value: unknown): PriceEntry {
     }
   }
   const entry: Fields = { ...value, model };
+  for (const name of ['thinkingLevels', 'modelVersions'])
+    if (Array.isArray(entry[name])) entry[name] = Object.freeze([...entry[name]]);
   for (const name of ['longContext', 'promptThreshold'])
     if (isObject(entry[name])) entry[name] = Object.freeze({ ...entry[name] });
   return Object.freeze(entry) as unknown as PriceEntry;
@@ -201,7 +256,7 @@ export function checkCatalog(document: unknown): PriceCatalog {
   const version = document.schemaVersion;
   if (!Number.isSafeInteger(version) || (version as number) < 1)
     refuse('schemaVersion must be a positive integer');
-  if (version !== 1)
+  if (version !== 1 && version !== 2)
     throw new CatalogRefusal('unsupported_version', `schemaVersion ${String(version)}`);
   checkKeys(document, ['schemaVersion', 'models'], 'the catalog');
   const models = document.models;
@@ -210,9 +265,12 @@ export function checkCatalog(document: unknown): PriceCatalog {
   const entries: [string, PriceEntry][] = [];
   for (const [model, value] of Object.entries(models)) {
     if (!MODEL_ID.test(model)) refuse(`the model id ${JSON.stringify(model)} is not allowed`);
-    entries.push([model, checkEntry(model, value)]);
+    entries.push([model, checkEntry(model, value, version)]);
   }
-  return Object.freeze({ schemaVersion: 1, models: Object.freeze(Object.fromEntries(entries)) });
+  return Object.freeze({
+    schemaVersion: version,
+    models: Object.freeze(Object.fromEntries(entries)),
+  });
 }
 
 // Reads catalog text from a file or process boundary. The reader has no I/O.

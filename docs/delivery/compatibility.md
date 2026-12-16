@@ -1,0 +1,160 @@
+# Compatibility from Temrax 1.0
+
+Use this list before pinning a script or saving a record for another release.
+[Distribution decision 19](../architecture/adr/0010-distribution-and-packaging.md)
+covers the CLI, project configuration, published schemas, adapter contracts and
+`@temrax/router`. The list describes the 1.0 target. The installed package version
+determines which features are available today.
+
+- **Stable** entries keep their meaning across 1.x. Removing one or changing its
+  meaning requires a major release.
+- **Experimental** entries can change between minor releases. Pin the exact package
+  version when relying on them.
+
+Records have their own integer versions. A newer writer does not change the
+meaning of an older record. Reject an unknown version on a protective path and
+report a gap when reading it for measurement.
+
+## Commands and options
+
+The following invocations and their listed flags are **stable**. Read each row after
+`temrax`. No arguments, `help` and `--help` print usage. Use the
+[CLI manual](../../packages/cli/README.md) for values, defaults, required inputs
+and combinations. The groups below save repetition. For example, `doctor`
+accepts the Clients flags. Only `route` and `review run` also accept `--agy`.
+A supplied executable is never evidence of a passed probe.
+
+<!-- prettier-ignore -->
+| Group | Flags |
+| --- | --- |
+| Clients | `--git --claude --codex --codex-home --launcher --wsl-executable --wsl-distribution --wsl-node --wsl-bridge --wsl-slot --wsl-codex-home` |
+| Pull | `--repository --repository-name --pull-request --vcs --gh --ci` |
+| App | `--github-app-id --github-app-key` |
+| Checkout | `--repository --base --contract --git --node --python --playwright` |
+| Approval | `--vcs --gh --ci --approver-profile --evidence --exclude` |
+| Workflow | `--workflow-ref --workflow-sha --pin-tag --pin-commit` |
+| Journal | `--vcs --git --repository --root --config-dir --stream --gh` |
+
+<!-- prettier-ignore -->
+| Command | Groups and additional flags |
+| --- | --- |
+| `init` | `--repository` |
+| `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
+| `host mark-personal` | `--subscription` |
+| `host unmark` | None |
+| `route` | Clients + `--agy --repository --base --candidate --operation --role --prompt-file --result --answer --probe-record --config-dir --route --read-confinement --caller-provider` |
+| `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
+| `route status` | `--job` |
+| `route reap` | `--job --worktree --git` |
+| `review status` | Pull + App + `--git --role --operation --profile --authors` |
+| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `gate` | Pull + `--contract --git --green --checkout` |
+| `gate accept` | Pull + App + `--contract --git --surface` |
+| `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
+| `gate --preliminary` | Pull + App + `--contract --git` |
+| `gate queue-plan` | Workflow + `--parts --repository --remote --repository-name --pull-request --base --head --group --contract --run-id --attempt --out --git --node --gh` |
+| `gate queue-run` | Workflow + `--remote --repository-name --base --group --run --attempt --enforcing --out --gh --git --plan-digest --part-digest --history-out` |
+| `slot run` | `--config-dir --docker --cwd --lanes --exclusive --label --resource --root --delivery` |
+| `slot status` | `--config-dir` |
+| `slot cancel` | `--config-dir --acquisition` |
+| `slot reap` | `--config-dir --docker` |
+| `slot release` | `--config-dir --docker --operator --reason` |
+| `verify plan` | Checkout |
+| `verify approve` | Checkout + Approval |
+| `verify confirm` | Checkout + Approval + `--head --enforcing` |
+| `verify confirmation` | `--repository --base --head --contract --git` |
+| `verify run` | Checkout + `--known-failing --approval --enforcing` |
+| `verify aggregate-ci` | `--repository --approval --contract --enforcing --python --playwright` |
+| `verify queue-run` | `--repository --plan --part --parts --plan-digest --part-tool --out --attempt --enforcing --git --node` |
+| `verify aggregate` | Checkout + `--known-failing --refresh-known-failing --vcs --gh --approval --assign-candidate --enforcing` |
+| `verify recheck` | `--repository --base --git --green` |
+| `verify aggregate-status` | `--repository --base --git` |
+| `verify aggregate-release` | `--repository --base --git --run` |
+| `verify --ci-shard` | `--ci-out --git` |
+| `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect` |
+| `observe emit` | Journal + `--kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
+| `observe hook` | `--client` |
+
+The plain `route` row covers review and role jobs. Work has its own set of options.
+Use `--` before the child command of `slot run`. Arguments after that separator
+belong to the child. The observer hook accepts only `--client claude-code` and
+exits quietly on unrecognized input so logging cannot prevent a client from starting.
+
+## Project configuration
+
+All listed keys are **stable** within their schema version. Start with
+[`schemaVersion` 7](../../packages/schema/config-v7.schema.json). The
+[configuration contract](configuration-contract.md) describes older layers and
+the trust boundary. Read `[]` as one item in an array. For a resource, only
+`postgres-docker` accepts `container`, `port` and `image`.
+
+<!-- prettier-ignore -->
+| Object | Keys |
+| --- | --- |
+| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work` |
+| `router` | `route assignments maxBudgetUsd timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
+| `router.assignments[]` | `role profiles` |
+| `models[]` | `id provider family model effort credentialName endpoint` |
+| `credentials` | `names` |
+| `credentials.names[]` | `provider name` |
+| `security` | `exclude secretPatterns readProfile providerData` |
+| `security.readProfile` | `denyPaths allowedTools` |
+| `security.providerData[]` | `provider operations sides attachments exclude` |
+| `delivery` | `stages` |
+| `delivery.stages[]` | `component stage date evidence decision` |
+| `operation` | `mode` |
+| `evidence` | `verify git collection store stack` |
+| `evidence.verify` | `unknown growthApproval effectLevel stateDir` |
+| `evidence.git` | `approvalRef markerRef contractRef` |
+| `evidence.collection` | `recommendAfter` |
+| `evidence.store` | `destination` |
+| `evidence.stack` | `adapter checks` |
+| `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
+| `review.familyPolicy[]` | `role policy` |
+| `review.required[]` | `role paths` |
+| `review.second` | `role tags` |
+| `mergeGovernance` | `approvers gate verdict` |
+| `mergeGovernance.gate` | `effectLevel` |
+| `mergeGovernance.verdict` | `effectLevel` |
+| `observation` | `destination namespace freeText paths predicate measurementLine` |
+| `execution` | `slots resources` |
+| `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
+| `execution.resources[]` | `name provider container port image` |
+| `work` | `roles timeoutMs maxConcurrentTurns` |
+
+`evaluation` and `pricing` are refused in all seven versions. Omit both.
+A price catalog is a separate record.
+
+## Published records
+
+Each version below is **stable**. Combine a name with a listed version to get
+the schema file, for example `verify-plan-approval-v3.schema.json`. Consult
+[the schema package](../../packages/schema/package.json) for its exports.
+[`price-catalog`](../../packages/pricing/package.json) and
+[`task`](../../packages/suite-format/package.json) live in their own packages.
+
+<!-- prettier-ignore -->
+| Versions | Record names |
+| --- | --- |
+| v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-result`, `verify-step-record`, `verify-step`, `task` |
+| v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `price-catalog` |
+| v1, v2, v3, v4, v5, v6, v7 | `config` |
+| v1, v2, v3, v4, v5, v6 | `observer-event` |
+| v4 | `observer-report` |
+| v1, v2, v3 | `result`, `review-role-result`, `review-verdict`, `verify-plan-approval` |
+| v2, v3 | `router-job-record` |
+
+A schema describes a single record. Each operation still selects the versions
+it can use. For example, a team submits a version 2 contract head. A version 1
+fixture cannot authorize a new team delivery. The observer can also write older
+report formats 2 and 3 with `--report-version`. Both omit timing details.
+
+## Integration boundaries
+
+- **Stable** integrations use the [adapter contracts](../architecture/adr/0005-interfaces-and-schemas.md),
+  the [public router exports](../../packages/router/package.json) and documented CLI exit codes.
+  Changing a project policy or losing qualification can still change a verdict.
+- **Experimental** interfaces include human-readable diagnostics, local caches,
+  probe files and private working files between the pinned queue jobs. Keep the
+  jobs on one tool revision. Use the published record versions for exchanging results.
+  A client's own transcript format is outside Temrax's control.

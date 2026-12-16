@@ -20,6 +20,15 @@ const ruleTextNames: ReadonlySet<string> = new Set([
   'agents.override.md',
   'claude.md',
   'claude.local.md',
+  'gemini.md',
+]);
+// A workspace can start in a subfolder. A link can replace any of these folders.
+const workspaceFolders: ReadonlySet<string> = new Set([
+  '.gemini',
+  '.agents',
+  '.agent',
+  '_agents',
+  '_agent',
 ]);
 const rootFolders: ReadonlyMap<string, RuleKind> = new Map([
   ['.temrax', 'configuration'],
@@ -28,7 +37,6 @@ const rootFolders: ReadonlyMap<string, RuleKind> = new Map([
   ['.husky', 'hooks'],
   ['.claude', 'rule_text'],
   ['.codex', 'rule_text'],
-  ['.agents', 'rule_text'],
 ]);
 const rootFiles: ReadonlyMap<string, RuleKind> = new Map([
   ['temrax.config.json', 'configuration'],
@@ -42,7 +50,8 @@ export function ruleKindOf(path: string): RuleKind | null {
   // The root folder itself counts too: a link of that name replaces the whole folder.
   if (rootFolders.has(first!)) return rootFolders.get(first!)!;
   if (segments.length === 1 && rootFiles.has(first!)) return rootFiles.get(first!)!;
-  if (ruleTextNames.has(segments.at(-1)!)) return 'rule_text';
+  if (ruleTextNames.has(segments.at(-1)!) || segments.some((name) => workspaceFolders.has(name)))
+    return 'rule_text';
   return null;
 }
 

@@ -1,7 +1,23 @@
-import { costEstimate } from '@temrax/pricing';
-import type { CostRates, PriceEntry, Usage } from '@temrax/pricing';
+import { costEstimate, estimateRates } from '@temrax/pricing';
+import type { CostRates, GoogleEntry, GoogleTier, PriceEntry, Usage } from '@temrax/pricing';
 import { count } from './types.ts';
 import type { SpendLimit, SpendRates } from './types.ts';
+
+// Standard Google response prices are rounded up to microdollars. Sum those exactly
+// at the ceiling, without rounding away any finer reservation or tier rate.
+export function addUsd(before: number, amount: number): number {
+  const left = Math.round(before * 1e6);
+  const right = Math.round(amount * 1e6);
+  if (
+    Number.isSafeInteger(left) &&
+    Number.isSafeInteger(right) &&
+    left / 1e6 === before &&
+    right / 1e6 === amount &&
+    Number.isSafeInteger(left + right)
+  )
+    return (left + right) / 1e6;
+  return before + amount;
+}
 
 const highest = (rates: (number | undefined)[]) =>
   Math.max(...rates.filter((rate): rate is number => typeof rate === 'number'));
@@ -20,6 +36,17 @@ const highest = (rates: (number | undefined)[]) =>
 // Anthropic: the Claude CLI bounds its own run; its limit keeps the highest rate of every tier.
 export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit {
   const output = highest([entry.outputPerMillion, entry.reasoningPerMillion]);
+  if (entry.provider === 'google')
+    return {
+      remainingUsd,
+      inputPerMillion: Math.max(
+        entry.inputPerMillion,
+        entry.cachedInputPerMillion,
+        entry.cacheWritePerMillion,
+      ),
+      outputPerMillion: output,
+      usage: estimateRates(entry)!,
+    };
   if (entry.provider === 'openai') {
     const long = entry.longContext;
     const usage: CostRates | undefined =
@@ -124,4 +151,22 @@ export function responseUsd(limit: SpendLimit, usage: Usage): number | null {
   if (limit.usage === undefined) return responseBoundUsd(limit, input, output);
   const { estimate } = costEstimate(usage, limit.usage, { upward: true });
   return estimate === null ? null : estimate.maxUsd;
+}
+
+// Unexpected tiers stop the request loop. Keep their account separate from the
+// standard-rate subtotal recorded for the attempt.
+export function googleSpendUsd(
+  entry: GoogleEntry,
+  tier: GoogleTier,
+  standardUsd: number | null,
+  reservationUsd: number,
+): number {
+  if (tier === 'standard') return standardUsd ?? reservationUsd;
+  const factor =
+    tier === 'priority'
+      ? entry.priorityMultiplier
+      : tier === 'flex'
+        ? entry.flexMultiplier
+        : Math.max(1, entry.priorityMultiplier, entry.flexMultiplier);
+  return Math.max(reservationUsd, reservationUsd * factor, (standardUsd ?? 0) * factor);
 }
