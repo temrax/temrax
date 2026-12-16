@@ -1,4 +1,5 @@
 import document from '../result-v1.schema.json' with { type: 'json' };
+import google from '../result-v3.schema.json' with { type: 'json' };
 import { JsonDecimal } from './decimal.ts';
 
 type Check = (value: unknown) => boolean;
@@ -146,3 +147,4 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
 }
 
 export const matchesResultSchema = compileResultSchema(document);
+export const matchesGoogleResultSchema = compileResultSchema(google);

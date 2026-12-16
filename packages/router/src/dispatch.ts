@@ -126,6 +126,11 @@ export interface AttemptRecord {
   readonly outcome: Outcome;
   readonly evidencedModel: string | null;
   readonly usage: Usage | null;
+  /** An API can report measured usage for a response it does not charge. */
+  readonly accounting?: {
+    readonly billableUsage: Usage;
+    readonly costCoverage: 'whole' | 'partial';
+  };
   readonly cost: AttemptCost;
   readonly detail: string | null;
   readonly viewSha256: string;

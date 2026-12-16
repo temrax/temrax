@@ -59,6 +59,18 @@ function refused(event: object) {
   assert.throws(() => readJournalEntry(json(entry(event))), { code: 'invalid_document' });
 }
 
+test('a router outcome may come from version 3 but never from work or an unknown format', () => {
+  const from = (formatVersion: string) => ({
+    ...review,
+    source: { ...review.source, formatVersion },
+  });
+  assert.deepEqual(readObserverEvent(json(from('3'))), from('3'));
+  assert.deepEqual(readJournalEntry(json(entry(from('3')))), entry(from('3')));
+  refused(from('2'));
+  refused(from('4'));
+  refused({ ...from('3'), context: { client: 'other' } });
+});
+
 test('version 1 remains frozen and its readers signal an unknown-version gap on version 2', () => {
   const bytes = readFileSync(new URL('../observer-event-v1.schema.json', import.meta.url));
   assert.equal(
