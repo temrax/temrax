@@ -4,6 +4,7 @@
 // and never from the candidate (claim 11). The command lines are in verify.test.ts, the shared
 // fixtures in support/verify.ts. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +14,7 @@ import teamProject from '../../core/test/fixtures/team-project.json' with { type
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, PROJECT, verifyWorld } from './support/verify.ts';
+import { gitPath } from './support/world.ts';
 
 test('a team run still needs an approval even when the candidate claims single-user mode', async (t) => {
   const world = verifyWorld(
@@ -157,4 +159,48 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
     ['blocked', 'unbound_plan', 'required', true, 'mixed_change'],
   );
   assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
+});
+
+test('dirty_tree explains a clean CRLF clone and the same LF commit still passes', async (t) => {
+  const world = verifyWorld(t);
+  const clone = join(world.root, 'converted');
+  const git = (...args: string[]) =>
+    execFileSync(gitPath(), args, {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      },
+    }).trim();
+  git('clone', '--quiet', '--no-local', '--config', 'core.autocrlf=true', world.repository, clone);
+  assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), world.candidate);
+  assert.equal(git('-C', clone, 'status', '--porcelain'), '');
+  assert.match(git('-C', clone, 'ls-files', '--eol', '--', 'test/a.test.mjs'), /^i\/lf\s+w\/crlf/u);
+  const args = world.shared();
+  args[args.indexOf('--repository') + 1] = clone;
+  assert.equal(await run(['verify', 'approve', ...args, ...APPROVE], world.host), EXIT.passed);
+  const approval = world.line().approval;
+  await run(['verify', 'run', ...args, '--approval', approval], world.host);
+  const refused = world.line();
+  assert.equal(refused.admission.reason, 'dirty_tree');
+  assert.equal(refused.green, null);
+  assert.deepEqual(refused.obligations, []);
+  assert.match(refused.hint, /core\.autocrlf/u);
+  assert.match(refused.hint, /git ls-files --eol/u);
+  assert.match(refused.hint, /i\/lf\s+w\/crlf/u);
+  assert.match(readFileSync(join(clone, 'test/a.test.mjs'), 'utf8'), /\r\n/u);
+  assert.equal(
+    await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
+    EXIT.passed,
+  );
+  assert.equal(
+    await run(
+      ['verify', 'run', ...world.shared(), '--approval', world.line().approval],
+      world.host,
+    ),
+    EXIT.passed,
+  );
+  assert.equal(world.line().outcome, 'passed', JSON.stringify(world.line().admission));
+  assert.equal(world.line().hint, undefined);
 });
