@@ -4,6 +4,7 @@ import type { ProviderRelease } from '@temrax/schema/config';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { THREAD } from '../launchers/evidence.ts';
+import { slugFor } from '../providers/agy-cli.ts';
 import { CODEX_EFFORTS } from '../providers/codex-cli.ts';
 import { RouterRefusal } from '../refusal.ts';
 import { providerDataOf, releaseFor } from '../release.ts';
@@ -21,6 +22,7 @@ export interface WorkerInput {
   readonly tree: string;
   readonly directory: string;
   readonly scratch: string;
+  readonly sessionDirectory?: string;
   readonly model: string;
   readonly effort: string;
   readonly brief: string;
@@ -71,7 +73,7 @@ function admission(request: WorkRequest) {
     throw new RouterRefusal('subscription_not_personal', 'work needs a personal subscription');
   const execution = adapter.execution;
   if (
-    adapter.provider !== 'openai' ||
+    (adapter.provider !== 'openai' && adapter.provider !== 'google') ||
     execution?.write !== true ||
     execution.workLocation?.kind !== 'native' ||
     execution.confirmedEnd !== true
@@ -80,7 +82,7 @@ function admission(request: WorkRequest) {
   const rules = releaseRules(security);
   if (
     !MODEL_PATTERN.test(model) ||
-    !CODEX_EFFORTS.includes(effort) ||
+    !(adapter.provider === 'google' ? slugFor(model, effort) : CODEX_EFFORTS.includes(effort)) ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(request.delivery) ||
     (conversation !== null && !THREAD.test(conversation)) ||
     [model, effort, request.delivery].some(rules.secret)
@@ -88,7 +90,8 @@ function admission(request: WorkRequest) {
     throw new RouterRefusal('invalid_request', 'invalid worker identifiers');
   if (rules.secret(request.brief) || carriesRawDiff(request.brief))
     throw new RouterRefusal('request_refused', 'the brief contains withheld material');
-  const profile = readProfiles(security.readProfile, []).codex;
+  const profiles = readProfiles(security.readProfile, []);
+  const profile = profiles.codex;
   // A live checkout cannot be filtered like a review snapshot. Never silently
   // turn a project-specific exclusion into a weaker client glob.
   if (
@@ -98,6 +101,18 @@ function admission(request: WorkRequest) {
     security.secretPatterns.length
   )
     throw new RouterRefusal('route_unsupported', 'the writer cannot enforce this release');
+  if (adapter.provider === 'google') {
+    if (
+      profiles.denyPaths.some(
+        (path) =>
+          !isAbsolute(path) ||
+          path.trim() !== path ||
+          (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(path)),
+      )
+    )
+      throw new RouterRefusal('route_unsupported', 'the writer needs literal native deny paths');
+    return { deny: profiles.denyPaths, denyNames: [] };
+  }
   return profile;
 }
 
@@ -176,20 +191,28 @@ export async function runWorkTurn(request: WorkRequest) {
   let status: 'blocked' | 'finished' = 'blocked';
   try {
     request.onStart?.();
-    const git = workGit({ ...request, git: executable, worktree: tree }, job.directory);
+    const google = request.adapter.provider === 'google';
+    const git = workGit(
+      { ...request, git: executable, worktree: tree },
+      job.directory,
+      google ? 'antigravity' : 'codex',
+    );
     const checkpoint = await git.inspect();
     const binding = job.reserve(request.maxConcurrentTurns, [
       checkpoint.branch,
       request.delivery,
       ...request.adapter.client,
+      ...(google ? [request.model, request.effort, JSON.stringify(profile.deny)] : []),
     ]);
-    if (request.conversation !== null) binding.check(request.conversation);
+    const sessionDirectory =
+      request.conversation === null ? job.directory : binding.check(request.conversation);
     writePrivate(job.directory, 'head', checkpoint.head + '\n');
     checkBeforeLaunch(request);
     let attempt: WorkAttempt;
     try {
       attempt = await request.adapter.run({
         directory: job.directory,
+        sessionDirectory,
         scratch: job.scratch,
         progress: job.progress,
         tree,

@@ -239,6 +239,22 @@ exists, else the launcher `C:\Program Files\Git\cmd\git.exe`, which starts the f
 and so costs a second process per call; elsewhere it is `/usr/bin/git`. With none of them present
 the command refuses and asks for `--git`.
 
+### Subscription work
+
+```text
+temrax route --operation work --repository <dir> --base <commit> --worktree <dir>
+             --role <role> --delivery <id> --prompt-file <file>
+             (--codex <file> [--codex-home <dir>] | --agy <file>)
+             [--conversation <uuid>] [--git <file>] [--result <file>] [--answer <file>]
+```
+
+Choose the native client assigned by the first profile on the base. The project must
+release candidate work to the provider and the host must allow its personal subscription.
+Use a linked branch under `codex/` or `antigravity/` respectively. Review the
+[work admission and read limits](../../docs/design/work-path.md#antigravity) first.
+The router commits eligible changes through the project hooks. A continuation uses
+a new job and the previous conversation. The subscription charge stays unknown.
+
 ## `temrax review`
 
 ```text

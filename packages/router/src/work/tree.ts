@@ -5,7 +5,17 @@ import { RouterRefusal } from '../refusal.ts';
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const HOOKS = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'];
-export const PROJECT_FILES = ['.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'] as const;
+export const PROJECT_FILES = [
+  '.codex',
+  '.agents',
+  'AGENTS.md',
+  'AGENTS.override.md',
+  'GEMINI.md',
+  '.gemini',
+  '.agent',
+  '_agents',
+  '_agent',
+] as const;
 const PROJECT_PATHS = PROJECT_FILES.map((name) => ':(icase,literal)' + name);
 
 export interface WorkTree {
@@ -74,7 +84,11 @@ export interface TreeResult {
   readonly findings: readonly string[];
 }
 
-export function workGit(input: WorkTree, directory: string) {
+export function workGit(
+  input: WorkTree,
+  directory: string,
+  client: 'codex' | 'antigravity' = 'codex',
+) {
   const execute = nativeExecution(join(directory, 'git'));
   const tree = input.worktree;
   // The same reduced environment for admission and commit. No inherited Git override
@@ -216,7 +230,7 @@ export function workGit(input: WorkTree, directory: string) {
     const ref = branch.stdout.replace(/\r?\n$/u, '');
     if (
       branch.code !== 0 ||
-      !ref.startsWith('refs/heads/codex/') ||
+      !ref.startsWith('refs/heads/' + client + '/') ||
       !record.includes('branch ' + ref)
     )
       throw new RouterRefusal('branch_invalid', 'the branch must belong to the writing client');
