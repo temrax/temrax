@@ -555,7 +555,9 @@ test('an interrupted slot run cancels through the API and restores both listener
   const latch = join(world.root, 'waiting');
   const started = join(world.root, 'started');
   writeFileSync(latch, '');
-  const before = [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+  const signals = ['SIGINT', 'SIGTERM'] as const;
+  const listeners = () => signals.map((signal) => process.listeners(signal));
+  const before = listeners();
   const running = slot(
     world,
     'run',
@@ -568,10 +570,12 @@ test('an interrupted slot run cancels through the API and restores both listener
   );
   try {
     await until(async () => existsSync(started));
-    assert.equal(process.listenerCount('SIGINT'), before[0]! + 1);
-    assert.equal(process.listenerCount('SIGTERM'), before[1]! + 1);
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGTERM', 'SIGTERM');
+    // Only notify the client. The test runner also listens for process signals on Linux.
+    for (const [i, signal] of signals.entries()) {
+      const added = process.listeners(signal).filter((listener) => !before[i]!.includes(listener));
+      assert.equal(added.length, 1);
+      added[0]!(signal);
+    }
     const outcome = await running;
     assert.equal(outcome.exit, EXIT.domainBlocked);
     assert.equal((outcome.line.run as { cancel: string }).cancel, 'requested');
@@ -581,8 +585,8 @@ test('an interrupted slot run cancels through the API and restores both listener
     rmSync(latch, { force: true });
     await running;
   }
-  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
+  assert.deepEqual(listeners(), before);
   const next = await slot(world, 'run', '--cwd', world.root, '--', ...print('ready'));
   assert.equal(next.exit, EXIT.passed);
-  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
+  assert.deepEqual(listeners(), before);
 });
