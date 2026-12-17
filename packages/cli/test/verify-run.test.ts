@@ -191,9 +191,16 @@ test('dirty_tree explains a clean CRLF clone and the same LF commit still passes
   assert.match(refused.hint, /i\/lf\s+w\/crlf/u);
   assert.match(readFileSync(join(clone, 'test/a.test.mjs'), 'utf8'), /\r\n/u);
   assert.equal(
-    await run(['verify', 'run', ...world.shared(), '--approval', approval], world.host),
+    await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
     EXIT.passed,
   );
-  assert.equal(world.line().outcome, 'passed');
+  assert.equal(
+    await run(
+      ['verify', 'run', ...world.shared(), '--approval', world.line().approval],
+      world.host,
+    ),
+    EXIT.passed,
+  );
+  assert.equal(world.line().outcome, 'passed', JSON.stringify(world.line().admission));
   assert.equal(world.line().hint, undefined);
 });
