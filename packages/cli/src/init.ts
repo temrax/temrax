@@ -8,11 +8,13 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, delimiter, isAbsolute } from 'node:path';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
-import { procedure } from './procedure.ts';
+import { checkLauncher } from './doctor.ts';
+import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
+import { procedure, previousProcedure } from './procedure.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -39,7 +41,10 @@ const deny = [
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
 const block = [start, '', procedure, end].join('\n');
-const compact = [start, procedure, end].join('\n');
+const layouts = [procedure, previousProcedure].flatMap((text) => [
+  [start, text, end].join('\n'),
+  [start, '', text, end].join('\n'),
+]);
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 function conflict(name: string): never {
@@ -55,7 +60,7 @@ export function procedureState(previous: string) {
   if (
     text.split(start).length !== 2 ||
     text.split(end).length !== 2 ||
-    ![block, compact].some((layout) => ('\n' + text + '\n').includes('\n' + layout + '\n'))
+    !layouts.some((layout) => ('\n' + text + '\n').includes('\n' + layout + '\n'))
   )
     return 'changed';
   return 'current';
@@ -82,17 +87,46 @@ function prepare(root: string, name: string, content: string, append = false) {
   return { name, file, previous, stat, write };
 }
 
-export function init(argv: readonly string[], host: Host) {
+function onPath(host: Host, name: string) {
+  const dirs = (host.environment.PATH ?? '')
+    .split(delimiter)
+    .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
+  const names = host.platform === 'win32' ? [name + '.exe', name + '.cmd'] : [name];
+  return Boolean(installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file)))));
+}
+
+function stackOf(root: string) {
+  const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
+  const node = has('package.json');
+  const python = has('pyproject.toml') || has('pytest.ini') || has('requirements.txt');
+  return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
+}
+
+export async function init(argv: readonly string[], host: Host) {
   const arg = parseOptions(argv, { '--repository': 'value' }).value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
+  const stack = stackOf(root);
+  const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
+  if (arg === undefined) {
+    if (stack === 'mixed' || stack === 'unknown')
+      throw new CliRefusal('stack_unknown', 'Select one supported project stack before setup.');
+    const checkout = await project(host, root);
+    await checkDefaultBranch(host, checkout);
+    if (!(await checkLauncher(host)))
+      throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
+  }
+  const settings =
+    stack === 'python'
+      ? { ...configuration, evidence: { ...configuration.evidence, stack: { adapter: 'python' } } }
+      : configuration;
   const client = join(root, '.claude');
   const directory = lstatSync(client, { throwIfNoEntry: false });
   if (directory && !directory.isDirectory()) conflict('.claude');
 
   // Check all four destinations before the first write. No existing file is ever truncated.
   const changes = [
-    prepare(root, 'temrax.config.json', json(configuration)),
+    prepare(root, 'temrax.config.json', json(settings)),
     prepare(root, 'AGENTS.md', block, true),
     prepare(root, 'CLAUDE.md', '@AGENTS.md', true),
     prepare(root, '.claude/settings.json', json({ permissions: { deny } })),
@@ -120,7 +154,14 @@ export function init(argv: readonly string[], host: Host) {
     }
   }
   host.write(
-    JSON.stringify({ command: 'init', exit: EXIT.passed, changed: changes.map((c) => c.name) }),
+    JSON.stringify({
+      command: 'init',
+      exit: EXIT.passed,
+      stack,
+      clients,
+      hostChecked: arg === undefined,
+      changed: changes.map((c) => c.name),
+    }),
   );
   return EXIT.passed;
 }

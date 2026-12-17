@@ -651,8 +651,45 @@ export async function preliminaryOutcome(
   return { answer, exit };
 }
 
+type ExpectedPull = { number: number; base: string; head: string };
+
+/** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
+export function gateVerified(
+  host: Host,
+  repo: GitRepository,
+  name: string,
+  gh: string,
+  pull: ExpectedPull,
+  green: string,
+) {
+  return decide(
+    [
+      '--vcs',
+      'github',
+      '--repository',
+      repo.repository,
+      '--repository-name',
+      name,
+      '--pull-request',
+      String(pull.number),
+      '--gh',
+      gh,
+      '--git',
+      repo.git,
+      '--green',
+      green,
+    ],
+    host,
+    pull,
+  );
+}
+
 /** `temrax gate`: judge, report, and merge an open decision of a required gate. */
-async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
+async function decide(
+  argv: readonly string[],
+  host: Host,
+  expected?: ExpectedPull,
+): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
   const delivery = deliveryOf(host, options);
   const green =
@@ -674,10 +711,18 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
         }
       : null;
   const { vcs, pull, capabilities } = await readPull(host, delivery);
+  if (
+    expected &&
+    (pull.state !== 'ready' || pull.base !== expected.base || pull.head !== expected.head)
+  )
+    throw new CliRefusal(
+      'pull_changed',
+      'The verified pull request changed. Start delivery again.',
+    );
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
       JSON.stringify({
-        command: 'gate',
+        command: expected ? 'deliver' : 'gate',
         exit,
         pullRequest: delivery.number,
         base: pull.base,

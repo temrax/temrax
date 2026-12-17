@@ -726,3 +726,25 @@ export async function hasLine(
   const found = text.split('\n')[line - 1];
   return found !== undefined && found.trim().length > 0;
 }
+
+/** Read a single checkout's branch and GitHub origin. Never return an arbitrary remote URL. */
+export async function githubCheckout(target: GitRepository) {
+  if ((await untrustedConfigurationKeys(target)).length) return null;
+  if ((await gitText(target, ['rev-parse', '--show-prefix'])).trimEnd() !== '') return null;
+  const url = await gitText(target, [
+    'config',
+    '--no-includes',
+    '--null',
+    '--get-all',
+    'remote.origin.url',
+  ]);
+  const match =
+    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?\0$/u.exec(
+      url,
+    );
+  if (!match || ['.', '..'].includes(match[1]!.split('/')[1]!)) return null;
+  const ref = await gitText(target, ['symbolic-ref', '--quiet', 'HEAD']);
+  const branch = /^refs\/heads\/([^\r\n]+)\r?\n$/u.exec(ref)?.[1];
+  const head = await resolveCommit(target, 'HEAD');
+  return head && branch ? { name: match[1]!, branch, head } : null;
+}

@@ -1,6 +1,5 @@
-export const procedure = `## SHIP
-
-Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
+const heading = '## SHIP\n\n';
+const start = `Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
 Open a draft pull request with the package ID first in the title. For one user, the pull
 request is the order. In a team, start with the authorized contract.
 
@@ -14,7 +13,8 @@ base. For each required review, use \`temrax review run\` with a fresh read-only
 a different family than the authors. Fix blockers and majors. Limit any follow-up to those
 fixes. List minors in the pull request. Obtain any required acceptance for this head.
 
-For one user, fetch the current base and head. Without a queue, include the current base in
+`;
+const previous = `For one user, fetch the current base and head. Without a queue, include the current base in
 the branch and target the same repository's unprotected default branch \`main\`.
 On GitHub, run
 
@@ -26,7 +26,8 @@ The gate verifies the proposed merge in a clean worktree. If tests need installe
 install the project's locked dependencies in the clean head checkout first. Run
 \`temrax verify run --repository <checkout> --base <base>\` there, then append
 \`--green <digest>\` to the gate command using the passed run's green digest.
-Teams follow the configured approval and queue rules.
+`;
+const rest = `Teams follow the configured approval and queue rules.
 Stop on any refusal. If the base or head changes, refresh both and verify again.
 Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.
 
@@ -50,3 +51,20 @@ changing scope.
 For a public contract or a protective function, write the observable acceptance in the draft
 before building. Include the refusal and its valid counterpart. Start here directly when the
 order is already clear.`;
+
+export const previousProcedure = heading + start + previous + rest;
+
+export const procedure =
+  heading +
+  `For single-user setup, inspect the generated files. Commit and push only those files
+to an unprotected main with permission. Otherwise use normal review. Never change protections.
+
+` +
+  start +
+  `For one user on GitHub, include current main. Install locked dependencies in the clean
+Node checkout or a trusted external Python environment. Create the latter with
+\`venv --copies\`, install pytest there and activate it. Any \`TEMRAX_PYTHON\` must name
+its regular interpreter file. From the clean head checkout root run \`temrax deliver\`
+with trusted Temrax outside the checkout. It verifies and gates without user input.
+` +
+  rest;

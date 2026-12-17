@@ -1,0 +1,204 @@
+import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { ghCommand } from '@temrax/core';
+import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
+import {
+  checkProvenance,
+  githubCheckout,
+  isAncestor,
+  repositoryHead,
+  resolveCommit,
+  verifierLocation,
+} from '@temrax/verify';
+import { gateVerified } from './gate.ts';
+import type { Host } from './host.ts';
+import { parseOptions } from './options.ts';
+import { CliRefusal, EXIT } from './outcome.ts';
+import { gitExecutable } from './settings.ts';
+import { checkedBase } from './verify-plan.ts';
+import { verifyMerge } from './verify.ts';
+
+// Never select a project executable through PATH, including a package manager's bin directory.
+export function installedProgram(paths: readonly string[]) {
+  for (const path of paths) {
+    try {
+      const program = realpathSync(path);
+      accessSync(program, constants.X_OK);
+      if (statSync(program).isFile()) return program;
+    } catch {
+      /* Try the next installation location. */
+    }
+  }
+}
+
+// The verifier hashes a regular file. Resolving an environment's link to its base
+// interpreter would run a different set of packages.
+export function pythonProgram(host: Host, root: string) {
+  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
+  const program =
+    TEMRAX_PYTHON ??
+    (VIRTUAL_ENV &&
+      join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
+  if (program && isAbsolute(program)) {
+    try {
+      checkProvenance(root, [
+        { role: 'adapter', location: dirname(program) },
+        { role: 'adapter', location: program },
+      ]);
+      accessSync(program, constants.X_OK);
+      if (lstatSync(program).isFile()) return program;
+    } catch {
+      // Do not disclose local paths.
+    }
+  }
+  throw new CliRefusal(
+    'missing_python',
+    'Activate a trusted external Python environment made with venv --copies. Use a regular interpreter file.',
+  );
+}
+
+function githubProgram(host: Host) {
+  const gh = installedProgram(
+    host.platform === 'win32'
+      ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
+      : ['/usr/bin/gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh'],
+  );
+  if (!gh)
+    throw new CliRefusal('missing_gh', 'Install GitHub CLI in its standard location and sign in.');
+  return gh;
+}
+
+export async function project(host: Host, root: string, gh = githubProgram(host)) {
+  const git = gitExecutable(host, parseOptions([], {}));
+  const repo = { repository: root, git };
+  try {
+    checkProvenance(root, [
+      { role: 'verifier', location: verifierLocation },
+      { role: 'git', location: git },
+      { role: 'git', location: gh },
+    ]);
+    const checkout = await githubCheckout(repo);
+    if (checkout) return { ...checkout, repo, gh };
+  } catch {
+    /* Neither remote strings nor local paths belong in a refusal. */
+  }
+  throw new CliRefusal(
+    'checkout_refused',
+    'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
+  );
+}
+
+type Project = Awaited<ReturnType<typeof project>>;
+
+async function readGithub(
+  host: Host,
+  target: Project,
+  resource: string,
+  select: string,
+): Promise<unknown> {
+  try {
+    const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
+    const answer = await runner.run(
+      ['api', '--hostname', 'github.com', 'repos/' + target.name + '/' + resource, '--jq', select],
+      null,
+      16384,
+    );
+    if (answer.exit === 0)
+      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(answer.stdout));
+  } catch {
+    /* Use a fixed diagnostic below. */
+  }
+  throw new CliRefusal('github_unavailable', 'Check GitHub CLI sign-in and repository access.');
+}
+
+export async function checkDefaultBranch(host: Host, target: Project) {
+  if (
+    target.branch !== 'main' ||
+    (await readGithub(host, target, 'branches/main', '.commit.sha | @json')) !== target.head
+  )
+    throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
+}
+
+async function readyPull(host: Host, target: Project) {
+  const { name, branch, head } = target;
+  const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
+  const rows = await readGithub(
+    host,
+    target,
+    'pulls?state=open&per_page=2&head=' + selector,
+    '[.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}]',
+  );
+  const pull = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+  if (
+    !pull ||
+    !Number.isSafeInteger(pull.number) ||
+    pull.number < 1 ||
+    pull.state !== 'open' ||
+    pull.draft !== false ||
+    pull.branch !== branch ||
+    pull.head !== head ||
+    typeof pull.source !== 'string' ||
+    pull.source.toLowerCase() !== name.toLowerCase() ||
+    pull.target !== pull.source ||
+    pull.ref !== 'main' ||
+    typeof pull.base !== 'string' ||
+    !/^[a-f0-9]{40}$/u.test(pull.base) ||
+    pull.base === head
+  )
+    throw new CliRefusal(
+      'pull_refused',
+      'Push this branch and make exactly one same-repository pull request to main ready.',
+    );
+  return { number: pull.number as number, base: pull.base as string, head };
+}
+
+export async function deliver(argv: readonly string[], host: Host) {
+  parseOptions(argv, {});
+  return deliverProject(host, await project(host, process.cwd()));
+}
+
+export async function deliverProject(host: Host, target: Project) {
+  const { repo, name, gh, head } = target;
+  const pull = await readyPull(host, target);
+  const configuration = await checkedBase(repo, pull.base).catch(() => null);
+  if (!configuration || !(await isAncestor(repo, pull.base, head)))
+    throw new CliRefusal(
+      'base_changed',
+      'Fetch the current base, include it in this branch and verify again.',
+    );
+  if (
+    operationSettings(configuration.config).mode !== 'single-user' ||
+    configuration.settings.verify.effectLevel !== 'required' ||
+    mergeGovernanceSettings(configuration.config).gate.effectLevel !== 'required'
+  )
+    throw new CliRefusal(
+      'delivery_mode',
+      'Use a single-user base with required verification and gate.',
+    );
+  const python =
+    configuration.settings.stack.adapter === 'python'
+      ? pythonProgram(host, repo.repository)
+      : undefined;
+  const verification = await verifyMerge(host, repo, pull.base, repositoryHead(), python);
+  if (
+    verification?.result.mode !== 'required' ||
+    verification.result.verdict !== 'passed' ||
+    !verification.green
+  ) {
+    host.write(
+      JSON.stringify({
+        command: 'deliver',
+        exit: EXIT.domainBlocked,
+        outcome: 'blocked',
+        reason:
+          verification?.admission?.outcome === 'refused'
+            ? verification.admission.reason
+            : (verification?.result.reason ?? 'verification_failed'),
+      }),
+    );
+    return EXIT.domainBlocked;
+  }
+  if (verification.result.candidate !== head || (await resolveCommit(repo, 'HEAD')) !== head)
+    throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+  return gateVerified(host, repo, name, gh, pull, verification.green);
+}
