@@ -87,6 +87,7 @@ export {
   fileBlob,
   changedPaths,
   commonDirectory,
+  githubCheckout,
   isAncestor,
   isWorkingTreeClean,
   mergeBase,
