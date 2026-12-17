@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import type { Host } from '../src/host.ts';
+import { git, NAME } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext) {
@@ -130,4 +140,90 @@ test('the generated procedure keeps the evidence inside delivery and selects the
   assert.doesNotMatch(p.read('AGENTS.md'), /--green|--pull-request|--repository-name/u);
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, []);
+});
+
+test('flag-free init checks the stack, checkout, remote main and launcher before writing', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const dir = join(root, 'checkout');
+  mkdirSync(dir);
+  const local = (...args: string[]) => git(dir, args);
+  local('init', '--quiet', '--initial-branch', 'main');
+  let main = '';
+  let launch = false;
+  const calls: string[][] = [];
+  const client: Host = {
+    ...host,
+    github: () => ({
+      run: async (args) => {
+        calls.push([...args]);
+        return { exit: 0, stdout: Buffer.from(JSON.stringify(main)) };
+      },
+    }),
+    execution: (slot) => {
+      if (!launch) throw new Error('launcher refused');
+      return host.execution(slot);
+    },
+  };
+  async function refuse(reason: string) {
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, reason);
+    for (const file of [...files, '.claude'])
+      assert.equal(existsSync(join(dir, file)), false, file);
+  }
+
+  // The test host need not have gh. Supply a real, external executable for its
+  // location only. The injected client above records every GitHub request.
+  const program =
+    process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
+  const before = process.cwd();
+  const original = fs.realpathSync;
+  fs.realpathSync = new Proxy(original, {
+    apply(fn, self, args) {
+      if (args[0] === program) return process.execPath;
+      return Reflect.apply(fn, self, args);
+    },
+  });
+  try {
+    syncBuiltinESMExports();
+    process.chdir(dir);
+    await refuse('stack_unknown');
+    writeFileSync('package.json', '{}');
+    writeFileSync('pytest.ini', '[pytest]');
+    await refuse('stack_unknown');
+    fs.unlinkSync('pytest.ini');
+    local('add', 'package.json');
+    local('commit', '-qm', 'Start');
+    await refuse('checkout_refused');
+    local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
+    local('branch', '-m', 'work');
+    main = local('rev-parse', 'HEAD');
+    await refuse('base_changed');
+    assert.deepEqual(calls, []);
+    local('branch', '-m', 'main');
+    const head = main;
+    main = 'a'.repeat(40);
+    await refuse('base_changed');
+    main = head;
+    await refuse('launcher_failed');
+    launch = true;
+    assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.hostChecked, true);
+    assert.equal(answer.stack, 'node');
+    assert.deepEqual(answer.changed, files);
+    assert.ok(files.every((file) => existsSync(join(dir, file))));
+    const expected = [
+      'api',
+      '--hostname',
+      'github.com',
+      'repos/' + NAME + '/branches/main',
+      '--jq',
+      '.commit.sha | @json',
+    ];
+    assert.deepEqual(calls, [expected, expected, expected]);
+  } finally {
+    fs.realpathSync = original;
+    syncBuiltinESMExports();
+    process.chdir(before);
+  }
 });
