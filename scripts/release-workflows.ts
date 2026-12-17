@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
  */
 export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
   'release.yml': '08f753b9e9f964278b2d3f65ce710f92adb8aaacd076791f7885b9f58f7c3b8f',
-  'release-candidate.yml': '61eccbb3e699faf615f87a3a68c9c4c40fcce014bae337abe46bb36bc0c6cd04',
+  'release-candidate.yml': 'b956caa6c84664be60b3ba5944609bc7b5a8e2667579d56fa3d431ab94c87a48',
 };
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;

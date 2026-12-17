@@ -217,6 +217,16 @@ function runDoctor(project: string, store: string, temporary: string): DoctorRep
 const checkLine = (report: DoctorReport): string =>
   (report.checks ?? []).map((check) => `${check.id} ${check.status}`).join(', ');
 
+// Explicit tarball arguments bypass optional dependency selection. Never pass a foreign
+// platform to npm as a mandatory root of the Windows installation.
+export function windowsPackages(packages: readonly PackedPackage[]) {
+  const without = packages.filter((entry) => !PLATFORM_PINS.has(entry.name));
+  const withKeeper = packages.filter(
+    (entry) => entry.name === KEEPER_PACKAGE || !PLATFORM_PINS.has(entry.name),
+  );
+  return { without, withKeeper };
+}
+
 export function proveInstall(from: string): void {
   if (process.platform !== 'win32' || process.arch !== 'x64')
     throw new Error('The install proof runs on Windows x64 only');
@@ -228,7 +238,7 @@ export function proveInstall(from: string): void {
   const base = mkdtempSync(join(temporary, 'temrax-install-'));
   const problems: string[] = [];
 
-  const without = manifest.packages.filter((entry) => !PLATFORM_PINS.has(entry.name));
+  const { without, withKeeper } = windowsPackages(manifest.packages);
   const twinProject = join(base, 'without-keeper');
   installRelease(twinProject, from, without);
   problems.push(...installedProblems(twinProject, without).map((line) => `twin: ${line}`));
@@ -237,8 +247,8 @@ export function proveInstall(from: string): void {
   process.stdout.write(`without the platform package: ${checkLine(twin)}\n`);
 
   const project = join(base, 'with-keeper');
-  installRelease(project, from, manifest.packages);
-  problems.push(...installedProblems(project, manifest.packages));
+  installRelease(project, from, withKeeper);
+  problems.push(...installedProblems(project, withKeeper));
   const store = join(base, 'store');
   const report = runDoctor(project, store, temporary);
   problems.push(...keeperStartProblems(report, store));

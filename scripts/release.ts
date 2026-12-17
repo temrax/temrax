@@ -25,7 +25,10 @@ import { buildPackage, type BuildRecord } from './build-package.ts';
 import type { BuiltPackages } from './built-package-hooks.ts';
 import { install as installRuntime, runtimeProblems } from './keeper-runtime.ts';
 import { checkWorkflows } from './release-workflows.ts';
-import { linuxFiles, linuxProblems } from './linux-keeper.ts';
+import { linuxFiles, linuxProblems, zigCompiler } from './linux-keeper.ts';
+import { buildDarwinKeepers } from './macos-keeper.ts';
+import { darwinKeeperSource } from '../packages/supervisor/src/darwin/keeper-source.ts';
+import { darwinKeepers } from '../packages/supervisor/src/darwin/pins.ts';
 
 // Release tooling. Verbs (each builds its own argument vectors; nothing is passed through):
 //   pack --out <dir>              build, pack and check the release set; write <dir>/release.json
@@ -52,26 +55,19 @@ const EXCLUDED_DEPENDENCIES = ['typescript', 'playwright'];
 const PLATFORM_PACKAGE = /^@temrax\/keeper-[a-z0-9]+-[a-z0-9]+$/u;
 const windows = process.platform === 'win32';
 
-/** What a platform package ships besides its manifest: the keeper script and the runtime files. */
-export interface PlatformPins {
-  readonly script: PinnedFile;
-  readonly runtime: RuntimePin;
-}
-/** The folder of a platform package that holds the runtime files; Git never holds them. */
+type DarwinArch = keyof typeof darwinKeepers;
+export type PlatformPins =
+  { readonly script: PinnedFile; readonly runtime: RuntimePin } | { readonly darwin: DarwinArch };
+
 export const RUNTIME_FOLDER = 'runtime';
-/**
- * The platform packages a release knows, with the supervisor's pins (record 0017, amendment of
- * 2026-12-06). A platform package without an entry here is refused: its files would be unchecked.
- */
-export const PLATFORM_PINS: ReadonlyMap<string, PlatformPins> = new Map([
+/** Fail closed on an unrecognized platform. Never infer a digest from package contents. */
+export const PLATFORM_PINS: ReadonlyMap<string, PlatformPins> = new Map<string, PlatformPins>([
   ['@temrax/keeper-win32-x64', { script: KEEPER_SCRIPT, runtime: KEEPER_RUNTIME }],
+  ['@temrax/keeper-darwin-arm64', { darwin: 'arm64' }],
+  ['@temrax/keeper-darwin-x64', { darwin: 'x64' }],
 ]);
-/** The `files` list of every platform package: its licence files, the script and the runtime. */
-export const platformFiles = (pins: PlatformPins): string[] => [
-  'dist',
-  pins.script.name,
-  RUNTIME_FOLDER,
-];
+export const platformFiles = (pins: PlatformPins): string[] =>
+  'darwin' in pins ? ['dist'] : ['dist', pins.script.name, RUNTIME_FOLDER];
 
 type Dependencies = Record<string, string>;
 export interface Manifest {
@@ -118,14 +114,16 @@ export interface PackedPackage {
   readonly build: BuildRecord | PlatformRecord;
 }
 
-/** How a platform package was prepared: its runtime fetched by the pinned digest and checked. */
-export interface PlatformRecord {
-  readonly folder: string;
-  readonly runtime: string;
-  readonly archive: { readonly name: string; readonly sha256: string };
-  readonly files: number;
-  readonly script: { readonly name: string; readonly sha256: string };
-}
+/** The verified executable or the pinned Windows runtime and its script. */
+export type PlatformRecord =
+  | { readonly folder: string; readonly darwin: DarwinArch; readonly sha256: string }
+  | {
+      readonly folder: string;
+      readonly runtime: string;
+      readonly archive: { readonly name: string; readonly sha256: string };
+      readonly files: number;
+      readonly script: { readonly name: string; readonly sha256: string };
+    };
 
 export interface ReleaseManifest {
   readonly format: 1;
@@ -222,8 +220,7 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
       problems.push(`${at}: publishConfig.access must be public`);
     for (const field of ['peerDependencies', 'bundleDependencies', 'bundledDependencies'] as const)
       if (manifest[field] !== undefined) problems.push(`${at}: ${field} are not part of a release`);
-    // The one optional dependency a release knows: a platform package of record 0017 decision 13
-    // (`@temrax/keeper-<platform>`), pinned to the release's version and shipped with it.
+    // Only platform packages may be optional. They still ship in lockstep.
     for (const [dependency, spec] of Object.entries(manifest.optionalDependencies ?? {})) {
       if (!PLATFORM_PACKAGE.test(dependency) || spec !== `workspace:${manifest.version}`)
         problems.push(
@@ -260,8 +257,7 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
 }
 
 /**
- * A platform package ships only its licence files, the pinned script and the pinned runtime, for
- * the platform it names, and depends on nothing; one without pins is refused.
+ * A platform package ships its licence files and a pinned keeper for one target.
  */
 function platformManifestProblems(manifest: Manifest): string[] {
   const at = manifest.name;
@@ -349,8 +345,9 @@ export function expectedFiles(directory: string, manifest: Manifest): string[] {
       files.add(stem + '.d.ts');
     }
   const pins = PLATFORM_PINS.get(manifest.name);
+  if (pins && 'darwin' in pins) files.add('dist/keeper');
   for (const entry of manifest.files ?? [])
-    if (pins !== undefined && entry === RUNTIME_FOLDER)
+    if (pins !== undefined && 'runtime' in pins && entry === RUNTIME_FOLDER)
       for (const file of pins.runtime.files) files.add(`${RUNTIME_FOLDER}/${file.name}`);
     else if (entry !== 'dist') files.add(entry);
   for (const target of Object.values(manifest.publishConfig?.exports ?? {}))
@@ -407,8 +404,10 @@ export function checkPacked(
       problems.push(`${at}: packed manifest runs the ${script} script on install`);
   if (at === '@temrax/supervisor') problems.push(...linuxProblems(join(extracted, 'dist')));
   const pins = PLATFORM_PINS.get(at);
-  if (pins !== undefined)
+  if (pins !== undefined) {
+    problems.push(...platformManifestProblems(packed));
     problems.push(...platformContentProblems(extracted, pins).map((line) => `${at}: ${line}`));
+  }
   const sourceKeys = Object.keys(source.manifest.exports ?? {});
   if (JSON.stringify(Object.keys(packed.exports ?? {})) !== JSON.stringify(sourceKeys))
     problems.push(`${at}: packed exports differ from the source export keys`);
@@ -457,10 +456,13 @@ const sha256 = (file: string): string =>
  */
 export function platformContentProblems(folder: string, pins: PlatformPins): string[] {
   const problems: string[] = [];
-  const script = join(folder, pins.script.name);
-  if (!existsSync(script) || !lstatSync(script).isFile())
-    problems.push(`missing ${pins.script.name}`);
-  else if (sha256(script) !== pins.script.sha256) problems.push(`changed ${pins.script.name}`);
+  const expected =
+    'darwin' in pins ? { name: 'dist/keeper', sha256: darwinKeepers[pins.darwin] } : pins.script;
+  const file = join(folder, expected.name);
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile())
+    problems.push(`missing ${expected.name}`);
+  else if (sha256(file) !== expected.sha256) problems.push(`changed ${expected.name}`);
+  if ('darwin' in pins) return problems;
   const runtime = join(folder, RUNTIME_FOLDER);
   if (!existsSync(runtime) || !lstatSync(runtime).isDirectory())
     return [...problems, `missing ${RUNTIME_FOLDER}`];
@@ -511,22 +513,42 @@ function releaseState(): { set: WorkspacePackage[]; engine: string } {
   return { set: releaseSet(readWorkspace(root)), engine };
 }
 
-/**
- * Prepares a platform package for packing: the runtime comes from the pinned archive, fetched by its
- * digest unless the runtime folder already holds exactly the pinned files (a folder that differs is
- * refused, never repaired), and the licence files go to `dist/` as in every built package.
- */
+/** Use one clean cross build for both targets. Nothing from an earlier pack is reused. */
+async function darwinBuild() {
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-darwin-'));
+  try {
+    const root = await zigCompiler(scratch);
+    const binaries = buildDarwinKeepers(root, scratch, darwinKeeperSource, darwinKeepers);
+    return {
+      arm64: readFileSync(binaries.arm64),
+      x64: readFileSync(binaries.x64),
+      license: readFileSync(join(root, 'LICENSE'), 'utf8').replaceAll('\r\n', '\n'),
+    };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 async function preparePlatform(
   entry: WorkspacePackage,
   pins: PlatformPins,
+  build: () => ReturnType<typeof darwinBuild>,
 ): Promise<PlatformRecord> {
-  await installRuntime({ target: join(entry.directory, RUNTIME_FOLDER), pin: pins.runtime });
-  const problems = platformContentProblems(entry.directory, pins);
-  if (problems.length > 0) throw new Error(`${entry.manifest.name}:\n${problems.join('\n')}`);
+  if ('runtime' in pins)
+    await installRuntime({ target: join(entry.directory, RUNTIME_FOLDER), pin: pins.runtime });
   const output = join(entry.directory, 'dist');
   rmSync(output, { recursive: true, force: true });
   mkdirSync(output);
   for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
+  if ('darwin' in pins) {
+    const built = await build();
+    writeFileSync(join(output, 'keeper'), built[pins.darwin], { flag: 'wx', mode: 0o755 });
+    writeFileSync(join(output, 'NOTICE'), '\n' + built.license, { flag: 'a' });
+  }
+  const problems = platformContentProblems(entry.directory, pins);
+  if (problems.length > 0) throw new Error(`${entry.manifest.name}:\n${problems.join('\n')}`);
+  if ('darwin' in pins)
+    return { folder: entry.folder, darwin: pins.darwin, sha256: darwinKeepers[pins.darwin] };
   return {
     folder: entry.folder,
     runtime: pins.runtime.version,
@@ -537,6 +559,7 @@ async function preparePlatform(
 }
 
 function buildLine(build: BuildRecord | PlatformRecord): string {
+  if ('darwin' in build) return `signed macOS keeper ${build.darwin} (sha256 ${build.sha256})`;
   if ('runtime' in build)
     return (
       `runtime ${build.runtime} from ${build.archive.name} (sha256 ${build.archive.sha256}); ` +
@@ -556,11 +579,15 @@ export async function pack(out: string): Promise<ReleaseManifest> {
   const tarballs = join(out, 'tarballs');
   const staging = join(out, 'check');
   mkdirSync(tarballs, { recursive: true });
+  let darwin: ReturnType<typeof darwinBuild> | undefined;
+  const buildMac = () => (darwin ??= darwinBuild());
   const packed: PackedPackage[] = [];
   for (const entry of set) {
     const pins = PLATFORM_PINS.get(entry.manifest.name);
     const build =
-      pins === undefined ? await buildPackage(entry.directory) : await preparePlatform(entry, pins);
+      pins === undefined
+        ? await buildPackage(entry.directory)
+        : await preparePlatform(entry, pins, buildMac);
     // dist was just built and recorded; packing must not rebuild it behind the record.
     run(
       'pnpm',

@@ -22,6 +22,7 @@ import { compareDeclarations } from '../build-package.ts';
 import { builtTarget } from '../built-package-hooks.ts';
 import {
   installedProblems,
+  windowsPackages,
   keeperStartProblems,
   missingKeeperProblems,
   parseArguments as parseInstallArguments,
@@ -217,9 +218,12 @@ test('Zig tries each mirror once, then the origin, caching only the pinned bytes
   assert.equal(hits, 1);
 });
 
-test('the Linux keeper inputs select the packed proof and only a PR can change the version', () => {
+test('the Linux and macOS keeper inputs select the packed proof and only a PR can change the version', () => {
   for (const path of [
     'scripts/linux-keeper.ts',
+    'scripts/macos-keeper.ts',
+    'packages/keeper-darwin-*/**',
+    'packages/supervisor/src/darwin/**',
     'packages/supervisor/src/posix/keeper-source.ts',
     'packages/supervisor/src/posix/linux-pins.ts',
     'packages/supervisor/src/posix/compiler.ts',
@@ -896,6 +900,45 @@ function packedCopy(
   );
   return directory;
 }
+
+test('each macOS package requires the right architecture and the pinned executable alone', (t) => {
+  for (const cpu of ['arm64', 'x64']) {
+    const source = {
+      ...fixturePackage('keeper-darwin-' + cpu, { os: ['darwin'], cpu: [cpu], files: ['dist'] }),
+      directory: scratch(t),
+    };
+    const { manifest } = source;
+    const name = manifest.name;
+    assert.deepEqual(PLATFORM_PINS.get(name), { darwin: cpu });
+    assert.deepEqual(checkManifests([fixturePackage('cli'), source], engine), []);
+    const files = ['dist/LICENSE', 'dist/NOTICE', 'dist/keeper', 'package.json'];
+    assert.deepEqual(expectedFiles(source.directory, manifest), files);
+    const folder = packedCopy(t, source, files);
+    const problems = () => checkPacked(folder, source, manifest.version);
+    assert.deepEqual(problems(), [name + ': changed dist/keeper']);
+    const other = cpu === 'arm64' ? 'x64' : 'arm64';
+    writeFileSync(
+      join(folder, 'package.json'),
+      JSON.stringify({ ...manifest, os: ['linux'], cpu: [other] }),
+    );
+    assert.ok(problems().includes(name + ': cpu must be ["' + cpu + '"]'));
+    assert.ok(problems().includes(name + ': os must be ["darwin"]'));
+    rmSync(join(folder, 'dist/keeper'));
+    assert.ok(problems().includes(name + ': missing dist/keeper'));
+    writeFileSync(join(folder, 'dist/keeper.c'), 'source');
+    assert.ok(problems().includes(name + ': unexpected dist/keeper.c'));
+  }
+});
+
+test('only the Windows keeper is an explicit installation root and its twin has no keeper', () => {
+  const cli = packedEntry('temrax', 'a');
+  const win = packedEntry(KEEPER, 'b');
+  const mac = [
+    packedEntry('@temrax/keeper-darwin-arm64', 'c'),
+    packedEntry('@temrax/keeper-darwin-x64', 'd'),
+  ];
+  assert.deepEqual(windowsPackages([win, ...mac, cli]), { withKeeper: [win, cli], without: [cli] });
+});
 
 test('a supervisor tarball needs each Linux target and its pinned bytes', (t) => {
   const fixture = sourcePackage(t);
