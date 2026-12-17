@@ -1,11 +1,8 @@
-// Source-only native boundary: no workload runs before subreaper setup and exclusive binding.
-export const keeperSource = String.raw`
-#define _GNU_SOURCE
-#include <sys/prctl.h>
-#include <sys/wait.h>
+// Keep the record protocol, workload gate and stream draining identical on both hosts.
+export function declarations(platform: 'linux' | 'darwin') {
+  return String.raw`#include <sys/wait.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
+${platform === 'linux' ? '#include <sys/syscall.h>\n' : ''}#include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -45,25 +42,10 @@ static void publish(const char *name, const char *text) {
     checked(unlink(temporary) == 0);
     checked(fsync(folder_fd) == 0);
 }
-static unsigned long long birth(pid_t pid) {
-    char path[80], line[8192];
-    snprintf(path, sizeof path, "/proc/%ld/stat", (long)pid);
-    FILE *input = fopen(path, "r");
-    checked(input != NULL);
-    checked(fgets(line, sizeof line, input) != NULL);
-    checked(fclose(input) == 0);
-    char *tail = strrchr(line, ')');
-    checked(tail && tail[1] == ' ');
-    char *save = NULL;
-    char *field = strtok_r(tail + 2, " ", &save);
-    for (int number = 3; number < 22 && field; number++) field = strtok_r(NULL, " ", &save);
-    checked(field != NULL);
-    char *end;
-    unsigned long long ticks = strtoull(field, &end, 10);
-    checked(end != field && (*end == 0 || *end == '\n'));
-    return ticks;
+`;
 }
-static void record_identity(const char *name, pid_t pid, unsigned long long ticks) {
+
+export const records = String.raw`static void record_identity(const char *name, pid_t pid, unsigned long long ticks) {
     char text[256];
     snprintf(text, sizeof text, "%s\n%ld\n%s:%llu", token, (long)pid, boot, ticks);
     publish(name, text);
@@ -79,21 +61,11 @@ static int stopping(void) {
     checked(errno == ENOENT);
     return 0;
 }
-static void kill_children(void) {
-    char path[100];
-    snprintf(path, sizeof path, "/proc/self/task/%ld/children", (long)getpid());
-    FILE *children = fopen(path, "r");
-    checked(children != NULL);
-    long pid;
-    // No wait occurs during this enumeration: direct child identities cannot be reused.
-    while (fscanf(children, "%ld", &pid) == 1) {
-        checked(pid > 0 && pid <= INT_MAX);
-        checked(kill((pid_t)pid, SIGKILL) == 0 || errno == ESRCH);
-    }
-    checked(!ferror(children));
-    checked(fclose(children) == 0);
-}
-static int reap_children(pid_t root, int *root_exit, int *root_reaped) {
+`;
+
+// macOS reaps only direct children. A detached descendant with closed pipes still blocks end.
+export function supervision(platform: 'linux' | 'darwin') {
+  return String.raw`static int reap_children(pid_t root, int *root_exit, int *root_reaped) {
     for (;;) {
         int status;
         pid_t child = waitpid(-1, &status, WNOHANG);
@@ -107,7 +79,7 @@ static int reap_children(pid_t root, int *root_exit, int *root_reaped) {
         if (child == 0) return 0;
         if (errno == EINTR) continue;
         checked(errno == ECHILD);
-        return 1;
+        return ${platform === 'darwin' ? '*root_reaped && alone()' : '1'};
     }
 }
 static void close_extra_descriptors(void) {
@@ -133,7 +105,7 @@ static void workload(int output[2], int errors[2], int gate[2], const char *cwd,
     checked(dup2(output[1], 1) == 1 && dup2(streaming ? errors[1] : output[1], 2) == 2);
     close_extra_descriptors();
     signal(SIGPIPE, SIG_DFL);
-    execv(command[0], command);
+    ${platform === 'darwin' ? 'execve(command[0], command, workload_environment);' : 'execv(command[0], command);'}
     _exit(127);
 }
 // One workload stream: the bytes read from it and not yet taken by its destination are held.
@@ -215,7 +187,67 @@ static void supervise(pid_t root, unsigned long long ticks, int reader, int erro
              pipes[0].lost + pipes[1].lost);
     publish("receipt", receipt);
 }
-int main(int argc, char **argv) {
+`;
+}
+
+export function launch(platform: 'linux' | 'darwin') {
+  return String.raw`    long long deadline = milliseconds() + timeout;
+    pid_t root = fork();
+    checked(root >= 0);
+    if (root == 0) workload(output, errors, gate, ${platform === 'linux' ? 'argv[4], &argv[5]' : 'command[0], &command[1]'});
+    close(output[1]); close(errors[1]); close(gate[0]);
+    unsigned long long ticks = birth(root);
+    ${platform === 'darwin' ? 'checked(coalition_of(root) == coalition && members(coalition, 0) >= 2);\n    ' : ''}record_identity("root", root, ticks);
+    if (!stopping()) {
+        // EPIPE means the root exited before exec; its wait result still supplies the end.
+        ssize_t sent;
+        do { sent = write(gate[1], "G", 1); } while (sent < 0 && errno == EINTR);
+        checked(sent == 1 || (sent < 0 && errno == EPIPE));
+    }
+    close(gate[1]);
+    supervise(root, ticks, output[0], errors[0], deadline);
+    return 0;
+}
+`;
+}
+
+// Source-only native boundary: no workload runs before subreaper setup and exclusive binding.
+export const keeperSource = String.raw`
+#define _GNU_SOURCE
+#include <sys/prctl.h>
+${declarations('linux')}static unsigned long long birth(pid_t pid) {
+    char path[80], line[8192];
+    snprintf(path, sizeof path, "/proc/%ld/stat", (long)pid);
+    FILE *input = fopen(path, "r");
+    checked(input != NULL);
+    checked(fgets(line, sizeof line, input) != NULL);
+    checked(fclose(input) == 0);
+    char *tail = strrchr(line, ')');
+    checked(tail && tail[1] == ' ');
+    char *save = NULL;
+    char *field = strtok_r(tail + 2, " ", &save);
+    for (int number = 3; number < 22 && field; number++) field = strtok_r(NULL, " ", &save);
+    checked(field != NULL);
+    char *end;
+    unsigned long long ticks = strtoull(field, &end, 10);
+    checked(end != field && (*end == 0 || *end == '\n'));
+    return ticks;
+}
+${records}static void kill_children(void) {
+    char path[100];
+    snprintf(path, sizeof path, "/proc/self/task/%ld/children", (long)getpid());
+    FILE *children = fopen(path, "r");
+    checked(children != NULL);
+    long pid;
+    // No wait occurs during this enumeration: direct child identities cannot be reused.
+    while (fscanf(children, "%ld", &pid) == 1) {
+        checked(pid > 0 && pid <= INT_MAX);
+        checked(kill((pid_t)pid, SIGKILL) == 0 || errno == ESRCH);
+    }
+    checked(!ferror(children));
+    checked(fclose(children) == 0);
+}
+${supervision('linux')}int main(int argc, char **argv) {
     if (argc < 6) return 2;
     token = argv[2];
     char *end;
@@ -241,21 +273,4 @@ int main(int argc, char **argv) {
     record_identity("keeper", getpid(), birth(getpid()));
     int output[2], errors[2], gate[2];
     checked(pipe2(output, O_CLOEXEC) == 0 && pipe2(errors, O_CLOEXEC) == 0 && pipe2(gate, O_CLOEXEC) == 0);
-    long long deadline = milliseconds() + timeout;
-    pid_t root = fork();
-    checked(root >= 0);
-    if (root == 0) workload(output, errors, gate, argv[4], &argv[5]);
-    close(output[1]); close(errors[1]); close(gate[0]);
-    unsigned long long ticks = birth(root);
-    record_identity("root", root, ticks);
-    if (!stopping()) {
-        // EPIPE means the root exited before exec; its wait result still supplies the end.
-        ssize_t sent;
-        do { sent = write(gate[1], "G", 1); } while (sent < 0 && errno == EINTR);
-        checked(sent == 1 || (sent < 0 && errno == EPIPE));
-    }
-    close(gate[1]);
-    supervise(root, ticks, output[0], errors[0], deadline);
-    return 0;
-}
-`;
+${launch('linux')}`;
