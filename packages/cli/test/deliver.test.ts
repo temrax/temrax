@@ -115,6 +115,13 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   await assert.rejects(project(world.host, world.work, gitPath()), { code: 'checkout_refused' });
   git(world.work, ['config', '--replace-all', 'remote.origin.url', 'https://github.com/../one']);
   await assert.rejects(project(world.host, world.work, gitPath()), { code: 'checkout_refused' });
+  git(world.work, [
+    'config',
+    '--replace-all',
+    'remote.origin.url',
+    'git@github.com:' + NAME + '.git',
+  ]);
+  assert.equal((await project(world.host, world.work, gitPath())).name, NAME);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });

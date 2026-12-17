@@ -30,6 +30,20 @@ export function installedProgram(paths: readonly string[]) {
   }
 }
 
+export function pythonProgram(host: Host) {
+  const program = installedProgram(
+    host.platform === 'win32'
+      ? ['314', '313', '312', '311'].map((v) => 'C:\\Program Files\\Python' + v + '\\python.exe')
+      : ['/usr/local/bin/python3', '/opt/homebrew/bin/python3', '/usr/bin/python3'],
+  );
+  if (!program)
+    throw new CliRefusal(
+      'missing_python',
+      'Use an installed Python interpreter outside the checkout.',
+    );
+  return program;
+}
+
 function githubProgram(host: Host) {
   const gh = installedProgram(
     host.platform === 'win32'
@@ -148,7 +162,9 @@ export async function deliverProject(host: Host, target: Project) {
       'delivery_mode',
       'Use a single-user base with required verification and gate.',
     );
-  const verification = await verifyMerge(host, repo, pull.base, repositoryHead());
+  const python =
+    configuration.settings.stack.adapter === 'python' ? pythonProgram(host) : undefined;
+  const verification = await verifyMerge(host, repo, pull.base, repositoryHead(), python);
   if (
     verification?.result.mode !== 'required' ||
     verification.result.verdict !== 'passed' ||

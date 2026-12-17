@@ -891,9 +891,18 @@ export async function verifyMerge(
   checkout: Pick<VerifyRequest, 'repository' | 'git'>,
   base: string,
   contract: ContractHead,
+  python?: string,
 ): Promise<Verification | null> {
   const options = parseOptions(
-    ['--repository', checkout.repository, '--git', checkout.git, '--base', base],
+    [
+      '--repository',
+      checkout.repository,
+      '--git',
+      checkout.git,
+      '--base',
+      base,
+      ...(python ? ['--python', python] : []),
+    ],
     VERIFY_OPERATIONS.run!,
   );
   const request = verifyRequest(host, 'run', options, await verifyEnforcing(options));

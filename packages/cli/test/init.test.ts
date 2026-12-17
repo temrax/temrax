@@ -118,3 +118,16 @@ test('the client directory cannot redirect setup to another folder', async (t) =
   assert.ok(!existsSync(join(outside, 'settings.json')));
   assert.ok(!existsSync(p.path('AGENTS.md')));
 });
+
+test('the generated procedure keeps the evidence inside delivery and selects the Python stack', async (t) => {
+  const p = project(t);
+  writeFileSync(p.path('pyproject.toml'), '[project]\nname = "toy"\n');
+  assert.equal(await p.init(), EXIT.passed);
+  assert.equal(p.answer().stack, 'python');
+  const config = resolveConfig({ project: p.read('temrax.config.json') });
+  assert.equal(evidenceSettings(config).stack.adapter, 'python');
+  assert.match(p.read('AGENTS.md'), /temrax deliver/u);
+  assert.doesNotMatch(p.read('AGENTS.md'), /--green|--pull-request|--repository-name/u);
+  assert.equal(await p.init(), EXIT.passed);
+  assert.deepEqual(p.answer().changed, []);
+});

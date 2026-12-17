@@ -10,54 +10,43 @@ Temrax is still before 1.0. The [acceptance standard](docs/architecture/adr/0015
 
 ## Installation
 
-[Release 0.9.0][release] ships the [CLI][cli] and its dependencies as 23 packages. Use Node.js 24.x from 24.12.0 or 26.x. On Linux and in WSL, install `cc` and the C library headers for the [helper built at first start][gaps]. npm selects the optional keeper on Windows x64.
-
-```sh
-npm install --save-dev --save-exact temrax@0.9.0
-npx temrax doctor
-```
-
-Use [`doctor`][doctor] to check the host and the project's delivery instructions. Use `host` to mark a personal machine for subscription use. [`route`][route] dispatches jobs, `slot` manages capacity and `observe` reports delivery data. Commit the project's [provider data release](docs/design/config-v6-provider-data.md#the-release-of-a-route) before routing jobs.
-
-The [Node adapter](packages/stack-node/README.md#static-checks) reads npm lockfile version 3 and pnpm lockfile version 9. It can plan static checks, Vitest and Playwright before installation. Install the locked tools before listing or running tests.
-
-Install any [individual package](CHANGELOG.md#packages) at the same version. The [router library][library] can run independently of the CLI.
-
-```sh
-npm install --save-exact @temrax/router@0.9.0
-```
+The short path below belongs to this development build. For the published CLI see
+[the 0.9.0 instructions](https://github.com/temrax/temrax/blob/v0.9.0/README.md#installation).
+Use Node.js 24.12 or a later 24.x, or Node.js 26.x, Git and a signed-in GitHub CLI.
 
 ## First pull request
 
-This example uses an existing GitHub project with Vitest, an npm version 3 lockfile and an unprotected default branch `main`. Sign in with `gh` as a user who can update the branch. Teams use the merge queue.
-
-After installing Temrax, run this on the base branch in the project root.
-
-```sh
-npx temrax init
-```
-
-Inspect and commit the manifest, lockfile, `temrax.config.json`, `AGENTS.md`, `CLAUDE.md` and `.claude/settings.json`. [Setup](packages/cli/README.md#temrax-init) requires verification and the local gate in new single-user projects. It selects no review paths by default. Conflicting files stop setup before it writes anything.
-
-In a separate worktree, open a draft pull request against the same repository. Start the title with the package ID and put the order in the description. Implement and test it, push the branch and mark it ready. Obtain any reviews required by the base.
-
-From the clean worktree at the pushed head, check that it includes the current base and run the full selection.
+Start with an existing GitHub project on its current `main` branch. This example uses
+Vitest, an npm version 3 lockfile and an unprotected default branch you can update.
+Start from the trusted project root. With a distribution that includes this build,
+`npx temrax init` installs and runs the tool in npm's cache if there is no project
+copy. Check the package name and version at the npm prompt. The published 0.9.0
+build still requires the [previous delivery commands](https://github.com/temrax/temrax/blob/v0.9.0/README.md#first-pull-request).
+If your trusted installation is already on PATH, run
 
 ```sh
-git fetch origin main &&
-  git merge-base --is-ancestor origin/main HEAD &&
-  npm ci &&
-  npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+temrax init
 ```
 
-Stop on failure. Set `green` to the returned green digest, `repo` to `owner/name` and `pr` to the pull request number. The next command can advance `main` to the checked head without a merge queue.
+Setup checks the project, GitHub access and process supervision. It writes the
+instructions for Codex and [Antigravity](https://antigravity.google/docs/rules/)
+in `AGENTS.md`. Claude Code imports them through `CLAUDE.md` and gets local read
+restrictions. Setup preserves existing instructions and stops on conflicting settings.
+New single-user projects require verification and the gate. Use Git and GitHub CLI
+from their standard installation locations. On a blocked launcher, run [doctor][doctor].
 
-```sh
-npx temrax gate --vcs github --repository "$PWD" --repository-name "$repo" \
-  --pull-request "$pr" --gh "$(command -v gh)" --green "$green"
-```
+Open the project in your client and give it the task, for example
+“Commit the setup on main, then fix the empty-cart total and deliver the change.”
 
-If the base changes, update the branch and verify again. On `update_unconfirmed`, inspect the pull request and `main` before any further write. For projects that need no installed tools, [the gate](packages/cli/README.md#temrax-gate) can run verification itself when you omit `--green`. See the [three assisted first merges](docs/delivery/client-runs.md).
+The agent uses an external Temrax installation, installs locked project tools in a new worktree and obtains
+any required reviews. It runs `temrax deliver` on the pushed branch. Temrax finds
+the one ready pull request on that branch, verifies the checked-out commit and
+passes the evidence to the gate. Only the checked head can land. A moved base
+requires a fresh check. On `update_unconfirmed`, inspect GitHub before writing again.
+
+See [compatibility](docs/delivery/compatibility.md) for the expert commands,
+[the Node adapter](packages/stack-node/README.md#static-checks) for lockfile support
+and [the CLI manual][cli] for team delivery and diagnostics.
 
 ## Support matrix
 
