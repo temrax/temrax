@@ -149,5 +149,5 @@ export async function checkNative(
   await exercise('streams');
   await exercise('sealed');
   await exercise('daemon');
-  return { host: true, identity: true, streams: true, sealed: true, daemon: true };
+  return { host: true, jobs: true, identity: true, streams: true, sealed: true, daemon: true };
 }

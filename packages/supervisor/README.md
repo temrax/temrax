@@ -52,8 +52,9 @@ keeper. A detached descendant still prevents replacement. Work launched independ
 LaunchServices or another launchd service is outside this tree.
 
 After keeper loss, the supervisor leaves survivors alone. It reports `crash-cleanup` only
-when the kernel proves the bound coalition empty or absent on the same boot. Until then
-the directory stays occupied. A cleanup supplies no exit status or successful test result.
+when the kernel proves the exact coalition observed during the keeper's lifetime empty
+or absent on the same boot. If the client missed the binding or it changed, the job stays
+unconfirmed and the directory stays occupied. A cleanup supplies no exit status or successful test result.
 The [mechanism and limits](../../docs/delivery/macos-process-proof.md) include two undocumented
 kernel queries and a PID reuse window during cancellation. Platform qualification is pending.
 

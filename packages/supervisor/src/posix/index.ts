@@ -1,11 +1,20 @@
-import { connectIO, firstErrorBytes } from '../io.ts';
+import { connectIO, firstErrorBytes, runEnvironment } from '../io.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
-import { callCause, classifyHelper, LaunchUnconfirmed, recordFirstCause } from '../helper.ts';
+import {
+  callCause,
+  classifyHelper,
+  HelperFailure,
+  LaunchUnconfirmed,
+  recordFirstCause,
+} from '../helper.ts';
+import { prepareDarwin } from '../darwin/provision.ts';
+import { openChannel } from '../darwin/channel.ts';
+import { bootstrap } from '../darwin/launch.ts';
 import { posixBuilder, prepare } from './compiler.ts';
 import { checkedHelper } from '../artifact.ts';
 import type { HelperArtifact } from '../artifact.ts';
@@ -45,13 +54,63 @@ export async function start(
   // only come from a request that has no reservation.
   const earlier = replayed(slot, command, requestId, timeout);
   if (earlier !== undefined) return earlier;
-  const artifact = prepare();
+  const desktop = process.platform === 'darwin' ? prepareDarwin() : undefined;
+  const artifact = desktop?.artifact ?? prepare();
   const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
   if (!launch) return ticket;
   try {
+    if (desktop) return await launchDesktop(desktop, ticket, command, timeout);
     return await launchReserved(artifact, ticket, command, timeout);
   } catch (error) {
     throw new LaunchUnconfirmed(ticket, error);
+  }
+}
+
+async function launchDesktop(
+  host: ReturnType<typeof prepareDarwin>,
+  ticket: Ticket,
+  command: Command,
+  timeout: number,
+) {
+  const folder = directory(ticket);
+  const since = Date.now();
+  let io: Awaited<ReturnType<typeof openChannel>> | undefined;
+  try {
+    io = await openChannel(ticket.token, command, command.env ?? runEnvironment({}));
+    bootstrap(host, folder, ticket, (command.capture ? 'stream:' : '') + timeout, io.path);
+    const deadline = Date.now() + 15000;
+    do {
+      const state = inspect(ticket);
+      if ('root' in state && state.root) return ticket;
+      if (state.state === 'launch-failed' || state.state === 'crash-cleanup') break;
+      await delay(15);
+    } while (Date.now() < deadline);
+    throw new Error('macos-launch-unconfirmed');
+  } catch (error) {
+    // A missing reply is not a failed launch. Compete for the same exclusive
+    // record as the keeper, then read the winner. Never submit a second job.
+    try {
+      seal(folder, ticket.token);
+    } catch {
+      /* Inspection still decides. */
+    }
+    const state = inspect(ticket);
+    if ('root' in state && state.root) return ticket;
+    io?.abort();
+    const failure =
+      error instanceof HelperFailure
+        ? error
+        : classifyHelper(
+            callCause(
+              'keeper',
+              host.artifact.path,
+              { error },
+              error instanceof Error ? error.message : null,
+            ),
+            since,
+          );
+    recordFirstCause(folder, failure.record);
+    throw failure;
   }
 }
 
