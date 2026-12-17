@@ -549,3 +549,44 @@ test('run releases its hold on every path after the acquisition, an unexpected f
   const record = JSON.parse(readFileSync(join(location, 'state.json'), 'utf8'));
   assert.deepEqual([record.load, record.window], [[], null]);
 });
+
+test('an interrupted slot run cancels through the API and restores both listeners', async (t) => {
+  const world = makeWorld(t);
+  const latch = join(world.root, 'waiting');
+  const started = join(world.root, 'started');
+  writeFileSync(latch, '');
+  const signals = ['SIGINT', 'SIGTERM'] as const;
+  const listeners = () => signals.map((signal) => process.listeners(signal));
+  const before = listeners();
+  const running = slot(
+    world,
+    'run',
+    '--cwd',
+    world.root,
+    '--',
+    node,
+    '-e',
+    "require('node:fs').writeFileSync(" + JSON.stringify(started) + ", '');" + gated(latch)[2],
+  );
+  try {
+    await until(async () => existsSync(started));
+    // Only notify the client. The test runner also listens for process signals on Linux.
+    for (const [i, signal] of signals.entries()) {
+      const added = process.listeners(signal).filter((listener) => !before[i]!.includes(listener));
+      assert.equal(added.length, 1);
+      added[0]!(signal);
+    }
+    const outcome = await running;
+    assert.equal(outcome.exit, EXIT.domainBlocked);
+    assert.equal((outcome.line.run as { cancel: string }).cancel, 'requested');
+    assert.equal(outcome.line.released, true);
+    assert.deepEqual((await slot(world, 'status')).line.holds, []);
+  } finally {
+    rmSync(latch, { force: true });
+    await running;
+  }
+  assert.deepEqual(listeners(), before);
+  const next = await slot(world, 'run', '--cwd', world.root, '--', ...print('ready'));
+  assert.equal(next.exit, EXIT.passed);
+  assert.deepEqual(listeners(), before);
+});

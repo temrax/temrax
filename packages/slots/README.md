@@ -102,9 +102,9 @@ leases, never persisted).
   holder ended, or the operator releases it. Every other way to end a protected run through this
   package refuses while the run has no confirmed end: `release` and a second `run` (`run_active`),
   `reap` (`holder_living` or `run_unconfirmed`), the operator release (`run_active` while the
-  supervisor still works on the job). Calls below the package (the supervisor's own functions, operating-system
-  kill commands) are outside the slot API; agents' kill commands are refused by the client hook of
-  a later phase.
+  supervisor still works on the job). While a command holds its slot, the CLI routes received
+  interrupts and termination requests through this API. Direct operating-system kills and
+  calls to the supervisor below this API remain outside its control.
 - `reap()` is the release after a crash (REQ-SLOTS-001); the operator release below is its
   operator-confirmed form for one hold and has the same precondition (the holder proven ended). It
   releases a hold only when the
@@ -128,7 +128,7 @@ leases, never persisted).
   `holder_unknown` unless the supervisor proves the holder ended; and `run_active` for every
   other state of the hold's job: running, reserved, stop requested, an unconfirmed end whose
   helper may still work (a failed output reader, an identity the operating system did not
-  answer, records that do not fit), and a job whose records the supervisor cannot read at all. A
+  answer, records that do not fit), and unreadable job records without a matching saved end. A
   job directory counts as absent only when the operating system says that it does not exist; a
   lookup that fails otherwise (no access, no folder) is a job whose records cannot be read.
   `cancel` ends a job the supervisor still works on. Otherwise it first hands the entry
@@ -142,9 +142,12 @@ leases, never persisted).
   first makes the answer `not_held`, so the log names attempts and the answer names the outcome.
   The job directory of a job whose end is not confirmed stays. Before calling it, the operator
   confirms through the operating system that no process of the job remains, or that what an
-  unconfirmed lease made was removed. A hold whose job records the supervisor cannot read, or
-  whose job reports a failed output reader, keeps its slot: no path of this package can show
-  that its job ended.
+  unconfirmed lease made was removed.
+- A damaged job record can otherwise strand a slot after the holder has died. On a terminal
+  answer the slot API saves the end for that acquisition, generation and token. Only after
+  the holder is proven dead may recovery use this evidence for an unreadable job. A missing
+  or mismatched end, a newer generation or a failed output reader still blocks recovery.
+  This evidence neither cancels a job nor proves the end of any lease.
 - `status()` reads the record and asks the supervisor about each holder and contender; it writes
   nothing. It answers `revision`, `holds` (acquisition, entry, label, slots, holder, `holderState`
   `living`, `ended` or `unknown`, times, `running`, cancel request), `waiting` (acquisition, label,
@@ -168,7 +171,9 @@ The state location is `slotStateLocation(stateRoot, stateDir)` =
 
 The job directories of protected runs are `<stateRoot>/execution/<stateDir>.jobs/<acquisition>`
 (a state folder name never holds a dot), apart from the state location and from the CLI's job
-directories; `<…>.jobs/identity` holds the supervisor's Windows helper for identity questions. On
+directories. An `ended-N` file in a job directory records the acquisition, generation and token
+after the supervisor confirmed the end. Missing, partial or mismatched files grant nothing.
+`<…>.jobs/identity` holds the supervisor's Windows helper for identity questions. On
 Windows the supervisor builds its helper only in folders that no one but the user may write, so the
 state root must be such a folder (as the CLI's state folder below the user's home is).
 
