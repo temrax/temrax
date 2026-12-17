@@ -11,8 +11,13 @@ then let a replacement run.
 
 ## Reproduce the observation
 
-On macOS, run `node scripts/macos-proof/run.ts`. It compiles `probe.c` and `keeper.c` with the
-host's `cc` into a temporary folder for this proof only. It then measures the facts below, runs
+On macOS, run `node scripts/macos-proof/run.ts`. The system compiler builds the probe.
+The proof builds the keeper in a temporary folder with the pinned cross compiler used for Linux.
+It checks the architecture's SHA-256 and asks macOS to verify the ad-hoc signature before
+packing and again after npm installation. It never signs a different local copy to fix a failed
+build. This exercises the build tools and the prototype. Product qualification remains separate.
+
+The proof then measures the facts below, runs
 every case on both mechanisms and prints one JSON document. It exits 1 when the coalition keeper
 misses the oracle or a replacement rule at any checkpoint, leaves an oracle checkpoint unobserved
 or a replacement rule untested, confirms an end while a job process lives, fails a case or a
@@ -44,7 +49,8 @@ The script needs npm and the system compiler. It installs a disposable tarball f
 URL without running install scripts. The hosted run also checks a file installed from the public
 registry (`@temrax/supervisor@0.9.0`) in a separate folder. The registry file is a control for
 Internet delivery. It contains JavaScript. Only the local tarball contains the native proof keeper.
-Before packing, the proof adds an ad-hoc signature when the linker did not sign the keeper.
+The linker signs both targets ad hoc with an empty entitlement dictionary. Either digest mismatch
+stops the proof, including a change in the other architecture's bytes.
 The quarantine control is a separate marked file. No attribute of the installed keeper is cleared.
 
 A separate process samples on-screen window numbers about every 100 ms, starting before the first
@@ -198,7 +204,7 @@ Rejected:
 
 macOS 26 on Apple Silicon or Intel (measured), a logged-in user session with a launchd `gui`
 domain and a native keeper. Administrator rights, a change to system integrity protection and an
-entitlement are not needed. The proof compiles its programs with the runner's `cc`. Normal
+entitlement are not needed. Only the independent probe uses the runner's `cc`. Normal
 operation without a local compiler means shipping the keeper built. Apple Silicon runs only signed
 code (the linker signs ad hoc), and a quarantined download also meets Gatekeeper.
 

@@ -35,15 +35,11 @@ export async function installedKeeper(folder: string, compiled: string) {
     join(source, 'package.json'),
     JSON.stringify({ name, version: '0.0.0', private: true, bin: 'keeper' }),
   );
-  const linkerSigned = system('/usr/bin/codesign', ['--verify', compiled]).status === 0;
-  // The Intel linker can leave the file unsigned. Use an ad-hoc signature for both trials.
-  if (!linkerSigned) {
-    assert.equal(
-      system('/usr/bin/codesign', ['--sign', '-', '--timestamp=none', compiled]).status,
-      0,
-      'could not sign the disposable keeper',
-    );
-  }
+  assert.equal(
+    system('/usr/bin/codesign', ['--verify', '--strict', compiled]).status,
+    0,
+    'invalid signature before packing',
+  );
   copyFileSync(compiled, join(source, 'keeper'));
   writeFileSync(join(consumer, 'package.json'), '{"private":true}');
   const env = {
@@ -82,6 +78,10 @@ export async function installedKeeper(folder: string, compiled: string) {
   const signature = system('/usr/bin/codesign', ['-dv', keeper]);
   const verified = system('/usr/bin/codesign', ['--verify', '--strict', keeper]).status === 0;
 
+  assert.ok(verified, 'invalid installed signature');
+  assert.equal(signature.status, 0);
+  assert.match(signature.stderr, /Signature=adhoc/);
+
   // A loopback URL alone cannot speak for downloads from the public npm registry.
   // In hosted CI check an existing release in a separate consumer, without executing it.
   let registryQuarantine: boolean | null = null;
@@ -104,8 +104,8 @@ export async function installedKeeper(folder: string, compiled: string) {
       fileQuarantine,
       packageQuarantine: quarantined(pkg),
       registryQuarantine,
-      linkerSigned,
-      adHoc: signature.stderr.includes('Signature=adhoc'),
+      linkerSigned: true,
+      adHoc: true,
       verified,
     },
   };

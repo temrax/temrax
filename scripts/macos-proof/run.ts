@@ -3,11 +3,13 @@
 // the coalition mechanism misses the oracle or a replacement rule at any checkpoint, leaves an
 // oracle checkpoint unobserved or a rule untested, or fails a control; the process-group baseline
 // is measured to show where it fails and never decides the exit code.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zigCompiler } from '../linux-keeper.ts';
+import { buildDarwinKeepers } from '../macos-keeper.ts';
 import { runCases } from './cases.ts';
-import { compile, measureFacts } from './facts.ts';
+import { compileProbe, measureFacts } from './facts.ts';
 import { installedKeeper } from './install.ts';
 import { observeNotices } from './notices.ts';
 import type { Tools } from './supervision.ts';
@@ -16,11 +18,19 @@ const folder = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-macos-pro
 let failed = true;
 let stop: Awaited<ReturnType<typeof observeNotices>> | undefined;
 try {
-  const helper = compile(folder, 'probe');
-  const { keeper, observation: installation } = await installedKeeper(
+  if (process.arch !== 'arm64' && process.arch !== 'x64')
+    throw new Error('Unsupported proof architecture');
+  const helper = compileProbe(folder);
+  const builds = buildDarwinKeepers(
+    await zigCompiler(folder),
     folder,
-    compile(folder, 'keeper'),
+    readFileSync(new URL('./keeper.c', import.meta.url), 'utf8'),
+    {
+      x64: 'b8b2f88a456cd00b67020390c54a9338c3679a03b3b63d3de5e6416e48ae74b9',
+      arm64: 'fff8415211bce2c4c529ea0f9a38b6a726bad89bf7f9c1422536a143a2e4b9cd',
+    },
   );
+  const { keeper, observation: installation } = await installedKeeper(folder, builds[process.arch]);
   stop = await observeNotices(folder);
   const facts = await measureFacts(folder, helper);
   const launchd = facts.launchd as { domain?: string; freshCoalition?: boolean };
