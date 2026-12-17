@@ -1240,7 +1240,10 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       decided,
       sessions: collected.sessions,
       filePlaces: collected.filePlaces,
-      primary: 'evidence' in config && config.evidence.git.contractRef ? worktrees[0] : undefined,
+      primary:
+        !team || ('evidence' in config && config.evidence.git.contractRef)
+          ? worktrees[0]
+          : undefined,
       roots,
     },
     workResults: collected.workResults,
@@ -1260,6 +1263,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const measurements = account ? new Map<string, UsageMeasurement>() : undefined;
   const analysis = analyze(
     {
+      singleUser: !team,
       history,
       journalLines: selected.lines,
       attribution: attributeUsage(selected.lines),

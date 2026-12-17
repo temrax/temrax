@@ -498,3 +498,52 @@ test('one report keeps role prices and measured clocks independent across replay
     result.deliveries.map((d) => [d.time, d.coverage]),
   );
 });
+
+test('a single-user opening needs one visit and a complete timeline of the exact landing', () => {
+  const delivery = 'A';
+  const commit = 'a'.repeat(40);
+  const merge = { delivery, commit, tree: 'b'.repeat(40), mergedAt: at(3), pullRequest: 41 };
+  const digest = sha256('41\n' + commit);
+  const adapter = 'github-pull';
+  const source = (kind: string, place: string, second: number) => ({
+    adapter,
+    context: { delivery },
+    at: at(second),
+    eventId: sha256([adapter, digest, kind, place].join('\n')),
+  });
+  const span = 'pr-41-opened';
+  const edge = (edge: 'start' | 'end', second: number) =>
+    event(
+      'time_span',
+      { span, edge, phase: 'opened_to_merge', activity: 'work', waitReason: null },
+      source('time_span', span + '-' + edge, second),
+    );
+  const landing = event('merge', { delivery, commit }, source('merge', 'landing', 10));
+  const observed = [first, place(first), ...responses, landing, edge('start', 0)];
+  const complete = [...observed, edge('end', 10)];
+  const bill = (items: ObserverEvent[], singleUser = true, record = merge) => {
+    const { lines, refused } = journalLines(null, items, at(1000), false);
+    assert.equal(refused, 0);
+    return (
+      analyze({
+        journalLines: lines,
+        singleUser,
+        attribution: { attributed: [], ambiguous: [] },
+        deliveries: [{ delivery, merges: [record] }],
+        predicate: { id: 'toy', judge: () => ({ checked: true, reasons: [] }) },
+        catalog,
+        expectedSources: [],
+      }).deliveries[0]!.costByPart.architect?.maxNano ?? null
+    );
+  };
+  // The end is exclusive and the committer timestamp is not the platform merge.
+  assert.equal(bill(complete), 7_000_000_000n);
+  assert.equal(bill(complete, false), null);
+  assert.equal(bill(complete, true, { ...merge, commit: 'c'.repeat(40) }), null);
+  assert.equal(bill(complete, true, { ...merge, pullRequest: 42 }), null);
+  assert.equal(bill(observed), null);
+  assert.equal(bill([...observed, edge('end', 11)]), null);
+  assert.equal(bill(complete.filter((e) => e !== complete[1])), null);
+  const other = usage(-2, 0, sha256('other'));
+  assert.equal(bill([...complete, other, place(other), usage(3, 0, sha256('other'))]), null);
+});
