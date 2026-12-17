@@ -8,7 +8,19 @@ import { actingAccount } from '@temrax/core/vcs';
 import { githubAppVcs, type GitHubAppVcsOptions } from '../src/index.ts';
 import { memoryReports, pullAnswer, REPOSITORY } from './support/world.ts';
 
-const installation = { id: 75, app_id: 38, app_slug: 'example-dev', suspended_at: null };
+type InstallationRecord = {
+  id: number;
+  app_id: number;
+  app_slug: string;
+  suspended_at: string | null;
+};
+
+const installation: InstallationRecord = {
+  id: 75,
+  app_id: 38,
+  app_slug: 'example-dev',
+  suspended_at: null,
+};
 const token = 'invented.installation-value';
 const issued = { token, expires_at: '2026-05-02T11:00:00Z' };
 const now = () => new Date('2026-05-02T10:00:00Z');
@@ -77,7 +89,12 @@ test('only the repository installation authenticated by this app can name the de
   assert.ok(valid(match[2]!));
   assert.ok(!valid(Buffer.from(JSON.stringify({ ...claims, iss: '39' })).toString('base64url')));
 
-  for (const mutation of [{ app_id: 39 }, { app_slug: 'typed[bot]' }, { id: 0 }]) {
+  for (const mutation of [
+    { app_id: 39 },
+    { app_slug: 'typed[bot]' },
+    { id: 0 },
+    { suspended_at: '2026-05-02T09:00:00Z' },
+  ]) {
     calls.length = 0;
     lookup = { ...installation, ...mutation };
     await assert.rejects(githubAppVcs(options), { reason: 'invalid_record' });
