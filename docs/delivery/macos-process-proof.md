@@ -9,6 +9,13 @@ caller. On Apple Silicon and Intel the coalition keeper met the contract-only or
 a cancellation, excludes the observed outcome of the same cancellation. The process-group baseline reported a confirmed end while a daemon lived and
 then let a replacement run.
 
+## Native component checks
+
+Test the native keeper separately from the mechanism comparison. Use the system probe and
+the process table for the expected identities and living descendants. A process outside its
+original process group still blocks an end receipt. Check both output channels, the refusal of a
+shared coalition and the exclusive launch seal before using the keeper in the host adapter.
+
 ## Reproduce the observation
 
 On macOS, run `node scripts/macos-proof/run.ts`. The system compiler builds the probe.

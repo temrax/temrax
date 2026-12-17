@@ -11,6 +11,7 @@ import { buildDarwinKeepers } from '../macos-keeper.ts';
 import { runCases } from './cases.ts';
 import { compileProbe, measureFacts } from './facts.ts';
 import { installedKeeper } from './install.ts';
+import { checkNative } from './native.ts';
 import { observeNotices } from './notices.ts';
 import type { Tools } from './supervision.ts';
 
@@ -21,8 +22,10 @@ try {
   if (process.arch !== 'arm64' && process.arch !== 'x64')
     throw new Error('Unsupported proof architecture');
   const helper = compileProbe(folder);
+  const compiler = await zigCompiler(folder);
+  const native = await checkNative(compiler, folder, helper, process.arch);
   const builds = buildDarwinKeepers(
-    await zigCompiler(folder),
+    compiler,
     folder,
     readFileSync(new URL('./keeper.c', import.meta.url), 'utf8'),
     {
@@ -69,6 +72,7 @@ try {
           ? 'coalition mechanism missed the oracle'
           : 'coalition mechanism met the oracle',
         installation,
+        native,
         notices,
         facts,
         cases: { coalition, group },
