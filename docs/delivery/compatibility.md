@@ -17,8 +17,17 @@ report a gap when reading it for measurement.
 
 ## Commands and options
 
-The following invocations and their listed flags are **stable**. Read each row after
-`temrax`. No arguments, `help` and `--help` print usage. Use the
+The **stable** single-user path is `temrax init` on the trusted default branch and
+`temrax deliver` in the ready pull request's checkout. Both work without flags.
+The agent obtains the base and head from the same GitHub project, runs verification
+and supplies the evidence to the gate. Missing or conflicting evidence stops delivery.
+No arguments, `help` and `--help` print usage.
+
+### Expert commands
+
+The following commands and flags are **experimental**. The [assisted trials](client-runs.md)
+exercised specific review, verification and gate invocations. They did not qualify the
+full set of combinations. Read each row after `temrax`. Use the
 [CLI manual](../../packages/cli/README.md) for values, defaults, required inputs
 and combinations. The groups below save repetition. For example, `doctor`
 accepts the Clients flags. Only `route` and `review run` also accept `--agy`.
