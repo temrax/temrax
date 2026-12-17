@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node scripts/bootstrap-hooks.ts --antigravity-hook"
+        "command": "node -e \"const path=require('node:path'); function root(dir){if(!path.isAbsolute(dir)||(process.platform==='win32'&&path.parse(dir).root.length===1))throw Error(); return path.resolve(dir)} try{const {hookEventName,cwd,workspacePaths}=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if(hookEventName!=='SessionStart'||!Array.isArray(workspacePaths)||workspacePaths.length!==1||root(cwd)!==root(workspacePaths[0]))throw Error(); const output=require('node:child_process').execFileSync(process.execPath,['scripts/bootstrap-hooks.ts','--antigravity-hook'],{cwd:root(cwd),stdio:['ignore','pipe','ignore']}); console.log(JSON.stringify(JSON.parse(output)))}catch{console.log(JSON.stringify({injectSteps:[{systemMessage:{systemMessage:'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.'}}]}))}\""
       }
     ]
   }
