@@ -1,6 +1,6 @@
 # Supervisor adapters
 
-Import the Linux/WSL implementation from `@temrax/supervisor/posix`, or the existing Windows
+Import the Linux/WSL and macOS implementation from `@temrax/supervisor/posix`, or the existing Windows
 implementation from `@temrax/supervisor/windows`. Both expose `start`, `inspect`, `cancel`,
 `reap` and `recover`, with the same ticket and state shape.
 
@@ -17,11 +17,11 @@ const ticket = await start(
 );
 ```
 
-The POSIX adapter requires Linux procfs and subreaper support. The npm package includes
+On Linux the adapter requires procfs and subreaper support. The npm package includes
 static musl keepers for x64 and arm64. No local compiler, headers, administrator rights
 or service installation are needed. WSL2 must have Windows interop disabled:
 Windows processes launched through interop cannot be contained by the Linux kernel. WSL1 and
-other POSIX kernels refuse before reservation. The environment must stay configured for Linux
+POSIX kernels other than Linux and macOS refuse before reservation. The environment must stay configured for Linux
 workloads throughout the job.
 
 The first argument is the supervisor's job directory (parameter `slot` in the code): the folder
@@ -37,13 +37,25 @@ completion blocks a new request. A restarted client calls `recover(jobDirectory)
 The POSIX default deadline is one hour; positive integer milliseconds up to 2147483647 are
 accepted. This optional field is specific to the POSIX command.
 
-A detached helper keeps the process tree and output reader across client restarts. Completion
+On Linux a detached helper keeps the process tree and output reader across client restarts. Completion
 requires no remaining descendants and pipe EOF. A helper crash without a receipt remains
 `unconfirmed`, even after reboot; there is no automatic Linux `crash-cleanup` result. Root
 identity uses PID and `boot-id:start-ticks`; a signalled root reports 128 plus its signal number.
 The output file in the generation directory contains combined stdout/stderr. A storage error
 still drains output and reports it incomplete. Paths and arguments must have lossless UTF-8
 representations; unsupported native names and ill-formed Unicode refuse rather than normalize.
+
+On macOS each job gets a one-shot launchd service in the logged-in user's GUI domain.
+The command, environment and input travel over a private socket. The keeper waits for the
+root's exit status, both output pipes to close and its resource coalition to hold only the
+keeper. A detached descendant still prevents replacement. Work launched independently by
+LaunchServices or another launchd service is outside this tree.
+
+After keeper loss, the supervisor leaves survivors alone. It reports `crash-cleanup` only
+when the kernel proves the bound coalition empty or absent on the same boot. Until then
+the directory stays occupied. A cleanup supplies no exit status or successful test result.
+The [mechanism and limits](../../docs/delivery/macos-process-proof.md) include two undocumented
+kernel queries and a PID reuse window during cancellation. Platform qualification is pending.
 
 See the [design](../../docs/delivery/posix-job-containment.md) and the OS acceptance cases in
 `test/posix.test.ts`. Checkout-wide slot scheduling is a consumer responsibility; this adapter
@@ -52,9 +64,10 @@ retains the existing per-job ownership model.
 ## The host's supervisor and process identity
 
 The `./host` entry exports `hostSupervisor` (`start`, `inspect`, `cancel`, `recover` of this
-platform: Windows, or Linux including WSL 2), `terminalStates` (`confirmed-end`, `launch-failed`,
+platform: Windows, Linux including WSL 2, or macOS), `terminalStates` (`confirmed-end`, `launch-failed`,
 `crash-cleanup`) and `identityProbe()`. The probe gives the calling process's
-identity as the supervisor records it (Windows: creation time; Linux: `<boot id>:<start ticks>`)
+identity as the supervisor records it (Windows: creation time; Linux: `<boot id>:<start ticks>`,
+macOS: `<boot session>:<unique process ID>`)
 and answers for a recorded identity `living`, `ended` (the operating system proves the process
 gone, its PID free or held by another start) or `unknown` (anything not proven, an identity of the
 other platform's form included). On Windows the probe runs the current helper version from the
@@ -66,7 +79,7 @@ command cannot receive. The slots package uses this entry and never branches on 
 ## Helper failures
 
 Each platform runs a helper of its own (Windows: `keeper.py` on the `python.exe` of the pinned
-CPython embeddable runtime, below; Linux: the selected keeper). A helper call that does not
+CPython embeddable runtime, below, Linux or macOS: the selected keeper). A helper call that does not
 start or gives no usable answer keeps what Node and the operating system reported, unchanged: the
 call (`birth`, `identity`, `seal`, `cleanup`, `stream`, `file`, `keeper`, or a provisioning step
 `provision`, `owner`, `owner-check`, `compiler`, `compile`, `verify`),
@@ -100,7 +113,7 @@ as context only.
 The helper is one versioned artifact per user and platform variant. The helper store is the
 folder `TEMRAX_HELPER_STORE` names (an absolute, normalized path) or `.temrax/helpers` in the
 user's home folder; tests give each test process a store of its own. Below it one folder per
-variant (`win32-x64-python`, `linux-x64`, `linux-arm64`) holds one folder per version, with the
+variant (`win32-x64-python`, `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) holds one folder per version, with the
 version's digest in `sha256`.
 
 - **Windows (record 0017, amendment of 2026-12-06).** The keeper is `keeper.py`, run by the
@@ -117,8 +130,7 @@ version's digest in `sha256`.
   only step that downloads it.
 - **macOS.** The optional platform package supplies a signed keeper for Apple Silicon or
   Intel. Diagnosis checks the file against the architecture pin, the logged-in desktop and
-  both kernel coalition queries. A failed check blocks use. A passed preflight alone does
-  not qualify the host or enable job submission.
+  both kernel coalition queries. A failed check blocks use. Each new launch runs this check before reservation.
 - **Linux.** The release pins each executable's SHA-256 in `src/posix/linux-pins.ts`.
   Even with a cached copy, a missing or changed installed file refuses a new job before
   reservation. Only contributors running TypeScript directly build from source with
@@ -167,7 +179,7 @@ and UTF-8 `input`, returns separate stdout/stderr, and waits for the platform's
 confirmed-end evidence. A deadline or abort requests tree cancellation first.
 Output is bounded to 32 MiB; overflow cancels the tree and refuses incomplete output.
 
-On Linux the keeper passes stdout and stderr on separately, each under back-pressure. It never
+On Linux and macOS the keeper passes stdout and stderr on separately, each under back-pressure. It never
 blocks on a write: bytes the caller has not taken yet stay held in the keeper, which then reads no
 more of that stream, so the workload waits on its own write until the caller reads on. However
 slowly the caller reads, the output of a job that ends by itself arrives whole, byte for byte, and
