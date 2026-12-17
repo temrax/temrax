@@ -313,7 +313,7 @@ const ROWS: readonly Row[] = [
   },
 ];
 
-test('select: one row per rule', () => {
+test('rules: each changed path selects the expected jobs and tests', () => {
   for (const row of ROWS) {
     const selection = select(row.changes, TOY);
     const jobs = OBLIGATIONS.filter((name) => selection.jobs[name]);
@@ -328,7 +328,7 @@ test('select: one row per rule', () => {
   }
 });
 
-test('Windows matrix oracle: follow the installer inputs, independent of its callers', () => {
+test('rules: the Windows matrix follows installer inputs independently of its callers', () => {
   const keeper = 'scripts/keeper-runtime.ts';
   const caller = 'scripts/release.ts';
   const checker = 'scripts/release-workflows.ts';
@@ -375,7 +375,7 @@ test('Windows matrix oracle: follow the installer inputs, independent of its cal
   assert.equal(matrix(['packages/router/src/router.ts'], pin), true);
 });
 
-test('select: a tree it cannot read, or an explicit test that does not exist, runs broad', () => {
+test('rules: unreadable trees and missing explicit tests select broadly', () => {
   const unreadable: RepositoryTree = {
     files: TOY.files,
     read: () => {
@@ -400,7 +400,7 @@ test('select: a tree it cannot read, or an explicit test that does not exist, ru
   assert.equal(select(['docs/notes.md'], spaced).jobs['test-part'], true);
 });
 
-test('referencesOf: relative words, root words, package words and folder words', () => {
+test('rules: referencesOf recognizes relative, root, package and folder references', () => {
   const names = (file: string, text: string) =>
     referencesOf(file, text).map((reference) => `${reference.path}${reference.folder ? '/' : ''}`);
   assert.deepEqual(names('test/a.test.mjs', "'../docs/glossary.md'"), [
@@ -421,11 +421,14 @@ test('referencesOf: relative words, root words, package words and folder words',
 
 // ---- Guards against the real repository ------------------------------------------------------
 
-const TRACKED = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
-  .split('\0')
-  .filter(Boolean);
+// Only the real-tree checks need Git. Share one index read and propagate failures to the tests.
+let tracked: readonly string[] | undefined;
 const REAL: RepositoryTree = {
-  files: TRACKED,
+  get files() {
+    return (tracked ??= execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean));
+  },
   read: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
 };
 
@@ -441,7 +444,7 @@ test('guard: every selectable WSL test naming the compiler binary is accounted f
   ]);
   const binary = /\bbin[\\/]+tsc\b|['"`]bin['"`]\s*,\s*['"`]tsc['"`]/u;
   const resolves = /\bresolve\(\s*['"`]typescript\/|typescript\/unstable\//u;
-  for (const file of TRACKED) {
+  for (const file of REAL.files) {
     if (!isRunnableTest(file) || !/^(?:packages\/[^/]+|scripts)\/test\//u.test(file)) continue;
     const text = REAL.read(file);
     if (!resolves.test(text)) {
@@ -455,7 +458,7 @@ test('guard: every selectable WSL test naming the compiler binary is accounted f
 
 test('guard: every test the rows name exists and runs in the suite', () => {
   for (const file of [...DOCUMENT_CONTRACTS.flatMap((row) => row.tests), ...PACKAGING_TESTS]) {
-    assert.ok(TRACKED.includes(file), file);
+    assert.ok(REAL.files.includes(file), file);
     assert.ok(isRunnableTest(file), file);
   }
 });
@@ -469,7 +472,7 @@ test('guard: every repository path ci.yml runs is broad, a package path, a test 
   const named = new Set(
     referencesOf('.github/workflows/ci.yml', text)
       .map((reference) => reference.path)
-      .filter((name) => TRACKED.some((file) => file === name || file.startsWith(`${name}/`))),
+      .filter((name) => REAL.files.some((file) => file === name || file.startsWith(`${name}/`))),
   );
   assert.ok(named.has('scripts/keeper-runtime.ts'), 'the guard reads ci.yml');
   for (const name of named) {
@@ -479,10 +482,10 @@ test('guard: every repository path ci.yml runs is broad, a package path, a test 
       name.startsWith('packages/') ||
       isRunnableTest(name) ||
       // A test pattern's folder: the files below it are tests and their support.
-      (TRACKED.some((file) => file.startsWith(`${name}/`)) &&
-        TRACKED.filter((file) => file.startsWith(`${name}/`)).every(
-          (file) => file.startsWith('test/') || file.includes('/test/'),
-        )) ||
+      (REAL.files.some((file) => file.startsWith(`${name}/`)) &&
+        REAL.files
+          .filter((file) => file.startsWith(`${name}/`))
+          .every((file) => file.startsWith('test/') || file.includes('/test/'))) ||
       JOB_INPUTS.some((row) =>
         row.paths.endsWith('/') ? `${name}/`.startsWith(row.paths) : name === row.paths,
       );
@@ -496,9 +499,9 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
       name: string;
       dependencies?: Record<string, string>;
     };
-  const folders = TRACKED.filter((file) => /^packages\/[^/]+\/package\.json$/.test(file)).map(
-    (file) => file.split('/')[1] ?? '',
-  );
+  const folders = REAL.files
+    .filter((file) => /^packages\/[^/]+\/package\.json$/.test(file))
+    .map((file) => file.split('/')[1] ?? '');
   const folderOf = new Map(folders.map((folder) => [manifest(folder).name, folder]));
   const dependenciesOf = (folder: string) =>
     Object.keys(manifest(folder).dependencies ?? {})
@@ -506,7 +509,7 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
       .filter((name): name is string => name !== undefined);
   const needed = new Set<string>(['resources']);
   // The packages the Docker tests import, by package name or by a relative path.
-  const dockerTests = TRACKED.filter(
+  const dockerTests = REAL.files.filter(
     (file) =>
       file.startsWith('packages/resources/test/') ||
       file === 'packages/bench/test/resources-docker.test.ts',
@@ -516,7 +519,7 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
     for (const [, name] of text.matchAll(/from '(@temrax\/[^/']+)/g))
       needed.add(folderOf.get(name ?? '') ?? `unknown ${name}`);
     for (const reference of referencesOf(file, text))
-      if (/^packages\/[^/]+\//.test(reference.path) && TRACKED.includes(reference.path))
+      if (/^packages\/[^/]+\//.test(reference.path) && REAL.files.includes(reference.path))
         needed.add(reference.path.split('/')[1] ?? '');
   }
   for (const folder of [...needed])
@@ -574,7 +577,7 @@ test('guard: every test of the tree that runs the hooks or gitleaks is a gitleak
   // Running the hook entry, gitleaks itself, or the hooks' sandbox that commits through them.
   const runsHooks =
     /temrax-hook\.ts|requireGitleaks|gitleaks must be on PATH|githooks\/test\/sandbox|'gitleaks'/;
-  const found = TRACKED.filter(
+  const found = REAL.files.filter(
     (file) =>
       /\.test\.(?:ts|mjs)$/.test(file) &&
       file !== 'scripts/test/ci-select.test.ts' &&
@@ -591,7 +594,7 @@ test('guard: every test of the tree that runs the hooks or gitleaks is a gitleak
 test('guard: every test-side file that lists the repository is a repository reader or names what it lists', () => {
   const readers = new Set(REPOSITORY_READERS.map((row) => row.test));
   const found: string[] = [];
-  for (const file of TRACKED) {
+  for (const file of REAL.files) {
     if (!(file.startsWith('test/') || file.includes('/test/')) || !/\.(?:[cm]?[jt]s)$/.test(file))
       continue;
     const text = readFileSync(path.join(ROOT, file), 'utf8');
