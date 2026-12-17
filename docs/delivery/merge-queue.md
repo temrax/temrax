@@ -55,6 +55,10 @@ admission check. Each plan belongs to its own event and commit.
 
 ### Local selection before queueing
 
+A worker without Git can check the selection rules on an invented tree with
+`node --test --test-name-pattern="^rules:" scripts/test/ci-select.test.ts`.
+The unfiltered suite also checks the tracked files and requires Git.
+
 Use `node scripts/ci/local-selection.ts` in a clean package worktree when a local
 reproduction is useful. The result cannot satisfy the server's checks. See the
 [delivery rules](../../AGENTS.md#delivery) for the conditions on a submission.
