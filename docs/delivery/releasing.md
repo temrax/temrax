@@ -21,6 +21,10 @@ python.org and checked against the archive's pinned SHA-256, and every runtime f
 are checked against their pins before packing and again in the packed tarball. A platform package
 without pins is refused.
 
+For a macOS platform package the packer checks `os`, `cpu` and the target-specific SHA-256 of
+`dist/keeper` before and after packing. It builds the signed file from source with the pinned
+keeper toolchain. The Windows install proof excludes packages for other operating systems.
+
 Every shipped manifest names the licence `Apache-2.0`, the repository with its package folder (npm
 provenance requires the exact repository URL), the supported Node range and public access.
 
