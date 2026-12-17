@@ -28,6 +28,33 @@ living job process counts as a violation. A replacement counts as run only by th
 process writes. A replacement rule counts as met only when an attempt exercised it: an attempt
 that finds the job already ended leaves the rule untested at that checkpoint.
 
+## Installation and background notices
+
+The proof measures two costs of the mechanism before any adapter ships. A quarantine flag can
+prevent the first launch. A notification for every transient job would interrupt ordinary work.
+Use the same user session for both measurements. Keep the downloaded file unchanged, check
+its bytes and signature before starting it, then run the original cases with that installed copy.
+
+Report the number of transient jobs, visible Notification Center windows and the observation
+interval. A window is a signal to investigate. No window observed in a hosted session leaves
+the question open for a standard account with system integrity protection enabled. The proof
+does not change notification settings or request screen recording.
+
+The script needs npm and the system compiler. It installs a disposable tarball from a loopback
+URL without running install scripts. The hosted run also checks a file installed from the public
+registry (`@temrax/supervisor@0.9.0`) in a separate folder. The registry file is a control for
+Internet delivery. It contains JavaScript. Only the local tarball contains the native proof keeper.
+Before packing, the proof adds an ad-hoc signature when the linker did not sign the keeper.
+The quarantine control is a separate marked file. No attribute of the installed keeper is cleared.
+
+A separate process samples on-screen window numbers about every 100 ms, starting before the first
+launchd experiment. Its small temporary panel checks visibility. It counts new window numbers of
+Notification Center relative to the initial sample. A missing control, missing window list, absent desktop,
+reported screen lock or inactive Notification Center makes the observation unavailable. An absent
+lock flag leaves the lock state unknown. The script also counts system log entries
+from background task management that name the proof. Neither source can identify a banner's text.
+The submitted and accepted counts cover the coalition cases, excluding the exploratory jobs.
+
 ## Environments
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
@@ -156,8 +183,7 @@ Rejected:
   false end.
 - Every job is a launchd job with its own label in the user's `gui` domain, so a logged-in session
   is needed. The `user` domain refused the bootstrap from the runner's session. Whether a headless
-  login can supply a domain is open. So is whether a desktop shows a background-item notification
-  for such jobs.
+  login can supply a domain is open. Whether a standard account sees a notice per job stays open.
 - The hosted runners have system integrity protection disabled and an administrator account. No
   step uses a privilege, but no run with protection enabled and a standard account is recorded.
 - Abort and `reap` signal a member by PID right after reading its coalition. A PID reused in that
