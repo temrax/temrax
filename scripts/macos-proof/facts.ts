@@ -30,9 +30,9 @@ export async function until(check: () => boolean, message: string, timeout = 200
   }
 }
 
-/** Compiles one of the proof's C programs with the host's compiler, for this proof only. */
-export function compile(folder: string, name: 'probe' | 'keeper'): string {
-  const output = join(folder, name);
+/** Keep the independent observer on the host compiler. */
+export function compileProbe(folder: string): string {
+  const output = join(folder, 'probe');
   execFileSync(
     'cc',
     [
@@ -42,7 +42,7 @@ export function compile(folder: string, name: 'probe' | 'keeper'): string {
       '-Wextra',
       '-o',
       output,
-      fileURLToPath(new URL('./' + name + '.c', import.meta.url)),
+      fileURLToPath(new URL('./probe.c', import.meta.url)),
     ],
     { stdio: ['ignore', 'inherit', 'inherit'], timeout: 60000 },
   );

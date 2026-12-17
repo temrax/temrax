@@ -57,7 +57,7 @@ export async function zigArchive(name: string, sha256: string, cache: string, re
   });
 }
 
-async function compiler(scratch: string): Promise<string> {
+export async function zigCompiler(scratch: string): Promise<string> {
   const os =
     process.platform === 'win32'
       ? 'windows'
@@ -68,7 +68,7 @@ async function compiler(scratch: string): Promise<string> {
     process.arch === 'x64' ? 'x86_64' : process.arch === 'arm64' ? 'aarch64' : process.arch;
   const host = arch + '-' + os;
   const sha256 = toolchains.get(host);
-  if (!sha256) throw new Error('No pinned Linux cross compiler for ' + host);
+  if (!sha256) throw new Error('No pinned keeper cross compiler for ' + host);
   const folder = `zig-${host}-${version}`;
   const archive = folder + (os === 'windows' ? '.zip' : '.tar.xz');
   const bytes = await zigArchive(archive, sha256, join(tmpdir(), 'temrax-build'));
@@ -79,7 +79,7 @@ async function compiler(scratch: string): Promise<string> {
 }
 
 export async function buildLinuxKeepers(dist: string, scratch: string): Promise<void> {
-  const root = await compiler(scratch);
+  const root = await zigCompiler(scratch);
   const zig = join(root, process.platform === 'win32' ? 'zig.exe' : 'zig');
   writeFileSync(join(scratch, 'keeper.c'), keeperSource, { flag: 'wx' });
   for (const arch of architectures) {

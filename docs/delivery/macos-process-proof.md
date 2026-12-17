@@ -49,7 +49,8 @@ The script needs npm and the system compiler. It installs a disposable tarball f
 URL without running install scripts. The hosted run also checks a file installed from the public
 registry (`@temrax/supervisor@0.9.0`) in a separate folder. The registry file is a control for
 Internet delivery. It contains JavaScript. Only the local tarball contains the native proof keeper.
-Before packing, the proof adds an ad-hoc signature when the linker did not sign the keeper.
+The linker signs both targets ad hoc with an empty entitlement dictionary. Either digest mismatch
+stops the proof, including a change in the other architecture's bytes.
 The quarantine control is a separate marked file. No attribute of the installed keeper is cleared.
 
 A separate process samples on-screen window numbers about every 100 ms, starting before the first
@@ -203,7 +204,7 @@ Rejected:
 
 macOS 26 on Apple Silicon or Intel (measured), a logged-in user session with a launchd `gui`
 domain and a native keeper. Administrator rights, a change to system integrity protection and an
-entitlement are not needed. The proof compiles its programs with the runner's `cc`. Normal
+entitlement are not needed. Only the independent probe uses the runner's `cc`. Normal
 operation without a local compiler means shipping the keeper built. Apple Silicon runs only signed
 code (the linker signs ad hoc), and a quarantined download also meets Gatekeeper.
 
