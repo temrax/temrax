@@ -1,3 +1,4 @@
+import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
@@ -13,6 +14,7 @@ import { verify } from './verify.ts';
 
 const COMMANDS = {
   init,
+  deliver,
   route,
   doctor,
   observe,
@@ -30,6 +32,7 @@ export const USAGE = [
   '',
   'Commands:',
   '  init     set up one project without replacing its files',
+  '  deliver  verify and gate the ready GitHub pull request of this checkout',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',

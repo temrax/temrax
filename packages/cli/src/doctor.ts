@@ -264,6 +264,26 @@ const storeName = () => {
   }
 };
 
+/** Setup needs the real launcher, without running the optional reviewer and client probes. */
+export async function checkLauncher(host: Host) {
+  const work = disposableWork(host);
+  try {
+    const passed = await runTree(
+      host.execution(work.slot('launcher')),
+      host.node,
+      work.folder,
+      hostEnvironment(host),
+    );
+    if (!passed) work.retained = true;
+    return passed;
+  } catch (error) {
+    work.retained = error instanceof UnconfirmedEnd;
+    return false;
+  } finally {
+    if (!work.retained) rmSync(work.folder, { recursive: true, force: true });
+  }
+}
+
 // The supervisor's native helper, run from the artifact the product uses: the current version in
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
