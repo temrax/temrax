@@ -54,6 +54,8 @@ export interface UsageAttribution {
 }
 
 export interface AnalysisInput {
+  /** Only single-user projects can use a pull opening as the architect's anchor. */
+  readonly singleUser?: boolean;
   /** Optional snapshot of the selected main line for size and process fingerprints. */
   readonly history?: readonly ProcessRevision[];
   /** The journal's lines; each is read with `readJournalEntry`, a refused one is counted. */
@@ -392,9 +394,56 @@ function resolvedWorkGaps(
   return resolved;
 }
 
+// Git identifies the landing. The platform, not the committer clock, dates it.
+function pullWindows(events: readonly ObserverEvent[], facts: readonly DeliveryFacts[]) {
+  if (!facts.length) return [];
+  const adapter = 'github-pull';
+  const byId = new Map(
+    events
+      .filter((event) => event.source.adapter === adapter)
+      .map((event) => [event.eventId, event]),
+  );
+  return facts.flatMap(({ delivery, merges }) => {
+    if (merges.length !== 1) return [];
+    const { pullRequest, commit } = merges[0]!;
+    const digest = sha256(`${pullRequest}\n${commit}`);
+    const span = `pr-${pullRequest}-opened`;
+    const landing = byId.get(adapterEventId(adapter, digest, 'merge', 'landing'));
+    if (
+      landing?.kind !== 'merge' ||
+      landing.context.delivery !== delivery ||
+      landing.payload.delivery !== delivery ||
+      landing.payload.commit !== commit ||
+      !landing.occurredAt
+    )
+      return [];
+    const edgeTime = (edge: 'start' | 'end') => {
+      const item = byId.get(adapterEventId(adapter, digest, 'time_span', `${span}-${edge}`));
+      if (
+        item?.kind === 'time_span' &&
+        item.context.delivery === delivery &&
+        item.payload.span === span &&
+        item.payload.phase === 'opened_to_merge' &&
+        item.payload.edge === edge &&
+        item.occurredAt
+      )
+        return instant(item.occurredAt);
+    };
+    const start = edgeTime('start');
+    const end = edgeTime('end');
+    return start && end && start < end && end === instant(landing.occurredAt)
+      ? [{ delivery, start, end }]
+      : [];
+  });
+}
+
 // Coverage and figures must see the same records. In particular neither a conflicting operation
 // nor a probe gap replaced by its job record can count as evidence in the report.
-export function analysisEvents(journalLines: readonly string[], excludeAdapter?: string) {
+export function analysisEvents(
+  journalLines: readonly string[],
+  excludeAdapter?: string,
+  singleUserFacts: readonly DeliveryFacts[] = [],
+) {
   const read = readEvents(journalLines, undefined, excludeAdapter);
   const replaced = supersededProbeGates(read.events);
   const completed = resolvedWorkflowGaps(read.events);
@@ -408,6 +457,7 @@ export function analysisEvents(journalLines: readonly string[], excludeAdapter?:
         architectWindows(
           events,
           (events.length === read.events.length ? windows : workWindows(events)).values(),
+          pullWindows(events, singleUserFacts),
         ),
       ];
     }),
@@ -748,14 +798,6 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
 ): Analysis {
-  const { events, windows, architect, refused, duplicates, conflicting } = analysisEvents(
-    input.journalLines,
-  );
-  const units = new Map(attributedUnits(input.attribution));
-  const history = observedHistory(
-    copyHistory(input.history === undefined ? [] : input.history),
-    events,
-  );
   const facts = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
@@ -763,6 +805,16 @@ export function analyze(
   );
   if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
     throw new TypeError('each delivery may appear once');
+  const { events, windows, architect, refused, duplicates, conflicting } = analysisEvents(
+    input.journalLines,
+    undefined,
+    input.singleUser === true ? facts : [],
+  );
+  const units = new Map(attributedUnits(input.attribution));
+  const history = observedHistory(
+    copyHistory(input.history === undefined ? [] : input.history),
+    events,
+  );
   const { predicate, expectedSources } = input;
   if (
     typeof predicate !== 'object' ||

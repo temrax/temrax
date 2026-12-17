@@ -30,6 +30,12 @@ untimed record. Report a missing clock as `time/missing_time` and an absent or a
 delivery as `attribution/missing_source`. Reject malformed and unsupported records through
 the existing source gaps. A later binding can resolve only the matching provisional gap.
 
+In single-user mode a merged pull request can supply the interval without a contract or a
+confirmation. Match the observed opening and merge to the delivery, pull number and commit
+on the main line. Use the platform times, since a queued commit can predate the merge.
+Require one eligible primary session at opening and stay within that visit and its closed
+turns. Unplaced responses remain unattributed. Team mode keeps its account requirement.
+
 ## Journal change
 
 A store write is a point. It needs a record digest, a delivery and the kind of action,

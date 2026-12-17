@@ -174,11 +174,34 @@ function partition(windows: Window[]) {
 export function architectWindows(
   events: readonly ObserverEvent[],
   workers: Iterable<{ delivery: string; start: string; end: string }>,
+  pulls: readonly { delivery: string; start: string; end: string }[] = [],
 ) {
   const { points, places, gaps, resolved } = activityReadings(events);
   const bySession = new Map<string, Window[]>();
-  if (points.length) {
+  if (points.length || pulls.length) {
     const visits = visitsOf(events, places);
+    const eligibleAt = (at: bigint) =>
+      visits.filter((visit) =>
+        visit.file
+          ? visit.start < at && at < visit.end
+          : visit.turns.some((turn) => includes(turn, at)),
+      );
+
+    const addWithin = (visit: Visit, delivery: string, range: Interval, bound: Interval) => {
+      const start = range.start < bound.start ? bound.start : range.start;
+      const end = range.end > bound.end ? bound.end : range.end;
+      if (start < end) group(bySession, visit.session, { delivery, start, end });
+    };
+    const addVisit = (visit: Visit, delivery: string, range: Interval) => {
+      if (visit.file) addWithin(visit, delivery, range, visit);
+      else for (const turn of visit.turns) addWithin(visit, delivery, range, turn);
+    };
+    for (const pull of pulls) {
+      const start = time(pull.start);
+      const eligible = eligibleAt(start);
+      if (eligible.length === 1)
+        addVisit(eligible[0]!, pull.delivery, { start, end: time(pull.end) });
+    }
     const manual = explicitWindows(events);
     const times = new Map<string, bigint[]>();
     const anchors = new Map<Visit, Map<string, typeof points>>();
@@ -189,11 +212,7 @@ export function architectWindows(
         group(times, delivery, at);
         continue;
       }
-      const eligible = visits.filter((visit) =>
-        visit.file
-          ? visit.start < at && at < visit.end
-          : visit.turns.some((turn) => includes(turn, at)),
-      );
+      const eligible = eligibleAt(at);
       if (eligible.length !== 1) {
         gaps.push(activityGap(point, point.eventId, 'missing_source'));
         continue;
@@ -210,11 +229,7 @@ export function architectWindows(
     }
     for (const [visit, bindings] of anchors) {
       for (const [delivery, proof] of bindings) {
-        const add = (range: Interval) => {
-          const start = range.start < visit.start ? visit.start : range.start;
-          const end = range.end > visit.end ? visit.end : range.end;
-          if (start < end) group(bySession, visit.session, { delivery, start, end });
-        };
+        const add = (range: Interval) => addWithin(visit, delivery, range, visit);
         const own = times
           .get(delivery)!
           .filter((at) => at >= visit.start && at <= visit.end)
@@ -227,15 +242,7 @@ export function architectWindows(
         } else {
           for (const turn of visit.turns) if (own.some((at) => includes(turn, at))) add(turn);
         }
-        for (const extra of manual.get(delivery) ?? []) {
-          if (visit.file) add(extra);
-          else
-            for (const turn of visit.turns)
-              add({
-                start: extra.start < turn.start ? turn.start : extra.start,
-                end: extra.end > turn.end ? turn.end : extra.end,
-              });
-        }
+        for (const extra of manual.get(delivery) ?? []) addVisit(visit, delivery, extra);
       }
     }
     for (const [session, windows] of bySession) bySession.set(session, partition(windows));
