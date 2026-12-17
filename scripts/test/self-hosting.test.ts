@@ -38,7 +38,9 @@ const googleReviewers = [
 ];
 
 test('each Google review profile names the corresponding model and thinking level', () => {
-  const profiles = config.models.filter(({ provider }) => provider === 'google');
+  const profiles = config.models.filter(
+    ({ provider, id }) => provider === 'google' && !id.startsWith('google-work-'),
+  );
   assert.equal(profiles.length, googleReviewers.length);
   for (const id of googleReviewers) {
     const [, variant, effort] = id.split('-');
@@ -48,6 +50,37 @@ test('each Google review profile names the corresponding model and thinking leve
     assert.equal(profile.model, 'gemini-4-' + variant);
     assert.equal(profile.effort, effort);
     assert.equal(profile.credentialName, 'TEMRAX_GOOGLE_API_KEY');
+  }
+});
+
+test('the seven subscription profiles are separate from reviewers and only two roles select them', () => {
+  assert.ok(fromVersion7(config));
+  const profiles = config.models.filter(({ id }) => id.startsWith('google-work-'));
+  assert.equal(profiles.length, 7);
+  for (const reviewer of googleReviewers) {
+    const [, variant, effort] = reviewer.split('-');
+    const id = 'google-work-' + variant + '-' + effort;
+    const profile = profiles.find((entry) => entry.id === id);
+    assert.ok(profile, id);
+    assert.equal(profile.provider, 'google');
+    assert.equal(profile.family, 'gemini');
+    assert.equal(profile.model, 'gemini-4-' + variant);
+    assert.equal(profile.effort, effort);
+    assert.equal(profile.credentialName, undefined);
+    assert.equal(profile.endpoint, undefined);
+  }
+  const roles = config.work.roles;
+  assert.deepEqual(roles, ['work-codex', 'work-codex-xhigh', 'work-agy', 'work-agy-xhigh']);
+  const assignments = config.router.assignments.filter(({ role }) => roles.includes(role));
+  assert.deepEqual(assignments, [
+    { role: 'work-codex', profiles: ['openai-work'] },
+    { role: 'work-codex-xhigh', profiles: ['openai-work-xhigh'] },
+    { role: 'work-agy', profiles: ['google-work-neon-high'] },
+    { role: 'work-agy-xhigh', profiles: ['google-work-neon-xhigh'] },
+  ]);
+  for (const assignment of config.router.assignments) {
+    if (!roles.includes(assignment.role))
+      assert.ok(!assignment.profiles.some((id) => id.startsWith('google-work-')), assignment.role);
   }
 });
 
@@ -258,7 +291,7 @@ test('assignments stay within the approved data release and workers cannot take 
     },
     {
       provider: 'google',
-      operations: ['review'],
+      operations: ['review', 'work'],
       sides: ['base', 'candidate'],
       attachments: false,
     },

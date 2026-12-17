@@ -36,6 +36,14 @@
       {
         "role": "work-codex-xhigh",
         "profiles": ["openai-work-xhigh"]
+      },
+      {
+        "role": "work-agy",
+        "profiles": ["google-work-neon-high"]
+      },
+      {
+        "role": "work-agy-xhigh",
+        "profiles": ["google-work-neon-xhigh"]
       }
     ],
     "maxBudgetUsd": 5,
@@ -116,6 +124,55 @@
       "credentialName": "TEMRAX_GOOGLE_API_KEY"
     },
     {
+      "id": "google-work-neon-low",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-neon",
+      "effort": "low"
+    },
+    {
+      "id": "google-work-neon-medium",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-neon",
+      "effort": "medium"
+    },
+    {
+      "id": "google-work-neon-high",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-neon",
+      "effort": "high"
+    },
+    {
+      "id": "google-work-neon-xhigh",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-neon",
+      "effort": "xhigh"
+    },
+    {
+      "id": "google-work-carbon-low",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-carbon",
+      "effort": "low"
+    },
+    {
+      "id": "google-work-carbon-medium",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-carbon",
+      "effort": "medium"
+    },
+    {
+      "id": "google-work-carbon-high",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-4-carbon",
+      "effort": "high"
+    },
+    {
       "id": "openai-work",
       "provider": "openai",
       "family": "gpt",
@@ -162,14 +219,14 @@
       },
       {
         "provider": "google",
-        "operations": ["review"],
+        "operations": ["review", "work"],
         "sides": ["base", "candidate"],
         "attachments": false
       }
     ]
   },
   "work": {
-    "roles": ["work-codex", "work-codex-xhigh"],
+    "roles": ["work-codex", "work-codex-xhigh", "work-agy", "work-agy-xhigh"],
     "timeoutMs": 10800000,
     "maxConcurrentTurns": 4
   },
