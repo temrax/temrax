@@ -11,8 +11,13 @@ then let a replacement run.
 
 ## Reproduce the observation
 
-On macOS, run `node scripts/macos-proof/run.ts`. It compiles `probe.c` and `keeper.c` with the
-host's `cc` into a temporary folder for this proof only. It then measures the facts below, runs
+On macOS, run `node scripts/macos-proof/run.ts`. The system compiler builds the probe.
+The proof builds the keeper in a temporary folder with the pinned cross compiler used for Linux.
+It checks the architecture's SHA-256 and asks macOS to verify the ad-hoc signature before
+packing and again after npm installation. It never signs a different local copy to fix a failed
+build. This exercises the build tools and the prototype. Product qualification remains separate.
+
+The proof then measures the facts below, runs
 every case on both mechanisms and prints one JSON document. It exits 1 when the coalition keeper
 misses the oracle or a replacement rule at any checkpoint, leaves an oracle checkpoint unobserved
 or a replacement rule untested, confirms an end while a job process lives, fails a case or a
