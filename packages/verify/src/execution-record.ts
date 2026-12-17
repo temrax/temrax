@@ -35,7 +35,7 @@ export interface PolicyState {
   readonly codeIntegrityLog: 'readable' | 'unreadable';
 }
 export interface ExecutionEnvironment {
-  /** `process.platform` and `process.arch` of the host that ran the command. */
+  /** Host platform and architecture. On macOS the platform includes version, mechanism and GUI domain. */
   readonly platform: string;
   readonly arch: string;
   /** SHA-256 pseudonym of the host; results of another host are never taken over. */

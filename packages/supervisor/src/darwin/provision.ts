@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkedHelper, provisionHelper, provisionRefusal } from '../artifact.ts';
-import type { HelperArtifact, HelperBuilder } from '../artifact.ts';
+import type { ArtifactRecord, HelperBuilder } from '../artifact.ts';
 import { checkPrivateFolder } from '../posix/compiler.ts';
 import { darwinKeepers } from './pins.ts';
 
@@ -86,7 +86,7 @@ export function desktopDomain(uid: number, available: (domain: string) => boolea
   return domain;
 }
 
-export function darwinCall(artifact: HelperArtifact, args: readonly string[]) {
+export function darwinCall(artifact: ArtifactRecord, args: readonly string[]) {
   const executable = checkedHelper(artifact, darwinBuilder);
   return spawnSync(executable, args, { encoding: 'utf8', timeout: 5000, env: environment });
 }
@@ -117,7 +117,7 @@ type Reply = {
   readonly error?: unknown;
 };
 const boot = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-function counter(value: string | undefined): value is string {
+export function counter(value: string | undefined): value is string {
   return (
     value !== undefined && /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn
   );
@@ -149,7 +149,7 @@ export function readBirth(reply: Reply) {
   return reply.stdout;
 }
 
-export function darwinIdentity(artifact: HelperArtifact, pid: number) {
+export function darwinIdentity(artifact: ArtifactRecord, pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff)
     throw new Error('identity-unavailable');
   const created = readBirth(darwinCall(artifact, ['identity', String(pid)]));

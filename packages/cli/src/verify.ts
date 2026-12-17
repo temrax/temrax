@@ -4,6 +4,7 @@
 // base's configuration read from Git (claim 11), the stack adapter runs from this installation
 // through the supervisor, and every step runs in a slot hold. Command-line arguments and the
 // contract file are the external boundary; calls between Temrax modules are trusted.
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -482,10 +483,30 @@ async function approvalOf(
   return { ...common, mode: 'single-user', approver, growth, schemaVersion: 1 };
 }
 
+// The local execution record compares this identifier on reuse. A different
+// desktop domain or OS version must not take over a previous Mac result.
+export function desktopPlatform(version: string, uid: number) {
+  if (!/^[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}$/.test(version) || !Number.isSafeInteger(uid) || uid <= 0)
+    throw new CliRefusal('host_unavailable', 'macOS version or GUI domain unavailable');
+  return 'darwin-' + version.replaceAll('.', '_') + '-launchd-coalition-gui-' + uid;
+}
+function executionPlatform(platform: string) {
+  if (platform !== 'darwin') return platform;
+  const answer = spawnSync('/usr/bin/sw_vers', ['-productVersion'], {
+    encoding: 'utf8',
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    timeout: 5000,
+  });
+  return desktopPlatform(
+    !answer.error && answer.status === 0 ? answer.stdout.trim() : '',
+    process.getuid?.() ?? 0,
+  );
+}
+
 function executionHost(host: Host, stateRoot: string, stateDir: string): ExecutionHost {
   const jobRoot = slotJobRoot(stateRoot, stateDir);
   return {
-    platform: host.platform,
+    platform: executionPlatform(host.platform),
     arch: process.arch,
     // A pseudonym of this host: reuse refuses results of another host (claim 3).
     host: hostPseudonym(),

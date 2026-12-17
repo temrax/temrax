@@ -17,8 +17,16 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { release } from 'node:os';
 import { decodeNativePath, isPathText } from '@temrax/core';
 import { withFirstCause } from '../helper.ts';
-import { releaseArtifact, useArtifact, writeArtifactRecord } from '../artifact.ts';
-import type { HelperArtifact } from '../artifact.ts';
+import { darwinBuilder, darwinIdentity, validBirth } from '../darwin/provision.ts';
+import { coalitionOf, emptyCoalition } from '../darwin/evidence.ts';
+import { retireService } from '../darwin/launch.ts';
+import {
+  readArtifactRecord,
+  releaseArtifact,
+  useArtifact,
+  writeArtifactRecord,
+} from '../artifact.ts';
+import type { ArtifactRecord, HelperArtifact } from '../artifact.ts';
 import { posixBuilder } from './compiler.ts';
 import type { Ticket, State } from '../windows/index.ts';
 
@@ -46,7 +54,9 @@ export const absent = (error: unknown) => (error as NodeJS.ErrnoException).code 
 export const directory = (ticket: Pick<Ticket, 'slot' | 'generation'>) =>
   join(ticket.slot, 'generation-' + ticket.generation);
 
+const desktop = process.platform === 'darwin';
 export function requirePlatform(): void {
+  if (desktop) return;
   if (process.platform !== 'linux') throw new Error('unsupported-platform');
   if (/microsoft/i.test(release()) && !/wsl2/i.test(release()))
     throw new Error('unsupported-wsl-version');
@@ -110,17 +120,25 @@ function validIdentity(value: unknown): value is Identity {
     Number.isSafeInteger(candidate.pid) &&
     candidate.pid > 0 &&
     typeof candidate.created === 'string' &&
-    birth.test(candidate.created)
+    (desktop
+      ? validBirth(candidate.created) && candidate.pid <= 0x7fffffff
+      : birth.test(candidate.created))
   );
 }
-function isLiving(identity: Identity): boolean {
-  return processIdentity(identity.pid)?.created === identity.created;
+function isLiving(identity: Identity, artifact: ArtifactRecord | undefined): boolean {
+  const current = artifact ? darwinIdentity(artifact, identity.pid) : processIdentity(identity.pid);
+  return current?.created === identity.created;
 }
 function recordedIdentity(record: string | undefined, token: string): Identity | undefined {
   if (record === undefined) return;
   const fields = record.split('\n');
   const result = { pid: Number(fields[1]), created: fields[2]! };
-  if (fields.length !== 3 || fields[0] !== token || !validIdentity(result))
+  if (
+    fields.length !== 3 ||
+    fields[0] !== token ||
+    (desktop && String(result.pid) !== fields[1]) ||
+    !validIdentity(result)
+  )
     throw new Error('identity-mismatch');
   return result;
 }
@@ -148,10 +166,13 @@ export function history(slot: string): Ticket[] {
   });
 }
 export function seal(folder: string, token: string): void {
+  publishOnce(folder, 'keeper', token + '\nretired');
+}
+function publishOnce(folder: string, name: string, contents: string) {
   const staged = join(folder, 'seal-' + randomUUID());
-  writeFileSync(staged, token + '\nretired', { flag: 'wx', flush: true, mode: 0o600 });
+  writeFileSync(staged, contents, { flag: 'wx', flush: true, mode: 0o600 });
   try {
-    linkSync(staged, join(folder, 'keeper'));
+    linkSync(staged, join(folder, name));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   } finally {
@@ -186,33 +207,80 @@ function inspectRecord(ticket: Ticket): State {
   if (!lstatSync(folder).isDirectory()) return unknown('record-unreadable');
   const request = requestAt(folder);
   if (request.token !== ticket.token) return unknown('identity-mismatch');
+  const artifact = desktop ? readArtifactRecord(folder) : undefined;
+  if (desktop && !artifact) return unknown('record-unreadable');
   let owner = text(folder, 'keeper');
   if (owner === undefined) {
-    if (!isLiving(request.parent)) {
+    if (!isLiving(request.parent, artifact)) {
       seal(folder, ticket.token);
       owner = text(folder, 'keeper');
     }
     if (owner === undefined) return unknown('starting');
   }
-  if (owner === ticket.token + '\nretired') return { state: 'launch-failed' };
+  if (owner === ticket.token + '\nretired') {
+    if (
+      desktop &&
+      ['root', 'receipt', 'read-error'].some((name) => text(folder, name) !== undefined)
+    )
+      return unknown('record-unreadable');
+    return { state: 'launch-failed' };
+  }
   const keeper = recordedIdentity(owner, ticket.token)!;
-  const living = isLiving(keeper);
+  const living = isLiving(keeper, artifact);
   if (text(folder, 'read-error') !== undefined) return unknown('pipe-read-failed');
   const receipt = text(folder, 'receipt');
-  if (receipt !== undefined) return receiptState(folder, ticket.token, receipt);
-  if (!living) return unknown('keeper-lost');
+  if (!artifact) {
+    if (receipt !== undefined) return receiptState(folder, ticket.token, receipt);
+    if (!living) return unknown('keeper-lost');
+  }
   const root = recordedIdentity(text(folder, 'root'), ticket.token);
   const stop = text(folder, 'cancel');
   if (stop !== undefined && stop !== ticket.token) return unknown('record-unreadable');
+  if (artifact) {
+    const record = text(folder, 'coalition');
+    if (record === undefined) return unknown('identity-mismatch');
+    const binding = coalitionOf(record, ticket.token, keeper, root);
+    // After keeper loss even a truncated decimal can name an absent coalition.
+    // Remember the exact binding seen while the keeper was alive.
+    let seen = text(folder, 'observed-coalition');
+    if (living && seen === undefined) {
+      publishOnce(folder, 'observed-coalition', record);
+      seen = text(folder, 'observed-coalition');
+    }
+    if (seen !== undefined && seen !== record) return unknown('identity-mismatch');
+    const result = receipt === undefined ? undefined : receiptState(folder, ticket.token, receipt);
+    if (result && result.state !== 'confirmed-end') return result;
+    // The keeper alone can publish a receipt after draining both streams.
+    // Let it exit before unloading its service. Never turn a loss into a test result.
+    if (!living) {
+      if (!result && !seen) return unknown('keeper-lost');
+      if (emptyCoalition(artifact, binding)) return result ?? { state: 'crash-cleanup' };
+      // A complete receipt survives reboot. An absent coalition number on
+      // another boot is never a cleanup proof for a job without a receipt.
+      if (result) {
+        const current = darwinIdentity(artifact, process.pid);
+        if (current && !current.created.startsWith(binding.boot + ':')) return result;
+      }
+      return unknown('keeper-lost');
+    }
+  }
   return {
     state: stop ? 'stop-requested' : root ? 'running' : 'reserved',
     ...(root ? { root } : {}),
   };
 }
+function terminal(state: State) {
+  return (
+    state.state === 'confirmed-end' ||
+    state.state === 'launch-failed' ||
+    state.state === 'crash-cleanup'
+  );
+}
 export function reap(ticket: Ticket): State {
   let state: State;
   try {
     state = inspectRecord(ticket);
+    if (desktop && terminal(state)) retireService(directory(ticket), ticket.token);
   } catch {
     state = unknown('record-unreadable');
   }
@@ -310,10 +378,9 @@ export function reserve(
     }
   }
   const previous = prior.at(-1);
-  if (previous && !['confirmed-end', 'launch-failed'].includes(inspect(previous).state))
-    throw new Error('occupied');
+  if (previous && !terminal(inspect(previous))) throw new Error('occupied');
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
-  const parent = processIdentity(process.pid);
+  const parent = desktop ? darwinIdentity(artifact, process.pid) : processIdentity(process.pid);
   if (!parent) throw new Error('identity-unavailable');
   const staged = join(slot, 'attempt-' + ticket.token);
   mkdirSync(staged, { mode: 0o700 });
@@ -324,7 +391,7 @@ export function reserve(
   );
   // The generation records the keeper version it starts with.
   writeArtifactRecord(staged, artifact);
-  useArtifact(artifact, directory(ticket), ticket.token, posixBuilder);
+  useArtifact(artifact, directory(ticket), ticket.token, desktop ? darwinBuilder : posixBuilder);
   try {
     renameSync(staged, directory(ticket));
   } catch (error) {

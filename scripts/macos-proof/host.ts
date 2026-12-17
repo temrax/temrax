@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkJobs } from './jobs.ts';
 import { info, probe, system } from './facts.ts';
 
 export async function checkHost(parent: string, keeper: string, helper: string) {
@@ -66,9 +67,21 @@ export async function checkHost(parent: string, keeper: string, helper: string) 
     );
     assert.equal(identities.state({ ...current, created: 'bad' }), 'unknown');
 
+    await checkJobs(dir, helper, host);
+
     // Every refusal is tested against a store with a valid copy already present.
     writeFileSync(file, 'changed');
     assert.equal(host.exerciseHelper().failure?.cause.detail, 'macos-keeper-changed');
+    const slot = join(dir, 'refused');
+    await assert.rejects(
+      host.hostSupervisor.start(slot, {
+        executable: process.execPath,
+        cwd: dir,
+        args: ['--version'],
+      }),
+      host.HelperFailure,
+    );
+    assert.equal(host.hostSupervisor.recover(slot), undefined);
     rmSync(file);
     assert.equal(host.exerciseHelper().failure?.cause.detail, 'macos-keeper-missing');
     copyFileSync(keeper, file);
