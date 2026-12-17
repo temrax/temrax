@@ -1,7 +1,11 @@
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ExecutionCommand } from '@temrax/supervisor/execution';
+import {
+  nativeExecution,
+  UnconfirmedEnd,
+  type ExecutionCommand,
+} from '@temrax/supervisor/execution';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import type { Ticket } from '@temrax/supervisor/windows';
@@ -9,6 +13,39 @@ import { RouterRefusal } from '../refusal.ts';
 import { checkBeforeLaunch, workStop } from './stop.ts';
 import { workStream, type WorkAttempt } from './stream.ts';
 import type { Progress } from './files.ts';
+import type { WorkerInput } from './turn.ts';
+
+export function clientPath(path: string): string {
+  try {
+    if (isAbsolute(path)) return realpathSync.native(path);
+  } catch {
+    // A missing client or home cannot identify a subscription session.
+  }
+  throw new RouterRefusal('invalid_request', 'the worker needs existing absolute client paths');
+}
+
+export function inside(root: string, path: string) {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+}
+
+export async function checkLogin(
+  input: WorkerInput,
+  common: Omit<ExecutionCommand, 'args' | 'input'>,
+  args: readonly string[],
+) {
+  input.starting('login');
+  const login = await nativeExecution(join(input.directory, 'login'))({
+    ...common,
+    args,
+    input: '',
+  });
+  if (!login.confirmedEnd) throw new UnconfirmedEnd();
+  if (login.aborted || login.expired)
+    throw new RouterRefusal(login.aborted ? 'aborted' : 'deadline', 'login was interrupted');
+  if (!login.started || login.code !== 0)
+    throw new RouterRefusal('authentication_failed', 'the subscription login check failed');
+}
 
 const OUTPUT_LIMIT = 32 * 1024 * 1024;
 const DRAIN_LIMIT_MS = 5000;
@@ -43,8 +80,8 @@ export async function runNativeWork(
   progress: (value: Progress) => void,
   starting: () => void,
   supervisor: WorkSupervisor = process.platform === 'win32' ? windows : posix,
+  stream: ReturnType<typeof workStream> & { stderr?: () => void } = workStream(progress),
 ): Promise<WorkAttempt> {
-  const stream = workStream(progress);
   let size = 0;
   let closed = false;
   let drainedAt = Date.now();
@@ -68,6 +105,7 @@ export async function runNativeWork(
           size += bytes.length;
           drainedAt = Date.now();
           if (channel === 'stdout' && size <= OUTPUT_LIMIT) stream.output(bytes);
+          if (channel === 'stderr' && bytes.length) stream.stderr?.();
         },
         closed() {
           closed = true;

@@ -1,28 +1,12 @@
-import { realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
-import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { isAbsolute, join } from 'node:path';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { nativeModelEvidence } from '../launchers/evidence.ts';
 import { PathResolutionStopped, withinPathControls } from '../launchers/index.ts';
 import { codexWorkArgs, denyPathMissing, LOGIN_STATUS } from '../providers/codex-cli.ts';
 import { childEnvironment } from '../providers/process.ts';
 import { RouterRefusal } from '../refusal.ts';
-import { runNativeWork } from './native.ts';
+import { runNativeWork, checkLogin, clientPath, inside } from './native.ts';
 import type { WorkAdapter } from './turn.ts';
-
-function clientPath(path: string): string {
-  try {
-    if (isAbsolute(path)) return realpathSync.native(path);
-  } catch {
-    // A missing client or home cannot identify a subscription session.
-  }
-  throw new RouterRefusal('invalid_request', 'the worker needs existing absolute client paths');
-}
-
-function inside(root: string, path: string) {
-  const part = relative(root, path);
-  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
-}
 
 export function codexWorker(options: {
   readonly executable: string;
@@ -69,17 +53,7 @@ export function codexWorker(options: {
         signal: input.signal,
         deadline: input.deadline,
       };
-      input.starting('login');
-      const login = await nativeExecution(join(input.directory, 'login'))({
-        ...common,
-        args: LOGIN_STATUS,
-        input: '',
-      });
-      if (!login.confirmedEnd) throw new UnconfirmedEnd();
-      if (login.aborted || login.expired)
-        throw new RouterRefusal(login.aborted ? 'aborted' : 'deadline', 'login was interrupted');
-      if (!login.started || login.code !== 0)
-        throw new RouterRefusal('authentication_failed', 'the subscription login check failed');
+      await checkLogin(input, common, LOGIN_STATUS);
       const result = await runNativeWork(
         join(input.directory, 'client'),
         {

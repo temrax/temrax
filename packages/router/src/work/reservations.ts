@@ -88,7 +88,7 @@ export function conversationBinding(root: string, jobs: string, context: readonl
         const job = entries[0];
         if (entries.length === 1 && job && THREAD.test(job)) {
           const { local, shared } = proof(id, job);
-          if (marker(local) && marker(shared)) return;
+          if (marker(local) && marker(shared)) return join(jobs, job);
         }
       } catch {
         // Missing or incomplete records give no authority.

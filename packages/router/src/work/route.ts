@@ -3,6 +3,7 @@ import type { EffectiveConfigV7 } from '@temrax/schema/config';
 import { RouterRefusal } from '../refusal.ts';
 import { workResult } from '../result.ts';
 import type { Outcome } from '../types.ts';
+import { agyWorker } from './agy.ts';
 import { codexWorker } from './codex.ts';
 import type { WorkAttempt } from './stream.ts';
 import { runWorkTurn, type WorkRequest } from './turn.ts';
@@ -36,13 +37,18 @@ function outcome(cause: WorkAttempt['cause']): Outcome {
 
 // One subscription attempt. The trusted base supplies every policy value, including
 // the first profile. A later profile can never rescue a refused or failed launch.
-export async function runCodexWork(command: WorkCommand) {
+export function runCodexWork(command: WorkCommand) {
+  return runWork(command, 'codex-cli');
+}
+
+export async function runWork(command: WorkCommand, channel: 'codex-cli' | 'agy-cli') {
   const { project, role, base, delivery, job } = command;
   const assignment = project.router.assignments.find((entry) => entry.role === role);
   const profile = project.models.find((model) => model.id === assignment?.profiles[0]);
   if (!project.work.roles.includes(role) || !profile)
     throw new RouterRefusal('role_unassigned', 'the project has not assigned this work role');
-  if (profile.provider !== 'openai' || profile.endpoint !== undefined)
+  const provider = channel === 'agy-cli' ? 'google' : 'openai';
+  if (profile.provider !== provider || profile.endpoint !== undefined)
     throw new RouterRefusal('route_unsupported', 'no native writer for the assigned profile');
   const { model, effort } = profile;
   const turn = await runWorkTurn({
@@ -52,7 +58,7 @@ export async function runCodexWork(command: WorkCommand) {
     security: project.security,
     maxConcurrentTurns: project.work.maxConcurrentTurns,
     deadline: Date.now() + project.work.timeoutMs,
-    adapter: codexWorker(command),
+    adapter: channel === 'agy-cli' ? agyWorker(command) : codexWorker(command),
   });
   const { attempt, head, clean, cause, directory } = turn;
   const cost = attemptCost(attempt.usage, priceEntry(bundledCatalog, model), 'subscription');
@@ -66,7 +72,7 @@ export async function runCodexWork(command: WorkCommand) {
     attempt: {
       model,
       effort,
-      channel: 'codex-cli',
+      channel,
       billing: 'subscription',
       usage: attempt.usage,
       cost,

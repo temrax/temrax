@@ -6,7 +6,7 @@ import {
   ProfileRefusal,
   readPersonalHost,
   RouterRefusal,
-  runCodexWork,
+  runWork,
   workGitExecutable,
   writeResultFile,
 } from '@temrax/router';
@@ -31,6 +31,7 @@ const WORK_OPTIONS = {
   '--conversation': 'value',
   '--git': 'value',
   '--codex': 'value',
+  '--agy': 'value',
   '--codex-home': 'value',
   '--launcher': 'value',
   '--prompt-file': 'value',
@@ -60,7 +61,13 @@ function inputs(argv: readonly string[], host: Host) {
   const path = (name: string) => hostPath(host, requiredValue(options, name), name);
   if ((options.value('--launcher') ?? 'native') !== 'native')
     throw new CliRefusal('route_unsupported', 'work requires a native launcher');
-  const codex = path('--codex');
+  const agy = options.value('--agy') !== undefined;
+  if (
+    agy &&
+    (options.value('--codex') !== undefined || options.value('--codex-home') !== undefined)
+  )
+    throw new CliRefusal('invalid_option', 'choose one work client');
+  const executable = path(agy ? '--agy' : '--codex');
   const codexHome =
     options.value('--codex-home') === undefined
       ? join(placesOf(host.home).root, 'codex-native')
@@ -95,7 +102,8 @@ function inputs(argv: readonly string[], host: Host) {
     delivery: requiredValue(options, '--delivery'),
     conversation: options.value('--conversation') ?? null,
     brief: readBrief(worktree, path('--prompt-file')),
-    executable: codex,
+    executable,
+    agy,
     home: codexHome,
     resultFile,
     answerFile,
@@ -130,24 +138,27 @@ async function execute(
 ): Promise<ExitCode> {
   const input = inputs(argv, host);
   const project = await baseProject(input);
-  const { resultFile, answerFile, ...request } = input;
+  const { resultFile, answerFile, agy, ...request } = input;
   if (!fromVersion7(project))
     throw new CliRefusal('role_unassigned', 'this project version has no eligible work roles');
   const { state } = placesOf(host.home);
   createPrivateFolder(state, host.platform, host.environment);
   const job = randomUUID();
-  const { result, text, directory, profile, reason } = await runCodexWork({
-    ...request,
-    common: realpathSync.native(await commonDirectory(request)),
-    project,
-    state,
-    signal,
-    job,
-    onStart: () => host.output('stderr', Buffer.from(job + '\n')),
-    priceCatalog: PRICE_CATALOG,
-    personalHost: readPersonalHost(personalHostPlace(host)),
-    environment: cliBaseEnvironment(host.platform, host.environment),
-  });
+  const { result, text, directory, profile, reason } = await runWork(
+    {
+      ...request,
+      common: realpathSync.native(await commonDirectory(request)),
+      project,
+      state,
+      signal,
+      job,
+      onStart: () => host.output('stderr', Buffer.from(job + '\n')),
+      priceCatalog: PRICE_CATALOG,
+      personalHost: readPersonalHost(personalHostPlace(host)),
+      environment: cliBaseEnvironment(host.platform, host.environment),
+    },
+    agy ? 'agy-cli' : 'codex-cli',
+  );
   const file = resultFile ?? join(directory, 'result.json');
   const written = writeResultFile(file, result);
   const record = writeJobRecordOf(
@@ -159,7 +170,10 @@ async function execute(
       probes: [],
       probeExceptions: [],
       deny: { leftOut: [], missing: [] },
-      job: { attempts: [{ profile, channel: 'codex-cli', billing: 'subscription' }], switches: [] },
+      job: {
+        attempts: [{ profile, channel: result.attempts[0].channel, billing: 'subscription' }],
+        switches: [],
+      },
     },
     'strict',
   );

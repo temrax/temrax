@@ -25,6 +25,30 @@ describe('Project files in a worker tree', { concurrency: 2 }, () => {
     assert.equal(f.starts, 1);
   });
 
+  test('each additional instruction root stops a writer before staging or a later launch', async () => {
+    const f = workFixture();
+    for (const name of ['GeMiNi.MD', '.GemiNi', '.agent', '_agents', '_agent']) {
+      const path = join(f.tree, name);
+      const before = f.starts;
+      f.onStart = () => {
+        if (name === 'GeMiNi.MD') writeFileSync(path, 'instructions');
+        else {
+          mkdirSync(path);
+          writeFileSync(join(path, 'rules'), 'instructions');
+        }
+      };
+      const turn = await runWorkTurn(f.request());
+      assert.equal(turn.cause, 'project_files_changed', name);
+      assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+      await assert.rejects(runWorkTurn(f.request()), { code: 'project_files_changed' });
+      assert.equal(f.starts, before + 1);
+      rmSync(path, { recursive: true });
+    }
+    f.onStart = () => writeFileSync(join(f.tree, 'original'), 'allowed');
+    assert.equal((await runWorkTurn(f.request())).cause, null);
+    assert.equal(f.git('show', 'HEAD:original'), 'allowed');
+  });
+
   for (const change of ['edit', 'delete', 'index only']) {
     test(
       'a tracked mixed-case instruction blocks staging and admission after ' + change,

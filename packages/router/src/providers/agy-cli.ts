@@ -16,7 +16,7 @@ export interface AgyCliOptions {
 }
 
 // Headless mode selects a level by slug. No aliases or automatic model choice.
-function slugFor(model: string, level: string): string | null {
+export function slugFor(model: string, level: string): string | null {
   if (model !== 'gemini-4-neon' && model !== 'gemini-4-carbon') return null;
   if (
     !['low', 'medium', 'high'].includes(level) &&

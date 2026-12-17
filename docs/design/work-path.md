@@ -13,7 +13,7 @@ version 7 selects an eligible assignment from `work.roles`, its first profile, t
 deadline and the project concurrency bound. No installation override, review qualification,
 fallback, API key or billing switch can grant work. The router checks the provider's
 release for `work` before starting even a login check. The release must cover the candidate.
-The worker sees a live tree. This first writer refuses project or provider exclusions,
+The worker sees a live tree. Each writer refuses project or provider exclusions,
 custom secret patterns and partial tool lists that it cannot enforce in that tree.
 The prompt check covers secret patterns and raw diffs. Only the brief's UTF-8
 text goes to standard input. The private input and output locations stay outside both
@@ -34,7 +34,7 @@ starts. Restoring that fact must admit one turn.
 | Personal allowance absent, for another provider or on CI             | `subscription_not_personal` |
 | Adapter lacks write, a native location or confirmed end              | `route_unsupported`         |
 | Main checkout, unregistered tree or foreign repository               | `worktree_invalid`          |
-| Detached head or branch outside `refs/heads/codex/` for this client  | `branch_invalid`            |
+| Detached head or branch outside the selected client's namespace      | `branch_invalid`            |
 | Base is missing or outside the history of the current head           | `base_unrelated`            |
 | The base commit has no readable project configuration                | `config_refused`            |
 | The selected Git executable resolves inside the worker tree          | `invalid_request`           |
@@ -54,8 +54,10 @@ the main checkout's `.githooks`. Compare directories by filesystem identity, che
 configured values and the effective path, and require executable entries as in
 `bootstrap-hooks.ts --check`. The tool never repairs a checkout.
 
-Before granting project trust, compare the root files `AGENTS.md` and `AGENTS.override.md`
-and everything under the root directories `.codex` and `.agents` with the base. Match
+The selected client owns its branch prefix. Codex uses `codex/` and Antigravity uses
+`antigravity/`. Before granting project trust, compare the root files `AGENTS.md`,
+`AGENTS.override.md` and `GEMINI.md` and everything under the root directories `.codex`,
+`.agents`, `.gemini`, `.agent`, `_agents` and `_agent` with the base. Match
 these names case-insensitively on every platform. Check the branch head, index and
 working copy separately. Reject additions, edits and deletions, including untracked
 and ignored files. Require ordinary tracked files with no hidden index changes.
@@ -104,11 +106,13 @@ here. The markers are empty filesystem entries in a versioned layout. No client 
 log or new interchange document is needed. Observation of progress has no authority to
 prove an end or change a result.
 
-## Native writing profile
+## Native writing profiles
+
+### Codex
 
 Use the dedicated subscription home and check login before inference. Run `codex exec`
 in the tree. Give the exact worktree command-line trust, enable project hooks and allow
-normal project instructions including `AGENTS.md`. Request read-only access to the four
+normal project instructions including `AGENTS.md`. Request read-only access to the
 literal project paths above. The profile can restrict an existing path. It cannot
 guarantee that a missing path stays absent or that another spelling is covered during
 the turn. The checks at admission and before commit enforce the base comparison even
@@ -127,6 +131,46 @@ the turn summary for usage. A missing completion, malformed stream or mismatched
 blocks technical success. A stub demonstrates arguments, resumption, event handling and
 the supervision boundary. Only a live qualification can demonstrate what the installed
 client loads and which operations the platform sandbox enforces.
+
+### Antigravity
+
+Use `--agy` for a Google profile. A project may reserve `work-agy` for high effort and
+`work-agy-xhigh` for extra-high effort. The role's first profile selects the model and
+effort. The two supported families both allow low, medium and high. Only Neon permits
+extra-high. The router selects one exact, level-qualified slug before checking login.
+A review release alone grants no writing access.
+
+Check the personal subscription with `agy login --status`. Start one supervised
+`agy -p` in the worktree with a JSON message on standard input, sandboxed edits,
+slash commands disabled and a per-job settings file. Use the plan with no provider
+override and no extra credits. The settings select `proceed-in-sandbox`, enable the
+terminal sandbox, disable non-workspace access and deny URL and MCP tools.
+This requires a trusted host, account, client installation and user-level configuration.
+Project hooks can run code. Git checks detect changes to protected files at the
+checkpoints and cannot prevent a transient edit between them.
+
+**Read limits.** Each configured deny path becomes a literal `read_file` rule.
+Reject patterns and paths that cannot be expressed on this host. These rules do
+not constrain shell reads or searches. Names matching `.env*`, `*.pem`, `*.key`
+or `id_*` outside those listed paths can remain readable. A sandboxed command
+can read every folder outside the user profile that the account can read.
+The project must accept these limits before releasing work. Interactive app modes
+have separate permissions and supply no routed usage record.
+
+Require the selected slug, working directory and permission mode in the first event.
+Bind step updates and the single final result to that conversation. A denied action,
+tool error or diagnostic on standard error blocks the commit even on exit zero.
+Keep measured usage on a denial. Only the final cumulative result supplies counters.
+Count cache reads once in total input and thinking once in output. The subscription
+estimate uses the same upper rate for fresh input as a review.
+
+Bind the model, effort and literal rules to the originating job as well. Consume the
+private counter snapshot before a continuation. Require the same UUID and exactly
+one new turn, then subtract the preceding counters individually. Missing or decreasing
+counters, an interrupted continuation or an uncertain end require a fresh session.
+Only a confirmed successful client run supplies the next snapshot.
+
+### Stops
 
 A stop before launch gives `aborted` and an expired deadline gives `deadline`, including
 during Git inspection and after login. A start exception before supervisor reservation
@@ -167,8 +211,8 @@ line as for `role`. A technical failure forces both states to `blocked`. A finis
 can itself report `owner_needed` or `blocked`.
 
 Run `temrax route --operation work --repository <path> --base <commit> --worktree <path>
---role <role> --delivery <id> --prompt-file <file> --codex <executable>`. Use absolute
-paths. Optional `--git` and `--codex-home` select the native installation. The default
+--role <role> --delivery <id> --prompt-file <file>` with either `--codex <executable>` or `--agy <executable>`. Use
+absolute paths. Optional `--git` selects Git. Only Codex accepts `--codex-home`. Its default
 subscription home is the native review home under `.temrax/codex-native`. Pass
 `--conversation <uuid>` to resume. The job ID goes to standard error at startup for
 status reads. Interrupt the command to cancel the supervised tree. Standard output

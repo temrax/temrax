@@ -13,7 +13,7 @@ type Event = Record<string, unknown>;
 
 // Unlike the REST counter, CLI input excludes cache reads. Thinking is already
 // included in output. Each result is cumulative across all turns in the session.
-function usageOf(usage: unknown): GoogleTokens | null {
+export function usageOf(usage: unknown): GoogleTokens | null {
   const input = count(field(usage, 'input_tokens'));
   const cached = count(field(usage, 'cache_read_tokens'));
   const output = count(field(usage, 'output_tokens'));
