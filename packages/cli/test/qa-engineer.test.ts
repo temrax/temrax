@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { defaultTestConcept, qaEngineerIntent, qaEngineerRole } from '../src/qa-engineer.ts';
 
@@ -65,6 +66,17 @@ function hasForbiddenWord(text: string): boolean {
 function hasNoDeletedEquivalenceClause(text: string): boolean {
   return !DELETED_EQUIVALENCE_CLAUSE.test(text);
 }
+
+// SHA-256 of the adopted reasoning intent, computed from the adopted text, not from this code.
+const ADOPTED_INTENT_SHA256 = 'e240b9f13b48be60620e1f38184b15992718e5b03512ff5b1363c78df1903cab';
+
+test('qaEngineerIntent is exactly the adopted reasoning intent', () => {
+  assert.equal(createHash('sha256').update(qaEngineerIntent).digest('hex'), ADOPTED_INTENT_SHA256);
+  assert.notEqual(
+    createHash('sha256').update(`${qaEngineerIntent} `).digest('hex'),
+    ADOPTED_INTENT_SHA256,
+  );
+});
 
 test('qaEngineerRole starts with the QA engineer heading followed by qaEngineerIntent', () => {
   assert.ok(qaEngineerRole.startsWith(`# QA engineer\n\n${qaEngineerIntent}\n\n`));
