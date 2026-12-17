@@ -1,79 +1,13 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { deliverProject, project } from '../src/deliver.ts';
+import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
-import type { Host } from '../src/host.ts';
-import { VERIFIED_PROJECT } from './support/claim-7.ts';
-import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
+import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
-
-async function setup(t: TestContext, mode: 'pass' | 'red' | 'observing' | 'moved' = 'pass') {
-  const world = await gateWorld(t, {
-    config: {
-      required: [],
-      gateEffect: 'required',
-      extra: {
-        evidence: { verify: { effectLevel: mode === 'observing' ? 'observing' : 'required' } },
-      },
-    },
-    files: {
-      ...VERIFIED_PROJECT,
-      'test/a.test.mjs':
-        "import test from 'node:test';\n" +
-        (mode === 'red' ? "test('fails',()=>{throw Error('failed')});" : "test('passes',()=>{});"),
-    },
-  });
-  const { work, head, base } = world;
-  git(work, ['branch', '-m', 'feature/first']);
-  git(work, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
-  const row = {
-    number: PULL,
-    source: NAME,
-    target: NAME,
-    branch: 'feature/first',
-    state: 'open',
-    draft: false,
-    head,
-    base,
-    ref: 'main',
-  };
-  const service = platform({
-    read: () =>
-      ok(
-        pullAnswer(
-          {
-            headRefOid: head,
-            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : base } },
-          },
-          { mergeQueue: null },
-        ),
-      ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(base, head, n === 2))),
-    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
-  });
-  const hostFor = (rows: unknown): Host => ({
-    ...world.host,
-    github: () => ({
-      run: async (args, input, limit) => {
-        if (args[0] === 'api' && args[1] === '--hostname') {
-          assert.equal(args[2], 'github.com');
-          assert.equal(
-            args[3],
-            'repos/' + NAME + '/pulls?state=open&per_page=2&head=example-org%3Afeature%2Ffirst',
-          );
-          return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
-        }
-        return service.runner.run(args, input, limit);
-      },
-    }),
-  });
-  const target = await project(world.host, work, gitPath());
-  return { world, service, target, row, hostFor };
-}
+import { setup } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
@@ -139,3 +73,52 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
     assert.deepEqual(service.advances(), []);
   });
 }
+
+test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'python');
+  const file = join(world.work, 'python');
+  writeFileSync(file, 'untrusted', { mode: 0o700 });
+  for (const environment of [
+    {},
+    { TEMRAX_PYTHON: 'python' },
+    { TEMRAX_PYTHON: file },
+    { VIRTUAL_ENV: world.work },
+  ]) {
+    await assert.rejects(
+      deliverProject(
+        {
+          ...hostFor([row]),
+          environment: {
+            ...world.host.environment,
+            TEMRAX_PYTHON: undefined,
+            VIRTUAL_ENV: undefined,
+            ...environment,
+          },
+          execution: () => assert.fail('untrusted execution'),
+        },
+        target,
+      ),
+      { code: 'missing_python' },
+    );
+  }
+  assert.deepEqual(service.advances(), []);
+});
+
+test('an activated Python environment keeps its own interpreter path', async (t) => {
+  const { world } = await setup(t, 'python');
+  const venv = join(world.world.root, 'external');
+  const bin = join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(bin, { recursive: true });
+  const program = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
+  if (process.platform === 'win32') writeFileSync(program, 'fixture');
+  else symlinkSync(process.execPath, program);
+  const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
+  assert.equal(pythonProgram(host, world.work), program);
+  assert.equal(
+    pythonProgram(
+      { ...host, environment: { VIRTUAL_ENV: venv, TEMRAX_PYTHON: process.execPath } },
+      world.work,
+    ),
+    process.execPath,
+  );
+});

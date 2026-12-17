@@ -13,7 +13,7 @@ import type { Host } from './host.ts';
 import { hostPath, parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
-import { checkDefaultBranch, project, installedProgram, pythonProgram } from './deliver.ts';
+import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedure } from './procedure.ts';
 
 const configuration = {
@@ -111,7 +111,6 @@ export async function init(argv: readonly string[], host: Host) {
   if (arg === undefined) {
     if (stack === 'mixed' || stack === 'unknown')
       throw new CliRefusal('stack_unknown', 'Select one supported project stack before setup.');
-    if (stack === 'python') pythonProgram(host);
     const checkout = await project(host, root);
     await checkDefaultBranch(host, checkout);
     if (!(await checkLauncher(host)))

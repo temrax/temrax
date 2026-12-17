@@ -38,8 +38,10 @@ from their standard installation locations. On a blocked launcher, run [doctor][
 Open the project in your client and give it the task, for example
 “Commit the setup on main, then fix the empty-cart total and deliver the change.”
 
-The agent uses an external Temrax installation, installs locked project tools in a new worktree and obtains
-any required reviews. It runs `temrax deliver` on the pushed branch. Temrax finds
+The agent uses an external Temrax installation and obtains any required reviews.
+It installs locked Node tools in a new worktree. For Python it activates the project's
+trusted virtual environment outside the checkout with pytest and the project's dependencies.
+An explicit `TEMRAX_PYTHON` takes precedence over the active environment. It runs `temrax deliver` on the pushed branch. Temrax finds
 the one ready pull request on that branch, verifies the checked-out commit and
 passes the evidence to the gate. Only the checked head can land. A moved base
 requires a fresh check. On `update_unconfirmed`, inspect GitHub before writing again.

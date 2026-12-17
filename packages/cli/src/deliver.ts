@@ -1,4 +1,5 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import {
@@ -30,18 +31,29 @@ export function installedProgram(paths: readonly string[]) {
   }
 }
 
-export function pythonProgram(host: Host) {
-  const program = installedProgram(
-    host.platform === 'win32'
-      ? ['314', '313', '312', '311'].map((v) => 'C:\\Program Files\\Python' + v + '\\python.exe')
-      : ['/usr/local/bin/python3', '/opt/homebrew/bin/python3', '/usr/bin/python3'],
+// The interpreter is a project choice. Preserve the virtual environment's entry path even
+// when its executable links to the base interpreter. Check both locations for provenance.
+export function pythonProgram(host: Host, root: string) {
+  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
+  const program =
+    TEMRAX_PYTHON ??
+    (VIRTUAL_ENV &&
+      join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
+  if (program && isAbsolute(program) && installedProgram([program])) {
+    try {
+      checkProvenance(root, [
+        { role: 'adapter', location: dirname(program) },
+        { role: 'adapter', location: program },
+      ]);
+      return program;
+    } catch {
+      // Do not disclose local paths.
+    }
+  }
+  throw new CliRefusal(
+    'missing_python',
+    'Activate the trusted project environment outside the checkout before delivery.',
   );
-  if (!program)
-    throw new CliRefusal(
-      'missing_python',
-      'Use an installed Python interpreter outside the checkout.',
-    );
-  return program;
 }
 
 function githubProgram(host: Host) {
@@ -163,7 +175,9 @@ export async function deliverProject(host: Host, target: Project) {
       'Use a single-user base with required verification and gate.',
     );
   const python =
-    configuration.settings.stack.adapter === 'python' ? pythonProgram(host) : undefined;
+    configuration.settings.stack.adapter === 'python'
+      ? pythonProgram(host, repo.repository)
+      : undefined;
   const verification = await verifyMerge(host, repo, pull.base, repositoryHead(), python);
   if (
     verification?.result.mode !== 'required' ||

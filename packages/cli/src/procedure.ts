@@ -64,7 +64,9 @@ project's normal review process for setup. Never change protections.
 ` +
   start +
   `For one user on GitHub, include the current main branch in the work branch.
-Install the project's locked dependencies in the clean head checkout. From its root
+Install the project's locked dependencies. For Node, use the clean head checkout.
+For Python, activate a trusted project environment outside the checkout with pytest
+and the locked dependencies. From the root of the clean head checkout
 run \`temrax deliver\` using the trusted installation outside the candidate. Do not
 run a copy supplied by the work branch. The command verifies the checkout and sends
 the result to the gate. Never ask the user for a digest or a pull request number.

@@ -20,6 +20,8 @@ import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
+import { deliverProject } from '../src/deliver.ts';
+import { setup as delivery } from './support/delivery.ts';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
 const tree = 'b'.repeat(40);
@@ -244,6 +246,26 @@ const pythonFiles = {
     'import pytest\n\n\n@pytest.mark.skip(reason="no lid")\ndef test_lid():\n    pass\n',
 };
 const projectPython = process.env['TEMRAX_PYTHON'];
+
+test(
+  'delivery runs the real pytest suite with the project interpreter',
+  {
+    skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
+  },
+  async (t) => {
+    const { world, row, hostFor, service, target } = await delivery(t, 'python');
+    const host = hostFor([row]);
+    const exit = await deliverProject(
+      { ...host, environment: { ...host.environment, TEMRAX_PYTHON: projectPython } },
+      target,
+    );
+    assert.equal(exit, 0, world.world.lines.at(-1));
+    assert.deepEqual(
+      service.advances().map((x) => [x.variables.base, x.variables.head]),
+      [[world.base, world.head]],
+    );
+  },
+);
 
 async function pythonPlan(adapter: StackAdapter) {
   const affected = await adapter.affected(['src/kettle.py']);
