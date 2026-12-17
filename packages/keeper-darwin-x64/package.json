@@ -1,0 +1,28 @@
+{
+  "name": "@temrax/keeper-darwin-x64",
+  "version": "0.9.0",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/temrax/temrax.git",
+    "directory": "packages/keeper-darwin-x64"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

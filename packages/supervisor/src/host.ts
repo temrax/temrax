@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { keeperArguments, provision, windowsBuilder } from './windows/provision.ts';
@@ -47,7 +48,7 @@ export type {
 /** A process as the supervisor identifies it: process ID and the OS start identity. */
 export interface ProcessIdentity {
   readonly pid: number;
-  /** Windows: creation time as 17 or 18 decimal digits; Linux: `<boot id>:<start ticks>`. */
+  /** Windows creation time, Linux boot and start ticks, or macOS boot and unique process ID. */
   readonly created: string;
 }
 /** `ended` only when the operating system proves it; anything not proven is `unknown`. */
@@ -190,6 +191,7 @@ function buildFailure(error: unknown, folder: string): HelperFailureRecord {
 
 /** The current helper version of this user and platform, provisioned in the helper store. */
 export function provisionCurrentHelper(): HelperArtifact {
+  if (process.platform === 'darwin') return prepareDarwin().artifact;
   return process.platform === 'win32' ? provision() : preparePosix();
 }
 
@@ -205,6 +207,7 @@ export function exerciseHelper(): HelperExercise {
   try {
     artifact = provisionCurrentHelper();
     steps.push('provision');
+    if (process.platform === 'darwin') steps.push('desktop', 'coalition');
   } catch (error) {
     let store: string;
     try {
@@ -250,10 +253,28 @@ export function exerciseHelper(): HelperExercise {
 
 /**
  * The identity probe of this host. On Windows it runs the current version of the supervisor's
- * keeper from the helper store, provisioned once per probe; Linux reads procfs.
+ * keeper from the helper store. Linux reads procfs. macOS checks the native helper on every call.
  */
 export function identityProbe(): IdentityProbe {
-  return process.platform === 'win32' ? windowsProbe() : linuxProbe;
+  if (process.platform !== 'darwin')
+    return process.platform === 'win32' ? windowsProbe() : linuxProbe;
+  let helper: HelperArtifact | undefined;
+  const lookup = (pid: number) => darwinIdentity((helper ??= prepareDarwin().artifact), pid);
+  return {
+    current() {
+      const identity = lookup(process.pid);
+      if (!identity) throw new Error('identity-unavailable');
+      return identity;
+    },
+    state(identity) {
+      try {
+        if (!validPid(identity.pid) || !validBirth(identity.created)) return 'unknown';
+        return lookup(identity.pid)?.created === identity.created ? 'living' : 'ended';
+      } catch {
+        return 'unknown';
+      }
+    },
+  };
 }
 
 /**
