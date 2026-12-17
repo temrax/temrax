@@ -16,7 +16,7 @@ A client reads the project's instructions and invokes the CLI. An execution adap
 4. Report a missing capability and its effect on the run.
 5. Use stock clients. Disclose when ending a turn or waking on a child message depends on a text rule.
 6. Track routed work across interruption and resumption. A replacement may start only after the previous worker's end is confirmed.
-7. Restrict routed reviewers to the authorized view and read profile. SPEC and DEFINE require no separate writers.
+7. Restrict routed reviewers to the authorized view and read profile. SPEC requires no separate writer. The QA engineer runs read-only on the base and the order and writes nothing.
 8. Resolve the role, model profile, provider and launcher separately. A writer needs a workspace, a way to stop, evidence of termination and a return channel.
 9. Execution adapters declare read or write access, execution location, provider session and confirmed end. They start and stop processes through the supervisor.
 10. Version 1 ships neither a custom VS Code extension nor a `.mcpb` extension for desktop chat.

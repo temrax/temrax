@@ -105,7 +105,12 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **owner order** — The owner's instructions against which the work on a delivery package is judged.
 - **contract** — The agreed scope and criteria for one delivery package.
 - **contract head** — Structured contract fields consumed by the procedure, including scope declarations and risk tags.
-- **test plan** — The part of the contract specifying which faults the tests must detect.
+- **test plan** — The QA engineer's list of a package's obligations, each with what protects it and an independently derived expected value with its source.
+- **QA engineer** — The role that plans a package's tests before the build, with expected values derived independently of the implementation.
+- **permanent test** — A test that protects a named contract against later changes.
+- **one-time evidence** — A check that proves a delivery for acceptance and stays with its pull request, outside the permanent suite.
+- **harm set** — What is irreversible or silently wrong in a project; changes there need a QA plan.
+- **protective goal** — What a protective function must prevent. A QA plan for that function needs the goal stated.
 - **package register** — Tracks delivery packages in the contract-based procedure. An architecture register records decisions. A requirements register records requirements. Only the package register uses the register states below.
 - **claim** — The act of taking responsibility for a package by opening its draft pull request.
 - **architect** — The role that defines and steers a package and delegates implementation.

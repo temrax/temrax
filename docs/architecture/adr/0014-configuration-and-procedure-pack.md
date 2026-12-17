@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The 2026-12-14 amendment replaces generated project files and planning checks with a short procedure and an initializer.
+Accepted. The 2026-12-14 amendment replaces generated project files and planning checks with a short procedure and an initializer. The 2026-12-17 amendment restores the QA engineer.
 
 ## Context
 
@@ -19,7 +19,7 @@ Projects have their own instructions and security settings. Installing a shared 
 7. The router, verification core and observer remain usable independently.
 8. Use the same English instructions for every client. Client files contain only the necessary imports and settings.
 9. The router uses its section of the project configuration. A standalone installation can supply routing settings. The project whose data is sent must authorize that release.
-10. Offer SPEC to divide an order into usable deliveries and DEFINE to describe public interfaces and protective behavior. Both are optional text guidance. SHIP covers implementation, required review, verification and landing.
+10. Offer SPEC to divide an order into usable deliveries and DEFINE to describe public interfaces and protective behavior. Both are text guidance. For changes in the project's harm set, a QA engineer plans the tests before the build. Its role text, led by a fixed reasoning intent, and a default test concept ship inside the package as the QA job's instructions. A project may replace the test concept. SHIP covers implementation, required review, verification and landing.
 11. Keep repository text, evidence and state identifiers in English. Use the configured language when speaking to the owner. Keep historical owner statements private. Record new decision-bearing authorizations verbatim with an English translation. Screen public text.
 
 ## Consequences
