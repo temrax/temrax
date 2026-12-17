@@ -582,6 +582,8 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
    Its standard output and error go to the CLI's standard error; standard output stays the one JSON
    line. A configured `postgres-docker` resource needs the Docker client (`--docker`, else its
    usual place; never the search path); its calls run through the supervisor.
+   During a protected command, received SIGINT and SIGTERM signals request one cancellation.
+   The client waits for the result and leaves the slot held if release cannot confirm the end.
 3. **Waiting.** When the run joins the queue, the CLI emits a `time_span` wait start (and its end
    once the wait ends) into the observation inbox of `--root`, by default `--config-dir`, in the
    `operational` stream of the configuration's namespace: phase `slot`, wait reason `host` when

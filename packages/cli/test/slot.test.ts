@@ -549,3 +549,40 @@ test('run releases its hold on every path after the acquisition, an unexpected f
   const record = JSON.parse(readFileSync(join(location, 'state.json'), 'utf8'));
   assert.deepEqual([record.load, record.window], [[], null]);
 });
+
+test('an interrupted slot run cancels through the API and restores both listeners', async (t) => {
+  const world = makeWorld(t);
+  const latch = join(world.root, 'waiting');
+  const started = join(world.root, 'started');
+  writeFileSync(latch, '');
+  const before = [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+  const running = slot(
+    world,
+    'run',
+    '--cwd',
+    world.root,
+    '--',
+    node,
+    '-e',
+    "require('node:fs').writeFileSync(" + JSON.stringify(started) + ", '');" + gated(latch)[2],
+  );
+  try {
+    await until(async () => existsSync(started));
+    assert.equal(process.listenerCount('SIGINT'), before[0]! + 1);
+    assert.equal(process.listenerCount('SIGTERM'), before[1]! + 1);
+    process.emit('SIGINT', 'SIGINT');
+    process.emit('SIGTERM', 'SIGTERM');
+    const outcome = await running;
+    assert.equal(outcome.exit, EXIT.domainBlocked);
+    assert.equal((outcome.line.run as { cancel: string }).cancel, 'requested');
+    assert.equal(outcome.line.released, true);
+    assert.deepEqual((await slot(world, 'status')).line.holds, []);
+  } finally {
+    rmSync(latch, { force: true });
+    await running;
+  }
+  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
+  const next = await slot(world, 'run', '--cwd', world.root, '--', ...print('ready'));
+  assert.equal(next.exit, EXIT.passed);
+  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
+});

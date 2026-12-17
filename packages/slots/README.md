@@ -171,7 +171,9 @@ The state location is `slotStateLocation(stateRoot, stateDir)` =
 
 The job directories of protected runs are `<stateRoot>/execution/<stateDir>.jobs/<acquisition>`
 (a state folder name never holds a dot), apart from the state location and from the CLI's job
-directories; `<…>.jobs/identity` holds the supervisor's Windows helper for identity questions. On
+directories. An `ended-N` file in a job directory records the acquisition, generation and token
+after the supervisor confirmed the end. Missing, partial or mismatched files grant nothing.
+`<…>.jobs/identity` holds the supervisor's Windows helper for identity questions. On
 Windows the supervisor builds its helper only in folders that no one but the user may write, so the
 state root must be such a folder (as the CLI's state folder below the user's home is).
 

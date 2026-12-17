@@ -56,6 +56,7 @@ import {
   type FoundHold,
   type SlotRequest,
 } from './admission.ts';
+import { saveEnd, savedEnd } from './saved-end.ts';
 import { fileSlotBackend } from './file-backend.ts';
 import { identityRefusal, SlotRefusal } from './refusal.ts';
 
@@ -328,9 +329,13 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   /**
    * The latest job of a hold: its directory's newest ticket, never older than the job the record
    * names (a newer generation a crash left unrecorded is taken). `pending` while a start the record
-   * reserved has no job of that generation yet; `unreadable` when unprovable.
+   * reserved has no job of that generation yet; `unreadable` when unprovable. Only after holder
+   * death can a saved end answer `ended` for a broken history.
    */
-  function latestJob(hold: LoadHold | WindowHold): Ticket | 'pending' | 'unreadable' | undefined {
+  function latestJob(
+    hold: LoadHold | WindowHold,
+    holderEnded = false,
+  ): Ticket | 'pending' | 'unreadable' | 'ended' | undefined {
     const directory = jobDirectory(hold.acquisition);
     const recorded = hold.job;
     const pending = recorded !== null && recorded.token === pendingToken;
@@ -351,7 +356,24 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     if (present) {
       try {
         newest = supervisor.recover(directory);
-      } catch {
+      } catch (error) {
+        // Never infer an end from the absence of readable history. Recheck only the exact
+        // recorded ticket and only if we retained its end and no later generation exists.
+        if (
+          holderEnded &&
+          recorded &&
+          !pending &&
+          (error instanceof SyntaxError ||
+            (error instanceof Error && error.message === 'record-unreadable')) &&
+          savedEnd(directory, hold.acquisition, recorded)
+        ) {
+          try {
+            const current = supervisor.inspect({ slot: directory, ...recorded });
+            if (isTerminal(current) || damaged(current)) return 'ended';
+          } catch {
+            return 'unreadable';
+          }
+        }
         return 'unreadable';
       }
     } else if (recorded !== null && !pending) return 'unreadable';
@@ -366,6 +388,22 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       return 'unreadable';
     return newest;
   }
+  function damaged(state: State): boolean {
+    return (
+      state.state === 'unconfirmed' &&
+      state.reason === 'record-unreadable' &&
+      state.helper === undefined
+    );
+  }
+
+  function matchesEnd(hold: LoadHold | WindowHold, job: Ticket, state: State) {
+    return (
+      damaged(state) &&
+      sameJob(hold.job, job) &&
+      savedEnd(jobDirectory(hold.acquisition), hold.acquisition, job)
+    );
+  }
+
   /** Marks a reserved start whose launch has not begun; removed right before the launch. */
   const unstarted = (acquisition: string, generation: number) =>
     join(jobDirectory(acquisition), `unstarted-${generation}`);
@@ -384,12 +422,17 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
    * launch may have begun, so the start stays unconfirmed.
    */
   function jobEnded(hold: LoadHold | WindowHold, holderEnded = false): boolean {
-    const job = latestJob(hold);
-    if (job === undefined) return true;
+    const job = latestJob(hold, holderEnded);
+    if (job === undefined || job === 'ended') return true;
     if (job === 'pending') return holderEnded && isUnstarted(hold);
     if (job === 'unreadable') return false;
     try {
-      return isTerminal(supervisor.inspect(job));
+      const state = supervisor.inspect(job);
+      if (holderEnded && isTerminal(state)) {
+        // A lease can still block this reap. Preserve the proof for the next one.
+        saveEnd(jobDirectory(hold.acquisition), hold.acquisition, job);
+      }
+      return isTerminal(state) || (holderEnded && matchesEnd(hold, job, state));
     } catch {
       return false;
     }
@@ -826,6 +869,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         }
         await delay(Math.min(pollMs, 200));
       }
+      saveEnd(jobDirectory(acquisition), acquisition, ticket);
       const drainUntil = Date.now() + outputStallMs;
       while (!closed && Date.now() < drainUntil) await delay(10);
       // After a launch that failed on its helper, nothing read later replaces the proven outcome
@@ -899,7 +943,10 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       if (typeof job === 'object') {
         try {
           const state = supervisor.cancel(job);
-          if (isTerminal(state)) return { outcome: 'ended' };
+          if (isTerminal(state)) {
+            saveEnd(jobDirectory(acquisition), acquisition, job);
+            return { outcome: 'ended' };
+          }
           // A helper failure is not waited out: the end stays unconfirmed, with its cause.
           if (state.state === 'unconfirmed' && state.helper !== undefined)
             return { outcome: 'unconfirmed', reason: 'end_unconfirmed', helper: state.helper };
@@ -968,7 +1015,8 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
    * Anything else is `active`: the supervisor works on it, or its records do not tell.
    */
   function jobOfEndedHolder(hold: LoadHold | WindowHold): OperatorJob | 'active' {
-    const job = latestJob(hold);
+    const job = latestJob(hold, true);
+    if (job === 'ended') return 'ended';
     if (job === undefined) return 'none';
     if (job === 'pending') return isUnstarted(hold) ? 'none' : 'start_unconfirmed';
     if (job === 'unreadable') return 'active';
@@ -978,7 +1026,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     } catch {
       return 'active';
     }
-    if (isTerminal(state)) return 'ended';
+    if (isTerminal(state) || matchesEnd(hold, job, state)) return 'ended';
     if (state.state === 'unconfirmed' && helperEnded.has(state.reason)) return 'unconfirmed';
     return 'active';
   }

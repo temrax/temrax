@@ -384,23 +384,38 @@ async function runOperation(
     slots: hold.slots,
     waited: waitView(),
   };
-  let outcome: RunOutcome;
+  // A signal must not tear down the holder while the supervisor is still proving the end.
+  // A second signal shares the request. Only releaseHold can return the capacity.
+  let cancellation: Promise<unknown> | undefined;
+  const interrupt = () => {
+    cancellation ??= slots.cancel(hold.acquisition).catch(() => undefined);
+  };
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
   try {
-    outcome = await hold.run(
-      { executable: request.executable, cwd: request.cwd, args: request.args },
-      { output: (channel, bytes) => host.output(channel, bytes) },
-    );
-  } catch (error) {
-    // Every path after the acquisition tries the release; the slot API refuses it while a run
-    // has no confirmed end, so the hold stays exactly when it must.
+    let outcome: RunOutcome;
+    try {
+      outcome = await hold.run(
+        { executable: request.executable, cwd: request.cwd, args: request.args },
+        { output: (channel, bytes) => host.output(channel, bytes) },
+      );
+    } catch (error) {
+      // Every path after the acquisition tries the release; the slot API refuses it while a run
+      // has no confirmed end, so the hold stays exactly when it must.
+      const released = await releaseHold(hold);
+      if (!(error instanceof SlotRefusal)) throw error;
+      return slotRefusal(host, head, error, { ...held, ...released });
+    }
     const released = await releaseHold(hold);
-    if (!(error instanceof SlotRefusal)) throw error;
-    return slotRefusal(host, head, error, { ...held, ...released });
+    const result = released.released ? runExit(outcome) : EXIT.jobBlocked;
+    const exit = cancellation && result === EXIT.passed ? EXIT.domainBlocked : result;
+    host.write(JSON.stringify({ ...head, exit, ...held, run: outcome, ...released }));
+    return exit;
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+    await cancellation;
   }
-  const released = await releaseHold(hold);
-  const exit = released.released ? runExit(outcome) : EXIT.jobBlocked;
-  host.write(JSON.stringify({ ...head, exit, ...held, run: outcome, ...released }));
-  return exit;
 }
 
 // Releases the hold; a refusal (a run without a confirmed end, a lease not ended) keeps it.
