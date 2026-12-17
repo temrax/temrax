@@ -9,6 +9,7 @@ import { darwinKeeperSource } from '../../packages/supervisor/src/darwin/keeper-
 import { darwinKeepers } from '../../packages/supervisor/src/darwin/pins.ts';
 import { buildDarwinKeepers } from '../macos-keeper.ts';
 import { info, plist, probe, system, until } from './facts.ts';
+import { checkHost } from './host.ts';
 import { fixture, observe } from './process-table.ts';
 
 export async function checkNative(
@@ -21,6 +22,7 @@ export async function checkNative(
   mkdirSync(dir);
   const keeper = buildDarwinKeepers(compiler, dir, darwinKeeperSource, darwinKeepers)[arch];
   assert.equal(system('/usr/bin/codesign', ['--verify', '--strict', keeper]).status, 0);
+  await checkHost(dir, keeper, helper);
   const current = info(helper, process.pid);
   const boot = String(probe(helper, ['boot'])[0]!.bootSession).toLowerCase();
   const client = String(current.coalition![0]);
@@ -147,5 +149,5 @@ export async function checkNative(
   await exercise('streams');
   await exercise('sealed');
   await exercise('daemon');
-  return { identity: true, streams: true, sealed: true, daemon: true };
+  return { host: true, identity: true, streams: true, sealed: true, daemon: true };
 }

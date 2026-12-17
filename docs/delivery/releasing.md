@@ -12,7 +12,7 @@ internal dependency pinned to that exact version. A package ships `package.json`
 plus the JSON files its exports name. No TypeScript source, test or map ships. Only `temrax` registers
 a command on PATH. The supervisor carries its own Linux helpers.
 
-The one optional dependency is the platform package `@temrax/keeper-win32-x64` of the supervisor
+The supervisor's optional Windows dependency is `@temrax/keeper-win32-x64`
 (record 0017, decision 13 and its amendment of 2026-12-06). npm installs it only on Windows x64
 (`os`, `cpu`). It ships `keeper.py` and, under `runtime/`, the files of the pinned CPython
 embeddable runtime, besides its licence files. Git never holds the runtime: the pack step takes it
@@ -21,7 +21,8 @@ python.org and checked against the archive's pinned SHA-256, and every runtime f
 are checked against their pins before packing and again in the packed tarball. A platform package
 without pins is refused.
 
-For a macOS platform package the packer checks `os`, `cpu` and the target-specific SHA-256 of
+The supervisor selects `@temrax/keeper-darwin-arm64` or `@temrax/keeper-darwin-x64` on
+macOS. For each platform package the macOS packer checks `os`, `cpu` and the target-specific SHA-256 of
 `dist/keeper` before and after packing. It builds the signed file from source with the pinned
 keeper toolchain. The Windows install proof excludes packages for other operating systems.
 
@@ -33,8 +34,8 @@ provenance requires the exact repository URL), the supported Node range and publ
 `scripts/build-package.ts` builds one package with TypeScript 7 and, as reference, with 5.9.3.
 When every declaration file of both compilers is byte-equal, the package ships the TypeScript 7
 build; otherwise it ships the 5.9.3 build, and the build record lists the differing files. The
-record of each package is part of `release.json` and of the dry-run output; for the platform
-package the record names the runtime version and the archive digest instead.
+record of each package is part of `release.json` and of the dry-run output. The Windows record
+names the runtime version and archive digest. Each macOS record names the CPU and keeper digest.
 
 [The Linux build](../../scripts/linux-keeper.ts) uses Zig 0.15.2 to cross-compile the same
 C source for x64 and arm64 with static musl, without build IDs or clock macros. It checks the
@@ -174,6 +175,9 @@ cannot succeed within two days of the earliest new connection. Never substitute 
 first use, require two-factor authentication and disallow tokens for each name.
 
 ## A release with new names
+
+Apply this procedure to `@temrax/keeper-darwin-arm64` and `@temrax/keeper-darwin-x64` on their
+first publication. They have no install scripts. Each ships only one architecture.
 
 A [new npm name](https://docs.npmjs.com/cli/v12/commands/npm-trust) requires separate onboarding.
 A changed set stops the routine path. Obtain separate approval and prove the final artifact

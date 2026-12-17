@@ -115,6 +115,10 @@ version's digest in `sha256`.
   `helper-runtime-changed`, before any reservation and without a record: in a checkout,
   `node scripts/keeper-runtime.ts install` puts the pinned runtime into the platform package, the
   only step that downloads it.
+- **macOS.** The optional platform package supplies a signed keeper for Apple Silicon or
+  Intel. Diagnosis checks the file against the architecture pin, the logged-in desktop and
+  both kernel coalition queries. A failed check blocks use. A passed preflight alone does
+  not qualify the host or enable job submission.
 - **Linux.** The release pins each executable's SHA-256 in `src/posix/linux-pins.ts`.
   Even with a cached copy, a missing or changed installed file refuses a new job before
   reservation. Only contributors running TypeScript directly build from source with

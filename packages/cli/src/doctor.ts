@@ -244,6 +244,19 @@ function helperStep(failure: HelperFailureRecord): string {
   // elevated shell is the usual way to get a folder owned by the administrators group.
   if (cause.call === 'owner-check')
     return `Temrax uses a helper-store or job folder only when you own it and no one else may write it; the check refused ${cause.detail ?? 'a folder'}. A folder created from an elevated shell belongs to the Administrators group: run Temrax from a normal shell, or make yourself the owner of that folder. No process was started.`;
+  if (cause.call === 'provision') {
+    switch (cause.detail) {
+      case 'macos-desktop-required':
+        return 'Sign in to a macOS desktop session for this user. A headless or SSH-only session cannot start supervised work.';
+      case 'macos-coalition-unavailable':
+        return 'The macOS kernel did not confirm process coalition membership and counts. Supervised work cannot start on this host.';
+      case 'macos-keeper-quarantined':
+        return 'macOS marked the installed keeper for first-launch checks. Temrax left the quarantine intact and did not start a job.';
+      case 'macos-keeper-changed':
+      case 'macos-keeper-missing':
+        return 'Reinstall Temrax with optional dependencies. The signed macOS keeper for this architecture is missing or differs from its pinned digest.';
+    }
+  }
   // The Windows keeper's pinned runtime comes with the platform package; a checkout installs it once.
   if (cause.call === 'provision' && cause.detail === 'helper-runtime-missing')
     return 'The pinned Python runtime of the Windows keeper is not installed (platform package @temrax/keeper-win32-x64). In a checkout of Temrax, run `node scripts/keeper-runtime.ts install` once. No process was started.';

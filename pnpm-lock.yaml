@@ -152,6 +152,10 @@ importers:
         specifier: workspace:0.9.0
         version: link:../verify
 
+  packages/keeper-darwin-arm64: {}
+
+  packages/keeper-darwin-x64: {}
+
   packages/keeper-win32-x64: {}
 
   packages/observer:
@@ -280,6 +284,12 @@ importers:
         specifier: workspace:0.9.0
         version: link:../core
     optionalDependencies:
+      '@temrax/keeper-darwin-arm64':
+        specifier: workspace:0.9.0
+        version: link:../keeper-darwin-arm64
+      '@temrax/keeper-darwin-x64':
+        specifier: workspace:0.9.0
+        version: link:../keeper-darwin-x64
       '@temrax/keeper-win32-x64':
         specifier: workspace:0.9.0
         version: link:../keeper-win32-x64
