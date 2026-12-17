@@ -517,6 +517,15 @@ function runView(verification: Verification, planned: PlannedChange) {
       verification.admission === null || verification.admission.outcome === 'admitted'
         ? null
         : verification.admission,
+    ...(verification.admission?.outcome === 'refused' &&
+    verification.admission.reason === 'dirty_tree'
+      ? {
+          hint:
+            'Verification needs the committed bytes. If git status is clean, check git ls-files --eol. ' +
+            'For example, i/lf w/crlf means LF in the index and CRLF on disk. ' +
+            'If core.autocrlf caused this, try a fresh git clone -c core.autocrlf=false into another directory.',
+        }
+      : {}),
     counts: verification.result.counts,
     reuse: run?.outcome === 'executed' ? run.reuse.state : null,
     obligations:
