@@ -12,15 +12,11 @@ type InstallationRecord = {
   id: number;
   app_id: number;
   app_slug: string;
-  suspended_at: string | null;
+  suspended_at?: string | null;
 };
 
-const installation: InstallationRecord = {
-  id: 75,
-  app_id: 38,
-  app_slug: 'example-dev',
-  suspended_at: null,
-};
+const installationFields = { id: 75, app_id: 38, app_slug: 'example-dev' };
+const installation = { ...installationFields, suspended_at: null };
 const token = 'invented.installation-value';
 const issued = { token, expires_at: '2026-05-02T11:00:00Z' };
 const now = () => new Date('2026-05-02T10:00:00Z');
@@ -31,7 +27,7 @@ test('only the repository installation authenticated by this app can name the de
   const privateKeyPath = join(root, 'disposable');
   const calls: { url: string; init: RequestInit }[] = [];
   let login = 'example-dev[bot]';
-  let lookup = installation;
+  let lookup: InstallationRecord = installation;
   let grant = issued;
   const options: GitHubAppVcsOptions = {
     repository: REPOSITORY,
@@ -89,16 +85,20 @@ test('only the repository installation authenticated by this app can name the de
   assert.ok(valid(match[2]!));
   assert.ok(!valid(Buffer.from(JSON.stringify({ ...claims, iss: '39' })).toString('base64url')));
 
-  for (const mutation of [
-    { app_id: 39 },
-    { app_slug: 'typed[bot]' },
-    { id: 0 },
-    { suspended_at: '2026-05-02T09:00:00Z' },
-  ]) {
+  const invalidLookups: InstallationRecord[] = [
+    { ...installation, app_id: 39 },
+    { ...installation, app_slug: 'typed[bot]' },
+    { ...installation, id: 0 },
+    { ...installation, suspended_at: '2026-05-02T09:00:00Z' },
+    installationFields,
+  ];
+  for (lookup of invalidLookups) {
     calls.length = 0;
-    lookup = { ...installation, ...mutation };
     await assert.rejects(githubAppVcs(options), { reason: 'invalid_record' });
-    assert.equal(calls.length, 1);
+    assert.deepEqual(
+      calls.map(({ url, init }) => [init.method, url]),
+      [['GET', 'https://api.github.com/repos/example-owner/example-repo/installation']],
+    );
   }
   lookup = installation;
   for (login of ['example-dev', 'example-dev[Bot]', 'other[bot]', 'example-dev[bot][bot]']) {
