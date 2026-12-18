@@ -98,6 +98,7 @@ function recordsAt(
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
   // Keep the fixtures valid when the repository starts granting work in its own file.
+  if (version < 8) delete own.qa;
   if (version < 7) {
     delete own.work;
     delete own.observation.measurementLine;

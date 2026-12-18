@@ -93,8 +93,7 @@ on Windows. Omit both for a Google reviewer. Add `--check` to check the same aut
 profile against the stored verdict without a model call.
 
 A refused or incomplete run gives no verdict. Fix blockers and majors. A single follow-up may examine those
-fixes. Leave minors open and list them in the pull request. Protective changes need an
-independent counter-test.
+fixes. Leave minors open and list them in the pull request. Protective changes need a QA plan by the QA engineer.
 
 ## Cost bound from reported usage
 

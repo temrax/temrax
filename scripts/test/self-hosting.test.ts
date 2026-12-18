@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fromVersion7, resolveConfig } from '../../packages/core/src/config.ts';
+import { fromVersion7, fromVersion8, resolveConfig } from '../../packages/core/src/config.ts';
 import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { judgeDelivery } from '../../packages/gate/src/index.ts';
@@ -155,6 +155,11 @@ test('without a verdict the gate blocks protective changes and admits verified r
     judgeDelivery(deliveryOf({ changed: [path], verdicts: [] }), config);
   for (const path of [
     'packages/cli/src/cli.ts',
+    'packages/cli/src/deliver.ts',
+    'packages/cli/src/qa-engineer.ts',
+    'packages/cli/src/qa-order.ts',
+    'packages/cli/src/qa.ts',
+    'packages/gate/src/qa.ts',
     'packages/cli/src/main.ts',
     'packages/cli/src/outcome.ts',
     'packages/cli/src/verify-marker.ts',
@@ -216,7 +221,10 @@ test('without a verdict the gate blocks protective changes and admits verified r
     assert.equal(judgement.open, false, path);
     assert.deepEqual(
       judgement.reasons.map(({ code, role }) => [code, role]),
-      [['assignment_missing', NEUTRAL_ROLE]],
+      [
+        ['assignment_missing', 'qa-engineer'],
+        ['assignment_missing', NEUTRAL_ROLE],
+      ],
       path,
     );
   }
@@ -285,7 +293,7 @@ test('assignments stay within the approved data release and workers cannot take 
     },
     {
       provider: 'anthropic',
-      operations: ['review'],
+      operations: ['review', 'qa'],
       sides: ['base', 'candidate'],
       attachments: false,
     },
@@ -304,9 +312,29 @@ test('assignments stay within the approved data release and workers cannot take 
       const provider = providers.get(profile);
       const grant = release?.find((entry) => entry.provider === provider);
       assert.ok(
-        grant?.operations.includes(work ? 'work' : 'review'),
+        grant?.operations.includes(
+          work ? 'work' : assignment.role === 'qa-engineer' ? 'qa' : 'review',
+        ),
         `${assignment.role}: ${profile}`,
       );
     }
   }
+});
+
+test('one QA assignment covers every protected review path under the project route', () => {
+  assert.ok(fromVersion8(config));
+  const role = 'qa-engineer';
+  const review = config.review.required.find((entry) => entry.role === NEUTRAL_ROLE);
+  assert.ok(review);
+  assert.deepEqual(config.qa?.required, [{ role, paths: review.paths }]);
+  assert.equal(config.review.familyPolicy.find((entry) => entry.role === role)?.policy, 'any');
+  assert.deepEqual(config.router.assignments.find((entry) => entry.role === role)?.profiles, [
+    'anthropic-qa',
+  ]);
+  const profile = config.models.find((entry) => entry.id === 'anthropic-qa');
+  assert.deepEqual(
+    [profile?.provider, profile?.model, profile?.effort],
+    ['anthropic', 'claude-fable-5-2', 'high'],
+  );
+  assert.equal(config.router.maxBudgetUsd, 10);
 });
