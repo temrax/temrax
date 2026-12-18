@@ -18,7 +18,9 @@
 // file; each is read exactly, and anything unexpected is a problem. The token only reads.
 
 import { execFileSync } from 'node:child_process';
-import { repairOnly } from '../queue-gate/v5/repair.ts';
+import { supportedVersion } from '../queue-gate/v5/json.ts';
+import { pinOf } from '../queue-gate/v5/would-run.ts';
+import { queueEntry, repairOnly } from '../queue-gate/v5/repair.ts';
 import { readFileSync } from 'node:fs';
 
 import { parseExactJson } from './exact-json.ts';
@@ -164,6 +166,8 @@ export function queueRunsLinux(configuration: string, paths: readonly string[]):
 
 function stageOf(document: unknown, component: 'queue-gate' | 'verify'): QueueGateStage {
   if (!isRecord(document)) throw new Error(`${CONFIG_FILE} is no JSON object`);
+  if (!supportedVersion(document.schemaVersion))
+    throw new Error('unsupported project configuration version');
   const delivery = document.delivery;
   if (delivery === undefined) return 'observing';
   const stages = isRecord(delivery) ? delivery.stages : null;
@@ -221,7 +225,12 @@ export function auditRepair(git: (args: string[]) => string): boolean {
   ]);
   if (!names.endsWith('\0')) return false;
   const previous = git(['show', 'HEAD^1:' + CONFIG_FILE]);
-  return repairOnly(parseExactJson(previous), names.slice(0, -1).split('\0'));
+  if (!repairOnly(parseExactJson(previous), names.slice(0, -1).split('\0'))) return false;
+  const pin = pinOf(parseExactJson(git(['show', 'HEAD^1:temrax.pin.json'])));
+  if (!pin) throw new Error('unreadable preceding pin');
+  if (!git(['rev-list', '--first-parent', 'HEAD^1']).split('\n').includes(pin.commit))
+    throw new Error('preceding pin outside main');
+  return git(queueEntry(pin.commit)) === '';
 }
 
 async function main(): Promise<void> {

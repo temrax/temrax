@@ -47,7 +47,15 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
       - name: Scan the whole history for secrets
         shell: bash
-        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose .'
+        run: |
+          printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/scanner.toml"
+          : > "$RUNNER_TEMP/.gitleaksignore"
+          # The scanner reads the source folder's ignore file in addition to the named one.
+          GIT_DIR=$(git rev-parse --absolute-git-dir)
+          export GIT_DIR GIT_WORK_TREE="$PWD"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --ignore-gitleaks-allow \
+            --config "$RUNNER_TEMP/scanner.toml" --gitleaks-ignore-path "$RUNNER_TEMP/.gitleaksignore" .
       - name: Scan the whole history with the general search list
         # The private part of the list stays on the authors' hosts; CI runs the general part.
         if: ${{ !cancelled() }}

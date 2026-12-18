@@ -888,6 +888,11 @@ test('submit: while the stage plan at the base names the gate, only the launcher
   );
   assert.equal(gateStageOf(later), 'off');
   assert.equal(gateStageOf(null), null);
+  for (const schemaVersion of [undefined, 0, 10, 5.5, '6', null])
+    assert.throws(
+      () => gateStageOf(JSON.stringify({ schemaVersion, delivery: { stages: [] } })),
+      HookBlocked,
+    );
 });
 
 // ---- pr submit: a base without the configuration file ----

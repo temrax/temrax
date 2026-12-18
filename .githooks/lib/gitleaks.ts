@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { HookBlocked, runProcess } from './process.ts';
+import { gitText, HookBlocked, runProcess } from './process.ts';
 import type { Finding } from './search-list.ts';
 
 const FINDINGS_EXIT_CODE = 42;
@@ -48,6 +48,17 @@ function toFinding(entry: GitleaksReportEntry, place: string, name?: string): Fi
   };
 }
 
+// Gitleaks also reads the source folder's ignore file even with an explicit
+// ignore path. Scan from an empty directory with the same Git tree and index.
+function scannerGit(cwd?: string) {
+  const value = (...args: string[]) => gitText(['rev-parse', ...args], cwd).replace(/\r?\n$/u, '');
+  return {
+    GIT_DIR: value('--absolute-git-dir'),
+    GIT_WORK_TREE: value('--show-toplevel'),
+    GIT_INDEX_FILE: value('--path-format=absolute', '--git-path', 'index'),
+  };
+}
+
 function runGitleaks(
   args: readonly string[],
   input: string | Buffer | undefined,
@@ -56,10 +67,18 @@ function runGitleaks(
   const folder = mkdtempSync(path.join(tmpdir(), 'temrax-gitleaks-'));
   const reportFile = path.join(folder, 'report.json');
   try {
+    const config = path.join(folder, 'scanner.toml');
+    const ignore = path.join(folder, '.gitleaksignore');
+    writeFileSync(config, '[extend]\nuseDefault = true\n');
+    writeFileSync(ignore, '');
     const result = runProcess(
       'gitleaks',
       [
         ...args,
+        '--config',
+        config,
+        '--gitleaks-ignore-path',
+        ignore,
         '--no-banner',
         '--redact',
         // An inline allow marker in the scanned text must not silence a finding.
@@ -74,7 +93,8 @@ function runGitleaks(
         reportFile,
       ],
       input,
-      cwd,
+      folder,
+      args[0] === 'git' ? scannerGit(cwd) : undefined,
     );
     if (result.status === 0) return [];
     if (result.status !== FINDINGS_EXIT_CODE) {

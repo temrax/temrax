@@ -394,6 +394,7 @@ test('the preceding release must cover every name and exact versions cannot conf
   const prior = async (url: string) => Response.json(npmRecord(indexOf(url), false));
   assert.deepEqual(await preflight(set, '1.2.2', undefined, prior), {
     setup: [],
+    newNames: [],
     pending: 2,
     present: 0,
   });
@@ -517,4 +518,224 @@ test('observation needs the exact approval, installation and completed publicati
   assert.equal(result.installation, 'not attempted');
   records.set('actions/runs/14/approvals', []);
   await assert.rejects(verify(), /deployment review/);
+});
+
+// A fixed 23-name predecessor and two new optional packages. The fake publisher
+// and registry are independent of the source checkout and its current version.
+const darwin = ['@temrax/keeper-darwin-arm64', '@temrax/keeper-darwin-x64'];
+const old = [
+  'temrax',
+  '@temrax/router',
+  '@temrax/supervisor',
+  ...Array.from({ length: 20 }, (_, i) => '@temrax/part-' + i),
+];
+
+function transition() {
+  const v = '0.10.0';
+  const names = [...old, ...darwin];
+  const workspace = names.map((name): WorkspacePackage => ({
+    folder: name.split('/').at(-1)!,
+    directory: '',
+    manifest: { name, version: v, ...edges(name, 'workspace:' + v) },
+  }));
+  function edges(name: string, pin: string) {
+    if (name === 'temrax')
+      return { dependencies: Object.fromEntries(old.slice(1).map((dep) => [dep, pin])) };
+    if (name === '@temrax/supervisor' && pin !== '0.9.0')
+      return { optionalDependencies: Object.fromEntries(darwin.map((dep) => [dep, pin])) };
+    return {};
+  }
+  const files = workspace.map(({ manifest: { name } }) => ({
+    name: 'tarballs/' + name.replace('@', '').replace('/', '-') + '-' + v + '.tgz',
+    bytes: Buffer.from('packed ' + name),
+  }));
+  const items = workspace.map(({ folder, manifest: { name } }, i) => ({
+    folder,
+    name,
+    version: v,
+    private: false,
+    tarball: files[i]!.name.slice(9),
+    sha512: sha512(files[i]!.bytes),
+  }));
+  const archive = pack([
+    { name: 'release.json', bytes: Buffer.from(JSON.stringify({ format: 1, packages: items })) },
+    ...files,
+  ]);
+  const manifest = checkArtifact(archive, digest(archive), workspace).manifest;
+  const tarball = (name: string) =>
+    'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-' + v + '.tgz';
+  const published = new Set<string>();
+  const unproven = new Set(darwin);
+  const npm = async (url: string) => {
+    const i = names.findIndex(
+      (name) => url.endsWith('/' + encodeURIComponent(name)) || url === tarball(name),
+    );
+    assert(i >= 0, 'unexpected registry URL ' + url);
+    const name = names[i]!;
+    if (url.endsWith('.tgz')) return new Response(files[i]!.bytes);
+    const entry = (value: string) => ({
+      name,
+      version: value,
+      ...edges(name, value),
+      ...(unproven.has(name) ? {} : { _npmUser: { trustedPublisher: { id: 'github' } } }),
+      dist: {
+        integrity: items[i]!.sha512,
+        tarball: tarball(name),
+        ...(unproven.has(name)
+          ? {}
+          : { attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } }),
+      },
+    });
+    if (darwin.includes(name) && !published.has(name))
+      return Response.json({ error: 'Not found' }, { status: 404 });
+    return Response.json({
+      name,
+      'dist-tags': { latest: published.has(name) ? v : '0.9.0' },
+      versions: {
+        ...(old.includes(name) ? { '0.9.0': entry('0.9.0') } : {}),
+        ...(published.has(name) ? { [v]: entry(v) } : {}),
+      },
+    });
+  };
+  const { api, records, rc, final } = examples();
+  for (const run of [rc, final]) {
+    const branch = 'v' + v + (run === rc ? '-rc.1' : '');
+    run.run.head_branch = branch;
+    run.file.workflow_run.head_branch = branch;
+    run.file.digest = digest(archive);
+    run.file.size_in_bytes = archive.length;
+    for (const job of run.jobs) job.head_branch = branch;
+    records.set(
+      'actions/workflows/' + run.filename + '/runs?event=push&branch=' + branch,
+      list('workflow_runs', [run.run]),
+    );
+  }
+  records.set(
+    'actions/workflows/release.yml/runs?event=push',
+    list('workflow_runs', [final.run, { ...preceding, head_branch: 'v0.9.0' }]),
+  );
+  const check = (operation: string) =>
+    observe(
+      parseCheck([operation, '42', sha, 'v0.10.0-rc.1', '13', '14']),
+      { set: workspace, notes: '' },
+      { api, archive: () => archive, npm, refs: () => {}, now, installation: () => 'installed' },
+    );
+  function completed() {
+    Object.assign(final.run, success);
+    Object.assign(final.jobs.at(-1)!, success);
+    records.set('actions/runs/14/pending_deployments', []);
+    records.set('actions/runs/14/approvals', [
+      { environments: [env], state: 'approved', user: { id: 7 } },
+    ]);
+    for (const name of names) published.add(name);
+  }
+  return { workspace, npm, manifest, published, unproven, check, completed, final };
+}
+
+test('first publication requires a matched pair and both exact manual versions before deployment', async () => {
+  const { workspace, npm, manifest, published, check, final } = transition();
+  const inspection = await preflight(workspace, '0.9.0', undefined, npm);
+  assert.deepEqual(inspection, { setup: [], pending: 25, present: 0, newNames: darwin });
+  const first = await check('compare');
+  assert.equal(first.status, 'ONBOARDING_REQUIRED');
+  assert.deepEqual('newNames' in first && first.newNames, darwin);
+  published.add(darwin[0]!);
+  await assert.rejects(preflight(workspace, '0.9.0', manifest, npm), /already present/);
+  const partial = await check('compare');
+  assert.equal(partial.status, 'ONBOARDING_REQUIRED');
+  assert.deepEqual('newNames' in partial && partial.newNames, [darwin[1]]);
+  published.add(darwin[1]!);
+  const matched = await check('compare');
+  assert.equal(matched.status, 'MATCHED');
+  assert.equal('pending' in matched && matched.pending, 23);
+  assert.equal('present' in matched && matched.present, 2);
+  final.jobs[0]!.conclusion = 'failure';
+  await assert.rejects(check('compare'), /missing proof/);
+});
+
+test('comparison refuses an unexpected existing version, publisher, pin or archive', async () => {
+  const { workspace, npm, manifest, published, check } = transition();
+  published.add(darwin[0]!);
+  const altered = (change: (entry: Record<string, unknown>) => void) => async (url: string) => {
+    const reply = await npm(url);
+    if (!url.endsWith('darwin-arm64')) return reply;
+    const record = await reply.json();
+    change(record.versions['0.10.0']);
+    return Response.json(record);
+  };
+  for (const invalid of [
+    altered((e) => {
+      e.version = '0.10.1';
+    }),
+    altered((e) => {
+      e._npmUser = { trustedPublisher: { id: 'other' } };
+    }),
+    altered((e) => {
+      e.dependencies = { temrax: '0.9.0' };
+    }),
+    altered((e) => {
+      e.dist = { integrity: 'sha512-wrong' };
+    }),
+  ])
+    await assert.rejects(
+      preflight(workspace, '0.9.0', manifest, invalid, 'compare'),
+      /unexpected first publication|unexpected dependencies|registry differs/,
+    );
+  published.add('temrax');
+  await assert.rejects(check('compare'), /version already present/);
+});
+
+test('an unavailable registry or changed set cannot identify new names', async () => {
+  const { workspace, npm, unproven } = transition();
+  for (const bad of [
+    new Response(null, { status: 404 }),
+    Response.json({ error: 'Not found' }, { status: 503 }),
+    Response.json({ error: 'Not found', other: true }, { status: 404 }),
+    new Response('{"error":"denied","error":"Not found"}', { status: 404 }),
+  ]) {
+    await assert.rejects(
+      preflight(workspace, '0.9.0', undefined, async (url) =>
+        url.endsWith('darwin-arm64') ? bad : npm(url),
+      ),
+    );
+  }
+  await assert.rejects(
+    preflight(workspace, '0.9.0', undefined, async (url) =>
+      url.endsWith('/temrax') ? Response.json({ error: 'Not found' }, { status: 404 }) : npm(url),
+    ),
+  );
+  const missingEdge = workspace.map((p) =>
+    p.folder === 'supervisor' ? { ...p, manifest: { ...p.manifest, optionalDependencies: {} } } : p,
+  );
+  await assert.rejects(preflight(missingEdge, '0.9.0', undefined, npm), /missing optional keeper/);
+  const other = workspace.map((p) =>
+    p.manifest.name === darwin[0]
+      ? { ...p, manifest: { ...p.manifest, name: '@temrax/other' } }
+      : p,
+  );
+  await assert.rejects(preflight(other, '0.9.0', undefined, npm), /missing optional keeper/);
+  await assert.rejects(preflight(workspace.slice(0, -1), '0.9.0', undefined, npm));
+  await assert.rejects(preflight(workspace.slice(1), '0.9.0', undefined, npm));
+  await assert.rejects(preflight([...workspace, workspace[0]!], '0.9.0', undefined, npm));
+  await assert.rejects(preflight(workspace, '0.8.0', undefined, npm));
+  unproven.add('temrax');
+  await assert.rejects(preflight(workspace, '0.9.0', undefined, npm), /unproven publisher/);
+});
+
+test('verification names both hand publications, protects the other 23 and requires setup next time', async () => {
+  const { workspace, npm, completed, check, unproven } = transition();
+  completed();
+  const report = await check('verify');
+  assert.equal(report.status, 'VERIFIED');
+  assert.deepEqual('manualWithoutProvenance' in report && report.manualWithoutProvenance, darwin);
+  assert.equal('provenanceListed' in report && report.provenanceListed, 23);
+  assert.ok(
+    'rows' in report &&
+      report.rows.every((row) => row.expected === row.downloaded && row.registry === row.expected),
+  );
+  const next = workspace.map((p) => ({ ...p, manifest: { ...p.manifest, version: '1.0.0' } }));
+  assert.deepEqual((await preflight(next, '0.10.0', undefined, npm)).setup, darwin);
+  unproven.add('temrax');
+  assert.equal((await check('verify')).status, 'INCOMPLETE');
+  await assert.rejects(preflight(next, '0.10.0', undefined, npm), /unproven publisher/);
 });

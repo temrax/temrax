@@ -108,6 +108,10 @@ under [the repair predicate](../../scripts/queue-gate/v5/repair.ts). Nothing els
 change. A renamed file counts at both paths. Keep docs and configuration changes
 separate. Use a known working commit on the first-parent history of main.
 
+The normal launcher and server require a successful lookup showing that the
+protected pin lacks the queue command. A working pin judges its replacement.
+A missing checkout, failed lookup or crash cannot grant a repair.
+
 Run the normal launcher. The installed workflow checks the subject and the proposed
 successor before accepting CI as the repair evidence. It can do this without launching
 a broken tool. An ordinary product change, a change of stage or a team base cannot

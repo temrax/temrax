@@ -20,6 +20,7 @@ import type { ReviewView } from '@temrax/router';
 import { parseGovernanceRecord } from '@temrax/schema/governance';
 import type { Verdict } from '@temrax/schema/governance';
 import type { Execution } from '@temrax/supervisor/execution';
+import { mergeCommit } from '@temrax/vcs-github';
 import { changedPaths, gitGovernanceStore, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
@@ -368,6 +369,8 @@ async function gateJudgement(p: Platform, host: Host) {
     contractHead({ risks: [], surfaces: [] }),
     [],
   );
+  const merged = await mergeCommit(records, p.tip, p.head);
+  assert.ok('commit' in merged, 'the review fixture must merge without conflicts');
   const gate = await judgePreliminary({
     git: records,
     subject: {
@@ -375,7 +378,7 @@ async function gateJudgement(p: Platform, host: Host) {
       pullRequest: PULL,
       base: p.tip,
       head: p.head,
-      merge: p.head,
+      merge: merged.commit,
     },
     contract,
     green: null,

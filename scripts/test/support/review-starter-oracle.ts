@@ -15,7 +15,7 @@ type JsonObject = { readonly [key: string]: unknown };
 
 /** "only those two exact texts name the review path" */
 const REVIEW_PATH_STAGES: readonly unknown[] = ['observing', 'required'];
-/** "'Version 5 or later' is a whole number from 5, with no upper bound (a text `"5"` is not)" */
+/** "'Version 5 or later' is a whole number from 5, within the known versions (a text `"5"` is not)" */
 const FIRST_REVIEW_CONFIGURATION_VERSION = 5;
 /** The table's last two rows: `pin-1` to `pin-7` refuse, "`pin-8` or later" takes the review path. */
 const FIRST_REVIEW_PIN = 8;
@@ -24,7 +24,8 @@ const PIN_FORM = /^pin-([1-9][0-9]*)$/u;
 
 /** The path the table decides for the configuration and pin tag at the base. */
 export function oraclePath(config: unknown, pinTag: string): PathAnswer {
-  // "The rows are read in this order."
+  const known: readonly unknown[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  if (!known.includes(configurationVersion(config))) return { refused: 'review_unconfigured' };
   if (!REVIEW_PATH_STAGES.includes(lastReviewStage(config))) return { path: 'route' };
   if (!isReviewConfigurationVersion(configurationVersion(config))) {
     return { refused: 'review_unconfigured' };

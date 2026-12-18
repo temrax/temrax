@@ -31,6 +31,7 @@ const HOOK_ENTRIES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'
 const HOOK_RUNTIME = [
   ...HOOK_ENTRIES,
   'temrax-hook.ts',
+  'lib/entry.sh',
   'lib/checks.ts',
   'lib/gitleaks.ts',
   'lib/process.ts',
