@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 7,
+  "operation": { "mode": "team" },
+  "delivery": {
+    "stages": [
+      {
+        "component": "queue-gate",
+        "stage": "required",
+        "date": "2026-01-01",
+        "decision": "Require a server decision before each merge",
+        "evidence": "Required workflow in the example queue"
+      }
+    ]
+  },
+  "mergeGovernance": { "approvers": ["example-owner"] }
+}
