@@ -147,7 +147,9 @@ conflict (`round_conflict`). The store reader rejects duplicate sequences before
 can choose a plan or a composed gate can count one.
 
 For the remaining assignments the round rules below apply.
-Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
+The gate evaluates reviews by the verdict line and the base's `review.fixLevels`, using the
+[same rule as the review command](review-command.md). It evaluates QA and role results by their
+domain state (REQ-GATE-002).
 Binding and family are checked on records only, never on comment text (REQ-GATE-003).
 
 Per required assignment, with the roles whose policy is `other-model` last:
@@ -168,7 +170,8 @@ Per required assignment, with the roles whose policy is `other-model` last:
    - `content_omitted`: an omission of the record's view names a changed path the role needs (an
      item `base:` or `candidate:` with the path, or with a folder above it). A path class needs its
      covered paths, a risk tag every changed path (REQ-GATE-006, claim 5);
-   - `changes_requested`: the verdict line is `VERDICT: REQUEST_CHANGES`;
+   - `changes_requested` applies to `VERDICT: REQUEST_CHANGES` and to `VERDICT: APPROVE` when
+     at least one finding has a severity the base requires the author to fix.
    - `result_owner_needed`, `result_blocked`: the result's domain state, so a technically finished
      job with a blocked domain result blocks;
    - `state_unknown`: any other verdict line or state.
