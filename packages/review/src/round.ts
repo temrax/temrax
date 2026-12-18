@@ -16,6 +16,8 @@ export interface NewestRecord {
 export interface RoundInput {
   /** `null` when the role has no record on the pull request. */
   readonly newest: NewestRecord | null;
+  /** Heads in record order. Without a history each record counts as a separate head. */
+  readonly reviewedHeads?: readonly string[];
   /** The view of the pull request's pair now. */
   readonly view: ReviewView;
   readonly rounds: number;
@@ -47,9 +49,9 @@ const sortedUnique = (items: readonly string[]) => [...new Set(items)].sort();
 
 /**
  * Round 1 without a record; no job while the newest record is effective; round n + 1 by the same
- * role after a stale one, up to `rounds`. A round after the first requires the view items of the
- * delta paths (every changed item when none is in the view) and, unless it is the last round under
- * `shortCheck`, every changed item as well.
+ * role after a stale one. The first head and each transition use the limit. A follow-up takes the
+ * delta items and every changed item. A short check on the last permitted head takes just
+ * the delta items when the view contains any.
  */
 export function planRound(input: RoundInput): RoundPlan {
   const { newest, view, rounds, shortCheck } = input;
@@ -59,7 +61,13 @@ export function planRound(input: RoundInput): RoundPlan {
   if (newest.validity.status === 'effective')
     return { status: 'current', round: newest.round, digest: newest.digest };
   const round = newest.round + 1;
-  if (round > rounds)
+  // A return to an earlier head is another change. Only consecutive repeats are free.
+  const history = input.reviewedHeads;
+  const heads =
+    history === undefined
+      ? round
+      : 1 + history.filter((head, index) => head !== (history[index + 1] ?? view.candidate)).length;
+  if (heads > rounds)
     return { status: 'blocked', reason: { code: 'rounds_exhausted', detail: { rounds, round } } };
   const delta = sortedUnique(newest.validity.delta.paths);
   const items = viewItems(view);
@@ -68,7 +76,7 @@ export function planRound(input: RoundInput): RoundPlan {
       .map((side) => `${side}:${path}`)
       .filter((item) => items.has(item)),
   );
-  const short = shortCheck && round === rounds && deltaItems.length > 0;
+  const short = shortCheck && heads === rounds && deltaItems.length > 0;
   return {
     status: 'review',
     round,
@@ -96,12 +104,12 @@ export function scopeBlock(
     plan.round === 1
       ? 'This is the first review of the change.'
       : plan.shortCheck
-        ? `This is a short check: review only the fixes since round ${plan.round - 1}.`
+        ? `This is a short check: review only the delta since round ${plan.round - 1}.`
         : `The change moved since round ${plan.round - 1}; review the change again, at least the delta.`;
   const lines = [
     '## Review scope',
     '',
-    `Role: ${role}. Round ${plan.round} of ${rounds}. ${kind}`,
+    `Role: ${role}. Round ${plan.round}. Head limit ${rounds}. ${kind}`,
     ...(delta.length > 0 ? ['', 'Delta paths:', ...delta.map((path) => `- ${path}`)] : []),
     '',
     'Required items of the view:',

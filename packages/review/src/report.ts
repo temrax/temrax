@@ -28,7 +28,7 @@ interface Labels {
   readonly field: {
     readonly role: string;
     readonly round: string;
-    readonly of: string;
+    readonly headLimit: string;
     readonly pullRequest: string;
     readonly base: string;
     readonly head: string;
@@ -71,7 +71,7 @@ const LABELS: Readonly<Record<Locale, Labels>> = {
     field: {
       role: 'Role',
       round: 'round',
-      of: 'of',
+      headLimit: 'head limit',
       pullRequest: 'Pull request',
       base: 'Base',
       head: 'Head',
@@ -115,7 +115,7 @@ const LABELS: Readonly<Record<Locale, Labels>> = {
     field: {
       role: 'Rolle',
       round: 'Runde',
-      of: 'von',
+      headLimit: 'Limit für PR-Stände',
       pullRequest: 'Pull Request',
       base: 'Basis',
       head: 'Head',
@@ -193,7 +193,7 @@ export function renderReport(input: ReportInput): string {
   const lines = [
     `## ${title}`,
     '',
-    `- ${field.role}: ${binding.assignment.role}, ${field.round} ${binding.assignment.round} ${field.of} ${input.rounds}`,
+    `- ${field.role}: ${binding.assignment.role}, ${field.round} ${binding.assignment.round}, ${field.headLimit} ${input.rounds}`,
     `- ${field.pullRequest}: ${binding.repository} ${binding.pullRequest}`,
     `- ${field.base}: ${binding.base}`,
     `- ${field.head}: ${binding.head}`,
