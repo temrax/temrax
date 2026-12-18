@@ -200,7 +200,8 @@ export async function observe(
   reads.refs(cut);
   checkLanding(api, cut);
   const access = protections(api);
-  const previous = operation === 'verify' ? undefined : checkHistory(api, cut);
+  const previous =
+    operation === 'verify' && cut.final !== 'v0.10.0' ? undefined : checkHistory(api, cut);
   if (previous !== undefined)
     assert(older(previous, cut.final.slice(1)), 'release must advance the version');
   const rc =
@@ -234,7 +235,13 @@ export async function observe(
     digests: rc?.checked.digests,
   };
   if (operation !== 'verify') {
-    const registry = await preflight(inputs.set, previous!, rc?.checked.manifest, reads.npm);
+    const registry = await preflight(
+      inputs.set,
+      previous!,
+      rc?.checked.manifest,
+      reads.npm,
+      final ? 'compare' : 'inspect',
+    );
     refresh();
     if (!final)
       return {
@@ -243,6 +250,14 @@ export async function observe(
         status: rc ? 'CANDIDATE_PASSED' : 'INSPECTED',
         notes: inputs.notes,
         stopOn: 'changed commit, tags, trust, proof or lost consent',
+      };
+    if (registry.newNames.length)
+      return {
+        ...evidence,
+        ...registry,
+        status: 'ONBOARDING_REQUIRED',
+        condition:
+          'Only the owner can publish the listed new names from the checked final build. Keep deployment waiting and compare again.',
       };
     return {
       ...evidence,
@@ -259,7 +274,14 @@ export async function observe(
   assert(Number.isFinite(end), 'missing publication completion');
   checkDeployment(api, cut, 'published', access);
   const packages = final!.checked.manifest.packages;
-  const rows = await reconcile(inputs.set, packages, end + 30 * 60_000, reads.npm);
+  const rows = await reconcile(
+    inputs.set,
+    packages,
+    end + 30 * 60_000,
+    reads.npm,
+    undefined,
+    previous,
+  );
   let installation = 'not attempted';
   let passed = false;
   if (
@@ -283,6 +305,7 @@ export async function observe(
     installation,
     internalEdges: rows.reduce((n, r) => n + (r.edges ?? 0), 0),
     provenanceListed: rows.filter((r) => r.provenance).length,
+    manualWithoutProvenance: rows.filter((r) => r.manualWithoutProvenance).map((r) => r.name),
     accountSettings: 'unverified',
     provenanceSignatures: 'not checked',
     rows,
