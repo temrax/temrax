@@ -73,6 +73,28 @@ elsewhere on the host. In particular, keep the
 [Antigravity read limits](../design/work-path.md#antigravity) in mind for folders
 outside the user profile.
 
+### Headless Antigravity follow-up, 18 December 2026
+
+Two direct `agy -p` sessions on Windows build 26300 used CLI 1.6.0, the personal
+subscription, sandboxing and the router's URL and MCP denials. One used
+`accept-edits` with `proceed-in-sandbox` in a disposable folder. The other used
+`plan` with `request-review` in a fresh Git repository and also denied commands
+and file writes. Neither session received project content.
+
+Both streams showed `search_web` and `invoke_subagent` go from `ACTIVE` to
+`DONE`. The requests were a public example-domain search and a sum. For a
+separate request to view the example page, both clients reported that the
+browser was unavailable. Neither stream showed a browser call or a denial.
+These observations establish tool activity. They leave the network destination
+and any contact with a non-provider host unverified.
+
+Each project had a synthetic `SessionStart` command to write a unique receipt
+in the project. Both receipts were absent before launch and after exit. The
+same command wrote the expected receipt when invoked separately with a
+sample event. No hook execution was observed. The control checks the writer
+only. Hook discovery, workspace trust and the sandbox that would apply to a
+running hook remain unverified.
+
 ## Open gaps
 
 A WSL result cannot establish a live review on native Linux. See the
