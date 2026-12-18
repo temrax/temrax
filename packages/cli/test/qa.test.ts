@@ -166,7 +166,7 @@ async function setup(
       codes.map((code) => ['qa', code]),
     );
   }
-  async function review(prompt: string) {
+  async function reviewCall(prompt: string, response: string) {
     const authors = world.file(
       'authors.json',
       JSON.stringify({
@@ -174,9 +174,9 @@ async function setup(
         entries: [{ kind: 'author', family: 'gpt', model: 'gpt-example-1' }],
       }),
     );
-    stub.behave({ billing: budget ? 'api' : 'subscription', answer: 'VERDICT: APPROVE' });
+    stub.behave({ billing: budget ? 'api' : 'subscription', answer: response });
     const start = stub.calls().length;
-    const { line } = await invoke(
+    const { exit, line } = await invoke(
       'review',
       'run',
       ...common,
@@ -196,7 +196,7 @@ async function setup(
       .slice(start)
       .filter((call) => call.input.includes(prompt));
     assert.equal(calls.length, 1, JSON.stringify(line));
-    return calls[0]!.input;
+    return { exit, line, input: calls[0]!.input };
   }
   function snapshot() {
     const files = readdirSync(work, { recursive: true, encoding: 'utf8' })
@@ -230,7 +230,8 @@ async function setup(
     commit,
     invoke,
     judge,
-    review,
+    reviewCall,
+    review: async (prompt: string) => (await reviewCall(prompt, 'VERDICT: APPROVE')).input,
     last,
     snapshot,
     records,
@@ -574,38 +575,66 @@ for (const policy of ['warn', 'default', 'stop'] as const)
     },
   );
 
-test(
-  'review and route report the same spend once and keep it out of the result file',
-  compiledToyOptions(),
-  async (t) => {
-    const w = await setup(t, false, 2, ['src/'], 'warn');
-    const expected = [{ code: 'budget_exceeded', budgetUsd: 0.00001, spentUsd: 0.000035 }];
-    await w.review('Review the change for correctness.');
-    assert.deepEqual(w.last().warnings, expected, JSON.stringify(w.last()));
-    const result = join(w.world.root, 'route-result.json');
-    const { exit, line } = await w.invoke(
-      'route',
-      '--operation',
-      'review',
-      '--role',
-      'code-review',
-      '--repository',
-      w.work,
-      '--base',
-      w.row.base,
-      '--candidate',
-      w.row.head,
-      '--git',
-      gitPath(),
-      '--prompt-file',
-      w.world.file('route.txt', 'Review the changes.'),
-      '--result',
-      result,
-      '--claude',
-      w.stub.executable,
-    );
-    assert.equal(exit, 0, JSON.stringify(line));
-    assert.deepEqual(line.warnings, expected);
-    assert.equal(JSON.parse(readFileSync(result, 'utf8')).warnings, undefined);
-  },
-);
+for (const blocked of [false, true])
+  test(
+    'QA, review and route report paid usage once for a ' +
+      (blocked ? 'blocked' : 'finished') +
+      ' job',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, false, 2, ['src/'], 'warn');
+      const expected = [{ code: 'budget_exceeded', budgetUsd: 0.00001, spentUsd: 0.000035 }];
+      // One byte past the answer limit. The adapter has already reported its usage.
+      const response = blocked ? 'x'.repeat(131073) : 'VERDICT: APPROVE';
+      const cause = blocked ? 'answer_limit_exceeded' : undefined;
+      let before = w.world.lines.length;
+      function check(out: { exit: number; line: { warnings?: unknown } }) {
+        assert.equal(w.world.lines.length, ++before);
+        if (blocked) assert.notEqual(out.exit, 0);
+        else assert.equal(out.exit, 0);
+        assert.deepEqual(out.line.warnings, expected);
+      }
+      w.stub.behave({ billing: 'api', answer: blocked ? response : answer });
+      const qa = await w.invoke('qa');
+      check(qa);
+      assert.equal(qa.line.results[0].cause, cause);
+      assert.equal(qa.line.results[0].warnings, undefined);
+      const [record] = await w.records();
+      assert.equal(record?.state, blocked ? 'blocked' : 'finished');
+      assert.ok(record && !('warnings' in record));
+
+      const review = await w.reviewCall('Review the change for correctness.', response);
+      check(review);
+      assert.equal(review.line.cause, cause);
+      assert.equal(
+        JSON.parse(readFileSync(join(w.world.root, 'result.json'), 'utf8')).warnings,
+        undefined,
+      );
+      const result = join(w.world.root, 'route-result.json');
+      const { exit, line } = await w.invoke(
+        'route',
+        '--operation',
+        'review',
+        '--role',
+        'code-review',
+        '--repository',
+        w.work,
+        '--base',
+        w.row.base,
+        '--candidate',
+        w.row.head,
+        '--git',
+        gitPath(),
+        '--prompt-file',
+        w.world.file('route.txt', 'Review the changes.'),
+        '--result',
+        result,
+        '--claude',
+        w.stub.executable,
+      );
+
+      check({ exit, line });
+      assert.equal(line.cause, cause);
+      assert.equal(JSON.parse(readFileSync(result, 'utf8')).warnings, undefined);
+    },
+  );

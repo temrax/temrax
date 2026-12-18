@@ -81,12 +81,21 @@ test('a warning preserves the paid answer and the fallback after API and subscri
 test('zero warns on any API spend but unpriced models still cannot start', async () => {
   const { registry, calls } = scripted({ openaiApi: [answer(approval)] });
   const request = job({ operation: 'review', limits: settings('warn', 0) });
-  const missing = await runJob(
-    { ...request, profiles: [{ ...openaiPrimary, model: 'example-unpriced' }] },
-    context(registry),
-  );
-  assert.equal(missing.result.status, 'blocked');
-  assert.deepEqual(calls, []);
+  for (const policy of ['warn', 'stop'] as const) {
+    // A positive allowance reaches the price lookup in both modes.
+    const missing = await runJob(
+      {
+        ...request,
+        limits: settings(policy),
+        profiles: [{ ...openaiPrimary, model: 'example-unpriced' }],
+      },
+      context(registry),
+    );
+    assert.equal(missing.result.status, 'blocked');
+    assert.equal(missing.result.cause, 'budget_exceeded');
+    assert.equal(missing.warnings, undefined);
+    assert.deepEqual(calls, []);
+  }
   const charged = await runJob(request, context(registry));
   assert.equal(charged.result.status, 'finished');
   assert.deepEqual(charged.warnings, warning(0));
