@@ -26,6 +26,8 @@ Never read, print or copy `.env*`, key or identity files, `auth.json` or anythin
 
 - Use `scripts/checked-gh.ts` for every GitHub write. Supply bodies from files.
   Keep the template's measurement line. Separate rule, tool and product changes.
+- For paths in the base's `qa.required`, run the pinned `temrax qa` on the draft before
+  building. Test against its expected values and justify any deviations in the pull request.
 - From clean main use [pinned launchers](docs/delivery/self-hosting.md#one-delivery)
   instead of direct commands. Run `scripts/pinned-review.ts` only when required.
   Leave minors unfixed. Allow one follow-up at most, never for wording.
