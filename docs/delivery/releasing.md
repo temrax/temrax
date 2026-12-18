@@ -150,8 +150,9 @@ before anything is published.
    the final tag on that same SHA. Recheck before each push. With explicit consent, push only the
    candidate. Repeat `inspect` with its run ID. Only `CANDIDATE_PASSED` permits the final push.
    Watch each tag push directly. A PR run cannot substitute for either proof.
-4. **Owner decision 2.** Run `compare` while `publish` waits. Both first attempts need a green build,
-   packed suites and Windows proofs on both Node lines. The manifest and every tarball digest must
+4. **Owner decision 2.** Run `compare` while `publish` waits. Both runs need a green original build,
+   packed suites and Windows proofs on both Node lines. See [recovery](#recovery) for a setup interruption.
+   The manifest and every tarball digest must
    match. Show the runs, SHA, digest results and present and pending counts. On `MATCHED`, link the
    exact waiting run. On `SETUP_REQUIRED`, include the setup below and withhold approval until
    resolved. On `ONBOARDING_REQUIRED`, keep the job waiting and follow the new-name procedure.
@@ -202,7 +203,17 @@ manual packages need the same digest, download, pin and installation checks as t
   Read remote refs and runs after a lost response. Never repeat an uncertain push, move or delete a
   release tag. Get fresh consent for outstanding writes after a restart. After both pushes, resume
   observation only for a unique proven pair. Treat early approval as an incident.
-- A failed or mismatched final proof blocks the recommendation. A source fix needs a new version.
+- A failed product proof stops the release. One proof in the pair may have one
+  owner-authorized second attempt if GitHub shows that the first attempt stopped during
+  runner setup. Only checkout and tool setup may have run, including a successful Git
+  revision check during suite setup. All subsequent steps through the product check must
+  be explicitly skipped. A failed revision check never qualifies.
+- Inspect the first attempt and confirm four green proofs, the original upload ID and
+  digest, and a skipped publication on a final run. Repeat only the interrupted job.
+  The checker reads both attempts from GitHub. The other executions, including the build,
+  must be unchanged. A new archive, missing evidence, another failure or any further attempt
+  stops the release. Keep the deployment waiting until the ordinary comparison passes.
+- A mismatched final proof blocks the recommendation. A source fix needs a new version.
   On partial publication reconcile every name. Retry only transient reads with backoff. Report
   unresolved names 30 minutes after job completion. Recovery needs separate authorization and the
   same checked final artifact. Never repack, overwrite a conflict or unpublish.

@@ -165,6 +165,7 @@ function checkedBuild(reads: Reads, cut: Cut, stage: Parameters<typeof proof>[2]
     summary: {
       run: run.html_url,
       attempt: run.run_attempt,
+      ...(result.recovered ? { recovered: result.recovered } : {}),
       artifact: artifact.id,
       expires: artifact.expires_at,
       zip: artifact.digest,
@@ -207,23 +208,28 @@ export async function observe(
   const rc =
     cut.candidateRun === undefined ? undefined : checkedBuild(reads, cut, 'candidate', inputs);
   const final = cut.finalRun === undefined ? undefined : checkedBuild(reads, cut, stage, inputs);
-  if (final) sameBuild(rc!.checked, final.checked);
+  if (final) {
+    // Historical verification need not read the latest release history.
+    // Enforce the shared limit on the actual proof pair in every version.
+    assert(
+      rc!.summary.attempt === 1 || final.summary.attempt === 1,
+      'more than one repeated release proof',
+    );
+    sameBuild(rc!.checked, final.checked);
+  }
   function refresh() {
     if (previous !== undefined)
       assert(previous === checkHistory(api, cut), 'release history changed');
     assert.deepEqual(protections(api), access, 'deployment protections changed');
-    if (rc)
-      assert.deepEqual(
-        proof(api, cut, 'candidate', now()).artifact,
-        rc.result.artifact,
-        'candidate changed',
-      );
+    if (rc) {
+      const current = proof(api, cut, 'candidate', now());
+      assert.equal(current.run.run_attempt, rc.summary.attempt, 'candidate attempt changed');
+      assert.deepEqual(current.artifact, rc.result.artifact, 'candidate changed');
+    }
     if (final) {
-      assert.deepEqual(
-        proof(api, cut, stage, now()).artifact,
-        final.result.artifact,
-        'final changed',
-      );
+      const current = proof(api, cut, stage, now());
+      assert.equal(current.run.run_attempt, final.summary.attempt, 'final attempt changed');
+      assert.deepEqual(current.artifact, final.result.artifact, 'final changed');
       checkDeployment(api, cut, stage, access);
     }
     reads.refs(cut);
