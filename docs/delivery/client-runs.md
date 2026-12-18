@@ -54,3 +54,32 @@ took four, five and three invocations respectively, excluding setup and dispatch
 
 These are single observations of assisted deliveries. They do not measure how often
 clients follow written instructions or how much time those instructions save.
+
+## After an interruption
+
+On 18 December 2026 the [slot](../../packages/bench/test/interruption.test.ts) and
+[resume](../../packages/bench/test/resume.test.ts) replays ran offline on Linux under
+WSL with Node.js 26.13.1. Each time covers both branches of one synthetic case, rounded
+to milliseconds. The test runner timed each pair after shared setup. The recordings
+model a retained session, a handoff by run ID and a fresh read of saved state. They
+exercise the shared delivery commands. The live client timings above remain separate.
+
+| Client      | Pair                                      |  Elapsed | Human interventions |
+| ----------- | ----------------------------------------- | -------: | ------------------: |
+| Claude Code | Interrupted and uninterrupted start       |   815 ms |                   0 |
+| Claude Code | Resume with original and changed contract |   562 ms |                   0 |
+| Claude Code | STOP with and without end confirmation    | 1,437 ms |                   0 |
+| Codex       | Interrupted and uninterrupted start       |   516 ms |                   0 |
+| Codex       | Resume with original and changed contract |   439 ms |                   0 |
+| Codex       | STOP with and without end confirmation    | 1,432 ms |                   0 |
+| Antigravity | Interrupted and uninterrupted start       |   513 ms |                   0 |
+| Antigravity | Resume with original and changed contract |   448 ms |                   0 |
+| Antigravity | STOP with and without end confirmation    | 1,441 ms |                   0 |
+
+After the holder exited between reservation and launch, reap recovered its slot.
+Each start produced one launch. After one completed check and an interrupted one,
+the original journal stayed intact. A changed contract blocked all commands.
+The original contract ran all three checks afresh with scripted tool results and
+only the verified revision reached local main. STOP freed the lane on release
+after a confirmed end. With the supervisor's answer withheld, the next job had
+to wait until cleanup restored cancellation and confirmed the end.
