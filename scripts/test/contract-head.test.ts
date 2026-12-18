@@ -64,9 +64,11 @@ function versionFive(): string {
   assert.ok(own.schemaVersion >= 5);
   const { providerData: _release, ...security } = own.security ?? {};
   const { measurementLine: _line, ...observation } = own.observation;
-  const { security: _security, work: _work, ...rest } = own;
+  const { security: _security, work: _work, qa: _qa, ...rest } = own;
+  const { budgetPolicy: _policy, ...router } = own.router;
   const five = {
     ...rest,
+    router,
     observation,
     ...(Object.keys(security).length === 0 ? {} : { security }),
     schemaVersion: 5,

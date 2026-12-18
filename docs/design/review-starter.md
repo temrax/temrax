@@ -10,7 +10,8 @@ Read the pin and configuration at `--base`. Check the full tool commit against t
 first-parent history of main. A version 2 pin needs only this commit. The version 1
 reader also accepts the label for an older tool.
 
-The last `review` stage in `delivery.stages` selects the path. With `observing` or
+Only integer project versions 1 through 9 can select a path. Missing or unknown
+versions refuse before stage selection. The last `review` stage in `delivery.stages` selects the path. With `observing` or
 `required`, a configuration before version 5 fails with `review_unconfigured` and an
 old route-only pin fails with `pin_without_review`. A usable pin runs the review.
 Other stages select the route path. Both paths enforce the router, slot, tool checkout

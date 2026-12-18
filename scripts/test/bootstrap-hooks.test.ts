@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
@@ -18,6 +26,7 @@ const HOOK_FILES = [
   'commit-msg',
   'pre-push',
   'temrax-hook.ts',
+  'lib/entry.sh',
   'lib/checks.ts',
   'lib/gitleaks.ts',
   'lib/process.ts',
@@ -47,6 +56,69 @@ function repositoryWithWorktree(t: TestContext): { sandbox: Sandbox; worktree: s
   sandbox.git(['worktree', 'add', '-q', '-b', 'topic', worktree]);
   return { sandbox, worktree };
 }
+
+test('SessionStart uses only the registered main checkout and refuses unknown and bare roots', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const { repository, root } = sandbox;
+  const hooks = JSON.parse(readFileSync(path.join(HOOKS_FOLDER, '../.agents/hooks.json'), 'utf8'));
+  const command = hooks['temrax-bootstrap'].SessionStart[0].command;
+  const warning =
+    'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.';
+  const marker = path.join(root, 'unexpected');
+  const script = (dir: string, body: string) => {
+    mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    writeFileSync(path.join(dir, 'scripts/bootstrap-hooks.ts'), body);
+  };
+  const run = (cwd: string, expected: string) => {
+    const child = spawnSync(command, {
+      shell: true,
+      cwd,
+      env: {
+        ...sandbox.env,
+        Path: './tools',
+        pAtH: './tools',
+        PATH: ['./tools', process.env.PATH].join(path.delimiter),
+      },
+      input: JSON.stringify({ cwd, workspacePaths: [cwd], hookEventName: 'SessionStart' }),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), {
+      injectSteps: [{ systemMessage: { systemMessage: expected } }],
+    });
+    assert.ok(!existsSync(marker));
+  };
+  script(
+    repository,
+    "if(Object.keys(process.env).filter(k=>k.toUpperCase()==='PATH').length!==1)throw Error('duplicate search path');" +
+      'console.log(JSON.stringify({injectSteps:[{systemMessage:{systemMessage:process.argv[2]}}]}));',
+  );
+  const canary =
+    "import {writeFileSync} from 'node:fs';writeFileSync(" + JSON.stringify(marker) + ",'called')";
+  script(worktree, canary);
+  const planted = path.join(worktree, 'tools', 'git');
+  mkdirSync(path.dirname(planted));
+  writeFileSync(planted, '#!/bin/sh\n: > ../unexpected\n', { mode: 0o755 });
+  run(worktree, '--antigravity-hook');
+  run(repository, '--antigravity-hook');
+  // Run the real bootstrap with the same mixed-case environment as the recorder.
+  cpSync(BOOTSTRAP, path.join(repository, 'scripts', 'bootstrap-hooks.ts'));
+  run(worktree, 'Git hooks verified.');
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(repository, '.githooks')));
+  script(root, canary);
+  run(root, warning);
+  const bare = path.join(root, 'bare.git'),
+    linked = path.join(root, 'linked');
+  assert.equal(sandbox.git(['clone', '--bare', repository, bare], { cwd: root }).status, 0);
+  assert.equal(
+    sandbox.git(['worktree', 'add', '-b', 'probe', linked, 'main'], { cwd: bare }).status,
+    0,
+  );
+  script(linked, canary);
+  run(linked, warning);
+});
 
 function bootstrap(sandbox: Sandbox, cwd: string, ...args: string[]) {
   return spawnSync(process.execPath, [BOOTSTRAP, ...args], {

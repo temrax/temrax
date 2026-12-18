@@ -40,7 +40,7 @@ test('the English report shows the verdict, the binding, the counts per severity
     [
       '## Temrax review: changes requested; fixes needed',
       '',
-      '- Role: review-of-claude, round 2 of 2',
+      '- Role: review-of-claude, round 2, head limit 2',
       '- Pull request: toy-org/toy-repo 7',
       `- Base: ${'1'.repeat(40)}`,
       `- Head: ${'2'.repeat(40)}`,
@@ -117,7 +117,7 @@ test('the German report shows the glossary displays; the stored identifiers are 
     }),
   );
   assert.match(text, /^## Temrax-Review: Änderungen angefordert; Korrekturen nötig\n/u);
-  assert.ok(text.includes('- Rolle: review-of-claude, Runde 2 von 2\n'));
+  assert.ok(text.includes('- Rolle: review-of-claude, Runde 2, Limit für PR-Stände 2\n'));
   assert.ok(text.includes('- Wirkstufe: mitlaufend; würde sperren\n'));
   assert.ok(
     text.includes('- Sperrt wegen: Änderungen nötig, nicht striktes Lesen nicht erlaubt\n'),

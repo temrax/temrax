@@ -378,6 +378,21 @@ interface Options {
   readonly mode?: 'team' | 'single-user';
   readonly legacy?: boolean;
   readonly broken?: boolean;
+  readonly candidate?: Buffer;
+  readonly absent?: boolean;
+  readonly failure?:
+    | 'missing'
+    | 'checkout'
+    | 'install'
+    | 'throw'
+    | 'no-status'
+    | 'no-record'
+    | 'lookup'
+    | 'git'
+    | 'link'
+    | 'ancestry';
+  readonly sourceConfig?: Buffer;
+  readonly nextConfig?: Buffer;
   readonly malformed?: boolean;
   /** QUEUE_GATE_PLAN_DIGEST of G's step. */
   readonly digest?: string;
@@ -398,22 +413,28 @@ function runWorld(options: Options = {}) {
           : { schemaVersion: 2, commit: PIN },
       ),
     ),
-    'temrax.config.json': Buffer.from(
-      JSON.stringify({
-        operation: { mode: options.mode ?? 'single-user' },
-        delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
-      }),
-    ),
+    'temrax.config.json':
+      options.sourceConfig ??
+      Buffer.from(
+        JSON.stringify({
+          schemaVersion: 9,
+          operation: { mode: options.mode ?? 'single-user' },
+          delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
+        }),
+      ),
     'notes.txt': Buffer.from('b'),
   };
   const trees: Record<string, Record<string, Buffer>> = {
     [COMMITS.B]: base,
     [COMMITS.Q]: {
       ...base,
-      [REQUIRED_PATH]: options.malformed ? Buffer.from('unreadable') : required,
+      'temrax.config.json': options.nextConfig ?? base['temrax.config.json'],
+      [REQUIRED_PATH]: options.malformed
+        ? Buffer.from('unreadable')
+        : (options.candidate ?? required),
       'notes.txt': Buffer.from('q'),
     },
-    [PIN]: { [QUEUE_COMMAND_PATH]: Buffer.from('x') },
+    [PIN]: options.absent ? {} : { [QUEUE_COMMAND_PATH]: Buffer.from('x') },
   };
   const parents: Record<string, string> = { [COMMITS.Q]: COMMITS.B };
   const objects = new Map<string, Buffer>();
@@ -468,6 +489,12 @@ function runWorld(options: Options = {}) {
         return answer(`${[commit, parents[commit]].filter(Boolean).join(' ')}\n`);
       }
       if (verb === 'ls-tree') {
+        if (rest[1] === PIN) {
+          if (options.failure === 'git') throw Error('cannot start Git');
+          if (options.failure === 'lookup') return answer('', 1);
+          if (options.failure === 'link')
+            return answer('120000 blob ' + PIN + '\t' + QUEUE_COMMAND_PATH + '\0');
+        }
         const content = trees[rest[1]!]?.[rest[3]!];
         if (content === undefined) return answer('');
         const oid = String(objects.size + 1).padStart(40, '0');
@@ -476,13 +503,18 @@ function runWorld(options: Options = {}) {
       }
       if (verb === 'cat-file' && rest[0] === 'blob') return answer(objects.get(rest[1]!)!);
       if (verb === 'merge-base') return answer('');
-      if (verb === 'worktree') return answer('');
+      if (verb === 'worktree') return answer('', options.failure === 'checkout' ? 1 : 0);
       if (verb === '-C' && rest[1] === 'rev-parse') return answer(`${PIN}\n`);
       if (verb === '-C' && rest[1] === 'status') return answer('');
       return answer('', 1);
     },
     run: (file, args, runOptions) => {
-      if (options.broken) throw new Error('pinned tool threw');
+      if (options.failure === 'install' && args[0] === 'install') return answer('', 1);
+      if (options.broken || (options.failure === 'throw' && args[2] === 'queue-run'))
+        throw new Error('pinned tool threw');
+      if (args[2] === 'queue-run' && options.failure === 'no-record') return answer('');
+      if (args[2] === 'queue-run' && options.failure === 'no-status')
+        return { ...answer(''), status: null };
       runs.push({ file, args, cwd: runOptions.cwd, env: { ...runOptions.env } });
       if (args[0] === 'install')
         return answer('', runOptions.cwd === places.checkout ? (options.install ?? 0) : 0);
@@ -498,7 +530,7 @@ function runWorld(options: Options = {}) {
       }
       return answer('', exit);
     },
-    which: (name) => `/usr/bin/${name}`,
+    which: (name) => (options.failure === 'missing' ? null : `/usr/bin/${name}`),
     readFile: (file) => files.get(file) ?? null,
     makeNewFolder: () => true,
     writeFile: () => undefined,
@@ -787,9 +819,82 @@ test('only the legacy wire sends a label and the commit still has to be on main'
   assert.deepEqual(stale.runs, []);
 });
 
+test('the launcher and all three jobs must propagate failure', async () => {
+  const rejected = (change: (jobs: Workflow) => void) => {
+    const doc = workflow();
+    change(doc.jobs);
+    const bytes = Buffer.from('# prettier-ignore\n' + JSON.stringify(doc));
+    assert.ok(checkWorkflow(bytes).reasons.length);
+    return bytes;
+  };
+  for (const job of ['plan', 'verify', 'gate'])
+    rejected((jobs) => {
+      jobs[job]['continue-on-error'] = true;
+    });
+  const launcher = (jobs: Workflow) =>
+    jobs.gate.steps.find((s: Workflow) => s.run === 'node ' + SELF);
+  rejected((jobs) => {
+    launcher(jobs).run += ' || true';
+  });
+  rejected((jobs) => {
+    launcher(jobs)['continue-on-error'] = true;
+  });
+  const candidate = rejected((jobs) => {
+    launcher(jobs).if = 'false';
+  });
+  const result = await run(runWorld({ candidate, paths: [REQUIRED_PATH] }), 'gate');
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.outcome?.wouldRunReasons.includes('workflow_launcher'));
+});
+
+test('a missing queue command at the protected pin is the only repair evidence', async () => {
+  for (const paths of [['temrax.pin.json'], ['scripts/queue-gate/v5/main.ts']]) {
+    const normal = runWorld({ paths });
+    await run(normal, 'plan');
+    assert.equal(new Map(normal.outputs).get('planned'), 'true');
+    const gated = await run(normal, 'gate');
+    assert.equal(gated.outcome?.repair, false);
+    assert.equal(normal.toolRuns('gate queue-run').length, 1);
+    assert.equal(gated.exitCode, 1);
+  }
+  for (const failure of [
+    'missing',
+    'checkout',
+    'install',
+    'throw',
+    'no-status',
+    'no-record',
+    'lookup',
+    'git',
+    'link',
+    'ancestry',
+  ] as const) {
+    const w = runWorld({
+      paths: ['temrax.pin.json'],
+      failure,
+      ancestor: failure !== 'ancestry',
+      absent: failure === 'ancestry',
+    });
+    const result = await run(w, 'gate');
+    assert.equal(result.exitCode, 1, failure);
+    assert.notEqual(result.outcome?.repair, true, failure);
+  }
+});
+
+test('a bad project version at the source or candidate cannot fall back to observing', async () => {
+  for (const version of [undefined, 0, 10, 5.5, '6', null]) {
+    const document = Buffer.from(JSON.stringify({ schemaVersion: version }));
+    const own = await run(runWorld({ sourceConfig: document }), 'gate');
+    assert.equal(own.exitCode, 1);
+    const next = await run(runWorld({ nextConfig: document }), 'gate');
+    assert.equal(next.exitCode, 1);
+    assert.ok(next.outcome?.wouldRunReasons.includes('config_unreadable'));
+  }
+});
+
 test('P and G avoid a broken tool for a pin-only repair and still reject a bad workflow', async () => {
   const paths = ['temrax.pin.json'];
-  const repair = runWorld({ paths, broken: true });
+  const repair = runWorld({ paths, absent: true, broken: true });
   assert.equal((await run(repair, 'plan')).exitCode, 0);
   assert.equal(new Map(repair.outputs).get('planned'), 'false');
   const result = await run(repair, 'gate');
@@ -797,7 +902,7 @@ test('P and G avoid a broken tool for a pin-only repair and still reject a bad w
   assert.equal(result.outcome?.repair, true);
   assert.deepEqual(repair.runs, []);
   for (const options of [{ paths: [...paths, 'notes.txt'] }, { paths, mode: 'team' as const }]) {
-    const ordinary = runWorld({ ...options, broken: true });
+    const ordinary = runWorld({ ...options, absent: true, broken: true });
     assert.equal((await run(ordinary, 'gate')).exitCode, 1);
   }
   const bad = await run(

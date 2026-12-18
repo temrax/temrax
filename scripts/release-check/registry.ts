@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { parseExactJson } from '../ci/exact-json.ts';
 import { installedProblems } from '../release-install.ts';
 import {
   pendingPackages,
@@ -64,10 +65,14 @@ async function bytes(read: Read, url: string, limit: number) {
     response.status === 200 && !response.redirected && response.body,
     'unexpected registry response ' + response.status,
   );
+  return readBody(response.body, limit);
+}
+
+async function readBody(body: NonNullable<Response['body']>, limit: number) {
   let size = 0;
   const parts: Uint8Array[] = [];
   try {
-    for await (const part of response.body) {
+    for await (const part of body) {
       size += part.length;
       assert(size <= limit, 'oversize npm response');
       parts.push(part);
@@ -104,26 +109,89 @@ export function checkPins(source: Manifest, packed: Manifest) {
   return count;
 }
 
-// These names first appeared in 0.8.0. Only that transition can use
-// hand-published predecessors. Public metadata cannot prove live permissions.
-const manual = new Set([
-  '@temrax/gate',
-  '@temrax/review',
-  '@temrax/vcs-github',
-  '@temrax/vcs-local',
-]);
+// Only the two optional keepers lack predecessors. Keep the old dependency
+// graph check intact by accounting for the new names separately.
+const keepers = new Set(['@temrax/keeper-darwin-arm64', '@temrax/keeper-darwin-x64']);
+const firstVersion = '0.10.0';
+const byHand = (v: Version) =>
+  v._npmUser?.trustedPublisher === undefined && v.dist.attestations?.provenance === undefined;
+
+function firstKeepers(set: readonly WorkspacePackage[], previous: string) {
+  if (!set.some((p) => p.manifest.version === firstVersion)) return new Set<string>();
+  const names = new Set(set.map((p) => p.manifest.name));
+  const supervisor = set.find((p) => p.manifest.name === '@temrax/supervisor');
+  assert(
+    previous === '0.9.0' &&
+      set.length === 25 &&
+      names.size === set.length &&
+      set.every((p) => p.manifest.version === firstVersion),
+    'unexpected macOS transition',
+  );
+  for (const name of keepers) {
+    assert(
+      names.has(name) &&
+        supervisor?.manifest.optionalDependencies?.[name] === 'workspace:' + firstVersion,
+      'missing optional keeper ' + name,
+    );
+  }
+  return keepers;
+}
+
+async function firstPublication(
+  source: Manifest,
+  read: Read,
+  compared: boolean,
+): Promise<RegistryState> {
+  const { name, version } = source;
+  const response = await read(registry + encodeURIComponent(name));
+  if (response.status === 404) {
+    assert(!response.redirected && response.body, 'ambiguous registry absence');
+    const message = new TextDecoder('utf-8', { fatal: true }).decode(
+      await readBody(response.body, 1024),
+    );
+    assert.deepEqual(parseExactJson(message), { error: 'Not found' }, 'ambiguous registry absence');
+    return { published: false };
+  }
+  const record = await metadata(name, async () => response);
+  const entry = record.versions[version];
+  assert(
+    compared &&
+      entry &&
+      entry.name === name &&
+      entry.version === version &&
+      record['dist-tags'].latest === version &&
+      Object.keys(record.versions).length === 1 &&
+      byHand(entry),
+    'name already present or unexpected first publication for ' + name,
+  );
+  checkPins(source, entry);
+  return { published: true, integrity: entry.dist.integrity };
+}
+
 export async function preflight(
   set: readonly WorkspacePackage[],
   previous: string,
   artifact?: ReleaseManifest,
   read: Read = request,
+  phase: 'inspect' | 'compare' = 'inspect',
 ) {
+  const added = firstKeepers(set, previous);
+  const newNames: string[] = [];
   const before = new Map<string, Version>();
   const states = new Map<string, RegistryState>();
   const setup: string[] = [];
-  for (const {
-    manifest: { name, version },
-  } of set) {
+  for (const { manifest } of set) {
+    const { name, version } = manifest;
+    if (added.has(name)) {
+      const state = await firstPublication(
+        manifest,
+        read,
+        phase === 'compare' && artifact !== undefined,
+      );
+      if (!state.published) newNames.push(name);
+      states.set(name, state);
+      continue;
+    }
     const record = await metadata(name, read);
     const prior = record.versions[previous];
     assert(
@@ -132,10 +200,7 @@ export async function preflight(
     );
     if (!trusted(prior)) {
       assert(
-        previous === '0.8.0' &&
-          manual.has(name) &&
-          !prior._npmUser?.trustedPublisher &&
-          !prior.dist.attestations?.provenance,
+        previous === firstVersion && keepers.has(name) && byHand(prior),
         'unproven publisher for ' + name,
       );
       setup.push(name);
@@ -149,7 +214,7 @@ export async function preflight(
     );
     if (existing)
       assert(
-        artifact && existing.name === name && existing.version === version,
+        !added.size && artifact && existing.name === name && existing.version === version,
         'version already present for ' + name,
       );
     states.set(
@@ -171,7 +236,7 @@ export async function preflight(
   }
   assert.deepEqual(reached, new Set(before.keys()), 'changed release set');
   const pending = artifact ? pendingPackages(artifact, states).length : set.length;
-  return { setup, pending, present: set.length - pending };
+  return { setup, pending, present: set.length - pending, newNames };
 }
 
 interface Row {
@@ -183,12 +248,13 @@ interface Row {
   latest?: string;
   provenance?: boolean;
   github?: boolean;
+  manualWithoutProvenance?: boolean;
   edges?: number;
   issue?: string;
 }
 const sha512 = (body: Buffer) => 'sha512-' + createHash('sha512').update(body).digest('base64');
 
-async function checkVersion(read: Read, source: Manifest, row: Row) {
+async function checkVersion(read: Read, source: Manifest, row: Row, first: ReadonlySet<string>) {
   const record = await metadata(row.name, read);
   row.latest = record['dist-tags'].latest;
   const entry = record.versions[row.version];
@@ -212,7 +278,9 @@ async function checkVersion(read: Read, source: Manifest, row: Row) {
     );
     throw new Delayed('latest pending');
   }
-  if (!trusted(entry)) row.issue = 'trusted provenance missing';
+  if (first.has(row.name) && byHand(entry) && Object.keys(record.versions).length === 1)
+    row.manualWithoutProvenance = true;
+  else if (!trusted(entry)) row.issue = 'trusted provenance missing';
 }
 
 export function older(left: string, right: string) {
@@ -229,7 +297,9 @@ export async function reconcile(
   until: number,
   read: Read = request,
   wait: (ms: number) => Promise<unknown> = sleep,
+  previous?: string,
 ) {
+  const first = previous === undefined ? new Set<string>() : firstKeepers(set, previous);
   const rows: Row[] = packages.map((p) => ({
     name: p.name,
     version: p.version,
@@ -245,7 +315,7 @@ export async function reconcile(
       const row = rows[index]!;
       delete row.issue;
       try {
-        await checkVersion(read, set[index]!.manifest, row);
+        await checkVersion(read, set[index]!.manifest, row, first);
       } catch (error) {
         row.issue = error instanceof Error ? error.message : 'unreadable registry';
         if (error instanceof Delayed) {

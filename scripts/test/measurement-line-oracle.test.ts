@@ -1,6 +1,8 @@
 // Independent decisions from docs/design/config-v7-work.md and REQ-OBS-019. The same permission
 // is needed at each end, so give the collector a prior submission even when today's check says no.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { protectProject } from './support/observation-main.ts';
 import {
   chmodSync,
   existsSync,
@@ -81,6 +83,7 @@ function fixture(t: TestContext, teamSwitch?: string) {
 function check(world: ReturnType<typeof fixture>, tool: string, project: string, enabled: boolean) {
   const repository = mkdtempSync(join(world.folder, 'repo-'));
   write(join(repository, 'temrax.config.json'), project);
+  protectProject(repository);
   const namespace = JSON.parse(project).observation?.namespace ?? 'observation';
   return checkFile(world, tool, repository, enabled ? 'on' : 'off', namespace);
 }
@@ -96,9 +99,12 @@ async function checkFile(
   const reportJson = `.temrax/${namespace}/operational/reports/20300102T030405123Z.json`;
   write(join(root, reportJson), '{}');
   const marks = marksFolder(repository, root, environment)!;
+  for (const name of ['11.submitted', '12.mark'])
+    if (existsSync(join(marks, name))) unlinkSync(join(marks, name));
   const input = { repository, tool, pullRequest: 11, enqueued: true };
   let starts = 0;
   const trigger: TriggerSeams = {
+    verifiedTool: () => true,
     environment,
     start() {
       starts++;
@@ -114,8 +120,22 @@ async function checkFile(
 
   // A different pull request landed. Its submission is independent of the mark just tested.
   write(join(marks, '12.submitted'), 'submitted\n');
+  const canary = join(repository, 'unexpected');
+  const recorded = join(tool, 'posted');
+  if (existsSync(recorded)) unlinkSync(recorded);
+  write(
+    join(repository, 'scripts/checked-gh.ts'),
+    "import {writeFileSync} from 'node:fs'; writeFileSync(" + JSON.stringify(canary) + ",'wrong')",
+  );
+  write(
+    join(tool, 'scripts/checked-gh.ts'),
+    "import {writeFileSync} from 'node:fs'; writeFileSync(" +
+      JSON.stringify(recorded) +
+      ',JSON.stringify(process.argv.slice(2)))',
+  );
   const calls: string[] = [];
   const exit = await collect(['--repository', repository, '--tool', tool], {
+    verifiedTool: () => true,
     environment,
     run(command, args) {
       if (args[1] === 'observe') {
@@ -130,13 +150,23 @@ async function checkFile(
         calls.push('comments');
         return { status: 0, stdout: '{"comments":[]}' };
       }
+      assert.equal(args[0], join(tool, 'scripts', 'checked-gh.ts'));
       assert.deepEqual(args.slice(1, 5), ['pr', 'comment', '12', '--body-file']);
       assert.equal(readFileSync(args[5]!, 'utf8').split('\n')[1], line);
+      const post = spawnSync(command, args, {
+        cwd: repository,
+        windowsHide: true,
+        encoding: 'utf8',
+      });
+      assert.equal(post.status, 0, post.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(recorded, 'utf8')), args.slice(1));
       calls.push('post');
       return { status: 0, stdout: '' };
     },
   });
   assert.equal(exit, 0);
+  assert.ok(!existsSync(canary));
+  assert.equal(existsSync(recorded), enabled);
   const collection = expected === 'no root' ? [] : ['observe'];
   assert.deepEqual(calls, enabled ? [...collection, 'log', 'comments', 'post'] : collection);
   assert.equal(existsSync(join(marks, '12.mark')), enabled, 'landing mark');
@@ -170,7 +200,7 @@ for (const [schemaVersion, measurementLine, current, legacy] of permissions) {
 }
 
 // Each file case has the same tool, environment and permitted document as its regular-file twin.
-// The namespace reader still finds a root through a link. Neither line decision may follow it.
+// A linked entry in the protected tree never supplies a configuration.
 const optedInProject = JSON.stringify({
   schemaVersion: 7,
   observation: { measurementLine: true },
@@ -195,23 +225,25 @@ for (const [name, project, observation] of [
         return t.skip('file symlink privilege unavailable');
       throw error;
     }
-    await checkFile(world, pin, repository, 'off');
+    protectProject(repository);
+    await checkFile(world, pin, repository, 'no root');
     unlinkSync(file);
     renameSync(target, file);
+    protectProject(repository);
     await checkFile(world, pin, repository, 'on');
   });
 }
 
 for (const [name, expected] of [
-  ['linked parent', 'off'],
+  ['linked parent', 'on'],
   ['directory', 'no root'],
   ['missing file', 'no root'],
   ['unreadable file', 'no root'],
-  ['invalid UTF-8', 'off'],
+  ['invalid UTF-8', 'no root'],
   ['foreign JSON document', 'off'],
   ['leading byte order mark', 'no root'],
 ] as const) {
-  test(`line oracle: ${name} disables marking and posting, a regular configuration enables both`, async (t) => {
+  test(`line oracle: ${name} follows the protected entry and a valid blob enables both`, async (t) => {
     const world = fixture(t);
     const pin = world.tool('current', decision);
     const repository = join(world.folder, 'repository');
@@ -221,12 +253,13 @@ for (const [name, expected] of [
     switch (name) {
       case 'linked parent':
         write(file, optedInProject);
+        protectProject(repository);
         symlinkSync(repository, target, 'junction');
         await checkFile(world, pin, target, expected);
         await checkFile(world, pin, repository, 'on');
         return;
       case 'directory':
-        mkdirSync(file);
+        write(join(file, 'entry'), 'child');
         break;
       case 'missing file':
         break;
@@ -255,10 +288,38 @@ for (const [name, expected] of [
         );
         break;
     }
+    if (name !== 'unreadable file') protectProject(repository, name !== 'missing file');
     await checkFile(world, pin, repository, expected);
     await check(world, pin, optedInProject, true);
   });
 }
+
+test('working changes to the namespace and permission cannot redirect measurement posts', async (t) => {
+  const world = fixture(t, 'off');
+  const tool = world.tool('current', decision);
+  const repo = mkdtempSync(join(world.folder, 'project-'));
+  const file = join(repo, 'temrax.config.json');
+  write(file, optedInProject);
+  await checkFile(world, tool, repo, 'no root');
+  for (const [enabled, local] of [
+    [false, true],
+    [true, false],
+  ] as const) {
+    write(file, JSON.stringify({ schemaVersion: 7, observation: { measurementLine: enabled } }));
+    protectProject(repo);
+    write(file, JSON.stringify({ schemaVersion: 7, observation: { measurementLine: local } }));
+    await checkFile(world, tool, repo, enabled ? 'on' : 'off');
+  }
+  const team = JSON.stringify({ schemaVersion: 6, observation: { namespace: 'team-a' } });
+  const other = JSON.stringify({ schemaVersion: 6 });
+  write(file, team);
+  protectProject(repo);
+  write(file, other);
+  await checkFile(world, tool, repo, 'off', 'team-a');
+  protectProject(repo);
+  write(file, team);
+  await checkFile(world, tool, repo, 'on');
+});
 
 test('a throwing tool reader or decision disables marking and posting even with both switches on', async (t) => {
   const world = fixture(t, 'on');

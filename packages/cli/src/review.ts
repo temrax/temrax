@@ -47,6 +47,7 @@ import type {
   DomainBlockCode,
   Locale,
   RoundPlan,
+  Validity,
 } from '@temrax/review';
 import {
   findingLines,
@@ -191,7 +192,7 @@ interface Pair {
 }
 
 /**
- * The pair a round reviews. With the local adapter it is the request's base and head. With
+ * The initial pair a round reviews. With the local adapter it is the request's base and head. With
  * GitHub's it is the merge base of the platform's base tip and the head, and the head: exactly
  * what the pull request introduces, since the platform's queue does not need branches that contain
  * the tip. Validity is still judged against the base tip, as the gate judges it.
@@ -212,29 +213,53 @@ async function reviewPair(target: PullTarget, pull: PullRequest): Promise<Pair> 
   return { base, head: pull.head };
 }
 
-/**
- * Before a new round, require the base branch to be merged first when a path in the planning
- * view has moved. Stored records have already been checked under their own provider releases.
- */
-async function refuseMovedBase(
+// Include file versus directory collisions, even outside the released view.
+function overlaps(paths: readonly string[], other: readonly string[]): boolean {
+  const files = new Set(other);
+  return (
+    paths.some((path) => files.has(path)) ||
+    hasFileParent(paths, files) ||
+    hasFileParent(other, new Set(paths))
+  );
+}
+
+function hasFileParent(paths: readonly string[], files: ReadonlySet<string>): boolean {
+  return paths.some((path) => {
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+      if (files.has(path.slice(0, i))) return true;
+    return false;
+  });
+}
+
+// A fresh job may compare the tip with the unchanged head only after a disjoint move.
+// Keep the author's paths separate so neither QA nor the reviewer attributes base edits to the PR.
+async function refreshPaths(
   target: PullTarget,
   pull: PullRequest,
-  pair: Pair,
   view: ReviewView,
-): Promise<void> {
-  if (pair.base === pull.base) return;
-  let changed: string[];
+  validity: Validity | null,
+): Promise<readonly string[] | null> {
+  if (view.base === pull.base || validity?.status === 'effective') return null;
+  const canRefresh =
+    validity?.status === 'stale' &&
+    validity.reasons.some((reason) => reason.code === 'base_moved_in_view') &&
+    !validity.reasons.some((reason) => reason.code === 'head_changed');
   try {
-    changed = await changedPaths(git(target), pair.base, pull.base);
+    const moved = await changedPaths(git(target), view.base, pull.base);
+    if (canRefresh) {
+      const authored = await changedPaths(git(target), view.base, pull.head);
+      if (!overlaps(moved, authored)) return authored;
+    } else {
+      const viewed = new Set(releasedPaths(view));
+      if (!moved.some((path) => viewed.has(path))) return null;
+    }
   } catch {
-    throw new CliRefusal('git_failed', 'the changes of the base branch could not be read');
+    throw new CliRefusal('git_failed', 'the changes since the merge base could not be read');
   }
-  const viewed = new Set(releasedPaths(view));
-  if (changed.some((path) => viewed.has(path)))
-    throw new CliRefusal(
-      'base_moved_in_view',
-      'the base branch changed a path of this review since the merge base; merge it first',
-    );
+  throw new CliRefusal(
+    'base_moved_in_view',
+    'the base branch changed a path of this review since the merge base; merge it first',
+  );
 }
 
 // The configuration of the base commit only, as the assignment reads it; a per-run layer may set
@@ -294,7 +319,8 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
 interface Planned {
   readonly vcs: Vcs;
   readonly pull: PullRequest;
-  /** The pair the round reviews; see `reviewPair`. */
+  /** The PR's own changes during a disjoint GitHub refresh. */
+  readonly authored: readonly string[] | null;
   readonly pair: Pair;
   readonly config: EffectiveConfig;
   readonly records: readonly StoredGovernanceRecord<Kind>[];
@@ -324,24 +350,19 @@ async function planReview(
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
   const records = await roleRecords(target);
-  const newest = records.reduce<StoredGovernanceRecord<Kind> | null>(
-    (latest, stored) =>
-      latest === null ||
-      stored.record.binding.assignment.round > latest.record.binding.assignment.round
-        ? stored
-        : latest,
-    null,
-  );
-  const pair = await reviewPair(target, pull);
+  const newest = records.at(-1) ?? null;
+  let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
-  const read = await readJobView(
-    host,
-    places,
-    { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
-    config,
-    deadline,
-  );
-  const planned = { vcs, pull, pair, config, records, newest, read };
+  const readPair = (pair: Pair) =>
+    readJobView(
+      host,
+      places,
+      { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+      config,
+      deadline,
+    );
+  let read = await readPair(pair);
+  const planned = { vcs, pull, config, records, newest, pair, read, authored: null };
   if ('cause' in read) return { ...planned, plan: null, cause: read.cause };
   const settings = reviewSettings(config);
   const repository = git(target);
@@ -366,9 +387,20 @@ async function planReview(
         'the current review must belong to the acting VCS account',
       );
   }
-  // A current record may omit paths in the global planning view. Only a new round needs it.
-  if (validity?.status !== 'effective') await refuseMovedBase(target, pull, pair, read.view);
+  const authored = await refreshPaths(target, pull, read.view, validity);
+  const base =
+    authored !== null
+      ? pull.base
+      : validity?.status === 'effective'
+        ? newest!.record.binding.base
+        : pair.base;
+  if (base !== pair.base) {
+    pair = { base, head: pull.head };
+    read = await readPair(pair);
+    if ('cause' in read) return { ...planned, pair, read, plan: null, cause: read.cause };
+  }
   const plan = planRound({
+    reviewedHeads: records.map(({ record }) => record.binding.head),
     newest:
       newest === null || validity === null
         ? null
@@ -377,7 +409,7 @@ async function planReview(
     rounds: settings.rounds,
     shortCheck: settings.shortCheck,
   });
-  return { ...planned, plan, cause: null };
+  return { ...planned, pair, read, authored, plan, cause: null };
 }
 
 // The answer of a stored record under the base configuration.
@@ -584,8 +616,6 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
       pullRequest: target.number,
       base: planned.pull.base,
       head: planned.pull.head,
-      // The base of the pair the round reviews: the base itself, or with GitHub's adapter the
-      // merge base of the base tip and the head.
       reviewBase: planned.pair.base,
       records: planned.records.map((stored) => ({
         round: stored.record.binding.assignment.round,
@@ -760,7 +790,7 @@ async function withQa(host: Host, target: PullTarget, planned: Planned, prompt: 
   if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
     return prompt;
   const repo = git(target);
-  const changed = await changedPaths(repo, pair.base, pair.head);
+  const changed = planned.authored ?? (await changedPaths(repo, pair.base, pair.head));
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
@@ -890,8 +920,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
   const profiles = jobProfiles(assigned.eligible, target.profile);
+  let brief = request.prompt;
+  if (planned.authored !== null) {
+    const visible = new Set(releasedPaths(jobRead.view));
+    brief +=
+      '\n\nThe head is unchanged. Read the PR edits on top of the current base. ' +
+      'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
+      JSON.stringify(planned.authored.filter((path) => visible.has(path)));
+  }
   const prompt = scopedPrompt(
-    await withQa(host, target, planned, request.prompt),
+    await withQa(host, target, planned, brief),
     scopeBlock(target.role, plan, review.rounds),
   );
   const bound = bindJobRequest(head, jobRead, {

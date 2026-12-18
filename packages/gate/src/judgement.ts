@@ -194,7 +194,11 @@ function judgeRole(
   if (!standing.counts) reasons.push(reason('non_strict_review', at));
   else if (standing.disclosure !== null) disclosures.push(standing.disclosure);
   const needed = neededPaths(assignment, config, input.changed);
-  if (binding.omissions.some((omission) => omits(omission.item, needed)))
+  const viewed = new Set(binding.view.paths);
+  if (
+    needed.some((path) => !viewed.has(path)) ||
+    binding.omissions.some((omission) => omits(omission.item, needed))
+  )
     reasons.push(reason('content_omitted', at));
 
   let firstReview: ReviewedModel | null = null;

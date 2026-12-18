@@ -93,6 +93,7 @@ export function checkWorkflow(bytes: Uint8Array): WorkflowCheck {
         (Array.isArray(runsOn) && runsOn.length > 0 && runsOn.every(nonEmptyText));
       const steps = job.steps;
       if (
+        Object.hasOwn(job, 'continue-on-error') ||
         !runner ||
         job.uses !== undefined ||
         !Array.isArray(steps) ||
@@ -113,7 +114,11 @@ export function checkWorkflow(bytes: Uint8Array): WorkflowCheck {
         )
           reasons.add('workflow_action_unpinned');
         const run = typeof step.run === 'string' ? LAUNCHER_STEP.exec(step.run) : null;
-        if (run !== null) launchers.push(run[1]!);
+        if (run !== null) {
+          if (Object.hasOwn(step, 'if') || Object.hasOwn(step, 'continue-on-error'))
+            reasons.add('workflow_launcher');
+          launchers.push(run[1]!);
+        }
       }
     }
     if (hasCycle(graph)) reasons.add('workflow_needs');

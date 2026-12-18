@@ -5,6 +5,7 @@ import { slugFor } from '../providers/agy-cli.ts';
 import { childEnvironment } from '../providers/process.ts';
 import { RouterRefusal } from '../refusal.ts';
 import { agyStream, counters } from './agy-stream.ts';
+import { withoutCurrentDirectoryExecutables } from './environment.ts';
 import { writePrivate } from './files.ts';
 import { checkLogin, clientPath, inside, runNativeWork } from './native.ts';
 import type { WorkAdapter, WorkerInput } from './turn.ts';
@@ -72,7 +73,7 @@ export function agyWorker(options: {
       const previous = priorUsage(directory, input.conversation);
       const stream = agyStream(input, slug, previous);
       const file = settings(input);
-      const env = {
+      const env = withoutCurrentDirectoryExecutables({
         ...childEnvironment(options.environment, (name) =>
           /^(?:(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY|GIT|CODEX)_|TEMP$|TMP$|TMPDIR$)/iu.test(
             name,
@@ -81,7 +82,7 @@ export function agyWorker(options: {
         TEMP: input.scratch,
         TMP: input.scratch,
         TMPDIR: input.scratch,
-      };
+      });
       const common = {
         executable,
         cwd: input.tree,

@@ -91,7 +91,7 @@ test('a delta with no path in the view falls back to every changed item', () => 
       shortCheck: false,
     },
   );
-  // A delta path in the view on one side only takes that side.
+  // A visible delta path cannot hide another delta path that is absent from the view.
   const plan = planRound({
     newest: stale(1, ['old.ts', 'gone.ts']),
     view,
@@ -99,7 +99,8 @@ test('a delta with no path in the view falls back to every changed item', () => 
     shortCheck: true,
   });
   assert.equal(plan.status, 'review');
-  assert.deepEqual(plan.scope, ['base:old.ts']);
+  assert.deepEqual(plan.scope, CHANGED);
+  assert.equal(plan.shortCheck, false);
   const prompt = scopeBlock('review', plan, 2);
   assert.match(prompt, /- old\.ts\n/u);
   assert.doesNotMatch(prompt, /gone\.ts/u);
@@ -133,7 +134,7 @@ test('the scope block names role, round, limit, delta and scope, and follows the
     [
       '## Review scope',
       '',
-      'Role: review-of-claude. Round 2 of 2. This is a short check: review only the fixes since round 1.',
+      'Role: review-of-claude. Round 2. Head limit 2. This is a short check: review only the delta since round 1.',
       '',
       'Delta paths:',
       '- new.ts',
@@ -149,9 +150,44 @@ test('the scope block names role, round, limit, delta and scope, and follows the
   if (first.status !== 'review') throw new Error('unreachable');
   assert.match(
     scopeBlock('r', first, 2),
-    /^## Review scope\n\nRole: r\. Round 1 of 2\. This is the first review of the change\.\n\nRequired items/u,
+    /^## Review scope\n\nRole: r\. Round 1\. Head limit 2\. This is the first review of the change\.\n\nRequired items/u,
   );
   const middle = planRound({ newest: stale(1, ['new.ts']), view, rounds: 3, shortCheck: true });
   if (middle.status !== 'review') throw new Error('unreachable');
   assert.match(scopeBlock('r', middle, 3), /review the change again, at least the delta\./u);
+});
+
+test('the limit counts head changes independently of the length of the record history', () => {
+  // Each string is the complete sequence including the proposed head. The last letter
+  // always stands for the view's candidate. Expected counts are hand-enumerated.
+  for (const [history, heads] of [
+    ['AA', 1],
+    ['AAA', 1],
+    ['AB', 2],
+    ['AAB', 2],
+    ['ABB', 2],
+    ['AABBB', 2],
+    ['ABC', 3],
+    ['ABBC', 3],
+    ['ABA', 3],
+    ['AABBBA', 3],
+  ] as const) {
+    const reviewedHeads = [...history.slice(0, -1)].map((letter) =>
+      letter === history.at(-1) ? view.candidate : letter,
+    );
+    const newest = stale(reviewedHeads.length, ['new.ts']);
+    for (const rounds of [1, 2, 3]) {
+      const plan = planRound({ newest, reviewedHeads, view, rounds, shortCheck: true });
+      const label = history + ' with limit ' + rounds;
+      assert.equal(plan.status, heads > rounds ? 'blocked' : 'review', label);
+      if (plan.status === 'blocked') {
+        assert.equal(plan.reason.code, 'rounds_exhausted', label);
+      } else {
+        assert.equal(plan.status, 'review');
+        assert.equal(plan.round, history.length, label);
+        assert.equal(plan.shortCheck, heads === rounds, label);
+        assert.deepEqual(plan.scope, heads === rounds ? ['candidate:new.ts'] : CHANGED, label);
+      }
+    }
+  }
 });

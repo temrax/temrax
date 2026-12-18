@@ -4,7 +4,7 @@
 // `schemaVersion` text of the base's configuration and what the tool answers for it.
 //
 // - The review starter (`choosePath`) with the review path in use and a pin after pin-7: a whole
-//   number from 5 takes the review path, with no upper bound; anything else is
+//   number from 5 through 9 takes the review path; anything else is
 //   `review_unconfigured`.
 // - The contract-head tool against a toy records repository: versions 5 through 9 store the head; an
 //   older version names no contract store (`contract_store_unconfigured`); a version the reader does
@@ -24,7 +24,9 @@ const STARTER_ROWS: readonly (readonly [string | null, 'review' | 'review_unconf
   ['5', 'review'],
   ['6', 'review'],
   ['7', 'review'],
-  ['1000', 'review'],
+  ['9', 'review'],
+  ['10', 'review_unconfigured'],
+  ['1000', 'review_unconfigured'],
   ['6.0', 'review'],
   ['5e0', 'review'],
   ['4', 'review_unconfigured'],
@@ -97,7 +99,9 @@ function recordsAt(
   mkdirSync(records);
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
-  // Keep the fixtures valid when the repository starts granting work in its own file.
+  // Each older fixture needs exactly the fields its reader accepts.
+  if (version < 9) delete own.router.budgetPolicy;
+  if (version < 8) delete own.qa;
   if (version < 7) {
     delete own.work;
     delete own.observation.measurementLine;

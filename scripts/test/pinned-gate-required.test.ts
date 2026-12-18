@@ -113,6 +113,7 @@ interface World {
 
 interface PinFiles {
   readonly commitPin?: boolean;
+  readonly queueCommand?: boolean;
   /** The preliminary judgement's file: a regular file, a folder at its path, or none. */
   readonly preliminary?: 'file' | 'folder' | 'none';
   readonly records?: boolean;
@@ -131,6 +132,8 @@ function world(t: TestContext, baseConfig = config(), files: PinFiles = {}): Wor
   git(root, 'init', '-q', '--bare', remote);
   git(source, 'init', '-q');
   write(source, 'notes.txt', 'pinned state\n');
+  if (files.queueCommand)
+    write(source, 'packages/cli/src/gate-queue-run.ts', '// the queue command\n');
   const preliminary = files.preliminary ?? 'file';
   if (preliminary === 'file') write(source, PRELIMINARY_PATH, '// the preliminary judgement\n');
   if (preliminary === 'folder')
@@ -767,7 +770,54 @@ test('a single-user commit pin enqueues without a contract file or a confirmatio
   assert.equal(enqueues(d).length, 1);
 });
 
-test('the launcher can submit a pin-only repair with a missing tool and still needs a bound green head', (t) => {
+test('a healthy pin judges a pin-only change and a local failure cannot replace its decision', (t) => {
+  const w = world(
+    t,
+    JSON.stringify({ ...JSON.parse(config()), operation: { mode: 'single-user' } }),
+    { commitPin: true, queueCommand: true },
+  );
+  write(w.records, PIN_PATH, JSON.stringify({ schemaVersion: 2, commit: w.base }));
+  git(w.records, 'commit', '-qm', 'Update pin', '--', PIN_PATH);
+  const head = git(w.records, 'rev-parse', 'HEAD');
+  for (const state of ['clean', 'absent', 'missing Git', 'dirty']) {
+    const d = desk(t, w, { preliminary: () => preliminaryLine(w, { head }) });
+    if (state === 'dirty') write(w.tool, 'notes.txt', 'local change');
+    const status = launch(
+      w.input({
+        expectedHead: head,
+        tool: state === 'absent' ? join(w.root, 'absent') : w.tool,
+        git: state === 'missing Git' ? join(w.root, 'missing') : GIT,
+        contract: null,
+      }),
+      searchList(t),
+      {
+        ...d.seams,
+        readSubmitState: () => submitAnswer(w.base).replaceAll(HEAD, head),
+        readAdmissionRuns: () => GREEN_RUNS.replaceAll(HEAD, head),
+      },
+      OWN,
+    );
+    assert.notEqual(d.lines[0]?.repair, true);
+    if (state === 'clean') {
+      assert.equal(status, 0, JSON.stringify(d.lines));
+      assert.ok(children(d).includes('preliminary') && children(d).includes('records'));
+    } else {
+      assert.equal(status, 3, JSON.stringify(d.lines));
+      assert.deepEqual(children(d), []);
+      assert.equal(enqueues(d).length, 0);
+    }
+  }
+});
+
+test('unknown versions stop the launcher before a pinned child', (t) => {
+  const w = world(t, JSON.stringify({ ...JSON.parse(config()), schemaVersion: 10 }));
+  const d = desk(t, w);
+  assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 3);
+  assert.deepEqual(children(d), []);
+  assert.equal(enqueues(d).length, 0);
+});
+
+test('only an absent queue command at the pin and bound green admission permit repair', (t) => {
   const w = world(
     t,
     JSON.stringify({ ...JSON.parse(config()), operation: { mode: 'single-user' } }),

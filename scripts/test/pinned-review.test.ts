@@ -28,6 +28,7 @@ import { openSlotsWith } from '../../packages/slots/src/slots.ts';
 import {
   authorFamily,
   checkRouterInUse,
+  hostTriggerSeams,
   choosePath,
   chooseRole,
   codexHomeOf,
@@ -330,7 +331,7 @@ function starter(
 ): Promise<Started> {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env))
-    if (!/^GIT_/iu.test(name)) env[name] = value;
+    if (!/^(GIT_|TEMRAX_OBS_)/iu.test(name)) env[name] = value;
   Object.assign(env, { HOME: home, USERPROFILE: home, FIXTURE_ROUTE_GATE: gate, ...extra });
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [STARTER_FILE, ...args], {
@@ -1377,6 +1378,29 @@ test('role: a base whose review role has no other-family policy in the cross-fam
     assert.ok(!existsSync(join(f.root, 'out')));
     assert.ok(!existsSync(join(f.root, 'home', '.temrax')));
   }
+});
+
+test('the detached collector checks the protected pin again before starting a client', (t) => {
+  const f = fixture(t);
+  const verify = () => hostTriggerSeams.verifiedTool(f.candidate, f.tool, f.base);
+  assert.ok(verify());
+  write(f.tool, 'scripts/checked-gh.ts', '// changed after the trigger\n');
+  assert.equal(verify(), false);
+  assert.equal(hostTriggerSeams.verifiedTool(f.candidate, f.candidate, f.base), false);
+});
+
+test('an unknown version cannot select a route even without a review record', async (t) => {
+  const doc = JSON.parse(config());
+  delete doc.schemaVersion;
+  const f = fixture(t, JSON.stringify(doc), { tool: REVIEW_TOOL });
+  const record = join(f.root, 'calls.jsonl');
+  const run = await starter(f.args(join(f.root, 'out'), ...reviewArgs), join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+    FIXTURE_EXITS: '{}',
+  });
+  assert.equal(run.status, 3, run.stderr);
+  assert.equal(starterLines(run.stdout)[0]?.code, 'review_unconfigured');
+  assert.deepEqual(calls(record), []);
 });
 
 test('the router stage is read exactly: a value that is no text is never converted', async (t) => {

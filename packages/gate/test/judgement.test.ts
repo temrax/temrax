@@ -19,6 +19,7 @@ import {
   firstReview,
   greenVerify,
   received,
+  reviewsFor,
   roleResult,
   secondReview,
   stale,
@@ -238,7 +239,10 @@ const rows: readonly Row[] = [
   },
   {
     name: 'a regression surface whose accepted image changes',
-    input: { changed: ['baselines/charts/line.png', 'src/a.ts'] },
+    input: {
+      changed: ['baselines/charts/line.png', 'src/a.ts'],
+      verdicts: reviewsFor(['baselines/charts/line.png', 'src/a.ts']),
+    },
     expected: [['acceptance_missing', null, 'charts', null]],
   },
 ];
@@ -248,6 +252,35 @@ for (const row of rows)
     const judgement = assertJudgement(deliveryOf(row.input), row.config ?? config, row.expected);
     assert.ok(judgement.counted.verdicts.every((digest) => digest !== null));
   });
+
+test('a round-two approval cannot cover a hidden needed path, while its plain twin counts', () => {
+  const contract = contractInput(contractHead({ risks: [] }));
+  const name = 'sk-' + 'abcdefghijklmnop';
+  const hidden = [
+    { path: `src/${name}.ts`, item: 'candidate:src/[secret-like name aff526ad166da804]' },
+    { path: `src/${name}/x.ts`, item: 'candidate:src/[secret-like name 8e93bcd296f957e2]/' },
+  ];
+  for (const [index, { path, item }] of hidden.entries()) {
+    const approval = received(verdict({ round: 2, omissions: [{ item, reason: 'redacted' }] }));
+    const changed = ['src/a.ts', path];
+    const delivery = deliveryOf({ changed, contract, verdicts: [firstReview, approval] });
+    assertJudgement(delivery, config, [['content_omitted', 'review', null, approval.digest]]);
+    assert.deepEqual(judgeDelivery(delivery, config).counted.verdicts, []);
+
+    // A record that drops the path without even listing an omission must also close.
+    const unlisted = received(verdict({ round: 2, job: `unlisted-${index}` }));
+    assertJudgement(deliveryOf({ changed, contract, verdicts: [firstReview, unlisted] }), config, [
+      ['content_omitted', 'review', null, unlisted.digest],
+    ]);
+
+    const twin = assertJudgement(
+      deliveryOf({ changed: ['src/a.ts'], contract, verdicts: [firstReview, approval] }),
+      config,
+      [],
+    );
+    assert.deepEqual(twin.counted.verdicts, [approval.digest]);
+  }
+});
 
 test('a role needed by a risk tag needs every changed path, also outside any path class', () => {
   // `qa` needs only `tests/`; the tagged second review needs `src/b.ts` too.
@@ -286,7 +319,14 @@ test('a role needed by a risk tag needs every changed path, also outside any pat
 test('the twins: a change elsewhere, an omission outside the needed paths, a regression path', () => {
   assertJudgement(deliveryOf({ verdicts: [omittedElsewhere, secondReview] }), config, []);
   // A regression surface's own paths are verify's (its criterion), not an acceptance.
-  assertJudgement(deliveryOf({ changed: ['charts/line.ts', 'src/chart.ts'] }), config, []);
+  assertJudgement(
+    deliveryOf({
+      changed: ['charts/line.ts', 'src/chart.ts'],
+      verdicts: reviewsFor(['charts/line.ts', 'src/chart.ts']),
+    }),
+    config,
+    [],
+  );
 });
 
 test('a risk tag with and without its second assignment', () => {

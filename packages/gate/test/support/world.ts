@@ -215,12 +215,13 @@ export interface ReviewOptions {
   /** The reviewed pair, the subject's unless given. */
   readonly base?: string;
   readonly head?: string;
+  readonly view?: { readonly sha256: string; readonly paths: readonly string[] };
 }
 
 /** The router's view every review record of these tests is bound to. */
 export const reviewView = {
   sha256: digestOf('view'),
-  paths: ['src/a.ts', 'src/b.ts', 'tests/e2e.ts'],
+  paths: ['src/a.ts', 'src/b.ts', 'tests/e2e.ts', 'ui/screen.ts'],
 } as const;
 
 function reviewParts(options: ReviewOptions) {
@@ -232,7 +233,7 @@ function reviewParts(options: ReviewOptions) {
       pullRequest: options.pullRequest ?? subject.pullRequest,
       base: options.base ?? subject.base,
       head: options.head ?? subject.head,
-      view: reviewView,
+      view: options.view ?? reviewView,
       diff: digestOf('diff'),
       request: digestOf('request'),
       attachments: [],
@@ -306,6 +307,16 @@ export function received<R extends Verdict | RoleResult>(
 /** The first review by sol and the second review by astra, both approving. */
 export const firstReview = received(verdict());
 export const secondReview = received(verdict({ role: 'second-review', used: 'astra' }));
+
+/** Synthetic verdicts whose bound views include every path a separate judgement case changes. */
+export function reviewsFor(changed: readonly string[]) {
+  const paths = [...new Set([...reviewView.paths, ...changed])].sort();
+  const view = { ...reviewView, paths };
+  return [
+    received(verdict({ view })),
+    received(verdict({ role: 'second-review', used: 'astra', view })),
+  ];
+}
 
 /** A delivery that meets everything of the standard configuration: the all-valid twin. */
 export function deliveryOf(fields: Partial<JudgementInput> = {}): JudgementInput {

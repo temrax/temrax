@@ -52,7 +52,8 @@ import {
   afterSubmit,
   type Pin,
 } from './pinned-review.ts';
-import { repairOnly } from './queue-gate/v5/repair.ts';
+import { supportedVersion } from './queue-gate/v5/json.ts';
+import { queueEntry, repairOnly } from './queue-gate/v5/repair.ts';
 import { regularFileOf } from './queue-gate/v5/tree.ts';
 
 // The launcher of Temrax's own gate: submits a pull request into the merge queue through the gate
@@ -98,6 +99,7 @@ export const LAUNCHER_FILES = [
   LAUNCHER_PATH,
   'scripts/pinned-review.ts',
   'scripts/checked-gh.ts',
+  'scripts/queue-gate/v5/json.ts',
   'scripts/queue-gate/v5/repair.ts',
   'scripts/queue-gate/v5/tree.ts',
 ] as const;
@@ -262,7 +264,7 @@ export function mergeTreeOf(
   return COMMIT.test(tree) ? tree : null;
 }
 
-function repairHead(input: LauncherInput, base: string, config: unknown): boolean {
+function repairHead(input: LauncherInput, base: string, config: unknown, pin: Pin): boolean {
   if (!isRecord(config) || !isRecord(config.operation) || config.operation.mode !== 'single-user')
     return false;
   const tree = mergeTreeOf(input.git, input.repository, base, input.expectedHead);
@@ -276,7 +278,11 @@ function repairHead(input: LauncherInput, base: string, config: unknown): boolea
     tree,
     '--',
   ])?.toString('utf8');
-  return !!names?.endsWith('\0') && repairOnly(config, names.slice(0, -1).split('\0'));
+  if (!names?.endsWith('\0') || !repairOnly(config, names.slice(0, -1).split('\0'))) return false;
+  const entry = gitAnswer(input.git, input.repository, queueEntry(pin.commit));
+  if (entry === null)
+    throw new LauncherRefusal('pin_unknown', 'cannot inspect the pinned queue command');
+  return entry.length === 0;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -287,6 +293,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * effect is required even when omitted. Single-user bases still need explicit observation.
  */
 export function checkGateStage(config: unknown): void {
+  if (!isRecord(config) || !supportedVersion(config.schemaVersion))
+    throw new LauncherRefusal('config_unreadable', 'unsupported project configuration version');
   if (isRecord(config) && isRecord(config.operation) && config.operation.mode === 'team') {
     try {
       const { resolveConfig }: typeof import('../packages/core/src/config.ts') = createRequire(
@@ -345,7 +353,7 @@ export function queueGateStageOf(config: unknown): QueueGateStage {
       'queue_gate_stage_refused',
       'the stage plan at the base names a queue gate stage this launcher does not know',
     );
-  if (!isRecord(config)) throw refused();
+  if (!isRecord(config) || !supportedVersion(config.schemaVersion)) throw refused();
   const delivery = config.delivery;
   if (delivery === undefined) return 'absent';
   if (!isRecord(delivery)) throw refused();
@@ -442,7 +450,7 @@ export function prepare(
     checkPinHistory(git, repository, base, pin);
     checkGateStage(config);
     queueGate = queueGateStageOf(config);
-    if (queueGate === 'required' && repairHead(input, base, config))
+    if (queueGate === 'required' && repairHead(input, base, config, pin))
       return { base, pin, tool: input.tool, queueGate, repair: true };
     tool = realDirectory(input.tool, 'tool_missing');
     checkPinnedTool(git, tool, pin, platform);

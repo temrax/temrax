@@ -1086,7 +1086,7 @@ function runWorld(options: WorldOptions = {}) {
     [WORKFLOW_PATH]: Buffer.from(REAL_TEXT),
     [PIN_PATH]: Buffer.from(`${JSON.stringify({ schemaVersion: 2, ...PIN })}\n`),
     [CONFIG_PATH]: Buffer.from(
-      `${JSON.stringify({ delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] } })}\n`,
+      `${JSON.stringify({ schemaVersion: 9, delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] } })}\n`,
     ),
     'scripts/pinned-gate.ts': Buffer.from('// launcher\n'),
     'scripts/pinned-review.ts': Buffer.from('// starter\n'),

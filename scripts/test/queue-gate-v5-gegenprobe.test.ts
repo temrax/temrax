@@ -3,7 +3,7 @@ import test from 'node:test';
 import { repairOnly } from '../queue-gate/v5/repair.ts';
 
 test('only a nonempty single-user repair can proceed without the pinned tool', () => {
-  const single = { operation: { mode: 'single-user' } };
+  const single = { schemaVersion: 9, operation: { mode: 'single-user' } };
   const allowed = [
     'temrax.pin.json',
     '.github/workflows/queue-gate.yml',
@@ -13,7 +13,14 @@ test('only a nonempty single-user repair can proceed without the pinned tool', (
   for (const path of allowed) assert.equal(repairOnly(single, [path]), true, path);
   assert.equal(repairOnly(single, allowed), true);
   assert.equal(repairOnly(single, []), false);
-  for (const config of [undefined, null, {}, { operation: {} }, { operation: { mode: 'team' } }])
+  for (const config of [
+    undefined,
+    null,
+    {},
+    { operation: {} },
+    { schemaVersion: 9, operation: { mode: 'team' } },
+    { schemaVersion: 10, operation: single.operation },
+  ])
     assert.equal(repairOnly(config, allowed), false);
   for (const path of [
     'packages/gate/src/index.ts',

@@ -167,9 +167,10 @@ Per required assignment, with the roles whose policy is `other-model` last:
    - `record_stale`: `validity` is `stale`;
    - `non_strict_review`: `standing.counts` is `false`; a counting standing adds its disclosure
      when it is not `null`;
-   - `content_omitted`: an omission of the record's view names a changed path the role needs (an
-     item `base:` or `candidate:` with the path, or with a folder above it). A path class needs its
-     covered paths, a risk tag every changed path (REQ-GATE-006, claim 5);
+   - `content_omitted`: a changed path the role needs is absent from the record's released
+     `binding.view.paths`, or an omission names it (an item `base:` or `candidate:` with the path,
+     or with a folder above it). A path class needs its covered paths, a risk tag every changed
+     path (REQ-GATE-006, claim 5);
    - `changes_requested` applies to `VERDICT: REQUEST_CHANGES` and to `VERDICT: APPROVE` when
      at least one finding has a severity the base requires the author to fix.
    - `result_owner_needed`, `result_blocked`: the result's domain state, so a technically finished

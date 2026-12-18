@@ -154,7 +154,8 @@ before anything is published.
    packed suites and Windows proofs on both Node lines. The manifest and every tarball digest must
    match. Show the runs, SHA, digest results and present and pending counts. On `MATCHED`, link the
    exact waiting run. On `SETUP_REQUIRED`, include the setup below and withhold approval until
-   resolved. Only the owner approves `npm-release` on GitHub. The shared account permits approval
+   resolved. On `ONBOARDING_REQUIRED`, keep the job waiting and follow the new-name procedure.
+   Only the owner approves `npm-release` on GitHub. The shared account permits approval
    technically. The agent must never approve or bypass it. GitHub cannot enforce the comparison.
 5. Observe through completion without a chat reply. Run `verify` on Windows x64. Report the runs,
    times, digests, exact versions, latest tags, pins, downloaded bytes, provenance references and
@@ -163,10 +164,9 @@ before anything is published.
 
 ## Publisher setup
 
-Keep the 19 connections validated at 0.8.0 when their inputs are unchanged. Four existing packages
-were published by hand at 0.8.0. For `@temrax/gate`, `@temrax/review`, `@temrax/vcs-github` and
-`@temrax/vcs-local`, give the owner all four package links together only after successful comparison
-while the final job waits. No second hand publication is needed.
+Keep the 23 connections validated at 0.9.0 when their inputs are unchanged. For the release
+after 0.10.0, give the owner both macOS package links together on `SETUP_REQUIRED` while the
+final job waits.
 
 In each package's [trusted publisher settings](https://docs.npmjs.com/trusted-publishers/) the owner
 connects GitHub Actions, `temrax/temrax`, `release.yml`, `npm-release` and direct publishing.
@@ -177,20 +177,24 @@ first use, require two-factor authentication and disallow tokens for each name.
 ## A release with new names
 
 Apply this procedure to `@temrax/keeper-darwin-arm64` and `@temrax/keeper-darwin-x64` on their
-first publication. They have no install scripts. Each ships only one architecture.
+first publication at 0.10.0. Both inspections must list exactly these two in `newNames`.
+They have no install scripts. Each ships only one architecture.
 
 A [new npm name](https://docs.npmjs.com/cli/v12/commands/npm-trust) requires separate onboarding.
 A changed set stops the routine path. Obtain separate approval and prove the final artifact
 against the candidate before any first publication. With the protected job waiting, the owner
-checks the exact new names and publishes only those with two-factor authentication.
+checks that the dry run lists exactly the remaining `newNames` from `ONBOARDING_REQUIRED`
+and publishes only those from the checked final artifact with two-factor authentication.
 
 ```sh
 node scripts/release.ts publish --from <artifact> --new-names-only --dry-run
 node scripts/release.ts publish --from <artifact> --new-names-only
 ```
 
-Reconcile all names before approval. The job skips matching versions. Record missing provenance
-for hand publications and arrange first trusted use for the following release.
+Repeat `compare` before approval. A partial publication leaves the remaining name in `newNames`.
+Require `MATCHED` with two present and 23 pending. The job skips both matching versions.
+Report `manualWithoutProvenance` from `verify` alongside the 23 provenance references. Both
+manual packages need the same digest, download, pin and installation checks as the other packages.
 
 ## Recovery
 

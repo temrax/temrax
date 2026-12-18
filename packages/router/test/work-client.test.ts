@@ -1,17 +1,27 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { writer } from './support/work-client.ts';
+import { compileStarter } from '../../cli/test/support/stub-cli.ts';
+import { personalHost } from './support/personal-host.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { agyWorker } from '../src/work/agy.ts';
 import { codexWorker } from '../src/work/codex.ts';
 import { readWorkStatus } from '../src/work/files.ts';
 import { workStream } from '../src/work/stream.ts';
-import { runWorkTurn } from '../src/work/turn.ts';
+import { runWorkTurn, type WorkerInput } from '../src/work/turn.ts';
 import { removeWorkFixtures, workFixture, type WorkFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
@@ -25,7 +35,7 @@ function nativeWriter(f: WorkFixture) {
     personalHost: f.host,
     environment: { ...request.environment, OPENAI_API_KEY: 'invented' },
   });
-  return { request: { ...request, adapter }, calls };
+  return { request: { ...request, adapter }, calls, home };
 }
 
 test(
@@ -33,7 +43,12 @@ test(
   compiledToyOptions(),
   async () => {
     const f = workFixture();
-    const { request, calls } = nativeWriter(f);
+    const { request, calls, home } = nativeWriter(f);
+    if (process.platform === 'win32') {
+      copyFileSync(process.execPath, join(f.tree, 'node.exe'));
+      appendFileSync(join(f.main, '.git', 'info', 'exclude'), '\nnode.exe\n');
+      writeFileSync(join(home, 'lookup-enabled'), '1');
+    }
     const result = await runWorkTurn(request);
     assert.equal(result.cause, null);
     assert.equal(result.reportState, 'finished');
@@ -98,6 +113,70 @@ test(
     assert.equal(next.head, result.head);
     assert.equal(next.attempt.conversation, conversation);
     assert.deepEqual(calls().at(-1)!.args.slice(-3), ['resume', conversation, '-']);
+    if (process.platform === 'win32')
+      assert.deepEqual(
+        readFileSync(join(home, 'lookups'), 'utf8')
+          .trim()
+          .split(/\r?\n/u)
+          .map((path) => path.toLowerCase()),
+        Array(calls().length).fill(process.execPath.toLowerCase()),
+      );
+  },
+);
+
+test(
+  'Antigravity login uses the trusted PATH program before refusing the probe client',
+  compiledToyOptions({ skip: process.platform !== 'win32' }),
+  async () => {
+    const f = workFixture();
+    copyFileSync(process.execPath, join(f.tree, 'node.exe'));
+    const home = join(f.root, 'agy-probe');
+    mkdirSync(home);
+    writeFileSync(
+      join(home, 'stub.cjs'),
+      [
+        "const { spawnSync } = require('node:child_process');",
+        "const { appendFileSync } = require('node:fs');",
+        "const { join } = require('node:path');",
+        "const run = spawnSync('node', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' });",
+        "appendFileSync(join(__dirname, 'lookups'), run.stdout.trim() + '\\n');",
+        'process.exit(1);',
+      ].join('\n') + '\n',
+    );
+    const executable = compileStarter(home, 'agy-probe');
+    const directory = join(f.state, 'agy-adapter');
+    const scratch = join(directory, 'scratch');
+    mkdirSync(scratch, { recursive: true });
+    const stages: string[] = [];
+    const input: WorkerInput = {
+      tree: f.tree,
+      directory,
+      scratch,
+      model: 'gemini-4-neon',
+      effort: 'high',
+      brief: 'probe',
+      conversation: null,
+      deadline: Date.now() + 60_000,
+      profile: { deny: [], denyNames: [] },
+      progress() {},
+      starting(stage) {
+        stages.push(stage);
+      },
+    };
+    const adapter = agyWorker({
+      executable,
+      personalHost: personalHost(['google']),
+      environment: f.request().environment,
+    });
+    await assert.rejects(adapter.run(input), { code: 'authentication_failed' });
+    assert.deepEqual(stages, ['login']);
+    assert.deepEqual(
+      readFileSync(join(home, 'lookups'), 'utf8')
+        .trim()
+        .split(/\r?\n/u)
+        .map((path) => path.toLowerCase()),
+      [process.execPath.toLowerCase()],
+    );
   },
 );
 
