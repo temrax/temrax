@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { archiveLimit } from './artifact.ts';
+import {
+  checkUpload,
+  interrupted,
+  replacement,
+  sameExecution,
+  setupInterruption,
+  type Step,
+} from './recovery.ts';
 
 export interface Cut {
   readonly pr: number;
@@ -21,8 +29,12 @@ function request(endpoint: string) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
-export const get: Get = (path) =>
-  JSON.parse(request(path === 'user' ? path : 'repos/' + repository + '/' + path).toString('utf8'));
+export const get: Get = (path) => {
+  const text = request(path === 'user' ? path : 'repos/' + repository + '/' + path).toString(
+    'utf8',
+  );
+  return path.endsWith('/logs') ? text : JSON.parse(text);
+};
 export function download(id: number) {
   return request('repos/' + repository + '/actions/artifacts/' + positive(id) + '/zip');
 }
@@ -210,16 +222,18 @@ interface Workflow {
   path: string;
   state: string;
 }
-interface Job extends Pick<
+export interface Job extends Pick<
   Run,
   'run_attempt' | 'head_sha' | 'head_branch' | 'status' | 'conclusion'
 > {
   id: number;
   name: string;
   run_id: number;
+  started_at?: string;
   completed_at: string;
+  steps?: Step[];
 }
-interface Artifact {
+export interface Artifact {
   id: number;
   name: string;
   digest: string;
@@ -243,7 +257,7 @@ const proofNames = [
   'windows-install (26)',
 ];
 
-export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
+function jobSet(jobs: readonly Job[], run: Run, stage: Stage) {
   assert(
     jobs.length === proofNames.length + Number(stage !== 'candidate') &&
       new Set(jobs.map((j) => positive(j.id))).size === jobs.length,
@@ -254,25 +268,24 @@ export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
       job.head_sha === run.head_sha &&
         job.head_branch === run.head_branch &&
         job.run_id === run.id &&
-        job.run_attempt === 1,
+        job.run_attempt === run.run_attempt,
       'wrong job identity',
     );
   }
-  for (const name of proofNames)
-    assert(
-      green(
-        one(
-          jobs.filter((j) => j.name === name),
-          name,
-        ),
-      ),
-      'missing proof: ' + name,
+  const names = stage === 'candidate' ? proofNames : [...proofNames, 'publish'];
+  for (const name of names)
+    one(
+      jobs.filter((j) => j.name === name),
+      name,
     );
+  return (name: string) => jobs.find((job) => job.name === name)!;
+}
+
+export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
+  const job = jobSet(jobs, run, stage);
+  for (const name of proofNames) assert(green(job(name)), 'missing proof: ' + name);
   if (stage === 'candidate') return;
-  const publish = one(
-    jobs.filter((j) => j.name === 'publish'),
-    'publish job',
-  );
+  const publish = job('publish');
   if (stage === 'waiting') {
     assert(
       ['waiting', 'queued', 'pending'].includes(publish.status) && publish.conclusion === null,
@@ -287,7 +300,7 @@ export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
   return publish;
 }
 
-function checkRun(run: Run, workflow: Workflow, cut: Cut, stage: Stage) {
+function checkIdentity(run: Run, workflow: Workflow, cut: Cut, stage: Stage, attempt: number) {
   const candidate = stage === 'candidate';
   const id = candidate ? cut.candidateRun : cut.finalRun;
   assert(
@@ -297,12 +310,17 @@ function checkRun(run: Run, workflow: Workflow, cut: Cut, stage: Stage) {
       run.workflow_id === workflow.id &&
       run.path === workflow.path &&
       run.event === 'push' &&
-      run.run_attempt === 1 &&
+      (attempt === 1 || attempt === 2) &&
+      run.run_attempt === attempt &&
       run.head_branch === (candidate ? cut.candidate : cut.final) &&
       run.head_sha === cut.sha &&
       run.html_url === 'https://github.com/' + repository + '/actions/runs/' + id,
     'wrong run or attempt',
   );
+}
+
+function checkRun(run: Run, workflow: Workflow, cut: Cut, stage: Stage, attempt: number) {
+  checkIdentity(run, workflow, cut, stage, attempt);
   assert(
     stage === 'waiting'
       ? run.status === 'waiting' && run.conclusion === null
@@ -311,6 +329,43 @@ function checkRun(run: Run, workflow: Workflow, cut: Cut, stage: Stage) {
         : green(run),
     'unexpected ' + stage + ' run state',
   );
+}
+
+// Use only the original push and its first-attempt evidence. This also
+// checks eligibility before the operator requests a job-specific rerun.
+export function stoppedProof(
+  read: Get,
+  cut: Cut,
+  stage: Stage,
+  workflow: Workflow,
+  artifact: Artifact,
+) {
+  const id = positive((stage === 'candidate' ? cut.candidateRun : cut.finalRun)!);
+  const path = 'actions/runs/' + id + '/attempts/1';
+  const first = read(path) as Run;
+  checkIdentity(first, workflow, cut, stage, 1);
+  assert(
+    first.status === 'completed' && interrupted(first.conclusion),
+    'first attempt was not interrupted',
+  );
+  const job = jobSet(pages<Job>(read, path + '/jobs', 'jobs'), first, stage);
+  if (stage !== 'candidate') {
+    const publish = job('publish');
+    assert(
+      publish.status === 'completed' &&
+        publish.conclusion === 'skipped' &&
+        publish.steps?.length === 0,
+      'first deployment not skipped',
+    );
+  }
+  const lost = one(
+    proofNames.map(job).filter((j) => !green(j)),
+    'interrupted proof',
+  );
+  assert(lost.name !== 'build', 'build cannot repeat');
+  setupInterruption(lost);
+  checkUpload(read('actions/jobs/' + job('build').id + '/logs'), artifact);
+  return { job, lost };
 }
 
 export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
@@ -328,11 +383,14 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
     pages<Run>(read, path + '/runs?event=push&branch=' + ref, 'workflow_runs'),
     'tag push',
   );
-  checkRun(run, workflow, cut, stage);
+  checkRun(run, workflow, cut, stage, run.run_attempt);
   const base = 'actions/runs/' + positive(run.id);
-  const attempt = base + '/attempts/1';
-  checkRun(read(attempt) as Run, workflow, cut, stage);
-  const publish = checkJobs(pages<Job>(read, attempt + '/jobs', 'jobs'), run, stage);
+  const attempt = base + '/attempts/' + run.run_attempt;
+  const detail = read(attempt) as Run;
+  checkRun(detail, workflow, cut, stage, run.run_attempt);
+  assert(detail.conclusion === run.conclusion, 'inconsistent attempt');
+  const jobs = pages<Job>(read, attempt + '/jobs', 'jobs');
+  const publish = checkJobs(jobs, run, stage);
   if (publish && stage === 'published')
     assert(green(run) === green(publish), 'run and publication disagree');
   const artifact = one(pages<Artifact>(read, base + '/artifacts', 'artifacts'), 'release artifact');
@@ -350,6 +408,14 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
       source.head_repository_id === run.repository.id,
     'wrong or expired release artifact',
   );
+  if (run.run_attempt === 2) {
+    const { job, lost } = stoppedProof(read, cut, stage, workflow, artifact);
+    for (const current of jobs) {
+      if (current.name === lost.name) replacement(lost, current);
+      else if (current.name !== 'publish') sameExecution(job(current.name), current);
+    }
+    return { run, artifact, publish, recovered: lost.name };
+  }
   return { run, artifact, publish };
 }
 
@@ -398,6 +464,7 @@ export function checkHistory(read: Get, cut: Cut) {
     pages<Run>(read, 'actions/workflows/' + file + '.yml/runs?event=push', 'workflow_runs');
   const finals = pushes('release');
   const candidates = pushes('release-candidate');
+  let repeats = 0;
   for (const [runs, tag, id] of [
     [finals, cut.final, cut.finalRun],
     [candidates, cut.candidate, cut.candidateRun],
@@ -407,12 +474,16 @@ export function checkHistory(read: Get, cut: Cut) {
     else {
       const run = one(chosen, 'current push');
       assert(
-        run.id === id && run.run_attempt === 1 && run.head_sha === cut.sha,
+        run.id === id &&
+          (run.run_attempt === 1 || run.run_attempt === 2) &&
+          run.head_sha === cut.sha,
         'superseded proof',
       );
+      if (run.run_attempt === 2) repeats++;
     }
     assert(!runs.some((r) => r.id !== id && r.status !== 'completed'), 'another release is active');
   }
+  assert(repeats <= 1, 'more than one repeated release proof');
   const last = finals.filter((r) => r.id !== cut.finalRun).sort((a, b) => b.id - a.id)[0];
   assert(
     last &&

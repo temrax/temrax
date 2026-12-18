@@ -739,3 +739,275 @@ test('verification names both hand publications, protects the other 23 and requi
   assert.equal((await check('verify')).status, 'INCOMPLETE');
   await assert.rejects(preflight(next, '0.10.0', undefined, npm), /unproven publisher/);
 });
+
+// Independent workflow traces. The allowed interruption positions below
+// come from the order of the release jobs, never from the checker.
+const runnerSetup = 'Set up job';
+const clone = 'Run actions/checkout@' + '2'.repeat(40);
+const nodeSetup = 'Run actions/setup-node@' + '3'.repeat(40);
+const pnpmSetup = 'Run pnpm/action-setup@' + '4'.repeat(40);
+const verifyCommit = 'Verify the checked-out commit';
+const fetchZip = 'Run actions/download-artifact@' + '5'.repeat(40);
+const hashList = 'Verify the release manifest';
+const installSteps = [
+  runnerSetup,
+  clone,
+  nodeSetup,
+  verifyCommit,
+  fetchZip,
+  hashList,
+  'Install the tarballs cleanly and start the keeper',
+];
+const suiteSteps = [
+  runnerSetup,
+  clone,
+  verifyCommit,
+  pnpmSetup,
+  nodeSetup,
+  'Install dependencies',
+  fetchZip,
+  hashList,
+  'Run the suite against the packed packages',
+];
+
+function trace(labels: string[], stop = -1) {
+  return labels.map((name, i) => ({
+    name,
+    number: i + 1,
+    status: 'completed',
+    conclusion: i === stop ? 'cancelled' : stop < 0 || i < stop ? 'success' : 'skipped',
+  }));
+}
+
+function repeated(kind: 'candidate' | 'waiting' = 'waiting', index = 4, stop = 2) {
+  const { api, records, final, rc } = examples();
+  const sample = kind === 'candidate' ? rc : final;
+  const base = 'actions/runs/' + sample.run.id;
+  const original = structuredClone({ ...sample.run, status: 'completed', conclusion: 'cancelled' });
+  sample.run.run_attempt = 2;
+  records.set(base + '/attempts/1', original);
+  records.set(base + '/attempts/2', sample.run);
+  const first = sample.jobs.map((job, i) => {
+    const names =
+      i === 0
+        ? [
+            runnerSetup,
+            'Build, pack and check every shipped file',
+            'Run actions/upload-artifact@' + '7'.repeat(40),
+          ]
+        : i < 3
+          ? suiteSteps
+          : i < 5
+            ? installSteps
+            : [];
+    return {
+      ...job,
+      status: 'completed',
+      conclusion: i === index ? 'cancelled' : i === 5 ? 'skipped' : 'success',
+      started_at: '2029-12-31T23:57:00Z',
+      steps: trace(names, i === index ? stop : -1),
+    };
+  });
+  const second = structuredClone(first);
+  for (const [i, job] of second.entries()) {
+    job.id += 200;
+    job.run_attempt = 2;
+    if (i === index || i === 5) {
+      const { status, conclusion } = sample.jobs[i]!;
+      Object.assign(job, { status, conclusion });
+      job.started_at = '2030-01-01T00:02:00Z';
+      job.completed_at = '2030-01-01T00:04:00Z';
+      job.steps = trace(job.steps.map((s) => s.name));
+    }
+  }
+  records.set(base + '/attempts/1/jobs', list('jobs', first));
+  records.set(base + '/attempts/2/jobs', list('jobs', second));
+  const receipt = 'actions/jobs/100/logs';
+  const lines = [
+    '2029-12-31T23:59:58Z SHA256 digest of uploaded artifact is ' + digest(zip).slice(7),
+    '2029-12-31T23:59:59Z Artifact release successfully finalized. Artifact ID ' + sample.file.id,
+  ].join('\n');
+  records.set(receipt, lines);
+  return {
+    first,
+    second,
+    api,
+    records,
+    original,
+    receipt,
+    lines,
+    sample,
+    check: () => proof(api, cut, kind, now()),
+  };
+}
+
+test('only the enumerated setup positions can interrupt a proof before any product work', () => {
+  for (const [index, labels, allowed] of [
+    [1, suiteSteps, [0, 1, 3, 4]],
+    [2, suiteSteps, [0, 1, 3, 4]],
+    [3, installSteps, [0, 1, 2]],
+    [4, installSteps, [0, 1, 2]],
+  ] as const) {
+    for (const [i, step] of labels.entries()) {
+      const { check } = repeated('waiting', index, i);
+      if (allowed.some((position) => position === i))
+        assert.equal(check().run.run_attempt, 2, step);
+      else assert.throws(check, /setup-only/, step);
+    }
+  }
+  for (const reason of ['failure', 'timed_out']) {
+    const { first, check } = repeated();
+    first[4]!.conclusion = reason;
+    first[4]!.steps[2]!.conclusion = reason;
+    assert.equal(check().recovered, 'windows-install (26)');
+  }
+  assert.equal(repeated('candidate', 1, 4).check().recovered, 'suite (26)');
+  assert.throws(repeated('waiting', 0, 0).check, /build cannot repeat/);
+});
+
+test('a successful repeat retains the original build, proof jobs and waiting deployment', async () => {
+  const { first, api, sample, second } = repeated();
+  first[4]!.steps.push(
+    ...[
+      { name: 'Post ' + nodeSetup, number: 13, status: 'completed', conclusion: 'skipped' },
+      { name: 'Post ' + clone, number: 14, status: 'completed', conclusion: 'success' },
+      { name: 'Complete job', number: 15, status: 'completed', conclusion: 'success' },
+    ],
+  );
+  const result = await observe(
+    parseCheck(['compare', ...args]),
+    { set, notes: '' },
+    { api, archive: () => zip, refs: () => {}, now, npm, installation: () => assert.fail() },
+  );
+  assert.equal(result.status, 'MATCHED');
+  assert.equal(result.finalProof?.recovered, 'windows-install (26)');
+  assert.equal(result.finalProof?.attempt, 2);
+  Object.assign(sample.run, success);
+  Object.assign(second[5]!, success);
+  assert.equal(proof(api, cut, 'published', now()).publish?.conclusion, 'success');
+});
+
+test('a job label or a green replacement cannot excuse even one missing or executed original step', () => {
+  for (const edit of [
+    (rows) => {
+      rows.splice(5, 1);
+    },
+    (rows) => {
+      rows.length = 0;
+    },
+    (rows) => {
+      rows[1]!.status = 'queued';
+    },
+    (rows) => {
+      rows[2]!.name = 'Run another command';
+    },
+    (rows) => {
+      rows[3]!.conclusion = 'success';
+    },
+    (rows) => {
+      rows[5]!.number = 5;
+    },
+    (rows) => {
+      rows[6]!.conclusion = 'failure';
+    },
+    (rows) => {
+      rows.push({ ...rows[0]!, number: 8, name: 'Unexpected' });
+    },
+    (rows) => {
+      rows[2]!.conclusion = 'skipped';
+    },
+  ] satisfies ((steps: ReturnType<typeof trace>) => void)[]) {
+    const { first, check } = repeated();
+    edit(first[4]!.steps);
+    assert.throws(check);
+  }
+});
+
+test('a changed original, second execution of another proof or bad replacement stops recovery', () => {
+  for (const change of [
+    (x) => {
+      x.original.head_sha = '0'.repeat(40);
+    },
+    (x) => {
+      x.original.run_attempt = 2;
+    },
+    (x) => {
+      x.original.conclusion = 'success';
+    },
+    (x) => {
+      x.sample.run.run_attempt = 3;
+    },
+    (x) => {
+      x.first[2]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.first[2]!.run_id = 444;
+    },
+    (x) => {
+      x.first[5]!.conclusion = 'success';
+    },
+    (x) => {
+      x.first[5]!.steps = trace(['Publish']);
+    },
+    (x) => {
+      x.second[0]!.started_at = '2029-12-31T23:58:00Z';
+    },
+    (x) => {
+      x.second[0]!.steps[1]!.name = 'Changed build';
+    },
+    (x) => {
+      x.second[1]!.completed_at = '2030-01-01T00:00:01Z';
+    },
+    (x) => {
+      x.second[2]!.steps = [];
+    },
+    (x) => {
+      x.second[3]!.steps[5]!.conclusion = 'skipped';
+    },
+    (x) => {
+      x.second[4]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.second[4]!.steps[6]!.conclusion = 'skipped';
+    },
+    (x) => {
+      x.second[4]!.steps[1]!.name = 'Run actions/checkout@' + 'a'.repeat(40);
+    },
+    (x) => {
+      x.second[4]!.id = x.first[4]!.id;
+    },
+    (x) => {
+      x.second[4]!.run_attempt = 1;
+    },
+    (x) => {
+      x.second[4]!.started_at = x.first[4]!.started_at;
+    },
+    (x) => {
+      x.sample.file.id++;
+    },
+    (x) => {
+      x.sample.file.digest = 'sha256:' + '1'.repeat(64);
+    },
+    (x) => {
+      x.records.set(x.receipt, x.lines + '\n' + x.lines);
+    },
+    (x) => {
+      x.records.set(x.receipt, '');
+    },
+  ] satisfies ((x: ReturnType<typeof repeated>) => void)[]) {
+    const fixture = repeated();
+    change(fixture);
+    assert.throws(fixture.check, change.toString());
+  }
+});
+
+test('the push history permits at most one second attempt in the pair', () => {
+  const { api, rc, final } = examples();
+  final.run.run_attempt = 2;
+  assert.equal(checkHistory(api, cut), '1.2.2');
+  rc.run.run_attempt = 2;
+  assert.throws(() => checkHistory(api, cut), /more than one/);
+  final.run.run_attempt = 1;
+  rc.run.run_attempt = 3;
+  assert.throws(() => checkHistory(api, cut), /superseded/);
+});

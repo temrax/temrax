@@ -165,6 +165,7 @@ function checkedBuild(reads: Reads, cut: Cut, stage: Parameters<typeof proof>[2]
     summary: {
       run: run.html_url,
       attempt: run.run_attempt,
+      ...(result.recovered ? { recovered: result.recovered } : {}),
       artifact: artifact.id,
       expires: artifact.expires_at,
       zip: artifact.digest,
