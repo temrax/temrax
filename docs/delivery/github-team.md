@@ -5,6 +5,35 @@ organization repository with its own protected `main`. The test deliberately cha
 a head while checks are running. A project in single-user mode with an observing gate
 cannot demonstrate enforcement.
 
+## Start an empty team project
+
+Keep a small tools directory outside the project. In that directory run
+`npm install --save-exact --ignore-scripts temrax@<version>` with the release
+you selected. Keep `package.json` and `package-lock.json` together in version
+control. Use `npm ci --ignore-scripts` to hold that version even when another
+one is available. Run the installed command from `node_modules/.bin`.
+
+Copy [the example](team/temrax.config.json) to the new project's root.
+Replace the example login with an account authorized to approve. Replace the
+date and evidence with the team's actual decision after configuring the
+required queue workflow below. Commit the configuration on the trusted base
+before accepting deliveries. The team preset requires verification, verdicts
+and the gate. Omitting the required queue stage or the approvers blocks setup.
+The [empty override](team/override.json) is optional input for a launcher.
+Keep it outside the project. It grants no authority.
+
+To change versions, update the exact dependency and lockfile together in the
+tools directory. To roll back, restore both files from the last working
+revision, run `npm ci --ignore-scripts`, and check the CLI and the project
+before continuing. Leave project history, approvals and protections in place.
+
+The [offline proof](../../scripts/team-setup-proof.ts) takes two trusted local
+[pack outputs](releasing.md#tooling) in version order. Run
+`node scripts/team-setup-proof.ts <old-directory> <new-directory>` in the
+Temrax checkout. It checks the example in a new repository, installs the
+first set twice, upgrades, restores the original lock and replays the team
+case. The proof uses simulated accounts and local Git.
+
 ## Before opening the pull requests
 
 - Check the protected base for `operation.mode: "team"` and a required queue gate.
