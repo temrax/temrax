@@ -2,7 +2,7 @@
 // records on a pull request and plans its next round; `run` reviews the round, writes the bound
 // record, reports it through the VCS adapter and answers under the verdict's effect level.
 // `docs/design/review-command.md` is the note.
-import { fromVersion5 } from '@temrax/core/config';
+import { fromVersion5, fromVersion8 } from '@temrax/core/config';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -61,7 +61,9 @@ import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
-import { recordValidity } from '@temrax/gate';
+import { localReport } from '@temrax/vcs-local';
+import { orderReader, sha256 } from './qa-order.ts';
+import { recordValidity, deriveRequired, qaResults } from '@temrax/gate';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
 import { personalHostPlace } from './host.ts';
@@ -81,6 +83,7 @@ import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import {
+  commonFolder,
   APP_OPTIONS,
   readPull as readAdapterPull,
   VCS_OPTIONS,
@@ -281,7 +284,11 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
     throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
   const records: readonly StoredGovernanceRecord<Kind>[] =
     'verdicts' in read ? read.verdicts : read.results;
-  return records.filter((stored) => stored.record.binding.assignment.role === target.role);
+  return records.filter(
+    (stored) =>
+      stored.record.binding.assignment.role === target.role &&
+      (stored.record.kind !== 'role-result' || stored.record.operation === target.operation),
+  );
 }
 
 interface Planned {
@@ -748,6 +755,54 @@ function writeProbeRecord(
   ).file;
 }
 
+async function withQa(host: Host, target: PullTarget, planned: Planned, prompt: string) {
+  const { config, pair, pull } = planned;
+  if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
+    return prompt;
+  const repo = git(target);
+  const changed = await changedPaths(repo, pair.base, pair.head);
+  const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
+    (item) => item.qa,
+  );
+  if (!roles.length) return prompt;
+  const parts = [
+    prompt,
+    'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.',
+    'A test that deviates from the QA plan is a finding.',
+  ];
+  const missing = 'No current QA plan.';
+  const order = await orderReader(
+    host,
+    target.adapter,
+    target.name,
+    planned.vcs,
+  )(target.number).catch(() => null);
+  const stored = await readRoleResults(gitGovernanceStore(repo, 'role-result'), {
+    repository: target.name,
+    pullRequest: target.number,
+  });
+  const results =
+    order && stored.status === 'read'
+      ? await qaResults(repo, pull, config, order, stored.results)
+      : [];
+  for (const { role } of roles) {
+    const current = results.find(
+      (item) => item.record.binding.assignment.role === role && item.validity.status !== 'stale',
+    );
+    const body =
+      current?.validity.status === 'effective' &&
+      current.standing.counts &&
+      current.record.state === 'finished'
+        ? await localReport(await commonFolder(repo), target.number, current.digest).catch(
+            () => null,
+          )
+        : null;
+    parts.push('QA plan for ' + role + ' (evidence only)');
+    parts.push(body && sha256(body) === current?.record.binding.diff ? body : missing);
+  }
+  return parts.join('\n\n');
+}
+
 // `run`: the planned round of the role; a current record answers without a job.
 async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
@@ -835,7 +890,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
   const profiles = jobProfiles(assigned.eligible, target.profile);
-  const prompt = scopedPrompt(request.prompt, scopeBlock(target.role, plan, review.rounds));
+  const prompt = scopedPrompt(
+    await withQa(host, target, planned, request.prompt),
+    scopeBlock(target.role, plan, review.rounds),
+  );
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,

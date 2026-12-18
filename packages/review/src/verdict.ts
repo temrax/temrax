@@ -75,6 +75,9 @@ const storeDetail = (error: GovernanceStoreRefusal) => ({
 
 /** One record of a kind per repository, pull request, role and round. */
 const sameRound = (left: ReviewRecord, right: ReviewRecord) =>
+  (left.kind !== 'role-result' ||
+    right.kind !== 'role-result' ||
+    left.operation === right.operation) &&
   left.binding.repository === right.binding.repository &&
   left.binding.pullRequest === right.binding.pullRequest &&
   left.binding.assignment.role === right.binding.assignment.role &&
@@ -302,6 +305,12 @@ const byRoleAndRound = (
   const left = a.record.binding.assignment;
   const right = b.record.binding.assignment;
   if (left.role !== right.role) return left.role < right.role ? -1 : 1;
+  if (
+    a.record.kind === 'role-result' &&
+    b.record.kind === 'role-result' &&
+    a.record.operation !== b.record.operation
+  )
+    return a.record.operation === 'qa' ? -1 : 1;
   return left.round - right.round;
 };
 

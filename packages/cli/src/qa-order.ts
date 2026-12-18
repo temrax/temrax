@@ -1,0 +1,22 @@
+import { createHash } from 'node:crypto';
+import type { Vcs } from '@temrax/core/vcs';
+import { ghCommand } from '@temrax/core';
+import { githubOrder, type GitHubRunner } from '@temrax/vcs-github';
+import type { Host } from './host.ts';
+import { githubProgram } from './deliver.ts';
+import type { PullVcsChoice } from './pull-vcs.ts';
+
+export const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+export function orderReader(host: Host, adapter: PullVcsChoice, repository: string, vcs?: Vcs) {
+  return async (number: number) => {
+    if ('appId' in adapter) return vcs ? orderDigest(vcs, repository, number) : null;
+    const gh = adapter.gh ?? githubProgram(host);
+    return orderDigest(host.github?.(gh) ?? ghCommand({ program: gh }), repository, number);
+  };
+}
+
+export async function orderDigest(runner: GitHubRunner | Vcs, repository: string, number: number) {
+  const text = await githubOrder(runner, repository, number);
+  return text === null ? null : sha256(text);
+}

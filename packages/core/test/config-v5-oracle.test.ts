@@ -300,7 +300,7 @@ const layerCases: LayerCase[] = [
   ],
   ['version 5 knows no evaluation section', layer({ evaluation: {} }), 'invalid_document'],
   ['version 5 knows no pricing section', layer({ pricing: {} }), 'invalid_document'],
-  ['version 8 is unsupported', '{"schemaVersion":8}', 'unsupported_version'],
+  ['version 9 is unsupported', '{"schemaVersion":9}', 'unsupported_version'],
   [
     'version 4 knows no contractRef',
     layer({ evidence: { git: { contractRef: defaultContractRef } } }, 4),

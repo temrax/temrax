@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs, {
   existsSync,
   linkSync,
@@ -227,3 +228,30 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     process.chdir(before);
   }
 });
+
+for (const [index, digest] of [
+  'ad1e967676fe6d039811bd0606b09271a769e2f1580fe64b3c8f27691b0fe778',
+  'c3116cc3650c0b8defc07e3d35d2b92cc56dd159768fd6f48616bb1c82a64741',
+].entries()) {
+  test('setup preserves previous layout ' + index + ' but refuses an edit', async (t) => {
+    const p = project(t);
+    const block = readFileSync(
+      new URL('./support/procedure-' + index + '.txt', import.meta.url),
+      'utf8',
+    )
+      .replaceAll('\r\n', '\n')
+      .trimEnd();
+    assert.equal(createHash('sha256').update(block).digest('hex'), digest);
+    const original = '# Project\n\n' + block + '\n';
+    const path = p.path('AGENTS.md');
+    writeFileSync(path, original);
+    assert.equal(await p.init(), 0);
+    assert.ok(!p.answer().changed.includes('AGENTS.md'));
+    assert.equal(p.read('AGENTS.md'), original);
+    const changed = original.replace('Work on', 'Begin on');
+    writeFileSync(path, changed);
+    assert.equal(await p.init(), 3);
+    assert.equal(p.answer().refusal, 'init_conflict');
+    assert.equal(p.read('AGENTS.md'), changed);
+  });
+}

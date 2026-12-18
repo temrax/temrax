@@ -110,6 +110,7 @@ export async function readView(
   commits: JobCommits,
   security: SecurityRules,
   deadline: number,
+  baseOnly = false,
 ): Promise<JobView> {
   let read;
   try {
@@ -132,6 +133,7 @@ export async function readView(
   try {
     const view = await buildView({
       objects: read.objects,
+      baseOnly,
       base: commits.base,
       candidate: commits.candidate,
       security,
@@ -154,9 +156,10 @@ export function bindJobRequest(
   head: ResultHead,
   read: JobView,
   request: {
-    readonly operation: 'review' | 'role';
+    readonly operation: 'review' | 'role' | 'qa';
     readonly prompt: string;
     readonly required?: readonly string[];
+    readonly systemLength?: number;
   },
 ): Bound {
   const blocked = (cause: string, binding: Binding | null = null): Bound => ({
@@ -166,6 +169,7 @@ export function bindJobRequest(
   try {
     const bound = bindRequest(read.view, {
       operation: request.operation,
+      ...(request.systemLength === undefined ? {} : { systemLength: request.systemLength }),
       prompt: request.prompt,
       ...(request.required === undefined ? {} : { required: request.required }),
     });
@@ -279,7 +283,7 @@ export function denyCheckCause(error: PathResolutionStopped): string {
 
 export interface JobRunInput {
   readonly head: ResultHead;
-  readonly operation: 'review' | 'role';
+  readonly operation: 'review' | 'role' | 'qa';
   readonly commits: JobCommits;
   readonly profiles: readonly ModelProfile[];
   readonly prompt: string;

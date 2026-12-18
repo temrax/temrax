@@ -52,6 +52,7 @@ export interface AttemptRequest {
   readonly model: string;
   readonly effort: string;
   readonly prompt: string;
+  readonly system?: string;
   readonly credential: Secret | null;
   readonly release: AttemptRelease;
   // Optional probe paths for checking the client's private read trace.

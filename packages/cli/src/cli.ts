@@ -1,3 +1,4 @@
+import { qa } from './qa.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
@@ -15,6 +16,7 @@ import { verify } from './verify.ts';
 const COMMANDS = {
   init,
   deliver,
+  qa,
   route,
   doctor,
   observe,
@@ -32,6 +34,7 @@ export const USAGE = [
   '',
   'Commands:',
   '  init     set up one project without replacing its files',
+  '  qa       plan tests from the pull request and its merge base before building',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',

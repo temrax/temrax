@@ -1,3 +1,4 @@
+import { orderReader } from './qa-order.ts';
 // `temrax gate`: the merge path (REQ-GATE-001, -009, -017, REQ-CORE-005), and
 // `temrax gate accept`, the only way an acceptance is made (REQ-GATE-004, -005): interactive, at a
 // terminal, by an approver. The pull request comes from the VCS adapter (the
@@ -279,6 +280,7 @@ async function gateInput(
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
     },
     viewOf: pairViews(host, places, delivery.repository),
+    qaOrder: orderReader(host, delivery.adapter, delivery.name),
   };
   return { input, tree };
 }
@@ -296,6 +298,12 @@ function decisionSummary(answer: Decided) {
     repeated: answer.repeated,
     current: answer.current,
     reasons: decision.reasons,
+    ...(answer.judgement.required.assignments.some(
+      (assignment) =>
+        assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
+    )
+      ? { message: 'Run temrax qa for the current order before delivering.' }
+      : {}),
     disclosures: decision.disclosures,
     required: decision.required,
   };
@@ -538,7 +546,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
   if (!options.flag('--preliminary'))
     throw new CliRefusal('missing_option', 'option --preliminary is required');
   const delivery = deliveryOf(host, options);
-  const { pull } = await readPull(host, delivery);
+  const { pull, vcs } = await readPull(host, delivery);
   let configuration: BaseConfiguration;
   try {
     configuration = await readBase(delivery.repository, pull.base);
@@ -607,6 +615,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     green: null,
     verification: null,
     viewOf: pairViews(host, places, repository),
+    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
     pathsOutsideScope(

@@ -76,6 +76,7 @@ export interface QueueRunInput {
   /** The tips of `refs` at the remote now; refuses with a seam refusal. */
   listRecords(refs: readonly string[]): Promise<readonly PublishedTip[]>;
   viewOf: GateInput['viewOf'];
+  qaOrder?: GateInput['qaOrder'];
   /**
    * G's judgement of V for the bound subject (stage 1b, `judgeServerVerify`): absent when the run
    * planned no V (P found no confirmation that holds), so verify stays missing. Never throws.
@@ -596,6 +597,7 @@ async function judge(
       verification: null,
       ...(state.verified === undefined ? {} : { verified: state.verified }),
       viewOf: input.viewOf,
+      qaOrder: input.qaOrder,
     });
     if (answer.status === 'refused')
       stop('gate_refused', { code: answer.reason.code, detail: answer.reason.detail });

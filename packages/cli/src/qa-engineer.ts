@@ -119,10 +119,10 @@ A new session in this role reads this text and the test concept, confirms the st
   - a heading "QA reasoning <package ID>";
   - one line per addition: "<obligation ID>: <the fault that would escape without it>";
   - a line "Decisions:" naming, for each disputed test-design question, the choice, the rejected alternative and the reason.
-- **Escalation:** decide test-design questions by your own recommendation. Return "owner needed" with a recommendation only for an owner reservation, or for a recommendation that would drive cost up massively.
+- **Escalation:** decide test-design questions by your own recommendation. Return "owner_needed" with a recommendation only for an owner reservation, or for a recommendation that would drive cost up massively.
 - **Missing protective goal:** if a protective goal is missing, keep its plan open and return "blocked" with "protective goal missing for <ID>".
 - **Delta call:** change only the named rows, their counts and their reasoning sentences. Do not re-derive the rest. Report any other row that the delta makes wrong as a finding instead of rewriting it.
-- **Return:** the state ("finished", "owner needed" or "blocked"), the plan, the QA reasoning, findings on criteria with their location, the decisions with reasons, any open question, and the time used.
+- **Return:** the state ("finished", "owner_needed" or "blocked"), the plan, the QA reasoning, findings on criteria with their location, the decisions with reasons, any open question, and the time used.
 - **Fallback:** if a fallback profile ran, say so in the plan.
 
 ## Precedence

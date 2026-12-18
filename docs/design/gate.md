@@ -30,6 +30,8 @@ exported once by `@temrax/verify` (`prefixCovers`, `scopeCovers`) and used by ve
 
 Received verdicts, results and acceptances never add to the set or remove from it.
 
+- Each `qa.required` entry needs its own QA result when it covers a changed path. A role
+  named in both lists must meet both obligations. The decision lists that role once.
 - Each `review.required` entry `{ role, paths }` needs its role, with `paths: true`, when a changed
   path is covered. An empty diff needs no path class.
 - `review.second` `{ role, tags }` needs its role with `tags` the contract's risk tags that are in
@@ -127,6 +129,20 @@ input:
   of each surface at the merge commit. A required surface without an image here satisfies nothing:
   each acceptance naming it gives `image_changed`.
 
+For a QA assignment the composition reads the pull request title and body from GitHub,
+including in the merge queue. If either cannot be read, the sole reason for this assignment
+is `qa_order_unreadable`. Without a QA result for this role the reason is `assignment_missing`.
+Only `operation: qa` counts. A role call cannot substitute for it.
+
+The latest write with the [current order](review-command.md#planning-qa) and a valid base
+decides, including after restoring a previous order. Compare the bound merge base with
+today's merge base. A change under the role's paths from either base invalidates the
+plan. Changing the head alone leaves it current. If no binding matches, use `record_stale`.
+An unknown comparison blocks. A current `finished` result passes the state check.
+The other states give `result_blocked` and `result_owner_needed`. Review rounds do not
+apply to these assignments.
+
+For the remaining assignments the round rules below apply.
 Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
 Binding and family are checked on records only, never on comment text (REQ-GATE-003).
 
@@ -194,11 +210,11 @@ Reasons take the form of the gate decision record `{ code, role, surface, record
 sorted by code, role, surface and record with `null` first. `verify` is the green record's digest
 or `null`. Counted digests and disclosures are sorted and unique.
 
-**The reason codes**, owned by the gate, 26: `acceptance_missing`, `acceptance_stale`,
+**The reason codes**, owned by the gate, 27: `acceptance_missing`, `acceptance_stale`,
 `acceptance_unlisted`, `assignment_missing`, `binding_mismatch`, `changes_requested`,
 `content_omitted`, `contract_unauthorized`, `contract_unknown`, `family_ineligible`,
 `first_review_missing`, `gate_unconfigured`, `image_changed`, `kinds_mixed`, `non_strict_review`,
-`record_stale`, `result_blocked`, `result_owner_needed`, `role_unconfigured`, `round_conflict`,
+`qa_order_unreadable`, `record_stale`, `result_blocked`, `result_owner_needed`, `role_unconfigured`, `round_conflict`,
 `state_unknown`, `validity_unknown`, `verify_contract_mismatch`, `verify_missing`,
 `verify_observing`, `verify_stale`. A new code is a change of this note.
 
@@ -337,10 +353,10 @@ green record its verify reason is `verify_missing` by construction.
 
 **The table.** Every code of `reasonCodes` has one class, `pending` or `stop`:
 
-| Class     | Codes                                                                                 |
-| --------- | ------------------------------------------------------------------------------------- |
-| `pending` | `verify_missing`, `verify_observing`: the evidence the queue run makes is outstanding |
-| `stop`    | every other code, `verify_stale` and `verify_contract_mismatch` included              |
+| Class     | Codes                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| `pending` | `verify_missing`, `verify_observing`: the evidence the queue run makes is outstanding           |
+| `stop`    | every other code, `qa_order_unreadable`, `verify_stale` and `verify_contract_mismatch` included |
 
 A code the table does not name is `stop` (closed by default). A test fails when the table and
 `reasonCodes` differ in either direction, so a new reason code is a change of this table.

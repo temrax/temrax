@@ -27,7 +27,7 @@ import { configOf, contractDigest, digestOf, greenDigest, subject } from './supp
 // The oracle, from the note alone.
 // ---------------------------------------------------------------------------------------------
 
-/** The 26 reason codes as the note lists them, in its order. */
+/** The 27 reason codes as the note lists them, in its order. */
 const noteCodes = [
   'acceptance_missing',
   'acceptance_stale',
@@ -44,6 +44,7 @@ const noteCodes = [
   'image_changed',
   'kinds_mixed',
   'non_strict_review',
+  'qa_order_unreadable',
   'record_stale',
   'result_blocked',
   'result_owner_needed',
@@ -121,6 +122,7 @@ const roleCodes: ReadonlySet<string> = new Set([
   'first_review_missing',
   'kinds_mixed',
   'non_strict_review',
+  'qa_order_unreadable',
   'record_stale',
   'result_blocked',
   'result_owner_needed',
@@ -244,7 +246,7 @@ function answerCases(): readonly AnswerCase[] {
   // No reasons.
   add('no reasons and no paths', judgedOf([]));
 
-  // Each of the 26 codes alone.
+  // Each of the 27 codes alone.
   for (const code of noteCodes) add(`the code ${code} alone`, judgedOf([reasonOf(code)]));
 
   // Every pending code with each stop code, and without one.
@@ -283,7 +285,7 @@ function answerCases(): readonly AnswerCase[] {
     'every stop code with verify_missing',
     judgedOf([...stopCodes.map((code) => reasonOf(code)), reasonOf('verify_missing')]),
   );
-  add('all 26 codes', judgedOf(noteCodes.map((code) => reasonOf(code))));
+  add('all 27 codes', judgedOf(noteCodes.map((code) => reasonOf(code))));
   const sameCodes = [
     reasonOf('record_stale', 'review'),
     reasonOf('record_stale', 'qa'),
@@ -362,7 +364,7 @@ function answerCases(): readonly AnswerCase[] {
 
 describe('the oracle against the note', () => {
   test('the note lists exactly the reason codes of the gate', () => {
-    assert.equal(noteCodes.length, 26);
+    assert.equal(noteCodes.length, 27);
     assert.deepEqual([...reasonCodes].sort(compareText), [...noteCodes].sort(compareText));
   });
 

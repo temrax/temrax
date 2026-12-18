@@ -30,6 +30,7 @@ export const reasonClasses: Readonly<Record<ReasonCode, ReasonClass>> = Object.f
   image_changed: 'stop',
   kinds_mixed: 'stop',
   non_strict_review: 'stop',
+  qa_order_unreadable: 'stop',
   record_stale: 'stop',
   result_blocked: 'stop',
   result_owner_needed: 'stop',

@@ -5,6 +5,9 @@
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
+  readdirSync,
+  statSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -16,7 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkQaTargets, runJob } from '../src/index.ts';
+import { checkQaTargets, runJob, ProviderRegistry, buildView, bindRequest } from '../src/index.ts';
 import type { Result } from '@temrax/schema';
 import type { QaWrite } from '../src/index.ts';
 import {
@@ -29,6 +32,8 @@ import {
   scripted,
   USAGE,
 } from './support/jobs.ts';
+import { memoryObjects } from './support/objects.ts';
+import { security } from './support/view.ts';
 import type { Script, Step } from './support/jobs.ts';
 
 const ORIGINAL = '# Test plan\n\nInvented original.\n';
@@ -133,10 +138,64 @@ test('a QA write outside the allowed Markdown directories is refused before any 
   );
 });
 
-test('a QA job needs its write description, and no other operation takes one', async (t) => {
+test('unguarded QA releases only reads and invalidates a write to the disposable checkout', async (t) => {
   const space = workspace(t);
-  const { result } = await qa(undefined as unknown as QaWrite, {});
-  assert.equal(cause(result), 'invalid_request');
+  const snapshot = () =>
+    readdirSync(space.root, { recursive: true, encoding: 'utf8' })
+      .filter((name) => statSync(join(space.root, name)).isFile())
+      .map((name) => [name, readFileSync(join(space.root, name))]);
+  const before = snapshot();
+  const root = mkdtempSync(join(tmpdir(), 'temrax-read-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let wrote = false;
+  const { registry: clients } = scripted({
+    anthropicSubscription: [
+      answer('finished'),
+      (request) => {
+        const { functions, checkout } = request.release;
+        for (const { name } of functions.definitions)
+          functions.call(
+            name,
+            JSON.stringify({ path: space.target, side: 'base', text: 'changed' }),
+          );
+        if (checkout && !checkout.startsWith(space.root)) {
+          chmodSync(checkout, 0o755);
+          writeFileSync(join(checkout, 'plan.md'), 'changed');
+          wrote = true;
+        }
+        return answer('finished')(request);
+      },
+    ],
+  });
+  const adapter = clients.find('anthropic', 'subscription', 'qa')!;
+  const readers = new ProviderRegistry([{ ...adapter, readsView: 'checkout' }]);
+  const objects = memoryObjects();
+  const base = objects.commit({ 'plans/contract.qa.md': ORIGINAL });
+  const view = await buildView({ objects, base, candidate: base, security, baseOnly: true });
+  const prompt = 'Plan checks for this order.';
+  const bound = bindRequest(view, { operation: 'qa', prompt });
+  const run = () =>
+    runJob(
+      job({
+        operation: 'qa',
+        configuredRoute: 'subscription-only',
+        profiles: [anthropicPrimary],
+        prompt,
+        bound,
+        binding: { ...bound.binding, diffSha256: '0'.repeat(64), attachments: [], omissions: [] },
+      }),
+      context(readers, { cli: { checkoutRoot: root, probe: async () => true } }),
+    );
+  const { result } = await run();
+  assert.equal(result.attempts.length, 1);
+  assert.equal(result.status, 'finished');
+  assert.ok('reportState' in result && result.reportState === 'finished');
+  assert.deepEqual(snapshot(), before);
+  assert.ok(!existsSync(join(space.root, 'state')));
+  assert.notEqual((await run()).result.status, 'finished');
+  assert.ok(wrote);
+  assert.deepEqual(snapshot(), before);
+  assert.ok(!existsSync(join(space.root, 'state')));
   const { registry } = scripted({});
   const review = await runJob(job({ operation: 'review', qa: space.write() }), context(registry));
   assert.equal(cause(review.result), 'invalid_request');

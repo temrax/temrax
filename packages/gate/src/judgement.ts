@@ -4,7 +4,7 @@
 // only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
 // is the note.
 import { reviewAccount } from '@temrax/core/vcs';
-import { operationSettings, fromVersion5 } from '@temrax/core/config';
+import { operationSettings, fromVersion5, fromVersion8 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { eligibleUse } from '@temrax/review';
@@ -121,6 +121,42 @@ function decidingRecord<R extends ReviewRecord>(
   return rounds.get(highest)![0]!;
 }
 
+function judgeQa(role: string, input: JudgementInput, config: EffectiveConfig): RoleOutcome {
+  const none = { counted: null, disclosures: [], firstReview: null };
+  const blocked = (code: ReasonCode, record?: string) => ({
+    ...none,
+    reasons: [reason(code, record ? { role, record } : { role })],
+  });
+  if (input.qaOrderUnreadable) return blocked('qa_order_unreadable');
+  const records = uniqueByDigest(input.results)
+    .filter(({ record }) => record.operation === 'qa' && record.binding.assignment.role === role)
+    .sort((a, b) => b.record.binding.assignment.round - a.record.binding.assignment.round);
+  const current = records.find(
+    ({ validity }) => validity.status === 'effective' || validity.status === 'unknown',
+  );
+  if (!current)
+    return records.length
+      ? blocked('record_stale', records[0]!.digest)
+      : blocked('assignment_missing');
+  const { digest, record, validity, standing } = current;
+  if (
+    record.binding.repository !== input.subject.repository ||
+    record.binding.pullRequest !== input.subject.pullRequest ||
+    (operationSettings(config).mode === 'team' && reviewAccount(record) === null)
+  )
+    return blocked('binding_mismatch', digest);
+  if (validity.status !== 'effective') return blocked('validity_unknown', digest);
+  if (!standing.counts) return blocked('non_strict_review', digest);
+  const state = outcomeOf(resultStates, record.state);
+  if (state !== null) return blocked(state, digest);
+  return {
+    reasons: [],
+    firstReview: null,
+    counted: { kind: 'result', digest },
+    disclosures: standing.disclosure ? [standing.disclosure] : [],
+  };
+}
+
 function judgeRole(
   assignment: RequiredAssignment,
   input: JudgementInput,
@@ -131,7 +167,12 @@ function judgeRole(
   const ofRole = <R extends ReviewRecord>(received: readonly Received<R>[]) =>
     uniqueByDigest(received).filter((entry) => entry.record.binding.assignment.role === role);
   const verdicts = ofRole(input.verdicts);
-  const results = ofRole(input.results);
+  const results = ofRole(input.results).filter(
+    ({ record }) =>
+      !fromVersion8(config) ||
+      !config.qa?.required.some((entry) => entry.role === role) ||
+      record.operation !== 'qa',
+  );
   const none = { counted: null, disclosures: [], firstReview: null };
   if (verdicts.length === 0 && results.length === 0)
     return { ...none, reasons: [reason('assignment_missing', { role })] };
@@ -240,6 +281,13 @@ export function judgeDelivery(input: JudgementInput, config: EffectiveConfig): J
     ...required.assignments.filter((entry) => !isSecond(entry)),
     ...required.assignments.filter(isSecond),
   ]) {
+    if (assignment.qa) {
+      const qa = judgeQa(assignment.role, input, config);
+      reasons.push(...qa.reasons);
+      disclosures.push(...qa.disclosures);
+      if (qa.counted) counted.results.push(qa.counted.digest);
+      if (assignment.qa === 'only') continue;
+    }
     const outcome = judgeRole(assignment, input, config, isSecond(assignment) ? firstReviews : []);
     reasons.push(...outcome.reasons);
     disclosures.push(...outcome.disclosures);

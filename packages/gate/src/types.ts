@@ -19,6 +19,7 @@ export const reasonCodes = Object.freeze([
   'image_changed',
   'kinds_mixed',
   'non_strict_review',
+  'qa_order_unreadable',
   'record_stale',
   'result_blocked',
   'result_owner_needed',
@@ -40,6 +41,8 @@ export interface GateReason extends BlockReason {
 
 /** One required assignment: needed by a path class, by risk tags, or both. */
 export interface RequiredAssignment {
+  /** QA may share a role name with a separate review obligation. */
+  readonly qa?: 'only' | 'also';
   readonly role: string;
   readonly paths: boolean;
   /** Sorted, unique risk tags of the contract that need the role. */
@@ -124,6 +127,7 @@ export interface Landing {
 }
 
 export interface JudgementInput {
+  readonly qaOrderUnreadable?: boolean;
   readonly subject: Subject;
   /** Sorted paths the merge changes on the base: `changedPaths(base, merge commit)`. */
   readonly changed: readonly string[];

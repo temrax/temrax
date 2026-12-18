@@ -3,6 +3,7 @@
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
 - `init` sets up a single-user project.
+- `qa` plans tests for a pull request from its merge base and order.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -87,6 +88,20 @@ paths empty. The command appends the delivery procedure to `AGENTS.md`, imports 
 Run it again to check the installation. Identical files stay unchanged. A different configuration,
 a different settings file or an edited procedure block stops setup with `init_conflict` before
 any file changes.
+
+## `temrax qa`
+
+Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
+One open pull request to the same GitHub repository's main branch identifies the order.
+A ready pull request can also receive a new plan. Fetch both commits first.
+
+Use configuration 8 with `qa.required`, for example
+`[{"role":"qa-engineer","paths":["src/"]}]`. Assign the role an Anthropic profile and
+allow `qa` and the base side in that provider's release. Install the native client in
+its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
+Otherwise the tool uses its default concept. The output lists each role's state, digest
+and plan or failure cause. A missing state or failed job blocks delivery. Run the command
+again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
 
 ## `temrax route`
 

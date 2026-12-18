@@ -31,6 +31,7 @@ import {
   isMissingPull,
   PlatformUnavailable,
   READ_QUERY,
+  readOrderAnswer,
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
@@ -177,6 +178,15 @@ class GitHubAdapter implements Vcs {
     if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
     return readPullAnswer(document, id);
+  }
+
+  async order(id: number) {
+    const { exit, document } = await this.#connection.graphql(
+      'query ($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { title body } } }',
+      { owner: this.owner, name: this.name, number: id },
+    );
+    if (exit !== 0 || document === null) return null;
+    return normalizedOrder(readOrderAnswer(document));
   }
 
   async openDraft(): Promise<PullRequest> {
@@ -335,4 +345,51 @@ export async function githubAppVcs(options: GitHubAppVcsOptions): Promise<Vcs> {
     throw new AdapterRefusal('invalid_repository');
   const installation = await openInstallation(platform, options);
   return new GitHubAdapter(platform, options, installation);
+}
+
+/** Pull text is needed only for QA. Never use a rendered body or a local copy. */
+export async function githubOrder(
+  runner: GitHubRunner | Vcs,
+  repository: string,
+  number: number,
+): Promise<string | null> {
+  try {
+    if (!isNumber(number) || !repositoryName.test(repository)) return null;
+    if (runner instanceof GitHubAdapter) return await runner.order(number);
+    if (!('run' in runner)) return null;
+    const result = await runner.run(
+      [
+        'api',
+        '--hostname',
+        'github.com',
+        'repos/' + repository + '/pulls/' + number,
+        '--jq',
+        '{title,body}',
+      ],
+      null,
+      1024 * 1024,
+    );
+    if (result.exit !== 0) return null;
+    const pull = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.stdout));
+    return normalizedOrder(pull);
+  } catch {
+    return null;
+  }
+}
+
+function normalizedOrder(pull: Record<string, unknown>) {
+  if (
+    typeof pull?.title !== 'string' ||
+    !pull.title.trim() ||
+    (typeof pull.body !== 'string' && pull.body !== null)
+  )
+    return null;
+  const text = pull.title + '\n\n' + (pull.body ?? '');
+  if (!text.isWellFormed()) return null;
+  return text
+    .replaceAll('\r\n', '\n')
+    .split('\n')
+    .map((line: string) => line.trimEnd())
+    .join('\n')
+    .trimEnd();
 }

@@ -107,3 +107,9 @@ test('the role omits the deleted clause and refuses a copy that restores it', ()
     assert.equal(hasNoDeletedEquivalenceClause(`${qaEngineerRole}\n${clause}`), false, clause);
   }
 });
+
+test('both instructions use the report state identifier', () => {
+  assert.doesNotMatch(qaEngineerRole, /owner needed/iu);
+  assert.match(qaEngineerRole, /Escalation:.*"owner_needed"/u);
+  assert.match(qaEngineerRole, /Return:.*"finished", "owner_needed" or "blocked"/u);
+});

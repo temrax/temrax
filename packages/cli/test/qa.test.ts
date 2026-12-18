@@ -1,0 +1,451 @@
+import assert from 'node:assert/strict';
+import fs, { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join, sep } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { gitGovernanceStore } from '@temrax/verify';
+import { run } from '../src/cli.ts';
+import { qaEngineerRole, defaultTestConcept } from '../src/qa-engineer.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { landingAnswer, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { VERIFIED_PROJECT } from './support/claim-7.ts';
+import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
+import { reviewOnly } from './support/review.ts';
+import { claudeStub } from './support/stub-cli.ts';
+import { gitPath } from './support/world.ts';
+
+const title = 'V9.9 TITLE-MARK';
+const answer = 'finished\nPLAN-MARK\nCheck the negative example.';
+const major =
+  'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.';
+const deviation = 'A test that deviates from the QA plan is a finding.';
+
+async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/']) {
+  const template = reviewOnly('required');
+  const config = {
+    ...template,
+    schemaVersion: 8,
+    router: {
+      ...template.router,
+      route: 'subscription-only',
+      assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
+    },
+    review: { ...template.review, rounds, required: [] },
+    mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
+    evidence: { verify: { effectLevel: 'required' } },
+    qa: { required: [{ role: 'qa', paths }] },
+  };
+  const w = await gateWorld(t, {
+    config: { version: 8, extra: config },
+    files: {
+      ...VERIFIED_PROJECT,
+      '.gitignore': '.temrax/*\n!.temrax/test-concept.md\n',
+      'src/a.ts': 'BASE-A',
+      'docs/note.md': 'BASE-N',
+      ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
+    },
+    delivery: {
+      'src/a.ts': 'CAND-1',
+      'src/new.ts': 'CAND-2',
+      '.temrax/test-concept.md': 'CAND-3',
+      'temrax.config.json': JSON.stringify({
+        ...config,
+        qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
+      }),
+    },
+  });
+  const { work, world } = w;
+  const local = (...args: string[]) => git(work, args);
+  local('branch', '-m', 'feature');
+  local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
+  const row = {
+    number: PULL,
+    target: NAME,
+    source: NAME,
+    branch: 'feature',
+    state: 'open',
+    draft: true,
+    head: w.head,
+    base: w.base,
+    ref: 'main',
+  };
+  const order = { title, body: 'BODY-MARK' };
+  const service = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          { headRefOid: row.head, baseRef: { target: { oid: row.base } } },
+          { mergeQueue: null },
+        ),
+      ),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
+    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+  });
+  const host: typeof w.host = {
+    ...w.host,
+    github: () => ({
+      run: async (args, input, limit) => {
+        if (args[3]?.startsWith('repos/' + NAME + '/pulls?'))
+          return { exit: 0, stdout: Buffer.from(JSON.stringify([row])) };
+        if (args[3] === 'repos/' + NAME + '/pulls/7')
+          return { exit: 0, stdout: Buffer.from(JSON.stringify(order)) };
+        return service.runner.run(args, input, limit);
+      },
+    }),
+  };
+  const capture = join(world.root, 'capture.json');
+  const inspect = world.file(
+    'inspect.cjs',
+    [
+      "const fs=require('node:fs');",
+      "const paths=fs.readdirSync('.',{recursive:true}).filter(p=>fs.statSync(p).isFile());",
+      "fs.writeFileSync(process.argv[2],JSON.stringify(paths.map(p=>[p,fs.readFileSync(p,'utf8')])));",
+    ].join('\n'),
+  );
+  const stub = claudeStub(join(world.home, '.local', 'bin'), {
+    billing: 'subscription',
+    answer,
+    during: { script: inspect, args: [capture] },
+  });
+  const original = fs.realpathSync;
+  const cwd = process.cwd();
+  const gh = process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
+  // As for flag-free init, the platform is invented and needs no installed gh.
+  fs.realpathSync = new Proxy(original, {
+    apply(fn, self, args) {
+      return args[0] === gh ? process.execPath : Reflect.apply(fn, self, args);
+    },
+  });
+  syncBuiltinESMExports();
+  process.chdir(work);
+  t.after(() => {
+    process.chdir(cwd);
+    fs.realpathSync = original;
+    syncBuiltinESMExports();
+  });
+  const last = () => JSON.parse(world.lines.at(-1)!);
+  const invoke = async (...args: string[]) => {
+    const exit = await run(args, host);
+    return { exit, line: last() };
+  };
+  const records = async () =>
+    [...(await gitGovernanceStore({ repository: work, git: gitPath() }, 'role-result').list())]
+      .sort((a, b) => b.record.binding.assignment.round - a.record.binding.assignment.round)
+      .map((item) => item.record);
+  const common = [
+    '--vcs',
+    'github',
+    '--gh',
+    process.execPath,
+    '--repository',
+    work,
+    '--repository-name',
+    NAME,
+    '--pull-request',
+    String(PULL),
+    '--git',
+    gitPath(),
+  ];
+  async function judge(...codes: string[]) {
+    const { line } = await invoke('gate', '--preliminary', ...common);
+    assert.ok(line.reasons, JSON.stringify(line));
+    assert.deepEqual(
+      line.reasons.map((r: { role: string; code: string }) => [r.role, r.code]),
+      codes.map((code) => ['qa', code]),
+    );
+  }
+  async function review(prompt: string) {
+    const authors = world.file(
+      'authors.json',
+      JSON.stringify({
+        candidate: row.head,
+        entries: [{ kind: 'author', family: 'gpt', model: 'gpt-example-1' }],
+      }),
+    );
+    stub.behave({ billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const start = stub.calls().length;
+    const { line } = await invoke(
+      'review',
+      'run',
+      ...common,
+      '--role',
+      'code-review',
+      '--authors',
+      authors,
+      '--prompt-file',
+      world.file('prompt.txt', prompt),
+      '--result',
+      join(world.root, 'result.json'),
+      '--claude',
+      stub.executable,
+    );
+    const calls = stub
+      .calls()
+      .slice(start)
+      .filter((call) => call.input.includes(prompt));
+    assert.equal(calls.length, 1, JSON.stringify(line));
+    return calls[0]!.input;
+  }
+  function snapshot() {
+    const files = readdirSync(work, { recursive: true, encoding: 'utf8' })
+      .filter((name) => name.split(sep)[0] !== '.git' && statSync(join(work, name)).isFile())
+      .sort();
+    return {
+      head: local('rev-parse', 'HEAD'),
+      files: files.map((name) => [name, readFileSync(join(work, name))]),
+    };
+  }
+  function commit(name: string, text: string) {
+    writeFileSync(join(work, name), text);
+    local('add', name);
+    local('commit', '-qm', 'Next');
+    return local('rev-parse', 'HEAD');
+  }
+  return {
+    config,
+    row,
+    order,
+    work,
+    service,
+    world,
+    stub,
+    capture,
+    local,
+    commit,
+    invoke,
+    judge,
+    review,
+    snapshot,
+    records,
+    calls: () => stub.calls().filter((call) => call.input.includes('TITLE-MARK')),
+    respond: (answer: string) => stub.behave({ billing: 'subscription', answer }),
+    async finish() {
+      const { exit, line } = await invoke('qa');
+      assert.equal(exit, 0, JSON.stringify(line));
+      assert.equal((await records())[0]?.state, 'finished');
+    },
+  };
+}
+
+for (const concept of [true, false])
+  test(
+    'QA reads the merge base and ' + (concept ? 'project' : 'default') + ' concept only',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, concept);
+      const base = w.row.base;
+      if (!concept) {
+        w.local('switch', '-qc', 'upstream', base);
+        w.row.base = w.commit('src/a.ts', 'NEWER-BASE');
+        w.local('switch', '-q', 'feature');
+      }
+      const before = w.snapshot();
+      await w.finish();
+      assert.equal((await w.records())[0]?.binding.base, base);
+      assert.deepEqual(w.snapshot(), before);
+      assert.equal(w.calls().length, 1);
+      const call = w.calls()[0]!;
+      assert.notEqual(call.cwd, w.work);
+      assert.ok(!call.cwd.startsWith(w.work + sep));
+      assert.equal(call.args[call.args.indexOf('--system-prompt') + 1], qaEngineerRole);
+      const files = readFileSync(w.capture, 'utf8');
+      assert.ok(files.includes('BASE-A'));
+      const text = [call.input, ...call.args, files].join('\n');
+      for (const s of [title, 'BODY-MARK', 'src/', concept ? 'CONCEPT-BASE' : defaultTestConcept])
+        assert.ok(call.input.includes(s), s);
+      for (const s of ['CAND-1', 'CAND-2', 'CAND-3', 'cand-4/', 'NEWER-BASE'])
+        assert.ok(!text.includes(s), s);
+      if (concept)
+        assert.ok(
+          !text.includes('This default applies until the project supplies its own test concept.'),
+        );
+    },
+  );
+
+test('QA refuses every extra argument before a call or record', compiledToyOptions(), async (t) => {
+  const w = await setup(t);
+  const before = w.snapshot();
+  for (const args of [
+    ['--prompt-file', w.world.file('prompt.txt', 'override')],
+    ['extra'],
+    ['--role', 'x'],
+  ]) {
+    const { exit, line } = await w.invoke('qa', ...args);
+    assert.equal(exit, 3);
+    assert.equal(line.refusal, 'invalid_option');
+  }
+  assert.deepEqual(w.stub.calls(), []);
+  assert.deepEqual(await w.records(), []);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test(
+  'QA binds the normalized order without a final newline and retains owner_needed',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.order.body = 'BODY-MARK one\r\nBODY-MARK two \r\n\r\n';
+    w.respond('owner_needed\nDecide');
+    assert.notEqual((await w.invoke('qa')).exit, 0);
+    const [record] = await w.records();
+    assert.equal(record?.kind, 'role-result');
+    assert.equal(record.operation, 'qa');
+    assert.equal(record.state, 'owner_needed');
+    assert.equal(record.binding.base, w.row.base);
+    assert.equal(record.binding.repository, NAME);
+    assert.equal(record.binding.pullRequest, 7);
+    assert.ok(
+      JSON.stringify(record).includes(
+        '0f1b8207d6dad3e0a0ffc437c6c8d30a4faf026fae84885dccb2d37203be968c',
+      ),
+    );
+    await w.judge('result_owner_needed');
+  },
+);
+
+test(
+  'a refused order writes a block only after binding and sends nothing',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.order.title = '';
+    assert.notEqual((await w.invoke('qa')).exit, 0);
+    assert.deepEqual(await w.records(), []);
+    w.order.title = title;
+    w.order.body += '\ndiff --git a/src/a.ts b/src/a.ts';
+    const { exit, line } = await w.invoke('qa');
+    assert.notEqual(exit, 0);
+    assert.match(
+      JSON.stringify(line),
+      /request_refused.*diff headers or key-like strings.*pull request text/u,
+    );
+    assert.deepEqual(w.stub.calls(), []);
+    assert.deepEqual(
+      (await w.records()).map((r) => r.state),
+      ['blocked'],
+    );
+    await w.judge('result_blocked');
+  },
+);
+
+test(
+  'QA survives head changes and unrelated base movement but follows the order and covered files',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    await w.finish();
+    w.row.head = w.commit('src/a.ts', 'another change');
+    await w.judge();
+    assert.equal(w.calls().length, 1);
+    w.order.title += '-2';
+    await w.judge('record_stale');
+    w.order.title = title;
+    w.order.body = 'BODY-MARKs';
+    await w.judge('record_stale');
+    w.respond('**State:** blocked\nOther order');
+    assert.notEqual((await w.invoke('qa')).exit, 0);
+    await w.judge('result_blocked');
+    w.order.body = 'BODY-MARK  \t\r\n\r\n\r\n';
+    await w.judge();
+    function advance(name: string) {
+      w.local('switch', '-qC', 'upstream', w.row.base);
+      w.row.base = w.commit(name, 'change');
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+    }
+    advance('docs/note.md');
+    await w.judge();
+    advance('src/b.ts');
+    await w.judge('record_stale');
+  },
+);
+
+for (const old of [true, false])
+  test(
+    'QA checks paths from the ' + (old ? 'bound' : 'current') + ' base after the policy moves',
+    compiledToyOptions(),
+    async (t) => {
+      const both = ['docs/', 'src/'];
+      const w = await setup(t, false, 2, old ? both : ['src/']);
+      await w.finish();
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.commit('docs/note.md', 'changed in a protected directory');
+      w.row.base = w.commit(
+        'temrax.config.json',
+        JSON.stringify({
+          ...w.config,
+          qa: { required: [{ role: 'qa', paths: old ? ['src/'] : both }] },
+        }),
+      );
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '-X', 'ours', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+      await w.judge('record_stale');
+    },
+  );
+
+test(
+  'ready QA recovers a malformed draft answer even with one review round',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t, false, 1);
+    w.respond('owner needed\nfinished');
+    const { exit, line } = await w.invoke('qa');
+    assert.notEqual(exit, 0);
+    assert.match(JSON.stringify(line), /blocked/u);
+    assert.deepEqual(
+      (await w.records()).map((r) => [r.operation, r.state]),
+      [['qa', 'blocked']],
+    );
+    await w.judge('result_blocked');
+    w.row.draft = false;
+    w.respond('finished\nPLAN-MARK');
+    await w.finish();
+    assert.equal(w.calls().length, 2);
+    await w.judge();
+  },
+);
+
+test(
+  'delivery tells the user how to get QA, then advances exactly once',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.row.draft = false;
+    const first = await w.invoke('deliver');
+    assert.notEqual(first.exit, 0);
+    assert.match(JSON.stringify(first.line), /temrax qa/u);
+    assert.deepEqual(w.service.advances(), []);
+    await w.finish();
+    const second = await w.invoke('deliver');
+    assert.equal(second.exit, 0, JSON.stringify(second.line));
+    assert.equal(second.line.outcome, 'merged');
+    assert.deepEqual(
+      w.service.advances().map((x) => [x.variables.base, x.variables.head]),
+      [[w.row.base, w.row.head]],
+    );
+  },
+);
+
+for (const stale of [false, true])
+  test(
+    'review includes the QA instructions and ' +
+      (stale ? 'the missing-plan line' : 'the exact report'),
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t);
+      const body = stale ? answer : answer + '\n' + major;
+      w.respond(body);
+      await w.finish();
+      if (stale) w.order.body += ' edited';
+      const text = await w.review(
+        stale ? 'Check the implementation.' : 'Check the implementation. ' + major,
+      );
+      assert.equal(text.split(major).length - 1, stale ? 1 : 3);
+      assert.equal(text.split(deviation).length - 1, 1);
+      assert.equal(text.split('No current QA plan.').length - 1, stale ? 1 : 0);
+      if (stale) assert.ok(!text.includes('PLAN-MARK'));
+      else assert.ok(text.includes(body));
+    },
+  );

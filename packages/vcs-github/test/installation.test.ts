@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { actingAccount } from '@temrax/core/vcs';
-import { githubAppVcs, type GitHubAppVcsOptions } from '../src/index.ts';
+import { githubAppVcs, githubOrder, type GitHubAppVcsOptions } from '../src/index.ts';
 import { memoryReports, pullAnswer, REPOSITORY } from './support/world.ts';
 
 type InstallationRecord = {
@@ -42,6 +42,10 @@ test('only the repository installation authenticated by this app can name the de
       if (url.endsWith('/access_tokens')) return Response.json(grant, { status: 201 });
       if (JSON.parse(String(init.body)).query === 'query { viewer { login } }')
         return Response.json({ data: { viewer: { login } } });
+      if (JSON.parse(String(init.body)).query.includes('title body'))
+        return Response.json({
+          data: { repository: { pullRequest: { title: 'Order', body: 'One  \r\nTwo\n' } } },
+        });
       return new Response(pullAnswer({}));
     },
   };
@@ -84,6 +88,8 @@ test('only the repository installation authenticated by this app can name the de
     verify('sha256', Buffer.from(match[1] + '.' + payload), publicKey, signature);
   assert.ok(valid(match[2]!));
   assert.ok(!valid(Buffer.from(JSON.stringify({ ...claims, iss: '39' })).toString('base64url')));
+
+  assert.equal(await githubOrder(vcs, REPOSITORY, 7), 'Order\n\nOne\nTwo');
 
   const invalidLookups: InstallationRecord[] = [
     { ...installation, app_id: 39 },

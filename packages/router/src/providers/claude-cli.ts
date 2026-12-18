@@ -484,6 +484,9 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
       ...common,
       args: [
         '--print',
+        ...(request.operation === 'qa' && request.system
+          ? ['--system-prompt', request.system]
+          : []),
         '--restricted',
         '--permission-mode',
         'dontAsk',

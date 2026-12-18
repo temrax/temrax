@@ -179,6 +179,12 @@ export function isMissingPull(document: Json): boolean {
   );
 }
 
+export function readOrderAnswer(document: Json) {
+  const data = exactly(nested(exactly(document, 'data'), 'data'), 'repository');
+  const repository = exactly(nested(data, 'repository'), 'pullRequest');
+  return exactly(nested(repository, 'pullRequest'), 'title', 'body');
+}
+
 /** Reads the answer of `READ_QUERY` for pull request `id` exactly; any deviation is `invalid_record`. */
 export function readPullAnswer(document: Json, id: number): PlatformPull {
   const repository = exactly(

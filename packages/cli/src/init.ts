@@ -14,7 +14,7 @@ import { hostPath, parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
-import { procedure, previousProcedure } from './procedure.ts';
+import { procedure, singleUserProcedure, previousProcedure } from './procedure.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -41,7 +41,7 @@ const deny = [
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
 const block = [start, '', procedure, end].join('\n');
-const layouts = [procedure, previousProcedure].flatMap((text) => [
+const layouts = [procedure, singleUserProcedure, previousProcedure].flatMap((text) => [
   [start, text, end].join('\n'),
   [start, '', text, end].join('\n'),
 ]);

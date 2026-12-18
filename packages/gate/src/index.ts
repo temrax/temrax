@@ -13,6 +13,7 @@ export { decisionRecord, diffDigest } from './decision.ts';
 export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
 export { renderGateReport } from './report.ts';
 export { judgeGate, judgePreliminary } from './compose.ts';
+export { qaResults } from './qa.ts';
 export { recordValidity } from './record-validity.ts';
 export type { PairView, RecordPair } from './record-validity.ts';
 export type { PreliminaryJudged } from './compose.ts';
@@ -31,7 +32,7 @@ export type {
   ReasonClass,
   ScopeExceeded,
 } from './preliminary.ts';
-export { snapshotRefs } from './refs.ts';
+export { refCollisions, snapshotRefs } from './refs.ts';
 export { ValidityFailureError } from './validity-failure.ts';
 export type {
   FailureCause,

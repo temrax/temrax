@@ -53,7 +53,7 @@ function writeFiles(root: string, files: Readonly<Record<string, string>>): void
 }
 
 /** The remote with B, H, Q and the published records, and the host. */
-export async function queueWorld(t: TestContext) {
+export async function queueWorld(t: TestContext, requireQa = false) {
   const world = makeWorld(t);
   const work = join(world.root, 'work');
   const remote = join(world.root, 'remote.git');
@@ -64,8 +64,11 @@ export async function queueWorld(t: TestContext) {
     'docs/a.md': 'A document.\n',
     'temrax.config.json': projectText({
       gateEffect: 'observing',
-      version: 6,
-      extra: { security: { providerData: RELEASE } },
+      version: requireQa ? 8 : 6,
+      extra: {
+        ...(requireQa ? { qa: { required: [{ role: 'qa', paths: ['src/'] }] } } : {}),
+        security: { providerData: RELEASE },
+      },
     }),
   });
   git(work, ['add', '--all']);

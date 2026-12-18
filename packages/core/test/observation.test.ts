@@ -105,8 +105,8 @@ test("the CLI's version-1 run override keeps working beside a version-2 project"
 
 test('claim 8: layers refuse an unknown version and an invalid observation beside valid twins', () => {
   for (const [layers, code, layer] of [
-    [{ project: '{"schemaVersion":8}' }, 'unsupported_version', 'project'],
-    [{ project: versionOne, override: '{"schemaVersion":8}' }, 'unsupported_version', 'override'],
+    [{ project: '{"schemaVersion":9}' }, 'unsupported_version', 'project'],
+    [{ project: versionOne, override: '{"schemaVersion":9}' }, 'unsupported_version', 'override'],
     [
       { project: '{"schemaVersion":2,"observation":{"destination":"http"}}' },
       'invalid_document',

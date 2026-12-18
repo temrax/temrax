@@ -110,3 +110,18 @@ test('a configuration before version 5 requires no assignment', () => {
   );
   assert.equal(standard.required.length, 2);
 });
+
+test('QA requirements come only from covered paths at a version 8 base', () => {
+  function required(version: 7 | 8, path: string, paths?: string[] | 'repository') {
+    const config = configOf({
+      version,
+      required: [],
+      extra: paths ? { qa: { required: [{ role: 'qa', paths }] } } : {},
+    });
+    return roles(deriveRequired({ contract: null, config, changed: [path] }));
+  }
+  assert.deepEqual(required(8, 'src/a.ts', ['src/']), ['qa']);
+  assert.deepEqual(required(8, 'docs/note.md', ['src/']), []);
+  assert.deepEqual(required(8, 'docs/note.md', 'repository'), ['qa']);
+  for (const version of [7, 8] as const) assert.deepEqual(required(version, 'src/a.ts'), []);
+});
