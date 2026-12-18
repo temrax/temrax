@@ -34,6 +34,9 @@ a rule pull request using the existing tool. Install the new tool after the merg
 1. [Claim a package](contract-heads.md#claiming-a-package) in a draft pull request.
    In single-user mode the gate uses repository scope with no contract file.
    A team chooses an authorized [contract head](contract-heads.md).
+   For paths in the base’s `qa.required`, run the pinned [QA command](../../packages/cli/README.md#temrax-qa)
+   in the draft checkout before building. It plans checks from the merge base and the order.
+   Keep the order current and use the plan’s expected values as the test oracle.
 2. Work in a separate worktree. Test the change and a case that must be refused. Read
    `review.required` at the base against the changed paths. Run a pinned review only when
    required. Each review must cover the base and head being submitted.
@@ -93,12 +96,13 @@ on Windows. Omit both for a Google reviewer. Add `--check` to check the same aut
 profile against the stored verdict without a model call.
 
 A refused or incomplete run gives no verdict. Fix blockers and majors. A single follow-up may examine those
-fixes. Leave minors open and list them in the pull request. Protective changes need an
-independent counter-test.
+fixes. Leave minors open and list them in the pull request. Protective changes need a current QA plan and independent expected values.
 
 ## Cost bound from reported usage
 
-The router checks the configured ceiling before a paid attempt. Report API-equivalent cost
+The default budget policy stops an attempt that would exceed the limit. This project warns when reported API spending exceeds USD 10 per job. This setting
+keeps the answer and leaves the other limits in force. An unknown price still blocks the
+paid attempt. QA uses the same route and subscription fallback as other jobs. Report API-equivalent cost
 separately from the actual charge, which may be unknown. The [router documentation](../../packages/router/README.md#limits-and-budgets)
 describes which usage values are available and how the bound works.
 
