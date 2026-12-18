@@ -1,5 +1,5 @@
-// Path prefixes, the one rule of a step's input scope and of the gate's path classes and surfaces:
-// a prefix ending in `/` covers every path below that folder, any other prefix exactly that path,
+// Exact path prefixes for step inputs. Protective requirements use enforcingCovers instead.
+// A prefix ending in `/` covers every path below that folder, any other prefix exactly that path,
 // and the scope `repository` every path.
 import type { PathScope } from '@temrax/schema/verify';
 

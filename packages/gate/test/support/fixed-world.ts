@@ -63,7 +63,9 @@ export async function fixedWorld(): Promise<{
     run('-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-edit', head);
     return run('rev-parse', 'HEAD');
   };
-  write({ ...baseFiles, 'temrax.config.json': projectText() });
+  // Keep the original configuration bytes in the frozen decision fixture.
+  const policies = { review: 'other-family', 'second-review': 'other-model', qa: 'any' };
+  write({ ...baseFiles, 'temrax.config.json': projectText({ policies }) });
   const base = commit('Base');
   const head = commitOn(
     base,

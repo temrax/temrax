@@ -1,8 +1,7 @@
 /**
  * Counter-test oracle of the gate's required set and judgement. It is written from
  * `docs/design/gate.md`, the eligibility section of `docs/design/review-assignment.md` and the record
- * and configuration notes only, by an author who has not read the gate or review sources, so it
- * decides the truth table independently. Where the note leaves a point open, the oracle takes the
+ * and configuration notes. Where the note leaves a point open, the oracle takes the
  * reading that keeps the gate closed; each such point carries a comment starting with "Reading:".
  */
 import type { EffectiveConfig } from '@temrax/core/config';
@@ -261,7 +260,9 @@ function judgeAssignment(
 ): AssignmentOutcome {
   const role = assignment.role;
   const records = recordsOfRole(context.input, role);
-  if (records.length === 0) {
+  const missingVerdict =
+    policyOf(context.review, role) !== null && records.every((record) => record.kind === 'result');
+  if (records.length === 0 || missingVerdict) {
     return closedOutcome(role, [roleReason('assignment_missing', role, null)]);
   }
   const mixed =
