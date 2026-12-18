@@ -45,11 +45,11 @@ export async function replayStart(
   const label = request.client;
   const witness = join(stateRoot, 'launches');
   writeFileSync(witness, '');
-  const script = "require('node:fs').appendFileSync('launches', process.argv[1])";
+  const script = "require('node:fs').appendFileSync('launches', process.argv[1] + '\\n')";
   const launches = () => {
-    const bytes = readFileSync(witness, 'utf8');
-    assert.equal(bytes, label.repeat(bytes.length / label.length));
-    return bytes.length / label.length;
+    const entries = readFileSync(witness, 'utf8').split('\n').filter(Boolean);
+    for (const entry of entries) assert.equal(entry, label);
+    return entries.length;
   };
   const slots = resume();
   let beforeRetry: number | undefined;
@@ -153,6 +153,8 @@ export async function replayStop(
     if (cancel.outcome === 'ended') {
       assert.equal(result.outcome, 'ended');
       assert.equal(result.cancel, 'requested');
+    } else {
+      assert.equal(result.outcome, 'unconfirmed');
     }
     const release = await hold.release().then(
       () => 'released',

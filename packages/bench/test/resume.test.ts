@@ -47,36 +47,32 @@ async function shelf(t: TestContext, client: ReplayClient) {
   return { root, directory, vcs, base, head, readMain, beforeMerge: readMain };
 }
 
+function interruptedCommands() {
+  const scripts = passing();
+  // Whichever test follows the build is interrupted after writing its report.
+  const interrupt: Script = async (call, checkout) => {
+    await scripts[call.member]!(call, checkout);
+    return { outcome: 'ended', exitCode: 0, output: 'complete', cancel: 'requested' };
+  };
+  return { ...scripts, alpha: interrupt, beta: interrupt };
+}
+
 function verification(journal: string) {
   const { fixture, inventory, approval } = seedData;
   const { world } = fixture;
-  return async (run: string, contract: typeof world.contract, previous: string | null) => {
-    // Discard the reports in the checkout. The evidence store keeps the old bytes.
+  return (run: string, contract: typeof world.contract, previous: string | null) => {
+    // Discard reports in the checkout. The evidence store keeps the old bytes.
     rmSync(join(world.toy.repository, '.toy-reports'), { recursive: true, force: true });
-    const scripts = passing();
-    if (!previous) {
-      const interrupt: Script = async (call, checkout) => {
-        await scripts[call.member]!(call, checkout);
-        return { outcome: 'ended', exitCode: 0, output: 'complete', cancel: 'requested' };
-      };
-      // Whichever test follows the build is interrupted after writing its report.
-      const interrupted = { ...scripts, alpha: interrupt, beta: interrupt };
-      return execute(interrupted);
-    }
-    return execute(scripts);
-
-    function execute(commands: Record<string, Script>) {
-      return runVerification({
-        admission: world.admission({ approval, contract }),
-        inventory,
-        execution: fixture.input(commands, {
-          run,
-          journal,
-          records: { contract, basePlan: world.plan, approvals: world.store },
-          ...(previous ? { reuse: { grant: null, resume: previous } } : {}),
-        }),
-      });
-    }
+    return runVerification({
+      admission: world.admission({ approval, contract }),
+      inventory,
+      execution: fixture.input(previous ? passing() : interruptedCommands(), {
+        run,
+        journal,
+        records: { contract, basePlan: world.plan, approvals: world.store },
+        ...(previous ? { reuse: { grant: null, resume: previous } } : {}),
+      }),
+    });
   };
 }
 
@@ -90,7 +86,8 @@ for (const client of clients) {
     const draft = await local.vcs.openDraft({ id: request.pull, base, head });
     const journal = join(local.root, 'runs');
     const verify = verification(journal);
-    const initial = '1'.repeat(32);
+    const runId = (attempt: number) => (request.pull * 10 + attempt).toString(16).padStart(32, '0');
+    const initial = runId(1);
     const first = await verify(initial, contract, null);
     const original = loadJournal(journal, initial);
     assert.deepEqual(
@@ -108,7 +105,7 @@ for (const client of clients) {
     assert.equal(readMain(), base);
 
     const saved = join(local.root, 'continuation');
-    writeFileSync(saved, initial);
+    if (request.continuation === 'handoff') writeFileSync(saved, initial);
     const vcs =
       request.continuation === 'session' ? local.vcs : await openLocalVcs(local.directory);
     const previous =
@@ -117,11 +114,14 @@ for (const client of clients) {
         : request.continuation === 'reopen'
           ? loadJournal(journal, initial).run
           : initial;
+    assert.equal(previous, initial);
     assert.deepEqual(await vcs.read(request.pull), draft);
     const commands = fixture.witnessed.length;
-    const changed = await verify('2'.repeat(32), { ...contract, risks: [] }, previous);
+    const changed = await verify(runId(2), { ...contract, risks: [] }, previous);
     assert.equal(changed.green, null);
     assert.equal(changed.admission?.outcome, 'refused');
+    assert.equal(changed.admission.reason, 'stale_plan');
+    assert.ok(changed.admission.fields.includes('contract'));
     assert.deepEqual(
       {
         reason: changed.result.reason,
@@ -131,7 +131,7 @@ for (const client of clients) {
       resume.changed,
     );
 
-    const last = '3'.repeat(32);
+    const last = runId(3);
     const fresh = await verify(last, contract, previous);
     assert.ok(fresh.green);
     assert.equal(readGreenPointer(journal, last), fresh.green);
@@ -143,6 +143,8 @@ for (const client of clients) {
     assert.deepEqual(checked.green.binding, binding);
     assert.equal(checked.green.approval, approval);
     assert.equal(checked.green.run, last);
+    assert.equal(checked.green.binding.head, head);
+    assert.equal(checked.green.binding.base, base);
     assert.deepEqual(loadJournal(journal, initial), original);
     const index = await indexJournals(journal, '', fixture.store, store);
     assert.ok(index);
