@@ -295,8 +295,9 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     codexJob.confinement.kind,
   );
   host.write(
-    JSON.stringify(
-      summary(
+    JSON.stringify({
+      ...(job?.warnings ? { warnings: job.warnings } : {}),
+      ...summary(
         result,
         request,
         answerWritten,
@@ -306,7 +307,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
         deny,
         message,
       ),
-    ),
+    }),
   );
   return resultExit(result);
 }

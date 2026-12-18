@@ -41,6 +41,8 @@ export interface JobContext extends DispatchContext {
 }
 
 export interface JobResult {
+  // Summary only. Neither the evidence nor the result schema gains fields.
+  readonly warnings?: readonly { code: 'budget_exceeded'; budgetUsd: number; spentUsd: number }[];
   readonly result: Result;
   // The redacted answer text of the last attempt, kept by the caller as evidence; null when no
   // attempt answered.
@@ -83,7 +85,7 @@ function isHalt(dispatched: DispatchResult, limit: LimitCause | undefined): bool
 }
 
 // Runs one job: the limits before any call, the restricted-writer check of a QA job's targets,
-// dispatch over the bound view, and the schema-valid result. Every refusal and every exceedance
+// dispatch over the bound view, and the schema-valid result. Every refusal and every hard limit violation
 // is a blocked result with its own cause; nothing here throws for a job the router can describe.
 export async function runJob(request: JobRequest, context: JobContext): Promise<JobResult> {
   const head: ResultHead = {
@@ -150,7 +152,8 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
         guard,
         signal: request.signal,
         deadline,
-        budgetUsd: limits.budgetUsd.job,
+        // Preserve the price check and per-response accounting, including missing usage.
+        budgetUsd: limits.budgetPolicy === 'warn' ? Number.POSITIVE_INFINITY : limits.budgetUsd.job,
       },
       context,
     );
@@ -163,9 +166,13 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   const spent = dispatched.attempts.reduce((sum, attempt) => {
     if (attempt.billing !== 'api') return sum;
     const debit = attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0;
-    return attempt.channel === 'gemini-api' ? addUsd(sum, debit) : sum + debit;
+    // Report priced API attempts only. A reservation for missing usage is not a charge.
+    return attempt.channel === 'gemini-api' || limits.budgetPolicy === 'warn'
+      ? addUsd(sum, debit)
+      : sum + debit;
   }, 0);
-  if (spent > limits.budgetUsd.job) limit = 'budget_exceeded';
+  const overBudget = spent > limits.budgetUsd.job;
+  if (overBudget && limits.budgetPolicy !== 'warn') limit = 'budget_exceeded';
   // A job whose deadline passed is late however its last attempt ended, unless the attempt stopped
   // for a reason of its own (a refusal, an invalid answer and the like keep their cause).
   else if (
@@ -224,6 +231,13 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   );
   return {
     result,
+    ...(overBudget && limits.budgetPolicy === 'warn'
+      ? {
+          warnings: [
+            { code: 'budget_exceeded' as const, budgetUsd: limits.budgetUsd.job, spentUsd: spent },
+          ],
+        }
+      : {}),
     ...(requests.length ? { requests } : {}),
     text: dispatched.text,
     workspace,

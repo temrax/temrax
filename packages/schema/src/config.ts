@@ -6,6 +6,7 @@ import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
 import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
 import schemaV7 from '../config-v7.schema.json' with { type: 'json' };
 import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
+import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -41,6 +42,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [6, compileResultSchema(schemaV6)],
   [7, compileResultSchema(schemaV7)],
   [8, compileResultSchema(schemaV8)],
+  [9, compileResultSchema(schemaV9)],
 ]);
 const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
@@ -81,6 +83,11 @@ export const fromVersion8 = <T extends Versioned>(
   config: T,
 ): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 }> =>
   config.schemaVersion >= 8;
+/** Versions 9 and later can turn the job budget into a warning. */
+export const fromVersion9 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 }> =>
+  config.schemaVersion >= 9;
 
 /** Variable names with this prefix belong to observation. Credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';

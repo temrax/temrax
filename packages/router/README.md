@@ -259,10 +259,10 @@ outcomes per operation after which the job may switch to the same provider's sub
 
 - `gemini-api` counts the full request with [countTokens](https://aistudio.google.com/api-reference/tokens/count-tokens)
   before each [generateContent](https://aistudio.google.com/api-reference/generate-content/generate-content)
-  call. The remaining job budget must cover the counted input at the highest input rate and
+  call. Under the default stop policy the remaining job budget must cover the counted input at the highest input rate and
   the catalog output limit including thinking. A generation can report more input than the
   preliminary count, especially after a tool result. The router debits the billable usage
-  once and records the difference. If the charge takes the job over budget, it stops before
+  once and records the difference. In stop mode, an overrun stops the job before
   another read, generation or verdict. An in-flight charge can therefore exceed the budget.
   Excessive output still blocks the result.
 
@@ -514,6 +514,27 @@ The file guard then
 4. after any other failed end restores the initial state, removing files the job created.
 
 ## Limits and budgets
+
+The project may set `router.budgetPolicy` in configuration version 9. The default
+`stop` retains the hard API budget described below, including the checks before
+each request and after the job. Earlier configurations always use this policy.
+A per-run override cannot change the policy.
+
+With `warn` the budget is a reporting threshold. A priced API request can start,
+finish and switch as usual even after the budget has been spent. No budget
+ceiling derived from the threshold goes to the client. A zero threshold warns
+on any API spend. A model without a catalog price still cannot start an API
+attempt. Time, prompt, answer and image limits stay hard.
+
+If API spend strictly exceeds the threshold, `route`, `review run` and `qa`
+include a single warning per affected job in the existing JSON output line,
+even for a blocked job. For example, a job spending 12.34 USD against 10 USD
+adds `"warnings":[{"code":"budget_exceeded","budgetUsd":10,"spentUsd":12.34}]`.
+The amount sums the reported costs of API attempts. It excludes subscription
+usage and reservations for missing usage.
+The result and job record formats stay unchanged.
+
+### Hard limits and the default budget
 
 `RouterLimits` has the shape of the settings `router.limits.*` (`jobTimeoutMs`, `promptBytes`,
 `answerBytes`), `router.budgetUsd.*` (`job`) and `router.imageLimit`. Configuration version 1

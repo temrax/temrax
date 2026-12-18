@@ -114,8 +114,12 @@ test("the CLI's version-1 run override keeps working beside a version-3 project"
 
 test('claim 8: layers refuse an unknown version and invalid execution beside valid twins', () => {
   for (const [layers, code, layer] of [
-    [{ project: '{"schemaVersion":9}' }, 'unsupported_version', 'project'],
-    [{ project: versionThree, override: '{"schemaVersion":9}' }, 'unsupported_version', 'override'],
+    [{ project: '{"schemaVersion":10}' }, 'unsupported_version', 'project'],
+    [
+      { project: versionThree, override: '{"schemaVersion":10}' },
+      'unsupported_version',
+      'override',
+    ],
     [
       { project: '{"schemaVersion":3,"execution":{"slots":{"load":0}}}' },
       'invalid_document',

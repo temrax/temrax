@@ -929,6 +929,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     answer: answerWritten ? request.answerFile : null,
     probeRecord,
     deny: job.deny,
+    ...(job.job?.warnings ? { warnings: job.job.warnings } : {}),
   };
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined)
     return out(EXIT.jobBlocked, {

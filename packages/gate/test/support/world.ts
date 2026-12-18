@@ -66,7 +66,7 @@ export const claudeAuthor: DeclaredAuthor = {
 };
 
 export interface ConfigOptions {
-  readonly version?: 4 | 5 | 6 | 7 | 8;
+  readonly version?: 4 | 5 | 6 | 7 | 8 | 9;
   readonly familyMode?: 'cross-family' | 'single-family';
   readonly acceptNonStrict?: boolean;
   readonly assignments?: Readonly<Record<string, readonly ProfileId[]>>;

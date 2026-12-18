@@ -26,7 +26,7 @@ export interface ClaudeCliOptions {
   // The launcher's base environment; account and key variables are always removed from it.
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly launch: ProcessLauncher;
-  readonly maxBudgetUsd: number;
+  readonly maxBudgetUsd: number | 'warn';
   readonly operations?: readonly Operation[];
   // The host's allowance from `readPersonalHost`: the subscription billing needs one that covers
   // Anthropic. API billing does not read it.
@@ -395,7 +395,11 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
       `the subscription of provider ${PROVIDER} is not allowed on this host: no personal-host mark covers it, or this is a CI run`,
     );
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
-  if (!(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)) throw invalid('budget');
+  if (
+    options.maxBudgetUsd !== 'warn' &&
+    !(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)
+  )
+    throw invalid('budget');
   const operations = options.operations ?? ['review', 'qa'];
   // A role call runs only through the OpenAI API.
   if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
@@ -480,6 +484,8 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
         }),
         'mismatch',
       );
+    const ceiling = options.maxBudgetUsd === 'warn' ? Infinity : options.maxBudgetUsd;
+    const maximum = Math.min(ceiling, request.spend?.remainingUsd ?? Infinity);
     const run = await options.launch({
       ...common,
       args: [
@@ -493,12 +499,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
         '--tools',
         profiles.claude.tools.join(','),
         '--strict-mcp-config',
-        '--max-budget-usd',
-        // The job's remaining budget when it is lower than the adapter's own limit.
-        Math.min(
-          options.maxBudgetUsd,
-          request.spend?.remainingUsd ?? Number.POSITIVE_INFINITY,
-        ).toFixed(6),
+        ...(Number.isFinite(maximum) ? ['--max-budget-usd', maximum.toFixed(6)] : []),
         '--model',
         request.model,
         '--effort',
@@ -516,7 +517,9 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
     const reported = classifyClaude(run);
     // A limit set by the job's remainder is the job budget: the job stops for it.
     const jobLimit =
-      request.spend !== undefined && request.spend.remainingUsd <= options.maxBudgetUsd;
+      request.spend !== undefined &&
+      request.spend.remainingUsd <= ceiling &&
+      Number.isFinite(maximum);
     return stated(
       jobLimit && reported.outcome === 'limit_exceeded' && reported.detail === BUDGET_REACHED
         ? { ...reported, budgetReached: true }

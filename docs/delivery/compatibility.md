@@ -93,7 +93,7 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 ## Project configuration
 
 All listed keys are **stable** within their schema version. Start with
-[`schemaVersion` 8](../../packages/schema/config-v8.schema.json) for QA requirements. The
+[`schemaVersion` 9](../../packages/schema/config-v9.schema.json) for the API budget policy. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -102,7 +102,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | Object | Keys |
 | --- | --- |
 | Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa` |
-| `router` | `route assignments maxBudgetUsd timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
+| `router` | `route assignments maxBudgetUsd budgetPolicy timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |
 | `credentials` | `names` |
@@ -150,7 +150,7 @@ the schema file, for example `verify-plan-approval-v3.schema.json`. Consult
 | --- | --- |
 | v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-result`, `verify-step-record`, `verify-step`, `task` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `price-catalog` |
-| v1, v2, v3, v4, v5, v6, v7, v8 | `config` |
+| v1, v2, v3, v4, v5, v6, v7, v8, v9 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `review-role-result`, `review-verdict`, `verify-plan-approval` |

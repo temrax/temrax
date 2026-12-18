@@ -391,7 +391,7 @@ export async function runBoundJob(
     nativeJobDirectory: places.nativeJobDirectory,
     environment: cliBaseEnvironment(host.platform, host.environment),
     transport: host.transport,
-    maxBudgetUsd: config.router.maxBudgetUsd,
+    maxBudgetUsd: limits.budgetPolicy === 'warn' ? 'warn' : config.router.maxBudgetUsd,
     codexConfinement,
     personalHost: input.personalHost,
   });

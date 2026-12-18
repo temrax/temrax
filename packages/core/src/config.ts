@@ -34,6 +34,7 @@ export {
   fromVersion6,
   fromVersion7,
   fromVersion8,
+  fromVersion9,
   evidenceDefaults,
   executionDefaults,
   mergeGovernanceDefaults,
@@ -56,6 +57,7 @@ export type {
   EffectiveConfigV6,
   EffectiveConfigV7,
   EffectiveConfigV8,
+  EffectiveConfigV9,
   EffectiveConfigFromV5,
   EvidenceSettings,
   ExecutionSettings,
@@ -235,6 +237,7 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
       merged = mergeObjects(merged, structuredClone(teamPreset));
   }
   if (version >= 7) merged = mergeObjects(merged, { work: structuredClone(workDefaults) });
+  if (version >= 9) merged = mergeObjects(merged, { router: { budgetPolicy: 'stop' } });
   if (project) merged = mergeObjects(merged, { ...project });
   if (override) merged = mergeObjects(merged, { ...override });
   merged.schemaVersion = version;

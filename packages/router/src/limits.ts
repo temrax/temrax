@@ -12,8 +12,9 @@ export interface RouterLimits {
     // The largest answer, in UTF-8 bytes, that a result may rest on.
     readonly answerBytes: number;
   };
+  readonly budgetPolicy?: 'stop' | 'warn';
   readonly budgetUsd: {
-    // The most one job may spend under API billing; zero allows no API attempt.
+    // API threshold per job. In stop mode, zero allows no API attempt.
     readonly job: number;
   };
   // The most images one job may attach.
@@ -30,6 +31,7 @@ export type LimitCause =
 
 export const ROUTER_LIMIT_DEFAULTS: RouterLimits = {
   limits: { jobTimeoutMs: 60_000, promptBytes: 1_048_576, answerBytes: 131_072 },
+  budgetPolicy: 'stop',
   budgetUsd: { job: 0 },
   imageLimit: 8,
 };
@@ -44,7 +46,8 @@ function positiveInteger(value: unknown, maximum = Number.MAX_SAFE_INTEGER): boo
 export function checkLimits(value: RouterLimits): RouterLimits {
   const invalid = (field: string) => new TypeError(`router limits: ${field}`);
   if (!value || typeof value !== 'object') throw invalid('object');
-  const { limits, budgetUsd, imageLimit } = value;
+  const { limits, budgetUsd, imageLimit, budgetPolicy = 'stop' } = value;
+  if (budgetPolicy !== 'stop' && budgetPolicy !== 'warn') throw invalid('budgetPolicy');
   if (!positiveInteger(limits?.jobTimeoutMs, MAX_TIMEOUT_MS)) throw invalid('limits.jobTimeoutMs');
   if (!positiveInteger(limits.promptBytes)) throw invalid('limits.promptBytes');
   if (!positiveInteger(limits.answerBytes)) throw invalid('limits.answerBytes');
@@ -54,17 +57,19 @@ export function checkLimits(value: RouterLimits): RouterLimits {
     throw invalid('imageLimit');
   return {
     limits: { ...limits },
+    budgetPolicy,
     budgetUsd: { ...budgetUsd },
     imageLimit,
   };
 }
 
 export function routerLimits(
-  router: Pick<RouterConfig, 'timeoutMs' | 'maxBudgetUsd'>,
+  router: Pick<RouterConfig, 'timeoutMs' | 'maxBudgetUsd' | 'budgetPolicy'>,
   defaults: RouterLimits = ROUTER_LIMIT_DEFAULTS,
 ): RouterLimits {
   return checkLimits({
     limits: { ...defaults.limits, jobTimeoutMs: router.timeoutMs },
+    budgetPolicy: router.budgetPolicy ?? 'stop',
     budgetUsd: { ...defaults.budgetUsd, job: router.maxBudgetUsd },
     imageLimit: defaults.imageLimit,
   });
