@@ -108,7 +108,6 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
     during: { script: inspect, args: [capture] },
   });
   const original = fs.realpathSync;
-  const cwd = process.cwd();
   const gh = process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
   // As for flag-free init, the platform is invented and needs no installed gh.
   fs.realpathSync = new Proxy(original, {
@@ -117,9 +116,8 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
     },
   });
   syncBuiltinESMExports();
-  process.chdir(work);
+  t.mock.method(process, 'cwd', () => work);
   t.after(() => {
-    process.chdir(cwd);
     fs.realpathSync = original;
     syncBuiltinESMExports();
   });
