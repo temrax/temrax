@@ -779,8 +779,13 @@ function trace(labels: string[], stop = -1) {
   }));
 }
 
-function repeated(kind: 'candidate' | 'waiting' = 'waiting', index = 4, stop = 2) {
-  const { api, records, final, rc } = examples();
+function repeated(
+  kind: 'candidate' | 'waiting' = 'waiting',
+  index = 4,
+  stop = 2,
+  pair = examples(),
+) {
+  const { api, records, final, rc } = pair;
   const sample = kind === 'candidate' ? rc : final;
   const base = 'actions/runs/' + sample.run.id;
   const original = structuredClone({ ...sample.run, status: 'completed', conclusion: 'cancelled' });
@@ -822,7 +827,7 @@ function repeated(kind: 'candidate' | 'waiting' = 'waiting', index = 4, stop = 2
   }
   records.set(base + '/attempts/1/jobs', list('jobs', first));
   records.set(base + '/attempts/2/jobs', list('jobs', second));
-  const receipt = 'actions/jobs/100/logs';
+  const receipt = 'actions/jobs/' + first[0]!.id + '/logs';
   const lines = [
     '2029-12-31T23:59:58Z SHA256 digest of uploaded artifact is ' + digest(zip).slice(7),
     '2029-12-31T23:59:59Z Artifact release successfully finalized. Artifact ID ' + sample.file.id,
@@ -1010,4 +1015,42 @@ test('the push history permits at most one second attempt in the pair', () => {
   final.run.run_attempt = 1;
   rc.run.run_attempt = 3;
   assert.throws(() => checkHistory(api, cut), /superseded/);
+});
+
+test('verify allows one recovery across both runs, including the final read', async () => {
+  for (const first of ['candidate', 'waiting'] as const) {
+    const pair = examples();
+    // Distinct original build IDs keep the two real upload receipts independent.
+    pair.rc.jobs[0]!.id = 700;
+    Object.assign(pair.final.run, success);
+    Object.assign(pair.final.jobs.at(-1)!, success);
+    pair.records.set('actions/runs/14/pending_deployments', []);
+    pair.records.set('actions/runs/14/approvals', [
+      { environments: [env], state: 'approved', user: { id: 7 } },
+    ]);
+    repeated(first, 4, 2, pair);
+    const verify = (onInstall = () => {}) =>
+      observe(
+        parseCheck(['verify', ...args]),
+        { set, notes: '' },
+        {
+          api: pair.api,
+          archive: () => zip,
+          refs: () => {},
+          now,
+          npm,
+          installation: () => {
+            onInstall();
+            return 'installed';
+          },
+        },
+      );
+    assert.equal((await verify()).status, 'VERIFIED');
+    const other = first === 'candidate' ? 'waiting' : 'candidate';
+    await assert.rejects(
+      verify(() => repeated(other, 4, 2, pair)),
+      /attempt changed/,
+    );
+    await assert.rejects(verify(), /more than one repeated release proof/);
+  }
 });
