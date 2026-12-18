@@ -247,6 +247,7 @@ async function plan(
     role,
     state,
     digest,
+    warnings: job?.job?.warnings ?? [],
     ...(result.status === 'blocked' ? { cause: result.cause } : { plan: body }),
     ...(result.status === 'blocked' && result.cause === 'request_refused'
       ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
@@ -290,6 +291,15 @@ export async function qa(argv: readonly string[], host: Host) {
     : results.some((item) => item.state !== 'finished')
       ? EXIT.domainBlocked
       : EXIT.passed;
-  host.write(JSON.stringify({ command: 'qa', exit, base, results }));
+  const warnings = results.flatMap((item) => item.warnings);
+  host.write(
+    JSON.stringify({
+      command: 'qa',
+      exit,
+      base,
+      results: results.map(({ warnings, ...item }) => item),
+      ...(warnings.length ? { warnings } : {}),
+    }),
+  );
   return exit;
 }

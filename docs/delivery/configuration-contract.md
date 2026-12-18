@@ -19,6 +19,7 @@ Keep older readers and fixtures.
 | 6             | [Data released to each provider](../design/config-v6-provider-data.md)                 |
 | 7             | [Worker turns and measurement lines](../design/config-v7-work.md)                      |
 | 8             | [QA plans for protected paths](../design/review-command.md#planning-qa)                |
+| 9             | [API budget policy](../../packages/router/README.md#limits-and-budgets)                |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`

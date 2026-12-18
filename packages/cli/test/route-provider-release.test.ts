@@ -122,7 +122,7 @@ const cases = [
   [
     'unknown version',
     installation(both),
-    { ...project(both), schemaVersion: 9 },
+    { ...project(both), schemaVersion: 10 },
     'review',
     missing,
   ],

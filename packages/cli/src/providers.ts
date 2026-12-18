@@ -47,7 +47,7 @@ export interface AdapterInput {
   // The base environment of every CLI child; the adapters remove account and key variables.
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: Transport;
-  readonly maxBudgetUsd: number;
+  readonly maxBudgetUsd: number | 'warn';
   // The read confinement of the Codex CLI, stated by every caller.
   readonly codexConfinement: CodexConfinement;
   // The host's allowance, read once by the command: a subscription adapter is registered only for

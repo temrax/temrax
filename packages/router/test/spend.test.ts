@@ -10,6 +10,8 @@ import type { PriceEntry } from '@temrax/pricing';
 import {
   claudeCliProvider,
   MAX_OUTPUT_TOKENS,
+  ProviderRegistry,
+  routerLimits,
   responsesApiProvider,
   runJob,
   Secret,
@@ -770,4 +772,30 @@ test('dispatch: a subscription attempt with usage leaves the job budget as it wa
   const counted = await remainder(report('unavailable', { usage: USAGE }), report('unavailable'));
   near(counted.seen[0], 0.7, 'API attempt with usage');
   assert.equal(counted.result.attempts[0]!.apiEquivalentCostUsd, 0.3);
+});
+
+// 500 writes and 100 output cost 0.00225. The next 500 cached, 300 writes and
+// 200 output cost 0.0028. Even the first response's reservation exceeds 0.001.
+test('warning mode lets both real adapter requests through and reports their combined spend', async () => {
+  const counts = [500, 800];
+  const answers = [
+    asking('call-1', used(500, 0, 500, 100, 60)),
+    answering(used(800, 500, 300, 200, 50)),
+  ];
+  const platform = transport(
+    () => answers.shift()!(),
+    () => counted(counts.shift()!),
+  );
+  const registry = new ProviderRegistry([responsesApiProvider({ transport: platform.handler })]);
+  const limits = routerLimits({ timeoutMs: 60_000, maxBudgetUsd: 0.001, budgetPolicy: 'warn' });
+  const { result, warnings } = await runJob(
+    job({ operation: 'review', limits }),
+    context(registry, { catalog }),
+  );
+  assert.deepEqual(
+    platform.requests.map((row) => (row.url.endsWith('/input_tokens') ? 'count' : 'create')),
+    ['count', 'create', 'count', 'create'],
+  );
+  assert.equal(result.status, 'finished', JSON.stringify(result));
+  assert.deepEqual(warnings, [{ code: 'budget_exceeded', budgetUsd: 0.001, spentUsd: 0.00505 }]);
 });

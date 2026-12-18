@@ -8,6 +8,8 @@ export interface RouterConfig {
   readonly route: ConfigRoute;
   readonly assignments: readonly Assignment[];
   readonly maxBudgetUsd: number;
+  // From version 9. Earlier configurations always stop at the budget.
+  readonly budgetPolicy?: 'stop' | 'warn';
   readonly timeoutMs: number;
   readonly effectLevel: EffectLevel;
   // From version 4. Absent means `strict` and 7 days (`routerReadDefaults`).
@@ -291,6 +293,9 @@ export interface ConfigLayerV8 extends Omit<ConfigLayerV7, 'schemaVersion'> {
   readonly schemaVersion: 8;
   readonly qa?: { readonly required: readonly RequiredReview[] };
 }
+export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
+  readonly schemaVersion: 9;
+}
 export type ConfigLayer =
   | ConfigLayerV1
   | ConfigLayerV2
@@ -299,7 +304,8 @@ export type ConfigLayer =
   | ConfigLayerV5
   | ConfigLayerV6
   | ConfigLayerV7
-  | ConfigLayerV8;
+  | ConfigLayerV8
+  | ConfigLayerV9;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -345,6 +351,7 @@ export type EffectiveConfigV7 = ConfigLayerV7 &
     readonly work: WorkSettings;
   };
 export type EffectiveConfigV8 = ConfigLayerV8 & Omit<EffectiveConfigV7, 'schemaVersion'>;
+export type EffectiveConfigV9 = ConfigLayerV9 & Omit<EffectiveConfigV8, 'schemaVersion'>;
 export type EffectiveConfig =
   | EffectiveConfigV1
   | EffectiveConfigV2
@@ -353,7 +360,8 @@ export type EffectiveConfig =
   | EffectiveConfigV5
   | EffectiveConfigV6
   | EffectiveConfigV7
-  | EffectiveConfigV8;
+  | EffectiveConfigV8
+  | EffectiveConfigV9;
 /** A configuration of version 5 or later: every section of version 5. */
 export type EffectiveConfigFromV5 = Exclude<EffectiveConfig, { schemaVersion: 1 | 2 | 3 | 4 }>;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';

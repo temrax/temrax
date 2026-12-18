@@ -22,7 +22,7 @@ test('claim 8 at `temrax verify` and `doctor`: an invalid folder or unknown vers
     ],
     [
       'an unknown version',
-      { ...config({ stateDir: 'example-verify' }), schemaVersion: 9 },
+      { ...config({ stateDir: 'example-verify' }), schemaVersion: 10 },
       'unsupported_version',
     ],
   ];

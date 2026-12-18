@@ -12,7 +12,7 @@ import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
 import { reviewOnly } from './support/review.ts';
 import { claudeStub } from './support/stub-cli.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, KEY_NAME } from './support/world.ts';
 
 const title = 'V9.9 TITLE-MARK';
 const answer = 'finished\nPLAN-MARK\nCheck the negative example.';
@@ -25,14 +25,17 @@ async function setup(
   concept = false,
   rounds = 2,
   paths: string[] | null = ['src/'],
+  budget?: 'warn' | 'default' | 'stop',
 ) {
   const template = reviewOnly('required');
   const config = {
     ...template,
-    schemaVersion: 8,
+    schemaVersion: budget ? 9 : 8,
     router: {
       ...template.router,
-      route: 'subscription-only',
+      route: budget ? 'api-first' : 'subscription-only',
+      ...(budget ? { maxBudgetUsd: 0.00001 } : {}),
+      ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
       assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
     },
     review: { ...template.review, rounds, required: [] },
@@ -41,7 +44,7 @@ async function setup(
     ...(paths ? { qa: { required: [{ role: 'qa', paths }] } } : {}),
   };
   const w = await gateWorld(t, {
-    config: { version: 8, extra: config },
+    config: { version: budget ? 9 : 8, extra: config },
     files: {
       ...VERIFIED_PROJECT,
       '.gitignore': '.temrax/*\n!.temrax/test-concept.md\n',
@@ -89,6 +92,9 @@ async function setup(
   let platformCalls = 0;
   const host: typeof w.host = {
     ...w.host,
+    ...(budget
+      ? { environment: { ...w.host.environment, [KEY_NAME]: 'invented-test-value' } }
+      : {}),
     github: () => ({
       run: async (args, input, limit) => {
         platformCalls++;
@@ -110,7 +116,7 @@ async function setup(
     ].join('\n'),
   );
   const stub = claudeStub(join(world.home, '.local', 'bin'), {
-    billing: 'subscription',
+    billing: budget ? 'api' : 'subscription',
     answer,
     during: { script: inspect, args: [capture] },
   });
@@ -160,7 +166,7 @@ async function setup(
       codes.map((code) => ['qa', code]),
     );
   }
-  async function review(prompt: string) {
+  async function reviewCall(prompt: string, response: string) {
     const authors = world.file(
       'authors.json',
       JSON.stringify({
@@ -168,9 +174,9 @@ async function setup(
         entries: [{ kind: 'author', family: 'gpt', model: 'gpt-example-1' }],
       }),
     );
-    stub.behave({ billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    stub.behave({ billing: budget ? 'api' : 'subscription', answer: response });
     const start = stub.calls().length;
-    const { line } = await invoke(
+    const { exit, line } = await invoke(
       'review',
       'run',
       ...common,
@@ -190,7 +196,7 @@ async function setup(
       .slice(start)
       .filter((call) => call.input.includes(prompt));
     assert.equal(calls.length, 1, JSON.stringify(line));
-    return calls[0]!.input;
+    return { exit, line, input: calls[0]!.input };
   }
   function snapshot() {
     const files = readdirSync(work, { recursive: true, encoding: 'utf8' })
@@ -224,7 +230,9 @@ async function setup(
     commit,
     invoke,
     judge,
-    review,
+    reviewCall,
+    review: async (prompt: string) => (await reviewCall(prompt, 'VERDICT: APPROVE')).input,
+    last,
     snapshot,
     records,
     calls: () => stub.calls().filter((call) => call.input.includes('TITLE-MARK')),
@@ -535,3 +543,98 @@ test(
     assert.ok(!text.includes('PLAN-MARK'));
   },
 );
+
+for (const policy of ['warn', 'default', 'stop'] as const)
+  test(
+    'QA on API billing with a budget below the call cost and ' + policy + ' policy',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, false, 2, ['src/'], policy);
+      const before = w.world.lines.length;
+      const { exit, line } = await w.invoke('qa');
+      assert.equal(w.world.lines.length, before + 1);
+      assert.equal(w.calls().length, 1, JSON.stringify(line));
+      const args = w.calls()[0]!.args;
+      const [record] = await w.records();
+      if (policy === 'warn') {
+        assert.equal(exit, 0);
+        assert.ok(!args.includes('--max-budget-usd'));
+        assert.equal(record?.state, 'finished');
+        // The stub uses 100 input at 0.10 and 50 output at 0.50 USD per million.
+        assert.deepEqual(line.warnings, [
+          { code: 'budget_exceeded', budgetUsd: 0.00001, spentUsd: 0.000035 },
+        ]);
+      } else {
+        assert.notEqual(exit, 0);
+        assert.ok(args.includes('--max-budget-usd'));
+        assert.equal(line.results[0].cause, 'budget_exceeded');
+        assert.equal(record?.state, 'blocked');
+        assert.equal(line.warnings, undefined);
+        await w.judge('result_blocked');
+      }
+    },
+  );
+
+for (const blocked of [false, true])
+  test(
+    'QA, review and route report paid usage once for a ' +
+      (blocked ? 'blocked' : 'finished') +
+      ' job',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, false, 2, ['src/'], 'warn');
+      const expected = [{ code: 'budget_exceeded', budgetUsd: 0.00001, spentUsd: 0.000035 }];
+      // One byte past the answer limit. The adapter has already reported its usage.
+      const response = blocked ? 'x'.repeat(131073) : 'VERDICT: APPROVE';
+      const cause = blocked ? 'answer_limit_exceeded' : undefined;
+      let before = w.world.lines.length;
+      function check(out: { exit: number; line: { warnings?: unknown } }) {
+        assert.equal(w.world.lines.length, ++before);
+        if (blocked) assert.notEqual(out.exit, 0);
+        else assert.equal(out.exit, 0);
+        assert.deepEqual(out.line.warnings, expected);
+      }
+      w.stub.behave({ billing: 'api', answer: blocked ? response : answer });
+      const qa = await w.invoke('qa');
+      check(qa);
+      assert.equal(qa.line.results[0].cause, cause);
+      assert.equal(qa.line.results[0].warnings, undefined);
+      const [record] = await w.records();
+      assert.equal(record?.state, blocked ? 'blocked' : 'finished');
+      assert.ok(record && !('warnings' in record));
+
+      const review = await w.reviewCall('Review the change for correctness.', response);
+      check(review);
+      assert.equal(review.line.cause, cause);
+      assert.equal(
+        JSON.parse(readFileSync(join(w.world.root, 'result.json'), 'utf8')).warnings,
+        undefined,
+      );
+      const result = join(w.world.root, 'route-result.json');
+      const { exit, line } = await w.invoke(
+        'route',
+        '--operation',
+        'review',
+        '--role',
+        'code-review',
+        '--repository',
+        w.work,
+        '--base',
+        w.row.base,
+        '--candidate',
+        w.row.head,
+        '--git',
+        gitPath(),
+        '--prompt-file',
+        w.world.file('route.txt', 'Review the changes.'),
+        '--result',
+        result,
+        '--claude',
+        w.stub.executable,
+      );
+
+      check({ exit, line });
+      assert.equal(line.cause, cause);
+      assert.equal(JSON.parse(readFileSync(result, 'utf8')).warnings, undefined);
+    },
+  );

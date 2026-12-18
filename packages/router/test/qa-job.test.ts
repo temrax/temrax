@@ -466,3 +466,34 @@ test('an unconfirmed supervisor end keeps QA partial state and prevents fallback
   assert.equal(read(space.target), 'partial before unconfirmed end');
   assert.equal(read(join(space.root, 'state', 'halt', '0')), 'partial before unconfirmed end');
 });
+
+test('read-only QA follows the configured route and switches on exhausted credit', async () => {
+  const objects = memoryObjects();
+  const base = objects.commit({ 'example.ts': ORIGINAL });
+  const view = await buildView({ objects, base, candidate: base, security, baseOnly: true });
+  const prompt = 'Plan from the base.';
+  const bound = bindRequest(view, { operation: 'qa', prompt });
+  for (const configuredRoute of ['api-first', 'subscription-only'] as const) {
+    const { registry, calls } = scripted({
+      anthropicApi: [ended('credit_exhausted')],
+      anthropicSubscription: [answer('finished')],
+    });
+    const { result } = await runJob(
+      job({
+        operation: 'qa',
+        profiles: [anthropicPrimary],
+        configuredRoute,
+        prompt,
+        bound,
+        binding: { ...bound.binding, diffSha256: '0'.repeat(64), attachments: [], omissions: [] },
+      }),
+      context(registry),
+    );
+    assert.deepEqual(calls, [
+      ...(configuredRoute === 'api-first' ? ['anthropic/api:example-claude-large'] : []),
+      'anthropic/subscription:example-claude-large',
+    ]);
+    assert.equal(result.status, 'finished');
+    assert.ok('reportState' in result && result.reportState === 'finished');
+  }
+});
