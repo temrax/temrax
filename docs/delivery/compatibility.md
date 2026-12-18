@@ -48,6 +48,7 @@ A supplied executable is never evidence of a passed probe.
 | Command | Groups and additional flags |
 | --- | --- |
 | `init` | `--repository` |
+| `qa` | None |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
@@ -92,7 +93,7 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 ## Project configuration
 
 All listed keys are **stable** within their schema version. Start with
-[`schemaVersion` 7](../../packages/schema/config-v7.schema.json). The
+[`schemaVersion` 8](../../packages/schema/config-v8.schema.json) for QA requirements. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -100,7 +101,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 <!-- prettier-ignore -->
 | Object | Keys |
 | --- | --- |
-| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work` |
+| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa` |
 | `router` | `route assignments maxBudgetUsd timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |
@@ -121,6 +122,8 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
 | `review.familyPolicy[]` | `role policy` |
 | `review.required[]` | `role paths` |
+| `qa` | `required` |
+| `qa.required[]` | `role paths` |
 | `review.second` | `role tags` |
 | `mergeGovernance` | `approvers gate verdict` |
 | `mergeGovernance.gate` | `effectLevel` |
@@ -147,7 +150,7 @@ the schema file, for example `verify-plan-approval-v3.schema.json`. Consult
 | --- | --- |
 | v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-result`, `verify-step-record`, `verify-step`, `task` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `price-catalog` |
-| v1, v2, v3, v4, v5, v6, v7 | `config` |
+| v1, v2, v3, v4, v5, v6, v7, v8 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `review-role-result`, `review-verdict`, `verify-plan-approval` |

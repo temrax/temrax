@@ -1,7 +1,7 @@
 // The required set (REQ-GATE-016): derived only from the contract head, the base configuration and
 // the diff. Received verdicts, results and acceptances never reach this function, so they can
 // neither add to the set nor remove from it. `docs/design/gate.md` is the note.
-import { reviewSettings } from '@temrax/core/config';
+import { fromVersion8, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead, PathScope } from '@temrax/schema/verify';
 import { scopeCovers } from '@temrax/verify';
@@ -45,8 +45,20 @@ export function deriveRequired(input: RequiredInput): RequiredSet {
     const tags = contract.risks.filter((tag) => second.has(tag));
     if (tags.length > 0) need(review.second.role).tags.push(...tags);
   }
+  const qa = new Map<string, 'only' | 'also'>();
+  if (fromVersion8(config))
+    for (const entry of config.qa?.required ?? []) {
+      if (!coveredPaths(entry.paths, changed).length) continue;
+      qa.set(entry.role, needs.has(entry.role) ? 'also' : 'only');
+      need(entry.role).paths = true;
+    }
   const assignments: RequiredAssignment[] = [...needs]
-    .map(([role, entry]) => ({ role, paths: entry.paths, tags: sortedUnique(entry.tags) }))
+    .map(([role, entry]) => ({
+      role,
+      paths: entry.paths,
+      tags: sortedUnique(entry.tags),
+      ...(qa.has(role) ? { qa: qa.get(role)! } : {}),
+    }))
     .sort((a, b) => byString(a.role, b.role));
   // An owner surface needs an acceptance when the diff touches what it covers or its accepted
   // image; a regression surface only when its accepted image changes.

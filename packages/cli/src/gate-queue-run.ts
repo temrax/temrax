@@ -1,3 +1,4 @@
+import { orderDigest } from './qa-order.ts';
 // `temrax gate queue-run`: the gate in the merge queue run (`docs/design/queue-gate.md`, "The queue
 // run of temrax gate"). The required workflow's wrapper starts it from the pinned tool. It fetches
 // the group commit Q with its history, the pull request head H and the published records from the
@@ -594,6 +595,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       enforcing: run.enforcing,
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: pairViews(host, places, git),
+      qaOrder: (number) => orderDigest(runner, run.name, number),
       ...(stage ? stageChecks(host, run, git, stage, actionsApi(run.name, runner)) : {}),
     });
     if (stage) writeStoreTips(run, stage, answer);

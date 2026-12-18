@@ -1,5 +1,5 @@
 import { attemptCost, bundledCatalog, priceEntry } from '@temrax/pricing';
-import type { EffectiveConfigV7 } from '@temrax/schema/config';
+import type { EffectiveConfigV7, EffectiveConfigV8 } from '@temrax/schema/config';
 import { RouterRefusal } from '../refusal.ts';
 import { workResult } from '../result.ts';
 import type { Outcome } from '../types.ts';
@@ -12,7 +12,7 @@ export interface WorkCommand extends Omit<
   WorkRequest,
   'model' | 'effort' | 'adapter' | 'deadline' | 'maxConcurrentTurns' | 'security'
 > {
-  readonly project: EffectiveConfigV7;
+  readonly project: EffectiveConfigV7 | EffectiveConfigV8;
   readonly role: string;
   readonly executable: string;
   readonly home: string;

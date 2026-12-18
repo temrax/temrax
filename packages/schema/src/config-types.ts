@@ -287,6 +287,10 @@ export interface ConfigLayerV7 extends Omit<
   readonly observation?: ObservationConfigV7;
   readonly work?: WorkConfig;
 }
+export interface ConfigLayerV8 extends Omit<ConfigLayerV7, 'schemaVersion'> {
+  readonly schemaVersion: 8;
+  readonly qa?: { readonly required: readonly RequiredReview[] };
+}
 export type ConfigLayer =
   | ConfigLayerV1
   | ConfigLayerV2
@@ -294,7 +298,8 @@ export type ConfigLayer =
   | ConfigLayerV4
   | ConfigLayerV5
   | ConfigLayerV6
-  | ConfigLayerV7;
+  | ConfigLayerV7
+  | ConfigLayerV8;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -339,6 +344,7 @@ export type EffectiveConfigV7 = ConfigLayerV7 &
     readonly observation: ObservationSettingsV7;
     readonly work: WorkSettings;
   };
+export type EffectiveConfigV8 = ConfigLayerV8 & Omit<EffectiveConfigV7, 'schemaVersion'>;
 export type EffectiveConfig =
   | EffectiveConfigV1
   | EffectiveConfigV2
@@ -346,7 +352,8 @@ export type EffectiveConfig =
   | EffectiveConfigV4
   | EffectiveConfigV5
   | EffectiveConfigV6
-  | EffectiveConfigV7;
+  | EffectiveConfigV7
+  | EffectiveConfigV8;
 /** A configuration of version 5 or later: every section of version 5. */
 export type EffectiveConfigFromV5 = Exclude<EffectiveConfig, { schemaVersion: 1 | 2 | 3 | 4 }>;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';

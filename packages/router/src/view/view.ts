@@ -323,6 +323,7 @@ export interface ViewInput {
   readonly base: string;
   readonly candidate: string;
   readonly security: SecurityRules;
+  readonly baseOnly?: boolean;
 }
 
 // Builds the review view of a commit pair from Git objects only.
@@ -355,7 +356,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   try {
     sides = {
       base: await sideUnits(objects, base, rules),
-      candidate: await sideUnits(objects, candidate, rules),
+      candidate: input.baseOnly ? new Map() : await sideUnits(objects, candidate, rules),
     };
   } catch (error) {
     if (error instanceof ViewRefusal) throw error;
@@ -370,10 +371,15 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
       if (unit.state === 'released' && (!released.includes(side) || providerExcluded(unit.path))) {
         unit.state = 'excluded';
       }
-  const changes = changeList(sides.base, sides.candidate);
-  const selected = selectViewPaths(changes, sides);
-  for (const side of SIDES)
-    for (const path of sides[side].keys()) if (!selected(path)) sides[side].delete(path);
+  // Planning sees the released base tree, even before the first implementation commit.
+  if (input.baseOnly && (base !== candidate || !released.includes('base')))
+    throw new ViewRefusal('QA requires a released base');
+  const changes = input.baseOnly ? [] : changeList(sides.base, sides.candidate);
+  if (!input.baseOnly) {
+    const selected = selectViewPaths(changes, sides);
+    for (const side of SIDES)
+      for (const path of sides[side].keys()) if (!selected(path)) sides[side].delete(path);
+  }
   const files = { base: releasedFiles(sides.base), candidate: releasedFiles(sides.candidate) };
   const total = [...files.base, ...files.candidate].reduce((sum, file) => sum + file.bytes, 0);
   if (total > MAX_RELEASED_BYTES) throw new ViewRefusal('released content over the size limit');

@@ -30,6 +30,8 @@ import {
   type CheckerSource,
   type GitRepository,
 } from '@temrax/verify';
+import { deriveRequired } from './required.ts';
+import { qaResults } from './qa.ts';
 import { deliveryContract } from './contract.ts';
 import { decisionRecord, diffDigest } from './decision.ts';
 import { surfaceImages } from './image.ts';
@@ -74,6 +76,7 @@ export interface RecheckSources {
 }
 
 export interface GateInput {
+  readonly qaOrder?: ((number: number) => Promise<string | null>) | undefined;
   /** The repository holding base, head, merge commit and every store. */
   readonly git: GitRepository;
   readonly subject: GateSubject;
@@ -368,7 +371,26 @@ async function readAndJudge(input: GateInput) {
   const views = cachedViews(input.viewOf, config);
   const unknownValidity: UnknownValidity[] = [];
   const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views, unknownValidity);
-  const results = await receive<RoleResult>(input, config, reviews.results, views, unknownValidity);
+  const requiredQa = deriveRequired({ config, changed, contract: null }).assignments.filter(
+    (item) => item.qa,
+  );
+  const isQa = ({ record }: { record: RoleResult }) =>
+    record.operation === 'qa' &&
+    requiredQa.some((item) => item.role === record.binding.assignment.role);
+  const results = await receive<RoleResult>(
+    input,
+    config,
+    reviews.results.filter((entry) => !isQa(entry)),
+    views,
+    unknownValidity,
+  );
+  let qaOrderUnreadable = false;
+  if (requiredQa.length) {
+    const order = await input.qaOrder?.(subject.pullRequest).catch(() => null);
+    if (!order) qaOrderUnreadable = true;
+    else
+      results.push(...(await qaResults(git, subject, config, order, reviews.results.filter(isQa))));
+  }
 
   const usable =
     contract.authorized && contract.head !== null && contract.head.schemaVersion === 2
@@ -389,6 +411,7 @@ async function readAndJudge(input: GateInput) {
   const judgement = judgeDelivery(
     {
       subject: judged,
+      qaOrderUnreadable,
       changed,
       contract,
       verify,

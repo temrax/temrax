@@ -109,6 +109,34 @@ The effect level is `mergeGovernance.verdict.effectLevel` of the base configurat
 the record and the report exactly as required does; a domain block then exits 0 with `wouldBlock:
 true` and its reasons. The technical exit codes stay. There is no switch on the command line.
 
+## Planning QA
+
+A project can add `qa.required` in configuration 8. Each entry pairs a router role with
+`paths`, either `repository` or the same path list used for review. Without this policy
+there is no additional review text or gate requirement. Setup stays at version 7 so a
+project without a QA route remains usable with older tools.
+
+`temrax qa` starts a fresh read-only job per assignment, including on a draft with no
+implementation yet. The protected branch supplies the configuration. The router reads
+only the common ancestor of that branch and the pull request head. It supplies the QA
+role as the system instruction and applies the provider's exclusions to the base tree,
+including the project test concept. Neither the checkout nor a prompt file supplies input.
+
+The order joins title and body with two line feeds. Replace CRLF with LF, remove trailing
+whitespace on each line, then remove trailing empty lines. Hash the UTF-8 bytes without
+a final newline. For a planning result the existing binding names the merge base on both
+sides, the order digest in `request` and the report digest in `diff`. The plan writer is
+the declared writer. The assignment number orders writes per pull request and QA role,
+independent of review rounds. Store the report under the result record's digest before
+adding the record. Only the record decides the gate. A refusal before binding writes
+nothing. A failed job after binding records `blocked` and can be retried.
+
+On covered changes a review receives the matching report, checked by digest, or the line
+"No current QA plan." The tool adds the following instructions once.
+
+> An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.
+> A test that deviates from the QA plan is a finding.
+
 ## QA and role results
 
 `writeRoleResult(store, input, config)` and `readRoleResults(store, pullRequest)` mirror the verdict

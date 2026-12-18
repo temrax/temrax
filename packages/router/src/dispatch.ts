@@ -235,6 +235,12 @@ function checkRequest(request: DispatchRequest): void {
       'view_unbound',
       'the bound view is not the expected view; nothing is sent',
     );
+  // A two-sided writing request must never become a planning job by losing its guard.
+  if (request.operation === 'qa' && !request.guard) {
+    const view = request.bound.view;
+    if (view.base !== view.candidate || view.files.candidate.length || view.changes.length)
+      throw invalid('unguarded QA requires a base-only view');
+  }
   const { profiles } = request;
   if (!Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2)
     throw invalid('one profile and at most one fallback profile');
@@ -246,8 +252,6 @@ function checkRequest(request: DispatchRequest): void {
       'fallback_provider',
       `the fallback profile ${fallback.id} (${fallback.provider}) leaves the provider of ${primary.id} (${primary.provider}); another provider needs a call of its own with its own route`,
     );
-  if (request.operation === 'qa' && !request.guard)
-    throw invalid('a writing job needs a workspace guard');
 }
 
 // Runs one operation over the planned profiles. Every refusal happens before the first provider
@@ -321,8 +325,11 @@ export async function dispatch(
         `profile ${profile.id} names provider ${profile.provider}, the price catalog ${listed}`,
       );
     const selected = find(profile.provider, start);
+    if (operation === 'qa' && !request.guard && selected && !selected.execution?.read)
+      throw new RouterRefusal('route_unsupported', 'QA needs read access');
     if (
       operation === 'qa' &&
+      request.guard &&
       selected &&
       (!selected.execution?.write || !selected.execution.confirmedEnd)
     )
@@ -471,8 +478,11 @@ export async function dispatch(
       action === 'switch_billing'
         ? find(profile.provider, 'subscription')
         : find(profiles[index + 1]!.provider, spent ? 'subscription' : start);
+    if (operation === 'qa' && !request.guard && !nextAdapter?.execution?.read)
+      return stopped('route_unsupported');
     if (
       operation === 'qa' &&
+      request.guard &&
       (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)
     )
       return stopped('route_unsupported');
@@ -529,7 +539,11 @@ export async function dispatch(
     const adapter = find(profile.provider, billing);
     if (adapter === null)
       throw new Error(`no ${billing} adapter of ${profile.provider} at an attempt`);
-    if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
+    if (
+      operation === 'qa' &&
+      request.guard &&
+      (!adapter.execution?.write || !adapter.execution.confirmedEnd)
+    )
       throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     // An API attempt of a job with a budget gets what is left of it and the model's highest
     // rates. A model the catalog cannot price cannot be bounded, so no such attempt starts.
@@ -592,6 +606,7 @@ export async function dispatch(
         model: profile.model,
         effort: profile.effort,
         prompt: bound.text,
+        ...(bound.system === undefined ? {} : { system: bound.system }),
         credential: billing === 'api' ? keys.get(profile.id)! : null,
         release: release(checkout?.path ?? null),
         signal: request.signal,

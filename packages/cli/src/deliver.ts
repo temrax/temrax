@@ -119,7 +119,7 @@ export async function checkDefaultBranch(host: Host, target: Project) {
     throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
 }
 
-async function readyPull(host: Host, target: Project) {
+export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
   const { name, branch, head } = target;
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
@@ -134,7 +134,8 @@ async function readyPull(host: Host, target: Project) {
     !Number.isSafeInteger(pull.number) ||
     pull.number < 1 ||
     pull.state !== 'open' ||
-    pull.draft !== false ||
+    typeof pull.draft !== 'boolean' ||
+    (purpose === 'deliver' && pull.draft) ||
     pull.branch !== branch ||
     pull.head !== head ||
     typeof pull.source !== 'string' ||
@@ -143,11 +144,13 @@ async function readyPull(host: Host, target: Project) {
     pull.ref !== 'main' ||
     typeof pull.base !== 'string' ||
     !/^[a-f0-9]{40}$/u.test(pull.base) ||
-    pull.base === head
+    (purpose === 'deliver' && pull.base === head)
   )
     throw new CliRefusal(
       'pull_refused',
-      'Push this branch and make exactly one same-repository pull request to main ready.',
+      purpose === 'qa'
+        ? 'Push this branch and open one pull request to main in the same repository.'
+        : 'Push this branch and make exactly one same-repository pull request to main ready.',
     );
   return { number: pull.number as number, base: pull.base as string, head };
 }
@@ -159,7 +162,7 @@ export async function deliver(argv: readonly string[], host: Host) {
 
 export async function deliverProject(host: Host, target: Project) {
   const { repo, name, gh, head } = target;
-  const pull = await readyPull(host, target);
+  const pull = await checkoutPull(host, target, 'deliver');
   const configuration = await checkedBase(repo, pull.base).catch(() => null);
   if (!configuration || !(await isAncestor(repo, pull.base, head)))
     throw new CliRefusal(

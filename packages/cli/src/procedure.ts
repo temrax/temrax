@@ -54,7 +54,7 @@ order is already clear.`;
 
 export const previousProcedure = heading + start + previous + rest;
 
-export const procedure =
+export const singleUserProcedure =
   heading +
   `For single-user setup, inspect the generated files. Commit and push only those files
 to an unprotected main with permission. Otherwise use normal review. Never change protections.
@@ -68,3 +68,15 @@ its regular interpreter file. From the clean head checkout root run \`temrax del
 with trusted Temrax outside the checkout. It verifies and gates without user input.
 ` +
   rest;
+
+export const procedure =
+  singleUserProcedure
+    .replace(
+      '## Owner decisions',
+      "A QA plan's expected values are the oracle.\n\n## Owner decisions",
+    )
+    .replace(
+      '## DEFINE',
+      'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.\n\n## DEFINE',
+    ) +
+  '\nIf the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.';

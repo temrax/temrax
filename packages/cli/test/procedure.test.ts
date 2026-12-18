@@ -17,6 +17,22 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const block = text.match(/<!-- temrax:start -->([\s\S]+)<!-- temrax:end -->/u)?.[1];
   assert.ok(block);
   assert.ok(withinBudget(block));
+  const section = (name: string) =>
+    block
+      .split('## ' + name + '\n')[1]
+      ?.split('## ')[0]
+      ?.replace(/\s+/gu, ' ') ?? '';
+  assert.ok(section('SHIP').includes("A QA plan's expected values are the oracle."));
+  assert.ok(
+    section('SPEC').includes(
+      'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.',
+    ),
+  );
+  assert.ok(
+    section('DEFINE').includes(
+      'If the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.',
+    ),
+  );
   for (const name of ['SHIP', 'SPEC', 'DEFINE'])
     assert.match(block, new RegExp('^#+ ' + name + '\\b', 'mu'));
 });

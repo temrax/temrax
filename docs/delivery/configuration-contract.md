@@ -18,6 +18,7 @@ Keep older readers and fixtures.
 | 5             | [Operating mode, review and merge governance](../design/config-v5-contract-head-v2.md) |
 | 6             | [Data released to each provider](../design/config-v6-provider-data.md)                 |
 | 7             | [Worker turns and measurement lines](../design/config-v7-work.md)                      |
+| 8             | [QA plans for protected paths](../design/review-command.md#planning-qa)                |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`

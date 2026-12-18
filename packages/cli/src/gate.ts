@@ -1,3 +1,4 @@
+import { orderReader } from './qa-order.ts';
 // `temrax gate`: the merge path (REQ-GATE-001, -009, -017, REQ-CORE-005), and
 // `temrax gate accept`, the only way an acceptance is made (REQ-GATE-004, -005): interactive, at a
 // terminal, by an approver. The pull request comes from the VCS adapter (the
@@ -139,6 +140,10 @@ interface Delivery {
   readonly ci: CiChoice;
 }
 
+interface GateDelivery extends Delivery {
+  readonly qaOrder: ReturnType<typeof orderReader>;
+}
+
 function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const name = repositoryName(requiredValue(options, '--repository-name'));
@@ -226,7 +231,7 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
 /** Everything one judgement reads beside the stores: verify's recheck sources and the views. */
 async function gateInput(
   host: Host,
-  delivery: Delivery,
+  delivery: GateDelivery,
   checkout: GitRepository,
   configuration: BaseConfiguration,
   pull: RevisionPair,
@@ -279,6 +284,7 @@ async function gateInput(
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
     },
     viewOf: pairViews(host, places, delivery.repository),
+    qaOrder: delivery.qaOrder,
   };
   return { input, tree };
 }
@@ -296,6 +302,12 @@ function decisionSummary(answer: Decided) {
     repeated: answer.repeated,
     current: answer.current,
     reasons: decision.reasons,
+    ...(answer.judgement.required.assignments.some(
+      (assignment) =>
+        assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
+    )
+      ? { message: 'Run temrax qa for the current order before delivering.' }
+      : {}),
     disclosures: decision.disclosures,
     required: decision.required,
   };
@@ -324,7 +336,7 @@ const notLanding = (out: GateOut, refused: string) =>
 /** Judges at `merge` read in `checkout`, reports, and merges an open decision of a required gate. */
 async function judgeAndMerge(
   host: Host,
-  delivery: Delivery,
+  delivery: GateDelivery,
   checkout: GitRepository,
   configuration: BaseConfiguration,
   run: {
@@ -381,7 +393,7 @@ function writeMerge(
  */
 async function decideOnPlatform(
   host: Host,
-  delivery: Delivery,
+  delivery: GateDelivery,
   run: {
     readonly vcs: Pick<Vcs, 'merge' | 'report'>;
     readonly pull: PullRequest;
@@ -463,7 +475,7 @@ async function withCheckout<T>(
 /** The lock spans the checkout, green recheck, judgement, report and conditional publication. */
 async function decideSerialized(
   host: Host,
-  delivery: Delivery,
+  delivery: GateDelivery,
   run: { vcs: Vcs; pull: PullRequest; green: string; withMergeLock: WithMergeLock },
   initial: BaseConfiguration,
   out: GateOut,
@@ -538,7 +550,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
   if (!options.flag('--preliminary'))
     throw new CliRefusal('missing_option', 'option --preliminary is required');
   const delivery = deliveryOf(host, options);
-  const { pull } = await readPull(host, delivery);
+  const { pull, vcs } = await readPull(host, delivery);
   let configuration: BaseConfiguration;
   try {
     configuration = await readBase(delivery.repository, pull.base);
@@ -607,6 +619,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     green: null,
     verification: null,
     viewOf: pairViews(host, places, repository),
+    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
     pathsOutsideScope(
@@ -691,26 +704,30 @@ async function decide(
   expected?: ExpectedPull,
 ): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
-  const delivery = deliveryOf(host, options);
+  const source = deliveryOf(host, options);
   const green =
-    delivery.adapter.vcs === 'github'
+    source.adapter.vcs === 'github'
       ? (options.value('--green') ?? null)
       : requiredValue(options, '--green');
   if (green !== null && !DIGEST.test(green))
     throw new CliRefusal('invalid_option', 'option --green takes a green record digest');
-  if (delivery.adapter.vcs === 'github' && options.value('--checkout') !== undefined)
+  if (source.adapter.vcs === 'github' && options.value('--checkout') !== undefined)
     throw new CliRefusal(
       'invalid_option',
       'option --checkout is not taken with --vcs github: the gate checks out the merge commit',
     );
   const checkout =
-    delivery.adapter.vcs === 'local' && options.value('--checkout') !== undefined
+    source.adapter.vcs === 'local' && options.value('--checkout') !== undefined
       ? {
           repository: hostPath(host, requiredValue(options, '--checkout'), '--checkout'),
-          git: delivery.repository.git,
+          git: source.repository.git,
         }
       : null;
-  const { vcs, pull, capabilities } = await readPull(host, delivery);
+  const { vcs, pull, capabilities } = await readPull(host, source);
+  const delivery: GateDelivery = {
+    ...source,
+    qaOrder: orderReader(host, source.adapter, source.name, vcs),
+  };
   if (
     expected &&
     (pull.state !== 'ready' || pull.base !== expected.base || pull.head !== expected.head)

@@ -33,12 +33,15 @@ export interface BoundRequest {
   readonly view: ReviewView;
   // The exact text every attempt of the job sends.
   readonly text: string;
+  readonly system?: string;
   readonly binding: ViewBinding;
 }
 
 export interface RequestInput {
   readonly operation: Operation;
   readonly prompt: string;
+  /** Length of the trusted QA role at the start of the bound prompt. */
+  readonly systemLength?: number;
   readonly attachments?: readonly Attachment[];
   // Items (`base:<path>`, `candidate:<path>`) the operation needs; an omitted one refuses the job.
   readonly required?: readonly string[];
@@ -137,10 +140,20 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
       'an item the operation requires is withheld; only a refusal is possible',
       deepFreeze(binding),
     );
+  const prefix = input.systemLength ?? 0;
+  if (
+    prefix &&
+    (input.operation !== 'qa' ||
+      !Number.isSafeInteger(prefix) ||
+      prefix < 0 ||
+      prefix >= input.prompt.length)
+  )
+    throw new RouterRefusal('invalid_request', 'invalid QA instruction');
   const request: BoundRequest = Object.freeze({
+    ...(prefix ? { system: input.prompt.slice(0, prefix) } : {}),
     operation: input.operation,
     view,
-    text: composeText(view, input.prompt, attachments),
+    text: composeText(view, input.prompt.slice(prefix), attachments),
     binding: deepFreeze(binding),
   });
   bound.add(request);

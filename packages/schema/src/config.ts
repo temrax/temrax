@@ -5,6 +5,7 @@ import schemaV4 from '../config-v4.schema.json' with { type: 'json' };
 import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
 import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
 import schemaV7 from '../config-v7.schema.json' with { type: 'json' };
+import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -39,6 +40,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [5, compileResultSchema(schemaV5)],
   [6, compileResultSchema(schemaV6)],
   [7, compileResultSchema(schemaV7)],
+  [8, compileResultSchema(schemaV8)],
 ]);
 const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
@@ -74,6 +76,11 @@ export const fromVersion7 = <T extends Versioned>(
   config: T,
 ): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 }> =>
   config.schemaVersion >= 7;
+/** Versions 8 and later can require QA plans. */
+export const fromVersion8 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 }> =>
+  config.schemaVersion >= 8;
 
 /** Variable names with this prefix belong to observation. Credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
@@ -254,9 +261,11 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
 function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 | 4 }>): void {
   const review = layer.review;
   checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
-  checkUnique((review?.required ?? []).map((entry) => entry.role));
-  for (const entry of review?.required ?? [])
-    if (entry.paths !== 'repository') checkSortedUnique(entry.paths);
+  for (const group of [review?.required, fromVersion8(layer) ? layer.qa?.required : undefined]) {
+    if (!group) continue;
+    checkUnique(group.map((entry) => entry.role));
+    for (const entry of group) if (entry.paths !== 'repository') checkSortedUnique(entry.paths);
+  }
   checkUnique(review?.fixLevels ?? []);
   checkUnique(review?.second?.tags ?? []);
   // Accounts of the usual platforms compare without case; one account is named once.

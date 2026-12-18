@@ -418,7 +418,7 @@ no fallback to the host's default home. The profile probe and data release still
 CLI inference through dispatch; launcher construction does not qualify a profile.
 
 Provider `execution` declares read/write access, work location, session kind and
-confirmed end. QA admission requires both write and confirmed end before invoking
+confirmed end. Guarded QA admission requires both write and confirmed end before invoking
 an adapter; billing switches and fallbacks recheck the next adapter before restore.
 Unknown declarations cannot authorize a writing job.
 
@@ -494,7 +494,10 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
 
 ## The `qa` writing job
 
-A QA job names its target files, the restricted-writer policy and a new state directory. Every
+Without a write description, QA uses the read-only functions and an isolated view.
+Writing into the released checkout invalidates the answer.
+
+A guarded QA job names its target files, the restricted-writer policy and a new state directory. Every
 target must pass the shared rule of `@temrax/core` (`checkRestrictedAccess`, links resolved: only
 Markdown in the configured directories, never key files or Git metadata) before anything else
 happens; a refused target blocks the job with the cause `write_refused_<reason>` and no attempt.

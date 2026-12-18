@@ -29,7 +29,7 @@ export interface JobRequest {
   // The bound view: base, candidate and the hashes of view and request (M1.12 builds the view).
   readonly binding: Binding;
   readonly limits: RouterLimits;
-  // Required for `qa`, refused for every other operation.
+  // Optional for `qa`, refused for every other operation.
   readonly qa?: QaWrite | undefined;
   readonly signal?: AbortSignal | undefined;
 }
@@ -130,8 +130,7 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   if (images > limits.imageLimit) return refused('image_limit_exceeded');
 
   let guard: FileWorkspaceGuard | undefined;
-  if (request.operation === 'qa') {
-    if (!request.qa) return refused('invalid_request');
+  if (request.operation === 'qa' && request.qa) {
     const refusal = await checkQaTargets(request.qa, context.filesystem);
     if (refusal !== null) return refused(`write_refused_${refusal.reason}`);
     guard = fileWorkspaceGuard(request.qa, context.filesystem);

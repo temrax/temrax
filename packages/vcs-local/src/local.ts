@@ -318,3 +318,16 @@ export async function openLocalVcs(path: string): Promise<LocalVcs> {
     throw new AdapterRefusal('invalid_repository');
   return new LocalAdapter(directory, true);
 }
+
+/** Read the exact body stored for this record. Reports are local, never gate inputs. */
+export async function localReport(
+  path: string,
+  id: number,
+  digest: string,
+): Promise<string | null> {
+  const directory = resolve(path);
+  const tip = await refValue(directory, reportRef(id));
+  if (!tip) return null;
+  const entry = (await readReports(directory, tip)).find((item) => item.record === digest);
+  return entry ? checked(await git(directory, ['cat-file', 'blob', entry.blob])) : null;
+}

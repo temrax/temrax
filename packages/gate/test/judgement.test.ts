@@ -453,6 +453,7 @@ test('no force switch exists', () => {
     'preliminaryAnswer',
     'publishedKinds',
     'publishedRefs',
+    'qaResults',
     'queueGateStage',
     'queueRunReads',
     'queueSubjectWith',
@@ -461,6 +462,7 @@ test('no force switch exists', () => {
     'reasonCodes',
     'recordTipsOf',
     'recordValidity',
+    'refCollisions',
     'renderGateReport',
     'resolveQueueSubject',
     'snapshotRefs',
@@ -512,7 +514,7 @@ test('reasons are unique and sorted, with codes of the gate only', () => {
   assert.deepEqual(codes, [...codes].sort());
   for (const code of codes) assert.match(code, /^[a-z][a-z0-9_]{0,63}$/u);
   assert.ok(codes.every((code) => (reasonCodes as readonly string[]).includes(code)));
-  assert.equal(reasonCodes.length, 26);
+  assert.equal(reasonCodes.length, 27);
   assert.deepEqual([...reasonCodes], [...reasonCodes].sort());
 });
 
@@ -521,4 +523,37 @@ test('a base configuration of version 6 opens the gate as version 5 does; versio
   assertJudgement(deliveryOf(), configOf({ version: 4 }), [
     ['gate_unconfigured', null, null, null],
   ]);
+});
+
+test('only the latest applicable QA result satisfies a QA assignment', () => {
+  const required = configOf({
+    version: 8,
+    extra: { qa: { required: [{ role: 'qa', paths: ['src/'] }] } },
+  });
+  const check = (results: JudgementInput['results'], expected: Expected) =>
+    assertJudgement(deliveryOf({ changed: ['src/a.ts'], results }), required, expected);
+  const pass = qa('finished'),
+    blocked = qa('blocked'),
+    owner = qa('owner_needed');
+  const laterBlock = received(roleResult({ round: 2, state: 'blocked' }));
+  const laterPass = received(roleResult({ round: 2, state: 'finished' }));
+  check([pass], []);
+  check([], [['assignment_missing', 'qa', null, null]]);
+  check([received(roleResult(), { validity: stale })], [['record_stale', 'qa', null, pass.digest]]);
+  check([blocked], [['result_blocked', 'qa', null, blocked.digest]]);
+  check([owner], [['result_owner_needed', 'qa', null, owner.digest]]);
+  const [low, high] = [pass.digest, blocked.digest].sort();
+  for (const tied of [
+    [pass, blocked],
+    [blocked, pass],
+  ])
+    check(tied, [
+      ['round_conflict', 'qa', null, low!],
+      ['round_conflict', 'qa', null, high!],
+    ]);
+  check([pass, pass], []);
+  check([laterBlock, pass], [['result_blocked', 'qa', null, laterBlock.digest]]);
+  check([blocked, laterPass], []);
+  check([pass, { ...laterBlock, validity: stale }], []);
+  check([received(roleResult({ operation: 'role' }))], [['assignment_missing', 'qa', null, null]]);
 });
