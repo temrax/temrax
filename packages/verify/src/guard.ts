@@ -1,7 +1,6 @@
 // Verify and the queue gate use the same rule for a mixed change (REQ-VERIFY-017, REQ-PROC-010).
 // The installation, the trusted caller and the base supply the rules. The candidate supplies none.
 import { reviewSettings, type EffectiveConfig } from '@temrax/core/config';
-import { scopeCovers } from './scope.ts';
 
 export type RuleKind = 'configuration' | 'ci' | 'hooks' | 'rule_text';
 
@@ -81,9 +80,7 @@ export function classifyChange(
   config: EffectiveConfig,
   enforcing: readonly string[],
 ): ChangeClass {
-  const required = reviewSettings(config).required.map(({ paths }) =>
-    paths === 'repository' ? paths : paths.map(foldedPath),
-  );
+  const required = reviewSettings(config).required;
   const rule: string[] = [];
   const product: string[] = [];
   for (const path of changed) {
@@ -91,8 +88,13 @@ export function classifyChange(
       rule.push(path);
       continue;
     }
-    const target = foldedPath(path);
-    if (required.some((scope) => scopeCovers(scope, target))) product.push(path);
+    if (
+      required.some(
+        ({ paths }) =>
+          paths === 'repository' || paths.some((prefix) => enforcingCovers(prefix, path)),
+      )
+    )
+      product.push(path);
   }
   const kind: ChangeKind =
     rule.length === 0

@@ -157,6 +157,7 @@ function judgeRole(
   assignment: RequiredAssignment,
   input: JudgementInput,
   config: EffectiveConfig,
+  needsVerdict: boolean,
   firstReviews: readonly ReviewedModel[],
 ): RoleOutcome {
   const { role } = assignment;
@@ -170,7 +171,7 @@ function judgeRole(
       record.operation !== 'qa',
   );
   const none = { counted: null, disclosures: [], firstReview: null };
-  if (verdicts.length === 0 && results.length === 0)
+  if (verdicts.length === 0 && (needsVerdict || results.length === 0))
     return { ...none, reasons: [reason('assignment_missing', { role })] };
   if (verdicts.length > 0 && results.length > 0)
     return { ...none, reasons: [reason('kinds_mixed', { role })] };
@@ -293,7 +294,13 @@ export function judgeDelivery(input: JudgementInput, config: EffectiveConfig): J
       if (qa.counted) counted.results.push(qa.counted.digest);
       if (assignment.qa === 'only') continue;
     }
-    const outcome = judgeRole(assignment, input, config, isSecond(assignment) ? firstReviews : []);
+    const outcome = judgeRole(
+      assignment,
+      input,
+      config,
+      policies.has(assignment.role),
+      isSecond(assignment) ? firstReviews : [],
+    );
     reasons.push(...outcome.reasons);
     disclosures.push(...outcome.disclosures);
     if (outcome.counted !== null)

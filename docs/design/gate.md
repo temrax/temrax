@@ -14,9 +14,13 @@ adapter in as parameters.
 
 ## Path prefixes
 
-A path prefix ending in `/` covers every path below that folder; any other prefix covers exactly
-that path; `repository` covers every path. This is the rule of verify's step input scopes,
-exported once by `@temrax/verify` (`prefixCovers`, `scopeCovers`) and used by verify and the gate.
+Review and QA requirements, surface paths and baseline images use `enforcingCovers` from
+`@temrax/verify` on every host. For comparison, remove trailing dots and spaces from each
+segment and lowercase it on both sides. A folder prefix ending in `/` covers its descendants
+and the folder itself, since a link can replace it. Any other prefix covers one path.
+`repository` covers every path. Apply the same comparison when checking for changes that
+stale a QA plan. Keep the original Git spelling in review views and image digests.
+Verify step inputs still use exact spelling and a folder prefix covers descendants only.
 
 ## The required set (REQ-GATE-016)
 
@@ -154,9 +158,11 @@ Binding and family are checked on records only, never on comment text (REQ-GATE-
 
 Per required assignment, with the roles whose policy is `other-model` last:
 
-1. A record received twice, under one digest, is one record. A role without any received record is
-   `assignment_missing`. A role with both verdicts and results is `kinds_mixed`, and nothing else of
-   the role is checked. Otherwise records of the role that share a round, in any round, give
+1. A record received twice, under one digest, is one record. A role with both verdicts and results
+   gives `kinds_mixed` and no other check runs for it. Every role listed in
+   `review.familyPolicy`, including `any`, needs a verdict. Only roles without a policy can
+   count a role result. No records or a missing required verdict gives `assignment_missing`
+   for the role. Otherwise records of the role that share a round, in any round, give
    `round_conflict`, each; then no record of the role decides or counts.
 2. The record of the highest round alone decides; an earlier round never counts, even when it is
    still effective. Each failing check below gives its reason, with the role and the record:
