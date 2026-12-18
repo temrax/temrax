@@ -51,7 +51,7 @@ const sortedUnique = (items: readonly string[]) => [...new Set(items)].sort();
  * Round 1 without a record; no job while the newest record is effective; round n + 1 by the same
  * role after a stale one. The first head and each transition use the limit. A follow-up takes the
  * delta items and every changed item. A short check on the last permitted head takes just
- * the delta items when the view contains any.
+ * the delta items only when every delta path has an item in the view.
  */
 export function planRound(input: RoundInput): RoundPlan {
   const { newest, view, rounds, shortCheck } = input;
@@ -76,7 +76,11 @@ export function planRound(input: RoundInput): RoundPlan {
       .map((side) => `${side}:${path}`)
       .filter((item) => items.has(item)),
   );
-  const short = shortCheck && heads === rounds && deltaItems.length > 0;
+  const short =
+    shortCheck &&
+    heads === rounds &&
+    deltaItems.length > 0 &&
+    delta.every((path) => items.has(`base:${path}`) || items.has(`candidate:${path}`));
   return {
     status: 'review',
     round,

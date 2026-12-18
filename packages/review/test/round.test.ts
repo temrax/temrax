@@ -91,7 +91,7 @@ test('a delta with no path in the view falls back to every changed item', () => 
       shortCheck: false,
     },
   );
-  // A delta path in the view on one side only takes that side.
+  // A visible delta path cannot hide another delta path that is absent from the view.
   const plan = planRound({
     newest: stale(1, ['old.ts', 'gone.ts']),
     view,
@@ -99,7 +99,8 @@ test('a delta with no path in the view falls back to every changed item', () => 
     shortCheck: true,
   });
   assert.equal(plan.status, 'review');
-  assert.deepEqual(plan.scope, ['base:old.ts']);
+  assert.deepEqual(plan.scope, CHANGED);
+  assert.equal(plan.shortCheck, false);
   const prompt = scopeBlock('review', plan, 2);
   assert.match(prompt, /- old\.ts\n/u);
   assert.doesNotMatch(prompt, /gone\.ts/u);

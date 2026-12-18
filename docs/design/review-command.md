@@ -53,15 +53,17 @@ A return to a previous head counts again. A simultaneous move of head and base c
 A refresh on the same head costs none. Exceeding the limit gives `rounds_exhausted` without a job.
 
 A follow-up takes the items of the delta paths and every changed item in the new view.
-On the last allowed head, `review.shortCheck` narrows that scope to the delta items when any
-are available. The bound prompt names the record number, head limit and required items.
+On the last allowed head, `review.shortCheck` narrows that scope to the delta items only when
+_every_ delta path has an item in the view. If one path is hidden, the scope includes every changed
+item, so a required withheld item refuses the request. The bound prompt names the record number,
+head limit and required items.
 
 The plan of a round to review names its round, its scope (sorted view items), its delta and whether
 it is a short check. The delta is the stale record's delta paths as paths, sorted and without
 duplicates, whether or not they are in the new view; it is empty in round 1. A round is a short check
-only when its scope is the delta's own view items: a review on the last allowed head under `review.shortCheck` that
-falls back to every changed item, because none of the delta paths is in the new view, is no short
-check, so the reviewer is never told to review only the fixes while the scope holds every change.
+only when its scope is the delta's own view items: a review on the last allowed head under
+`review.shortCheck` with any hidden delta path is no short check, so the reviewer is never told to
+review only the fixes while the scope holds every change.
 
 A job that does not finish writes nothing, so its round stays free for a rerun. Two runs that take
 the same round meet the writer's `round_taken`.

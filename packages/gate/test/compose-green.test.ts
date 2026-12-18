@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { StackAdapter } from '@temrax/core/evidence';
 import type { ContractHeadV2 } from '@temrax/schema/verify';
-import { gitGovernanceStore, recordDigest, storeContract } from '@temrax/verify';
+import { changedPaths, gitGovernanceStore, recordDigest, storeContract } from '@temrax/verify';
 import { judgeGate } from '../src/index.ts';
 import type { GateAnswer, GateInput } from '../src/index.ts';
 import { profiles, reviewView, verdict } from './support/world.ts';
@@ -79,6 +79,11 @@ async function greenWorld(
   const { toy, head, base } = world.world;
   rmSync(join(toy.repository, '.toy-reports'), { recursive: true, force: true });
   const git = { repository: toy.repository, git: toy.git };
+  const changed = await changedPaths(git, base, head);
+  const boundView = {
+    sha256: reviewView.sha256,
+    paths: [...new Set([...reviewView.paths, ...changed])].sort(),
+  };
   const contract = await storeContract({ ...git, ref: 'refs/temrax/contracts' }, toyHead, [
     'Owner-One',
   ]);
@@ -89,7 +94,7 @@ async function greenWorld(
     contract,
     green: verification.green!,
     verification: { evidence: world.store, journal: world.journalRoot, adapter },
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: async () => boundView,
   };
   const verdicts = gitGovernanceStore(git, 'verdict');
   return {
@@ -100,6 +105,7 @@ async function greenWorld(
         pullRequest: 3,
         base,
         head,
+        view: boundView,
         ...fields,
       });
       return (await verdicts.add(record)).digest;
