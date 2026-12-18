@@ -1,5 +1,5 @@
 // The judgement (REQ-GATE-002 to -007): every received record against the required set, reviews by
-// their verdict line, QA and role results by their domain state, binding and family on records
+// their verdict line and required fixes, QA and role results by domain state, binding and family on records
 // only, and every required surface against the acceptances. Closed by default: the gate is open
 // only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
 // is the note.
@@ -7,7 +7,7 @@ import { reviewAccount } from '@temrax/core/vcs';
 import { operationSettings, fromVersion5, fromVersion8 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
-import { eligibleUse } from '@temrax/review';
+import { eligibleUse, verdictOutcome } from '@temrax/review';
 import type { ReviewedModel } from '@temrax/review';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { prefixCovers } from '@temrax/verify';
@@ -85,10 +85,6 @@ function neededPaths(
   return entry ? coveredPaths(entry.paths, changed) : [];
 }
 
-const verdictLines: Readonly<Record<string, ReasonCode | null>> = {
-  'VERDICT: APPROVE': null,
-  'VERDICT: REQUEST_CHANGES': 'changes_requested',
-};
 const resultStates: Readonly<Record<string, ReasonCode | null>> = {
   finished: null,
   owner_needed: 'result_owner_needed',
@@ -203,8 +199,13 @@ function judgeRole(
 
   let firstReview: ReviewedModel | null = null;
   if (record.kind === 'verdict') {
-    const line = outcomeOf(verdictLines, record.verdictLine);
-    if (line !== null) reasons.push(reason(line, at));
+    if (
+      record.verdictLine !== 'VERDICT: APPROVE' &&
+      record.verdictLine !== 'VERDICT: REQUEST_CHANGES'
+    )
+      reasons.push(reason('state_unknown', at));
+    else if (verdictOutcome(record, reviewSettings(config).fixLevels).outcome === 'changes')
+      reasons.push(reason('changes_requested', at));
     const use = eligibleUse(
       { role, authors: binding.authors, used: record.profile.used, firstReviews },
       config,
