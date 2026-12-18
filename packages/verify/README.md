@@ -334,8 +334,10 @@ decides:
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
    included, is there that the `.gitignore` files in the working tree do not ignore (named against a
    fresh index read from the head's tree; the repository's exclude file and configured exclude files
-   are not read). Names compare with their case: a name whose case differs from the tree is
-   another file. The repository's own index is not trusted for the working tree:
+   are not read). Each tracked name must match the bytes listed in its parent directory,
+   including the name of each folder. A case-only rename counts as a change even if the original
+   path still resolves and the new name is ignored. The repository's own index is not trusted for
+   the working tree:
    its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
    not part of the bound tree, and a `.gitignore` file that is itself untracked can ignore itself;
    what execution reads from them is the execution's concern.
