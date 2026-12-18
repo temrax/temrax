@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fromVersion7, fromVersion8, resolveConfig } from '../../packages/core/src/config.ts';
+import { fromVersion7, fromVersion9, resolveConfig } from '../../packages/core/src/config.ts';
 import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { judgeDelivery } from '../../packages/gate/src/index.ts';
@@ -322,7 +322,7 @@ test('assignments stay within the approved data release and workers cannot take 
 });
 
 test('one QA assignment covers every protected review path under the project route', () => {
-  assert.ok(fromVersion8(config));
+  assert.ok(fromVersion9(config));
   const role = 'qa-engineer';
   const review = config.review.required.find((entry) => entry.role === NEUTRAL_ROLE);
   assert.ok(review);
@@ -336,5 +336,7 @@ test('one QA assignment covers every protected review path under the project rou
     [profile?.provider, profile?.model, profile?.effort],
     ['anthropic', 'claude-fable-5-2', 'high'],
   );
+  assert.equal(config.router.route, 'api-first');
   assert.equal(config.router.maxBudgetUsd, 10);
+  assert.equal(config.router.budgetPolicy, 'warn');
 });

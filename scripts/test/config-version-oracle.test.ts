@@ -97,7 +97,8 @@ function recordsAt(
   mkdirSync(records);
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
-  // Keep the fixtures valid when the repository starts granting work in its own file.
+  // Each older fixture needs exactly the fields its reader accepts.
+  if (version < 9) delete own.router.budgetPolicy;
   if (version < 8) delete own.qa;
   if (version < 7) {
     delete own.work;
