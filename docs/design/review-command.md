@@ -131,7 +131,14 @@ trailing whitespace on each line. For a body with package text followed by one
 heading and its contents up to the next heading. Keep that next heading and every
 line after it. This lets CI, review, measurement and Observer lines change without
 invalidating the plan. Missing, repeated, altered or out-of-order template headings
-leave the whole body bound. Look for headings only in the body.
+leave the whole body bound. Look for headings only in the body. Package text needs
+at least one nonblank line, which can be the package heading.
+
+The two template headings must start in column one and match exactly after
+normalization. The next heading can start with one to six hashes followed by a
+space, a tab or the end of the line, with up to three spaces of indentation.
+If a boundary occurs inside a code fence or HTML comment, or an underline could
+mark a heading within Evidence, keep the whole body.
 
 Join the title and retained body with two line feeds, remove trailing empty lines and
 hash the UTF-8 bytes without a final newline. A plan bound to an earlier full body

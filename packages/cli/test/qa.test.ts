@@ -5,6 +5,7 @@ import { join, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
+import { orderHash, templateBody, updatedEvidence } from './support/qa-order.ts';
 import { qaEngineerRole, defaultTestConcept } from '../src/qa-engineer.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { landingAnswer, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
@@ -344,6 +345,27 @@ test(
       ['blocked'],
     );
     await w.judge('result_blocked');
+  },
+);
+
+test(
+  'one QA plan survives an evidence edit at review and the preliminary gate',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.order.body = templateBody;
+    await w.finish();
+    const [plan] = await w.records();
+    const input = w.calls()[0]!.input;
+    w.order.body = updatedEvidence;
+    await w.judge();
+    const review = await w.review('Check the implementation.');
+    assert.equal(w.calls().length, 1);
+    assert.equal(plan?.binding.request, orderHash);
+    for (const marker of [title, 'ACCEPT-MARK', 'WORDS-MARK']) assert.ok(input.includes(marker));
+    assert.ok(!input.includes('EVID-MARK'));
+    assert.ok(review.includes(answer));
+    assert.ok(!review.includes('No current QA plan.'));
   },
 );
 
