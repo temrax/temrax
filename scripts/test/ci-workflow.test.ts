@@ -367,7 +367,7 @@ const TREE: RepositoryTree = {
       : file === 'scripts/test/checked-gh.test.ts'
         ? "import '../checked-gh.ts';"
         : file === 'temrax.config.json'
-          ? '{}'
+          ? '{"schemaVersion":1}'
           : '',
 };
 
@@ -384,6 +384,7 @@ function sourcesFor(scenario: Scenario): PlanSources {
     baseConfiguration: () =>
       scenario.verified
         ? JSON.stringify({
+            schemaVersion: 9,
             operation: { mode: 'single-user' },
             delivery: {
               stages: ['verify', 'queue-gate'].map((component) => ({
@@ -392,7 +393,7 @@ function sourcesFor(scenario: Scenario): PlanSources {
               })),
             },
           })
-        : '{}',
+        : '{"schemaVersion":1}',
     changedPaths: async () => scenario.changes,
     tree: () => TREE,
   };
@@ -753,7 +754,7 @@ test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and
   assert.doesNotMatch(AUDIT, /^ *concurrency:/m);
   assert.match(AUDIT, /fetch-depth: 0/);
   assert.match(AUDIT, /\n {6}- name: Verify the checked-out commit\n/);
-  assert.match(AUDIT, /run: '"\$RUNNER_TEMP\/gitleaks" git --redact --no-banner --verbose \.'/);
+  // The hook tests run the scan step of both workflows against a real history.
   assert.match(
     AUDIT,
     /run: PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history HEAD/,

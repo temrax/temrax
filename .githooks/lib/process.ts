@@ -1,14 +1,69 @@
 // Child processes of the hooks. Every failure to run a tool closes the path: the caller gets a
 // HookBlocked error with a reason it can print, never a silent empty result.
 import { spawnSync } from 'node:child_process';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 
 /** A precondition failed; the hook blocks with exit code 2 and prints the reason. */
 export class HookBlocked extends Error {
   override readonly name = 'HookBlocked';
 }
 
-// Validation must see the objects that are really pushed or committed, never replacement objects.
-const HOOK_ENVIRONMENT: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
+// Windows treats all spellings of PATH as one variable. Pass one to child tools.
+export function hookEnvironment(environment: NodeJS.ProcessEnv, search: string): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(
+    Object.entries(environment).filter(([key]) => key.toUpperCase() !== 'PATH'),
+  );
+  return {
+    ...env,
+    PATH: search,
+    GIT_NO_REPLACE_OBJECTS: '1',
+    NoDefaultCurrentDirectoryInExePath: '1',
+  };
+}
+
+const system = {
+  platform: process.platform,
+  canonical: (file: string) => realpathSync.native(file),
+  runnable(file: string) {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  },
+};
+
+// A bare spawn searches the current folder first on Windows. The scanner also starts Git.
+export function hostTools(cwd: string, search = process.env.PATH ?? '', host = system) {
+  const windows = host.platform === 'win32';
+  const paths = windows ? path.win32 : path.posix;
+  const root = host.canonical(cwd);
+  function outside(file: string) {
+    const relative = paths.relative(root, file);
+    return relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative);
+  }
+  const folders: string[] = [];
+  for (const dir of search.split(paths.delimiter)) {
+    if (!paths.isAbsolute(dir) || (windows && paths.parse(dir).root.length === 1)) continue;
+    try {
+      const folder = host.canonical(dir);
+      if (outside(folder)) folders.push(folder);
+    } catch {
+      /* A missing PATH entry supplies no executable. */
+    }
+  }
+  function executable(name: 'git' | 'gitleaks' | 'node') {
+    for (const folder of folders) {
+      const file = paths.join(folder, windows ? name + '.exe' : name);
+      try {
+        if (host.runnable(file) && outside(host.canonical(file))) return file;
+      } catch {
+        /* Try the next installed location. */
+      }
+    }
+    throw new HookBlocked(name + ' could not run (no host executable)');
+  }
+  return { executable, search: folders.join(paths.delimiter) };
+}
+
 const LARGE_OUTPUT_BYTES = 512 * 1024 * 1024;
 
 export interface ProcessResult {
@@ -17,15 +72,19 @@ export interface ProcessResult {
 }
 
 export function runProcess(
-  command: string,
+  command: 'git' | 'gitleaks',
   args: readonly string[],
   input?: string | Buffer,
   cwd?: string,
+  gitContext?: NodeJS.ProcessEnv,
 ): ProcessResult {
-  const result = spawnSync(command, args, {
+  const tools = hostTools(
+    gitContext?.GIT_WORK_TREE ?? (command === 'git' ? cwd : undefined) ?? process.cwd(),
+  );
+  const result = spawnSync(tools.executable(command), args, {
     input,
     cwd,
-    env: HOOK_ENVIRONMENT,
+    env: hookEnvironment({ ...process.env, ...gitContext }, tools.search),
     maxBuffer: LARGE_OUTPUT_BYTES,
     windowsHide: true,
   });

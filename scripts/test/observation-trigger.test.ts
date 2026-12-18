@@ -3,6 +3,7 @@
 // requirement alone: the tool's result is its own, whatever the observer does; a delivery's line is
 // posted at most once; nothing is posted with the switch off.
 import assert from 'node:assert/strict';
+import { protectProject } from './support/observation-main.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -54,6 +55,7 @@ function repository(
   const repo = join(root, 'repository');
   mkdirSync(repo);
   writeFileSync(join(repo, 'temrax.config.json'), JSON.stringify(config));
+  protectProject(repo);
   return { root, repo };
 }
 
@@ -67,6 +69,7 @@ type Behaviour = 'healthy' | 'absent' | 'broken-start' | 'broken-warn' | 'broken
 
 function seamsFor(behaviour: Behaviour, root: string, calls: string[]): TriggerSeams {
   return {
+    verifiedTool: () => true,
     environment: behaviour === 'absent' ? {} : { TEMRAX_OBS_OBSERVATION_ROOT: root },
     start(argv) {
       calls.push(`start ${argv.slice(1).join(' ')}`);
@@ -394,6 +397,7 @@ test('the launcher records its submit only with the switch on and an enqueue; th
           XDG_STATE_HOME: state,
         };
   const seams = (line: string): TriggerSeams => ({
+    verifiedTool: () => true,
     environment: environment(line),
     start() {},
     warn() {},

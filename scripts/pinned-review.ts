@@ -48,6 +48,11 @@ import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 // beside `result.json`. The read confinement stays the router's default (`strict`): the starter
 // passes none, so the configuration at the base decides.
 
+// The starter is checked against its base as a single file. Keep it standalone.
+function supportedVersion(version: unknown): version is number {
+  return typeof version === 'number' && Number.isInteger(version) && version >= 1 && version <= 9;
+}
+
 export const STARTER_PATH = 'scripts/pinned-review.ts';
 export const PIN_PATH = 'temrax.pin.json';
 export const CONFIG_PATH = 'temrax.config.json';
@@ -403,6 +408,7 @@ export function parsePin(value: unknown): Pin {
 // The stage of the router, from the base configuration: both paths need it in use. Only the exact
 // texts of a stage in use count; a value of another type is never converted.
 export function checkRouterInUse(config: unknown): void {
+  requireVersion(config);
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const router = Array.isArray(records)
     ? records.filter((record) => isRecord(record) && record.component === 'router').at(-1)
@@ -534,6 +540,7 @@ export function chooseRole(config: unknown, author: Author, path: StarterPath): 
 // binding needs a starter that binds, so this one refuses `required`. Any other stage, or no
 // record, leaves slots out of the review.
 export function slotStage(config: unknown): SlotStage {
+  requireVersion(config);
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const slots = Array.isArray(records)
     ? records.filter((record) => isRecord(record) && record.component === 'slots').at(-1)
@@ -556,14 +563,19 @@ export function slotStage(config: unknown): SlotStage {
  */
 /**
  * Whether a configuration version names the review settings: version 5 or later, the rule of the
- * product's `fromVersion5`. No upper bound: a version the pin cannot read is refused by the pin's own
- * reader.
+ * product's `fromVersion5`, within the supported project versions.
  */
 export function reviewConfigured(schemaVersion: unknown): boolean {
-  return typeof schemaVersion === 'number' && Number.isInteger(schemaVersion) && schemaVersion >= 5;
+  return supportedVersion(schemaVersion) && schemaVersion >= 5;
+}
+
+function requireVersion(config: unknown): void {
+  if (!isRecord(config) || !supportedVersion(config.schemaVersion))
+    throw new StarterRefusal('review_unconfigured', 'unsupported project configuration version');
 }
 
 export function choosePath(config: unknown, pin: Pin): Decision {
+  requireVersion(config);
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const review = Array.isArray(records)
     ? records.filter((record) => isRecord(record) && record.component === 'review').at(-1)
@@ -1115,6 +1127,39 @@ export interface ObservationHost {
   readonly root: string | null;
 }
 
+const OBS_GIT =
+  process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
+
+// One protected snapshot supplies both the namespace and the switch.
+function observationSource(repository: string) {
+  try {
+    const commit = resolveCommit(OBS_GIT, repository, MAIN_REF);
+    if (!commit || !OBJECT_ID.test(commit)) return null;
+    const entry = gitText(OBS_GIT, repository, ['ls-tree', commit, '--', CONFIG_PATH]);
+    if (!entry || !/^100644 blob [a-f0-9]{40}\ttemrax\.config\.json$/u.test(entry)) return null;
+    const project = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      blobAtBase(OBS_GIT, repository, commit, CONFIG_PATH),
+    );
+    const config = parseExactJson(project);
+    if (!isRecord(config)) return null;
+    return { commit, project, config };
+  } catch {
+    return null;
+  }
+}
+
+// The detached collector may run after a checkout changed or a launcher refused.
+function verifiedTool(repository: string, tool: string, commit: string): boolean {
+  try {
+    const pin = parsePin(jsonAtBase(OBS_GIT, repository, commit, PIN_PATH));
+    checkPinHistory(OBS_GIT, repository, commit, pin);
+    checkPinnedTool(OBS_GIT, tool, pin, process.platform);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const NAMESPACE = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const observationPrefix = (namespace: string) =>
   `TEMRAX_OBS_${namespace.toUpperCase().replaceAll('-', '_')}_`;
@@ -1126,19 +1171,15 @@ const observationPrefix = (namespace: string) =>
 export function observationHost(
   repository: string,
   environment: Readonly<Record<string, string | undefined>>,
+  source = observationSource(repository),
 ): ObservationHost {
   let namespace = 'observation';
-  let readable = true;
-  try {
-    const config = JSON.parse(readFileSync(join(repository, 'temrax.config.json'), 'utf8'));
-    const named = config?.observation?.namespace;
-    if (named !== undefined) {
-      if (typeof named !== 'string' || !NAMESPACE.test(named)) readable = false;
-      else namespace = named;
-    }
-  } catch {
-    readable = false;
-  }
+  const observation = source?.config.observation;
+  const named = isRecord(observation) ? observation.namespace : undefined;
+  const readable =
+    source !== null &&
+    (named === undefined || (typeof named === 'string' && NAMESPACE.test(named)));
+  if (readable && typeof named === 'string') namespace = named;
   const prefix = observationPrefix(namespace);
   const root = environment[`${prefix}ROOT`];
   return {
@@ -1152,18 +1193,13 @@ export function observationHost(
 // from the tool checkout, before writing the submission mark or posting for a prior submission.
 function lineEnabled(
   tool: string,
-  repository: string,
+  project: string,
   environment: TriggerSeams['environment'],
 ): boolean {
   try {
     const load = createRequire(import.meta.url);
     const core = resolve(tool, 'packages', 'core', 'src');
     const configCode = load(join(core, 'config.ts')) as { resolveConfig: typeof resolveConfig };
-    const file = resolve(repository, CONFIG_PATH);
-    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return false;
-    const project = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      readFileSync(file),
-    );
     const config = configCode.resolveConfig({ project });
     const observation = load(join(core, 'observation.ts')) as {
       measurementLineEnabled?: typeof measurementLineEnabled;
@@ -1220,6 +1256,7 @@ export function stalenessLine(host: ObservationHost & { readonly root: string })
 
 /** How the trigger reaches the system; the tests replace it. */
 export interface TriggerSeams {
+  verifiedTool: typeof verifiedTool;
   readonly environment: Readonly<Record<string, string | undefined>>;
   /** Starts the detached collection; it never waits for it. */
   start(argv: readonly string[], cwd: string): void;
@@ -1228,6 +1265,7 @@ export interface TriggerSeams {
 }
 
 export const hostTriggerSeams: TriggerSeams = {
+  verifiedTool,
   environment: process.env,
   start(argv, cwd) {
     const child = spawn(process.execPath, argv, {
@@ -1302,12 +1340,15 @@ export function afterSubmit(
   seams: TriggerSeams = hostTriggerSeams,
 ): number {
   try {
-    const host = observationHost(input.repository, seams.environment);
+    const source = observationSource(input.repository);
+    const host = observationHost(input.repository, seams.environment, source);
     if (
       result === 0 &&
       input.enqueued &&
       host.root !== null &&
-      lineEnabled(input.tool, input.repository, seams.environment)
+      source !== null &&
+      seams.verifiedTool(input.repository, input.tool, source.commit) &&
+      lineEnabled(input.tool, source.project, seams.environment)
     ) {
       const marks = marksFolder(input.repository, host.root, seams.environment);
       if (marks !== null) recordSubmitted(marks, input.pullRequest);
@@ -1536,6 +1577,7 @@ export function reportFile(root: string, namespace: string, named: unknown): str
 const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][0-9]{0,8})\)$/u;
 
 interface CollectionSeams {
+  verifiedTool: typeof verifiedTool;
   readonly environment: TriggerSeams['environment'];
   run(
     command: string,
@@ -1551,7 +1593,11 @@ interface CollectionSeams {
  */
 export async function collect(
   args: readonly string[],
-  { environment, run }: CollectionSeams = { environment: process.env, run: spawnSync },
+  { environment, run, verifiedTool: verify }: CollectionSeams = {
+    environment: process.env,
+    run: spawnSync,
+    verifiedTool,
+  },
 ): Promise<number> {
   const value = (name: string) => {
     const at = args.indexOf(name);
@@ -1560,8 +1606,9 @@ export async function collect(
   const repository = value('--repository');
   const tool = value('--tool');
   if (repository === undefined || tool === undefined) return 3;
-  const host = observationHost(repository, environment);
-  if (host.root === null) return 0;
+  const source = observationSource(repository);
+  const host = observationHost(repository, environment, source);
+  if (host.root === null || source === null || !verify(repository, tool, source.commit)) return 0;
   const observed = run(
     process.execPath,
     [
@@ -1574,7 +1621,7 @@ export async function collect(
     ],
     { cwd: repository, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
   );
-  if (!lineEnabled(tool, repository, environment)) return 0;
+  if (!lineEnabled(tool, source.project, environment)) return 0;
   const output = (observed.stdout ?? '').trim().split('\n').at(-1) ?? '';
   let named: unknown;
   try {
@@ -1640,7 +1687,7 @@ export async function collect(
         run(
           process.execPath,
           [
-            join(repository, 'scripts', 'checked-gh.ts'),
+            join(tool, 'scripts', 'checked-gh.ts'),
             'pr',
             'comment',
             String(pullRequest),

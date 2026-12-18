@@ -1,7 +1,7 @@
 // The accepted rule sets of `main` (scripts/ci/queue-rules.ts): S0 and S1, chosen by the stage plan
 // record `queue-gate`, for admission and audit. Invented answers only.
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,7 @@ import { PlanRefused, plan, type PlanSources } from '../ci/plan.ts';
 import {
   REQUIRED_WORKFLOW,
   auditRepair,
+  queueRunsLinux,
   queueGateStage,
   queueProblem,
   type QueueContext,
@@ -100,8 +101,9 @@ test('sets: ci-gate must be bound to GitHub Actions; its twin is', () => {
 });
 
 test('stage: the last queue-gate record of the stage plan; none is observing; another form throws', () => {
-  const config = (...stages: unknown[]) => JSON.stringify({ delivery: { stages } });
-  assert.equal(queueGateStage('{}'), 'observing');
+  const config = (...stages: unknown[]) =>
+    JSON.stringify({ schemaVersion: 9, delivery: { stages } });
+  assert.equal(queueGateStage('{"schemaVersion":1}'), 'observing');
   assert.equal(queueGateStage(config()), 'observing');
   assert.equal(queueGateStage(config({ component: 'gate', stage: 'required' })), 'observing');
   assert.equal(queueGateStage(config({ component: 'queue-gate', stage: 'required' })), 'required');
@@ -168,12 +170,19 @@ async function admission(config: string | undefined, rules: unknown) {
 
 test('admission reads the stage at the commit it checks: required refuses S0, its observing twin admits', async () => {
   const required = JSON.stringify({
+    schemaVersion: 9,
     delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
   });
   await assert.rejects(admission(required, S0), PlanRefused);
   assert.equal((await admission(required, S1)).admission?.admitted, true);
   await assert.rejects(admission(required, REDIRECT), PlanRefused);
-  assert.equal((await admission('{}', S0)).admission?.admitted, true);
+  for (const schemaVersion of [undefined, 0, 10, 5.5, '6', null]) {
+    const config = JSON.stringify({ schemaVersion, delivery: { stages: [] } });
+    await assert.rejects(admission(config, S0), PlanRefused);
+    assert.throws(() => queueGateStage(config));
+    assert.throws(() => queueRunsLinux(config, ['a.ts']));
+  }
+  assert.equal((await admission('{"schemaVersion":1}', S0)).admission?.admitted, true);
   await assert.rejects(admission(undefined, S0), PlanRefused);
   await assert.rejects(admission('not json', S0), PlanRefused);
   // A doubled stage that JSON.parse would read as observing refuses instead of admitting S0.
@@ -220,7 +229,7 @@ test('admission without the repository ID admits nothing; a merge group needs no
 });
 
 test('the push audit names only a repair under the preceding single-user base', () => {
-  function marked(mode: string, paths: string) {
+  function marked(mode: string, paths: string, entry: string | null = '') {
     return auditRepair((args) => {
       if (args[0] === 'diff-tree') {
         assert.deepEqual(args, [
@@ -235,12 +244,31 @@ test('the push audit names only a repair under the preceding single-user base', 
         ]);
         return paths;
       }
+      if (args[0] === 'ls-tree') {
+        assert.deepEqual(args, [
+          'ls-tree',
+          '-z',
+          REPAIR,
+          '--',
+          'packages/cli/src/gate-queue-run.ts',
+        ]);
+        if (entry === null) throw Error('lookup failed');
+        return entry;
+      }
+      if (args[0] === 'rev-list') return REPAIR;
+      if (args[1] === 'HEAD^1:temrax.pin.json')
+        return JSON.stringify({ schemaVersion: 2, commit: REPAIR });
       assert.deepEqual(args, ['show', 'HEAD^1:temrax.config.json']);
-      return JSON.stringify({ operation: { mode } });
+      return JSON.stringify({ schemaVersion: 9, operation: { mode } });
     });
   }
   const pin = 'temrax.pin.json\0';
   assert.equal(marked('single-user', pin), true);
+  assert.equal(
+    marked('single-user', pin, '100644 blob ' + REPAIR + '\tpackages/cli/src/gate-queue-run.ts\0'),
+    false,
+  );
+  assert.throws(() => marked('single-user', pin, null), /lookup failed/);
   assert.equal(marked('team', pin), false);
   assert.equal(marked('single-user', pin + 'packages/tool.ts\0'), false);
   assert.equal(marked('single-user', ''), false);
@@ -254,15 +282,19 @@ test('a changed repair classifier cannot pass Linux work back to a skipped verif
   for (const file of ['queue-rules.ts', 'exact-json.ts'])
     copyFileSync(new URL(`../ci/${file}`, import.meta.url), join(root, 'ci', file));
 
+  cpSync(new URL('../queue-gate/v5/', import.meta.url), join(root, 'queue-gate/v5'), {
+    recursive: true,
+  });
   // The base accepts this repair. The candidate no longer recognizes it.
   writeFileSync(
     join(root, 'queue-gate/v5/repair.ts'),
-    'export function repairOnly() { return false }\n',
+    'export function queueEntry(){} export function repairOnly() { return false }\n',
   );
   const candidate: typeof import('../ci/queue-rules.ts') = await import(
     pathToFileURL(join(root, 'ci/queue-rules.ts')).href
   );
   const base = JSON.stringify({
+    schemaVersion: 9,
     operation: { mode: 'single-user' },
     delivery: {
       stages: ['verify', 'queue-gate'].map((component) => ({ component, stage: 'required' })),

@@ -1,7 +1,7 @@
 // Check the next required workflow without executing the candidate. A malformed workflow,
 // an unreadable launcher or a pin outside protected main could strand every later delivery.
 import { launcherGraph, type LauncherReason, type ModuleReader } from './imports.ts';
-import { exactJsonOf, isRecord } from './json.ts';
+import { exactJsonOf, isRecord, supportedVersion } from './json.ts';
 import { checkWorkflow, REQUIRED_PATH, type WorkflowReason } from './workflow.ts';
 
 export const PIN_PATH = 'temrax.pin.json';
@@ -62,7 +62,8 @@ export function stageOf(
   bytes: Uint8Array | null,
 ): { stage: Stage } | { reason: 'config_unreadable' | 'config_stage_unreadable' } {
   const config = exactJsonOf(bytes);
-  if (!isRecord(config)) return { reason: 'config_unreadable' };
+  if (!isRecord(config) || !supportedVersion(config.schemaVersion))
+    return { reason: 'config_unreadable' };
   const delivery = config.delivery;
   if (delivery === undefined) return { stage: 'observing' };
   if (!isRecord(delivery)) return { reason: 'config_stage_unreadable' };

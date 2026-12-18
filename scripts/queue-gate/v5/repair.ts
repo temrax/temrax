@@ -1,8 +1,17 @@
+import { isRecord, supportedVersion } from './json.ts';
+
+// Only a successful, empty tree listing proves absence. A malformed entry or
+// failure to inspect the protected commit cannot grant the exception.
+export const QUEUE_COMMAND_PATH = 'packages/cli/src/gate-queue-run.ts';
+export function queueEntry(commit: string): string[] {
+  return ['ls-tree', '-z', commit, '--', QUEUE_COMMAND_PATH];
+}
+
 // A broken pinned tool cannot judge its own replacement. Allow only changes to
 // the running wrapper, its required workflow and the commit pin. The protected
 // base chooses the mode. CI, the queue subject and the next workflow still have to pass.
 export function repairOnly(config: unknown, paths: readonly string[]): boolean {
-  if (typeof config !== 'object' || config === null || !('operation' in config)) return false;
+  if (!isRecord(config) || !supportedVersion(config.schemaVersion)) return false;
   const operation = config.operation;
   return (
     typeof operation === 'object' &&

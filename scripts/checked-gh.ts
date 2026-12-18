@@ -41,6 +41,7 @@
 // Exit codes: the exit code of `gh` when it ran; 1 a text hit the search list or gitleaks, nothing
 // was posted; 2 refused or blocked (unknown verb or option, a missing or malformed value, a failing
 // precondition such as missing gitleaks or an unreadable list).
+import { supportedVersion } from './queue-gate/v5/json.ts';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -1363,6 +1364,8 @@ export function gateStageOf(configuration: string | null): string | null {
   }
   if (typeof document !== 'object' || document === null || Array.isArray(document))
     throw new HookBlocked('the base configuration is no JSON object');
+  if (!supportedVersion(field(document, 'schemaVersion')))
+    throw new HookBlocked('unsupported project configuration version');
   // A team project can omit the local gate record. Its required server gate still
   // needs the launcher's preliminary judgement and publication before enqueue.
   if (field(field(document, 'operation'), 'mode') === 'team') return 'required';

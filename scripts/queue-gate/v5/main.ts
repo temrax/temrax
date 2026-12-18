@@ -20,7 +20,7 @@ import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
-import { repairOnly } from './repair.ts';
+import { queueEntry, repairOnly } from './repair.ts';
 import {
   mergeGroupOf,
   pullRequestBaseOf,
@@ -393,11 +393,15 @@ export function readRun(sources: WrapperSources) {
     const diff = sources.git(['diff', '--no-renames', '--name-only', '-z', base, run.sha, '--']);
     if (diff.status !== 0) return false;
     const raw = utf8(diff.stdout);
-    return (
-      raw !== undefined &&
-      raw.endsWith('\0') &&
-      repairOnly(exactJsonOf(blob(base, CONFIG_PATH)), raw.slice(0, -1).split('\0'))
-    );
+    if (
+      !raw?.endsWith('\0') ||
+      !repairOnly(exactJsonOf(blob(base, CONFIG_PATH)), raw.slice(0, -1).split('\0'))
+    )
+      return false;
+    const pin = pinOf(exactJsonOf(atSource(PIN_PATH)));
+    if (!pin || !onMain(pin.commit)) return false;
+    const entry = sources.git(queueEntry(pin.commit));
+    return entry.status === 0 && entry.stdout.length === 0;
   }
   return {
     required,
