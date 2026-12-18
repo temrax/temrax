@@ -130,3 +130,32 @@ test('the queue also treats a link replacing a required folder as product code',
     rule: ['temrax.pin.json'],
   });
 });
+
+test('baseline images sort Git spellings and ignore changes outside the folder', () => {
+  const image = (variant: string, sibling: string, unrelated: string) =>
+    imageOf(
+      [
+        { path: 'src/a.ts', mode: '100644', object },
+        { path: 'srcx/c.ts', mode: '100644', object: sibling },
+        { path: 'SRC/b.ts', mode: '100644', object: variant },
+        { path: 'other.txt', mode: '100644', object: unrelated },
+      ],
+      ['src/'],
+    );
+
+  // Uppercase S precedes lowercase s. Sorting folded paths would put a.ts first.
+  const before = digest([
+    ['SRC/b.ts', '100644', object],
+    ['src/a.ts', '100644', object],
+  ]);
+  assert.equal(image(object, object, object), before);
+  assert.equal(image(object, changed, object), before);
+  assert.equal(image(object, object, changed), before);
+  assert.equal(
+    image(changed, object, object),
+    digest([
+      ['SRC/b.ts', '100644', changed],
+      ['src/a.ts', '100644', object],
+    ]),
+  );
+});
