@@ -11,6 +11,11 @@ const home = process.env.CODEX_HOME;
 const input = fs.readFileSync(0, 'utf8');
 const call = { args, input, cwd: process.cwd(), scratch: process.env.TMPDIR, account: process.env.OPENAI_API_KEY };
 fs.appendFileSync(join(home, 'calls'), JSON.stringify(call) + '\n');
+if (fs.existsSync(join(home, 'lookup-enabled'))) {
+  const probe = require('node:child_process').spawnSync('node', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' });
+  if (probe.status !== 0) process.exit(1);
+  fs.appendFileSync(join(home, 'lookups'), probe.stdout.trim() + '\n');
+}
 if (args[0] === 'login') process.exit(fs.existsSync(join(home,'login-fails')) ? 1 : 0);
 const send = (event) => console.log(JSON.stringify(event));
 const id = input === 'bad thread' ? 'invalid/thread' : args.includes('resume') ? args.at(-2) : require('node:crypto').randomUUID();

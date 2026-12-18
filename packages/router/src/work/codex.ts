@@ -5,6 +5,7 @@ import { PathResolutionStopped, withinPathControls } from '../launchers/index.ts
 import { codexWorkArgs, denyPathMissing, LOGIN_STATUS } from '../providers/codex-cli.ts';
 import { childEnvironment } from '../providers/process.ts';
 import { RouterRefusal } from '../refusal.ts';
+import { withoutCurrentDirectoryExecutables } from './environment.ts';
 import { runNativeWork, checkLogin, clientPath, inside } from './native.ts';
 import type { WorkAdapter } from './turn.ts';
 
@@ -37,7 +38,7 @@ export function codexWorker(options: {
       for (const path of input.profile.deny)
         if (!isAbsolute(path) || (await denyPathMissing(path, 'native')))
           throw new RouterRefusal('route_unsupported', 'unavailable worker deny path');
-      const env = {
+      const env = withoutCurrentDirectoryExecutables({
         ...childEnvironment(options.environment, (name) =>
           /^(?:CODEX_|GIT_|TEMP$|TMP$|TMPDIR$)/iu.test(name),
         ),
@@ -45,7 +46,7 @@ export function codexWorker(options: {
         TEMP: input.scratch,
         TMP: input.scratch,
         TMPDIR: input.scratch,
-      };
+      });
       const common = {
         executable,
         cwd: input.tree,
