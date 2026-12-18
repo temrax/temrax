@@ -614,11 +614,18 @@ function transition() {
     'actions/workflows/release.yml/runs?event=push',
     list('workflow_runs', [final.run, { ...preceding, head_branch: 'v0.9.0' }]),
   );
-  const check = (operation: string) =>
+  const check = (operation: string, registry = npm) =>
     observe(
       parseCheck([operation, '42', sha, 'v0.10.0-rc.1', '13', '14']),
       { set: workspace, notes: '' },
-      { api, archive: () => archive, npm, refs: () => {}, now, installation: () => 'installed' },
+      {
+        api,
+        archive: () => archive,
+        npm: registry,
+        refs: () => {},
+        now,
+        installation: () => 'installed',
+      },
     );
   function completed() {
     Object.assign(final.run, success);
@@ -1052,5 +1059,89 @@ test('verify allows one recovery across both runs, including the final read', as
       /attempt changed/,
     );
     await assert.rejects(verify(), /more than one repeated release proof/);
+  }
+});
+
+// Independent registry examples from the two public placeholder archives.
+// Neither their identities nor the expected outcomes come from the checker.
+const staging = '0.0.0-stage';
+function placeholder(arch: 'arm64' | 'x64') {
+  const name = '@temrax/keeper-darwin-' + arch;
+  return {
+    name,
+    version: staging,
+    stub: true,
+    dist: {
+      integrity:
+        arch === 'arm64'
+          ? 'sha512-1/NB0QXE3pPpW9nvveZ34COw97Q6o6OnUnMTNNUZViOymWrIVtsksUsuat2TVWcLkQON/K18QtMd5a7s0EE65g=='
+          : 'sha512-whMdPTLkq3Sm/aTOBSUTlFfAIq3r10Cvt/gpjj4XvfPCwSIK+I8T/k2bPrUOqBhgOJNvn4mUKOl9XY+C4sozOg==',
+      tarball:
+        'https://registry.npmjs.org/' + name + '/-/keeper-darwin-' + arch + '-0.0.0-stage.tgz',
+    },
+  };
+}
+
+test('only the two known npm placeholders can accompany the first keeper versions', async () => {
+  for (const arch of ['arm64', 'x64'] as const) {
+    const { published, check, completed, workspace, manifest, npm } = transition();
+    if (arch === 'x64') published.add(darwin[0]!);
+    const stub = placeholder(arch);
+    const other = placeholder(arch === 'arm64' ? 'x64' : 'arm64');
+    published.add(stub.name);
+    const read =
+      (versions: Record<string, unknown>, latest = '0.10.0') =>
+      async (url: string) => {
+        const response = await npm(url);
+        if (!url.endsWith(encodeURIComponent(stub.name))) return response;
+        const record = await response.json();
+        Object.assign(record.versions, versions);
+        record['dist-tags'].latest = latest;
+        return Response.json(record);
+      };
+    const valid = read({ [staging]: stub });
+    await assert.rejects(preflight(workspace, '0.9.0', manifest, valid), /already present/);
+    const result = await check('compare', valid);
+    assert.equal(result.status, arch === 'arm64' ? 'ONBOARDING_REQUIRED' : 'MATCHED');
+    assert.equal('present' in result && result.present, published.size);
+    const target = (await (await npm('/' + encodeURIComponent(stub.name))).json()).versions[
+      '0.10.0'
+    ];
+    const invalid = [
+      read({ '0.0.1': stub }),
+      read({ [staging]: stub, '0.0.1': stub }),
+      read({ [staging]: { ...stub, version: '0.0.1' } }),
+      read({ [staging]: { ...stub, name: other.name } }),
+      read({ [staging]: { ...stub, stub: false } }),
+      read({ [staging]: { ...stub, dist: { ...stub.dist, integrity: other.dist.integrity } } }),
+      read({ [staging]: { ...stub, dist: { ...stub.dist, tarball: other.dist.tarball } } }),
+      read({ [staging]: { ...stub, scripts: { install: 'unexpected' } } }),
+      read({ [staging]: { ...stub, bin: 'unexpected' } }),
+      ...['dependencies', 'optionalDependencies', 'peerDependencies'].map((field) =>
+        read({ [staging]: { ...stub, [field]: { temrax: '0.9.0' } } }),
+      ),
+      read({ [staging]: stub, '0.10.0': { ...target, stub: true } }),
+    ];
+    for (const bad of [
+      ...invalid,
+      read({ [staging]: stub }, staging),
+      read({ [staging]: stub, '0.10.0': undefined }),
+    ])
+      await assert.rejects(
+        preflight(workspace, '0.9.0', manifest, bad, 'compare'),
+        /unexpected first publication/,
+      );
+    completed();
+    const verified = await check('verify', valid);
+    assert.equal(verified.status, 'VERIFIED');
+    assert.deepEqual(
+      'manualWithoutProvenance' in verified && verified.manualWithoutProvenance,
+      darwin,
+    );
+    for (const bad of invalid) {
+      const report = await check('verify', bad);
+      assert.equal(report.status, 'INCOMPLETE');
+      assert.ok('rows' in report && report.rows.find((r) => r.name === stub.name)?.issue);
+    }
   }
 });
