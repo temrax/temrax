@@ -3,6 +3,7 @@
 // full path, without user or system configuration, hooks, a file-system monitor, replace objects,
 // lazy fetch or any transport, and with literal pathspecs. The repository's own configuration is
 // read before anything else and must hold only keys that start no program and move no path.
+import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
 import { lstat, mkdtemp, readdir, readlink, rm } from 'node:fs/promises';
@@ -86,8 +87,7 @@ export const gitSettings: readonly string[] = [
   `core.hooksPath=${noHooksPath}`,
   '-c',
   'core.fsmonitor=false',
-  // Names compare with their case on every file system: a name whose case differs from the
-  // tree is another, untracked file (on a file system without case this fails closed).
+  // Keep Git's untracked listing case-sensitive. Ignored names need a separate check on disk.
   '-c',
   'core.ignorecase=false',
   // Commits are read from their objects, never from a commit-graph file that could name
@@ -293,7 +293,7 @@ async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]
     ).trim();
     if (object !== link.object) return false;
   }
-  return true;
+  return checkDirectoryEntries(target, entries);
 }
 
 /**
@@ -310,7 +310,6 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
   const entries = await treeEntries(target, commit);
   if (!(await isTreeOnDisk(target, entries))) return false;
-  if (await holdsSpecialEntry(target, entries)) return false;
   // Untracked files and folders (empty ones too) are named against a fresh index read from the
   // commit's tree.
   const index = commitIndex(target, commit);
@@ -322,10 +321,11 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
 }
 
 /**
- * Whether a folder of the tree holds an entry Git does not list at all: anything but a file, a
- * folder or a link (a FIFO, a socket, a device). The repository's own `.git` at the root is skipped.
+ * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
+ * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
-async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEntry[]) {
+async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
+  const missing = new Set(entries.map((entry) => entry.path));
   const folders = [
     '',
     ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
@@ -333,13 +333,17 @@ async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEn
   for (const folder of folders) {
     const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
       withFileTypes: true,
+      encoding: 'buffer',
     });
     for (const entry of listing) {
-      if (folder === '' && entry.name === '.git') continue;
-      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return true;
+      // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
+      const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
+      if (folder === '' && name === '.git') continue;
+      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return false;
+      if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
     }
   }
-  return false;
+  return missing.size === 0;
 }
 
 /**
@@ -354,8 +358,7 @@ export async function isTreeIntact(target: GitRepository, commit: string) {
   if (staged.code === 1) return false;
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
   const entries = await treeEntries(target, commit);
-  if (!(await isTreeOnDisk(target, entries))) return false;
-  return !(await holdsSpecialEntry(target, entries));
+  return isTreeOnDisk(target, entries);
 }
 
 /**

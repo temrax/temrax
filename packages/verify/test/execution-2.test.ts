@@ -2,7 +2,7 @@
 // crashes, a changed tree, stale outputs of an earlier attempt, the start journalled whole and the
 // jobs the slot API stopped. Fixtures: support/execution-cases.ts.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan, loadJournal, readExecutionRecord } from '../src/index.ts';
@@ -187,3 +187,25 @@ for (const cancel of ['runtime_limit', 'requested'] as const)
     assert.equal(world.witnessed.filter((call) => call.member === 'beta').length, 1);
     assert.equal(result(run, world, 'beta').outcome, 'blocked');
   });
+
+test('a step that renames an ignored variant of a tracked file invalidates the tree', async (t) => {
+  const world = await executionWorld(t);
+  const folder = join(world.world.toy.repository, 'toy/test');
+  writeFileSync(join(folder, '.gitignore'), '.gitignore\nbeta.TEST.TS\n', { flag: 'wx' });
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (checkout) =>
+          renameSync(
+            join(checkout, 'toy/test/beta.test.ts'),
+            join(checkout, 'toy/test/beta.TEST.TS'),
+          ),
+        ),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+  assert.equal(run.reason, 'stale_plan');
+});

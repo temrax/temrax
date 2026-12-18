@@ -8,9 +8,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -179,4 +181,59 @@ test('a commit-graph file cannot make the base an ancestor', async (t) => {
   );
   // The twin: the true base still starts with the forged graph present.
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+for (const [kind, parent, original, variant] of [
+  ['file', 'toy/test', 'beta.test.ts', 'beta.TEST.TS'],
+  ['folder', 'toy', 'src', 'Src'],
+] as const) {
+  test('an ignored case-only rename of a tracked ' + kind + ' changes the tree', async (t) => {
+    const world = await toyWorld(t);
+    const directory = join(world.toy.repository, parent);
+    const exact = join(directory, original);
+    const renamed = join(directory, variant);
+    const ignore = join(directory, '.gitignore');
+    const rules = '.gitignore\n' + variant + '\n';
+    writeFileSync(ignore, rules, { flag: 'wx' });
+    const admission = world.admission();
+    function checkListing(present: string, absent: string) {
+      const names = readdirSync(directory);
+      assert.ok(names.includes(present));
+      assert.ok(!names.includes(absent));
+      assert.equal(readFileSync(ignore, 'utf8'), rules);
+      assert.equal(
+        world.toy.run(
+          '-c',
+          'core.ignorecase=false',
+          'ls-files',
+          '--others',
+          '--exclude-per-directory=.gitignore',
+        ),
+        '',
+      );
+    }
+    renameSync(exact, renamed);
+    checkListing(variant, original);
+    t.diagnostic('original spelling still resolves: ' + existsSync(exact));
+    const changed = reasonOf(await admitPlan(admission));
+    renameSync(renamed, exact);
+    checkListing(original, variant);
+    const restored = reasonOf(await admitPlan(admission));
+    assert.deepEqual([changed, restored], ['dirty_tree', 'admitted']);
+  });
+}
+
+test('a tracked link must still name its committed target', async (t) => {
+  if (posixOnly(t, 'the fixture requires POSIX links')) return;
+  const world = await toyWorld(t);
+  const link = join(world.toy.repository, 'source-link');
+  symlinkSync('toy/src/alpha.ts', link);
+  const base = world.toy.commit({}, 'Track a source link');
+  assert.equal(reasonOf(await admitNow(world, base)), 'admitted');
+  rmSync(link);
+  symlinkSync('toy/src/beta.ts', link);
+  assert.equal(reasonOf(await admitNow(world, base)), 'dirty_tree');
+  rmSync(link);
+  symlinkSync('toy/src/alpha.ts', link);
+  assert.equal(reasonOf(await admitNow(world, base)), 'admitted');
 });
