@@ -56,33 +56,17 @@ function isCoveredByEnforcingPrefix(prefix: string, path: string): boolean {
   return foldedPath === foldPath(prefix);
 }
 
-/**
- * M7.CD8 applies the segment comparison of note A, line 52 to required review paths too.
- * The folder boundary stays the one in `docs/design/gate.md`, "Path prefixes" (lines 17 to 19).
- */
-function prefixCovers(prefix: string, path: string): boolean {
-  if (prefix.endsWith(SEGMENT_SEPARATOR)) {
-    // gate.md line 17: a prefix ending in `/` covers every path below that folder.
-    // SILENT: "below" is read literally: the path must begin with the prefix including its `/`. A
-    // path equal to the folder name without the `/` is not covered (unlike the enforcing coverage
-    // of note A, line 53, which names that case explicitly).
-    return foldPath(path).startsWith(foldPath(prefix));
-  }
-  // gate.md lines 17 to 18: any other prefix covers exactly that path.
-  return foldPath(path) === foldPath(prefix);
-}
-
 /** Note A, line 55: one entry of `review.required` of the base and the paths it covers. */
 function isCoveredByRequiredEntry(entry: RequiredPaths, path: string): boolean {
   // Note A, line 55: `paths: 'repository'` covers every path.
   if (entry === 'repository') {
     return true;
   }
-  // Note A, line 55: otherwise `prefixCovers` over the listed prefixes, without folding.
+  // Note A, line 55: required paths use the same folder boundary as enforcing paths.
   // SILENT: a literal string "repository" inside a prefix list is an ordinary prefix (it covers
   // only the path "repository"); only the scope value 'repository' covers everything. An empty
   // list covers nothing.
-  return entry.some((prefix) => prefixCovers(prefix, path));
+  return entry.some((prefix) => isCoveredByEnforcingPrefix(prefix, path));
 }
 
 /** Note A, line 54: the rule side. */

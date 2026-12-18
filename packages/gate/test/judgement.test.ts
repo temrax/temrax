@@ -568,6 +568,7 @@ test('a base configuration of version 6 opens the gate as version 5 does; versio
 test('only the latest applicable QA result satisfies a QA assignment', () => {
   const required = configOf({
     version: 8,
+    policies: { review: 'other-family', 'second-review': 'other-model', qa: 'any' },
     extra: { qa: { required: [{ role: 'qa', paths: ['src/'] }] } },
   });
   const check = (results: JudgementInput['results'], expected: Expected) =>

@@ -1,5 +1,4 @@
-// The one prefix rule of a step's input scope and of the gate's path classes and surfaces, and the
-// ref tips the gate compares before and after it writes a decision.
+// Exact step input scopes and the ref tips the gate compares before and after it writes a decision.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { prefixCovers, refTips, scopeCovers } from '../src/index.ts';
@@ -9,6 +8,9 @@ test('a folder prefix covers what is below it, any other prefix exactly its path
   assert.equal(prefixCovers('src/', 'src/a.ts'), true);
   assert.equal(prefixCovers('src/', 'src/deep/a.ts'), true);
   assert.equal(prefixCovers('src/', 'src'), false);
+  assert.equal(prefixCovers('src/', 'SRC/a.ts'), false);
+  assert.equal(prefixCovers('src/', 'src./a.ts'), false);
+  assert.equal(prefixCovers('src/a.ts', 'src/A.ts'), false);
   assert.equal(prefixCovers('src/', 'srcx/a.ts'), false);
   assert.equal(prefixCovers('src/a.ts', 'src/a.ts'), true);
   assert.equal(prefixCovers('src/a.ts', 'src/a.tsx'), false);

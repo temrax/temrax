@@ -79,10 +79,10 @@ export interface ConfigOptions {
   readonly extra?: Readonly<Record<string, unknown>>;
 }
 
-/** The standard roles: a first review, a second review on risk tags, and a QA path class. */
+/** The standard roles: a first review, a second review on risk tags, and a QA path class without a review policy. */
 export const standard = {
   assignments: { review: ['sol', 'fable'], 'second-review': ['sol', 'astra'], qa: ['opus'] },
-  policies: { review: 'other-family', 'second-review': 'other-model', qa: 'any' },
+  policies: { review: 'other-family', 'second-review': 'other-model' },
   required: [
     { role: 'qa', paths: ['tests/'] },
     { role: 'review', paths: 'repository' },

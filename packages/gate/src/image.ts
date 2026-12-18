@@ -1,12 +1,11 @@
 // The image of a surface (REQ-PROD-016, REQ-GATE-004): SHA-256 of the canonical JSON text of the
 // `[path, mode, object]` list of every entry of a commit's tree that is not a folder (files, links
-// and gitlinks) and that a baseline prefix covers, sorted by path in UTF-16 code units. The entry
-// form and the prefix rule are those of verify's step input scope. `docs/design/gate.md` is the
-// note.
+// and gitlinks) and that a baseline prefix covers, sorted by path in UTF-16 code units. Compare folded
+// paths for coverage and hash the original tree spelling. See `docs/design/gate.md`.
 import type { Surface } from '@temrax/schema/verify';
 import {
   canonicalJson,
-  prefixCovers,
+  enforcingCovers,
   sha256,
   trackedEntries,
   type GitRepository,
@@ -21,7 +20,7 @@ export function imageOf(entries: readonly TrackedEntry[], baseline: readonly str
   const covered = entries
     .filter(
       (entry) =>
-        entry.mode !== '040000' && baseline.some((prefix) => prefixCovers(prefix, entry.path)),
+        entry.mode !== '040000' && baseline.some((prefix) => enforcingCovers(prefix, entry.path)),
     )
     .map((entry) => [entry.path, entry.mode, entry.object])
     .sort((left, right) => byString(left[0]!, right[0]!));

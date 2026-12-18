@@ -4,7 +4,7 @@
 import { fromVersion8, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead, PathScope } from '@temrax/schema/verify';
-import { scopeCovers } from '@temrax/verify';
+import { enforcingCovers } from '@temrax/verify';
 import type { RequiredAssignment, RequiredSet } from './types.ts';
 
 export interface RequiredInput {
@@ -21,7 +21,8 @@ const sortedUnique = (values: readonly string[]) => [...new Set(values)].sort(by
 
 /** The paths of `changed` that `scope` covers, in the order of `changed`. */
 export function coveredPaths(scope: PathScope, changed: readonly string[]): string[] {
-  return changed.filter((path) => scopeCovers(scope, path));
+  if (scope === 'repository') return [...changed];
+  return changed.filter((path) => scope.some((prefix) => enforcingCovers(prefix, path)));
 }
 
 /**
