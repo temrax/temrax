@@ -20,7 +20,12 @@ const major =
   'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.';
 const deviation = 'A test that deviates from the QA plan is a finding.';
 
-async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/']) {
+async function setup(
+  t: TestContext,
+  concept = false,
+  rounds = 2,
+  paths: string[] | null = ['src/'],
+) {
   const template = reviewOnly('required');
   const config = {
     ...template,
@@ -33,7 +38,7 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
     review: { ...template.review, rounds, required: [] },
     mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
     evidence: { verify: { effectLevel: 'required' } },
-    qa: { required: [{ role: 'qa', paths }] },
+    ...(paths ? { qa: { required: [{ role: 'qa', paths }] } } : {}),
   };
   const w = await gateWorld(t, {
     config: { version: 8, extra: config },
@@ -81,10 +86,12 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
     landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
   });
+  let platformCalls = 0;
   const host: typeof w.host = {
     ...w.host,
     github: () => ({
       run: async (args, input, limit) => {
+        platformCalls++;
         if (args[3]?.startsWith('repos/' + NAME + '/pulls?'))
           return { exit: 0, stdout: Buffer.from(JSON.stringify([row])) };
         if (args[3] === 'repos/' + NAME + '/pulls/7')
@@ -126,8 +133,9 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
     const exit = await run(args, host);
     return { exit, line: last() };
   };
+  const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'role-result');
   const records = async () =>
-    [...(await gitGovernanceStore({ repository: work, git: gitPath() }, 'role-result').list())]
+    [...(await store.list())]
       .sort((a, b) => b.record.binding.assignment.round - a.record.binding.assignment.round)
       .map((item) => item.record);
   const common = [
@@ -201,6 +209,10 @@ async function setup(t: TestContext, concept = false, rounds = 2, paths = ['src/
   }
   return {
     config,
+    store,
+    common,
+    bare: w.bare,
+    platformCalls: () => platformCalls,
     row,
     order,
     work,
@@ -309,6 +321,7 @@ test(
     w.order.title = '';
     assert.notEqual((await w.invoke('qa')).exit, 0);
     assert.deepEqual(await w.records(), []);
+    await w.judge('qa_order_unreadable');
     w.order.title = title;
     w.order.body += '\ndiff --git a/src/a.ts b/src/a.ts';
     const { exit, line } = await w.invoke('qa');
@@ -340,9 +353,12 @@ test(
     w.order.title = title;
     w.order.body = 'BODY-MARKs';
     await w.judge('record_stale');
-    w.respond('**State:** blocked\nOther order');
-    assert.notEqual((await w.invoke('qa')).exit, 0);
-    await w.judge('result_blocked');
+    w.respond('**State:** owner_needed\nOther order');
+    const decorated = await w.invoke('qa');
+    assert.notEqual(decorated.exit, 0);
+    assert.equal(decorated.line.results[0].cause, undefined);
+    assert.equal((await w.records())[0]?.state, 'owner_needed');
+    await w.judge('result_owner_needed');
     w.order.body = 'BODY-MARK  \t\r\n\r\n\r\n';
     await w.judge();
     function advance(name: string) {
@@ -402,6 +418,19 @@ test(
     await w.finish();
     assert.equal(w.calls().length, 2);
     await w.judge();
+    const status = () =>
+      w.invoke('review', 'status', ...w.common, '--role', 'qa', '--operation', 'role');
+    const unused = await status();
+    assert.equal(unused.exit, 0, JSON.stringify(unused.line));
+    assert.deepEqual(unused.line.records, []);
+    assert.equal(unused.line.plan.round, 1);
+    // The role may use sequence one even when a QA result has that number.
+    const first = (await w.records())[1]!;
+    await w.store.add({ ...first, operation: 'role' });
+    const used = await status();
+    assert.equal(used.line.records.length, 1, JSON.stringify(used.line));
+    assert.equal(used.line.records[0].round, 1);
+    await w.judge();
   },
 );
 
@@ -447,3 +476,62 @@ for (const stale of [false, true])
       else assert.ok(text.includes(body));
     },
   );
+
+test(
+  'the bare adapter cannot borrow GitHub access for a QA order',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const { line } = await w.invoke(
+      'gate',
+      '--preliminary',
+      '--vcs',
+      'local',
+      '--repository',
+      w.bare,
+      '--repository-name',
+      NAME,
+      '--pull-request',
+      String(PULL),
+      '--git',
+      gitPath(),
+    );
+    assert.equal(w.platformCalls(), 0);
+    assert.deepEqual(
+      line.reasons
+        ?.filter((entry: { role: string }) => entry.role === 'qa')
+        .map((entry: { code: string }) => entry.code),
+      ['qa_order_unreadable'],
+      JSON.stringify(line),
+    );
+  },
+);
+
+for (const paths of [null, ['unrelated/']])
+  test(
+    'review adds no QA instructions ' + (paths ? 'outside protected paths' : 'without a policy'),
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, false, 2, paths);
+      const text = await w.review('Assess the implementation.');
+      for (const phrase of [major, deviation, 'No current QA plan.', 'QA plan for qa'])
+        assert.ok(!text.includes(phrase), phrase);
+    },
+  );
+
+test(
+  'a conflicting QA sequence cannot supply the review plan or open the gate',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    await w.finish();
+    const current = (await w.records())[0]!;
+    await w.store.add({ ...current, state: 'blocked' });
+    const gate = await w.invoke('gate', '--preliminary', ...w.common);
+    assert.notEqual(gate.exit, 0);
+    assert.match(JSON.stringify(gate.line), /store_refused|round_conflict/u);
+    const text = await w.review('Assess the implementation.');
+    assert.ok(text.includes('No current QA plan.'));
+    assert.ok(!text.includes('PLAN-MARK'));
+  },
+);

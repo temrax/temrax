@@ -542,6 +542,16 @@ test('only the latest applicable QA result satisfies a QA assignment', () => {
   check([received(roleResult(), { validity: stale })], [['record_stale', 'qa', null, pass.digest]]);
   check([blocked], [['result_blocked', 'qa', null, blocked.digest]]);
   check([owner], [['result_owner_needed', 'qa', null, owner.digest]]);
+  const [low, high] = [pass.digest, blocked.digest].sort();
+  for (const tied of [
+    [pass, blocked],
+    [blocked, pass],
+  ])
+    check(tied, [
+      ['round_conflict', 'qa', null, low!],
+      ['round_conflict', 'qa', null, high!],
+    ]);
+  check([pass, pass], []);
   check([laterBlock, pass], [['result_blocked', 'qa', null, laterBlock.digest]]);
   check([blocked, laterPass], []);
   check([pass, { ...laterBlock, validity: stale }], []);

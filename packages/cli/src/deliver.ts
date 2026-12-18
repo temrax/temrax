@@ -57,7 +57,7 @@ export function pythonProgram(host: Host, root: string) {
   );
 }
 
-export function githubProgram(host: Host) {
+function githubProgram(host: Host) {
   const gh = installedProgram(
     host.platform === 'win32'
       ? ['C:\\Program Files\\GitHub CLI\\gh.exe']

@@ -131,13 +131,13 @@ function judgeQa(role: string, input: JudgementInput, config: EffectiveConfig): 
   const records = uniqueByDigest(input.results)
     .filter(({ record }) => record.operation === 'qa' && record.binding.assignment.role === role)
     .sort((a, b) => b.record.binding.assignment.round - a.record.binding.assignment.round);
-  const current = records.find(
-    ({ validity }) => validity.status === 'effective' || validity.status === 'unknown',
-  );
-  if (!current)
+  const applicable = records.filter(({ validity }) => validity.status !== 'stale');
+  if (!applicable.length)
     return records.length
       ? blocked('record_stale', records[0]!.digest)
       : blocked('assignment_missing');
+  const current = decidingRecord(role, applicable);
+  if (Array.isArray(current)) return { ...none, reasons: current };
   const { digest, record, validity, standing } = current;
   if (
     record.binding.repository !== input.subject.repository ||

@@ -130,7 +130,9 @@ input:
   each acceptance naming it gives `image_changed`.
 
 For a QA assignment the composition reads the pull request title and body from GitHub,
-including in the merge queue. If either cannot be read, the sole reason for this assignment
+including in the merge queue. The GitHub adapter uses the selected access, including
+the app installation for preliminary checks. The bare local adapter has no pull request
+text and never contacts GitHub. If the text is unavailable, the sole reason for this assignment
 is `qa_order_unreadable`. Without a QA result for this role the reason is `assignment_missing`.
 Only `operation: qa` counts. A role call cannot substitute for it.
 
@@ -140,7 +142,9 @@ today's merge base. A change under the role's paths from either base invalidates
 plan. Changing the head alone leaves it current. If no binding matches, use `record_stale`.
 An unknown comparison blocks. A current `finished` result passes the state check.
 The other states give `result_blocked` and `result_owner_needed`. Review rounds do not
-apply to these assignments.
+apply to these assignments. Distinct applicable QA records with the same write sequence
+conflict (`round_conflict`). The store reader rejects duplicate sequences before a review
+can choose a plan or a composed gate can count one.
 
 For the remaining assignments the round rules below apply.
 Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
