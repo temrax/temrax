@@ -1,6 +1,6 @@
 // Row M7.7a: judgeGate's decision on a fixed world is byte-equal to the decision recorded before
 // the composition's reading step was shared with the preliminary judgement. The fixture
-// (`fixtures/judge-gate-decision.json`) was written by the composition as it was before that change.
+// (`fixtures/judge-gate-decision.json`) keeps that decision with updated digests for the reviews that now include ui/screen.ts.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

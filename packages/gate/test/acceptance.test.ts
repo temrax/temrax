@@ -14,6 +14,7 @@ import {
   digestOf,
   images,
   landingOf,
+  reviewsFor,
 } from './support/world.ts';
 
 type Expected = readonly [ReasonCode, string | null, string | null, string | null][];
@@ -22,8 +23,13 @@ const config = configOf();
 const reasonsOf = (judgement: Judgement) =>
   judgement.reasons.map((entry) => [entry.code, entry.role, entry.surface, entry.record]);
 
+function deliveryWithReviews(input: Partial<JudgementInput>): JudgementInput {
+  const changed = input.changed ?? ['src/a.ts', 'src/b.ts'];
+  return deliveryOf({ ...input, verdicts: input.verdicts ?? reviewsFor(changed) });
+}
+
 function judged(input: Partial<JudgementInput>, expected: Expected): Judgement {
-  const judgement = judgeDelivery(deliveryOf(input), config);
+  const judgement = judgeDelivery(deliveryWithReviews(input), config);
   assert.deepEqual(reasonsOf(judgement), expected);
   assert.equal(judgement.open, expected.length === 0);
   return judgement;
@@ -50,7 +56,7 @@ test('an unlisted account never counts; the listed account in another case does'
   judged({ changed: touched, acceptances: [accepted({ account: 'owner-one' })] }, []);
   // With no approver configured, nobody accepts.
   const none = judgeDelivery(
-    deliveryOf({ changed: touched, acceptances: [good] }),
+    deliveryWithReviews({ changed: touched, acceptances: [good] }),
     configOf({ approvers: [] }),
   );
   assert.deepEqual(reasonsOf(none), [['acceptance_unlisted', null, 'screens', good.digest]]);

@@ -350,7 +350,8 @@ function checkDecidingRecord(
       : []),
     ...(received.validity.status !== 'effective' ? ['record_stale'] : []),
     ...(received.standing.counts !== true ? ['non_strict_review'] : []),
-    ...(omitsNeededPath(binding.omissions, neededPaths(assignment, context))
+    ...(neededPaths(assignment, context).some((path) => !binding.view.paths.includes(path)) ||
+    omitsNeededPath(binding.omissions, neededPaths(assignment, context))
       ? ['content_omitted']
       : []),
   ];

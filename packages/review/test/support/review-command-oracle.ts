@@ -212,15 +212,15 @@ export function viewItemsOfPaths(paths: readonly string[], view: ViewItemFacts):
  *   `shortCheck` is false, also when `review.rounds` is 1.
  * - An effective newest record answers `current` whatever `review.rounds` is now: no job runs.
  * - The exhausted round named in the detail is n + 1, the round that would be taken.
- * - The delta scope is the view items of the delta paths, or every changed item when none of
- *   them is in the view (an empty delta included, since then no delta path is in the view).
+ * - The last-head short scope is the delta items only if every delta path has a view item.
+ *   Otherwise the scope also includes every changed item, including withheld labels.
  *
  * The plan's `delta` and `shortCheck` fields follow the note's paragraph on the plan of a round:
  * - `delta` is the stale record's delta paths as paths, sorted and without duplicates, whether or
  *   not they are in the new view; it is empty in round 1.
  * - `shortCheck` holds only when the scope is the delta's own view items: the last round
- *   (n + 1 = `review.rounds`) under `review.shortCheck` with at least one delta path in the view.
- *   The last round that falls back to every changed item is no short check.
+ *   (n + 1 = `review.rounds`) under `review.shortCheck` with every delta path in the view.
+ *   A hidden delta path prevents a short check.
  */
 export function expectPlan(facts: PlanFacts): ExpectedPlan {
   const changed = sortedUnique(facts.view.changedItems);
@@ -239,14 +239,18 @@ export function expectPlan(facts: PlanFacts): ExpectedPlan {
     };
   }
   const deltaItems = viewItemsOfPaths(newest.validity.deltaPaths, facts.view);
-  const deltaScope = deltaItems.length > 0 ? deltaItems : changed;
-  const deltaAlone = round === facts.rounds && facts.shortCheck;
-  const scope = deltaAlone ? deltaScope : sortedUnique([...deltaScope, ...changed]);
+  const visible = new Set(facts.view.viewItems);
+  const allDeltaVisible = newest.validity.deltaPaths.every(
+    (path) => visible.has(`base:${path}`) || visible.has(`candidate:${path}`),
+  );
+  const deltaAlone =
+    round === facts.rounds && facts.shortCheck && deltaItems.length > 0 && allDeltaVisible;
+  const scope = deltaAlone ? deltaItems : sortedUnique([...deltaItems, ...changed]);
   return {
     status: 'review',
     round,
     scope,
     delta: sortedUnique(newest.validity.deltaPaths),
-    shortCheck: deltaAlone && deltaItems.length > 0,
+    shortCheck: deltaAlone,
   };
 }
