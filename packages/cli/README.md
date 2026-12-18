@@ -3,6 +3,7 @@
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
 - `init` sets up a single-user project.
+- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
@@ -80,14 +81,30 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 
 ## `temrax init`
 
-Run `temrax init` in the project root or use `temrax init --repository <absolute-directory>`.
-The new single-user configuration requires verification and the local gate. It leaves review
-paths empty. The command appends the delivery procedure to `AGENTS.md`, imports it from
-`CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+Run `temrax init` from the trusted root of a GitHub checkout on the current
+`main`. Setup checks for a single supported stack, access to the GitHub project
+and a working process launcher before it writes. The explicit directory form
+`temrax init --repository <absolute-directory>` omits those preflight checks.
+The new single-user configuration requires verification and the local gate.
+It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
+imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
 
-Run it again to check the installation. Identical files stay unchanged. A different configuration,
-a different settings file or an edited procedure block stops setup with `init_conflict` before
-any file changes.
+Run it again to check the installation. Identical files stay unchanged. A different
+configuration, conflicting settings or an edited procedure block stops setup with
+`init_conflict` before any file changes.
+
+## `temrax deliver`
+
+Run `temrax deliver` without flags at the clean root of the pushed branch. Install
+Temrax outside the checkout. Use one ready pull request to the same repository's
+`main`. Include the current base in the branch, install locked tools and obtain
+any required plans and reviews. The base must select single-user mode and require
+both verification and the gate.
+
+Temrax finds GitHub CLI, verifies the head and passes the green digest to the
+gate. A failed check, changed head or missing evidence stops delivery. If the
+base moves, include it and repeat the checks. If GitHub returns
+`update_unconfirmed`, read the remote branch before attempting another update.
 
 ## `temrax qa`
 

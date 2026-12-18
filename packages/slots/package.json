@@ -1,6 +1,6 @@
 {
   "name": "@temrax/slots",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -30,8 +30,8 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.9.0",
-    "@temrax/schema": "workspace:0.9.0",
-    "@temrax/supervisor": "workspace:0.9.0"
+    "@temrax/core": "workspace:0.10.0",
+    "@temrax/schema": "workspace:0.10.0",
+    "@temrax/supervisor": "workspace:0.10.0"
   }
 }

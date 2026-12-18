@@ -9,6 +9,84 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.0
+
+In a single-user GitHub project, run `temrax init` on the current default branch.
+The agent runs `temrax deliver` on the ready pull request. Temrax passes the
+verification result to the gate without asking the user to copy a digest.
+
+### Packages
+
+All 23 packages from [0.9.0](#090) remain. The optional macOS packages
+`@temrax/keeper-darwin-arm64` and `@temrax/keeper-darwin-x64` bring the total to 25.
+All ship at 0.10.0. The supervisor includes static Linux executables for x64 and
+arm64. A packaged installation on Linux no longer needs a compiler or C headers.
+
+### Breaking changes and migration
+
+- Run [flag-free setup](packages/cli/README.md#temrax-init) from a trusted GitHub
+  checkout on the current `main` with one supported stack and a working launcher.
+  For an explicit directory use `init --repository`. Existing projects can keep
+  their verification and gate commands. To use `deliver`, require both checks
+  in the single-user base and keep the tool installation outside the checkout.
+- Refresh stored client probes with [doctor](packages/cli/README.md#temrax-doctor).
+  Probe criteria version 5 checks both denied targets. On Linux, use the helper
+  check instead of relying on compiler and header fields in the doctor report.
+- Upgrade readers before adopting [configuration](packages/schema/README.md)
+  version 8 for QA or version 9 for budget policy. A project using `qa.required`
+  must obtain the matching plan on the draft before building. Keep `stop` for
+  budget enforcement. Choosing `warn` allows paid requests above the threshold.
+- When tracking review limits, count the first head and each change of head in
+  record order. Record numbers still increase on a fresh review of the same head.
+
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| Flag-free setup checks the stack, current branch and host before writing. A new single-user project requires verification and the local gate. | Mechanics | [Setup](packages/cli/README.md#temrax-init) |
+| Delivery requires one ready pull request to the same repository's main branch. The gate receives evidence for the checked head only after required verification passes. | Mechanics | [Delivery](packages/cli/README.md#temrax-deliver) |
+| For protected paths the gate checks the required QA plan against the base and the order. | Mechanics | [Planning QA](docs/design/review-command.md#planning-qa) |
+| A stale GitHub review can be refreshed on an unchanged head after disjoint base changes. A hidden delta path prevents a shortened review from omitting required changes. | Mechanics | [Review scope](docs/design/review-command.md#rounds-and-the-delta-review) |
+| An unknown API price still blocks the job under either project budget policy. | Mechanics | [Budget policy](packages/router/README.md#limits-and-budgets) |
+| The supervisor checks the platform helper before use. Cancellation needs confirmation before a replacement can occupy the same slot. | Mechanics | [Supervision](packages/supervisor/README.md) and [slots](packages/slots/README.md) |
+| Agents inspect setup changes and follow the expected QA results when writing tests. | Text rule | [Delivery instructions](packages/cli/src/procedure.ts) |
+
+### Non-promises
+
+- A green gate covers the selected checks and revision. It cannot establish the
+  quality of an untested behavior or the outcome of a later merge group.
+- A budget warning is not a spending cap. API equivalents do not establish the
+  amount paid. Client instructions alone cannot enforce file isolation.
+- The [compatibility list](docs/delivery/compatibility.md) describes the 1.0
+  target. Expert commands remain experimental.
+
+### Qualified environments
+
+- The release targets Node.js 24.x from 24.12.0 and 26.x. Recorded process
+  supervision evidence covers Windows 11 and Windows Server 2025 x64, Linux x64
+  in CI and WSL2 x64 with Windows interop disabled.
+- The [client runs](docs/delivery/client-runs.md) and [Windows writing probes](docs/delivery/router-evidence.md#writing-probes)
+  cover the recorded builds, operations and launchers. Google review and
+  Antigravity work routes are enabled in this repository.
+
+### Gaps
+
+- Full fresh-host qualification remains open. The [Windows installation proof](docs/delivery/releasing.md#windows-install-proof)
+  checks startup and supervision. Linux arm64 and containers lack full evidence.
+  Native Linux lacks a live client review. Windows arm64, WSL1 and WSL2 with
+  Windows interop enabled are unsupported.
+- The [macOS proof](docs/delivery/macos-process-proof.md#limits) covers hosted
+  macOS 26 runners. Apple Silicon is the target and Intel is best effort.
+  A logged-in desktop and two undocumented kernel interfaces are required.
+  The previous major version and a standard account with system integrity
+  protection enabled remain untested. Neither architecture is qualified.
+- A live team merge remains open. The Windows probes do not establish coverage
+  of interactive apps or all [Antigravity reads](docs/design/work-path.md#antigravity).
+  Non-strict review can read host files. Use strict confinement for read isolation.
+- Both new macOS names require [first publication](docs/delivery/releasing.md#a-release-with-new-names)
+  by hand. Those versions lack trusted publisher provenance.
+
 ## 0.9.0
 
 A single user can set up a project with `temrax init` and land a verified pull request on
