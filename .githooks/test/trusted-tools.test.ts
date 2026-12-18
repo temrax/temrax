@@ -13,7 +13,7 @@ import {
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { scanCommitsWithGitleaks, scanStagedWithGitleaks } from '../lib/gitleaks.ts';
-import { hostTools } from '../lib/process.ts';
+import { hookEnvironment, hostTools } from '../lib/process.ts';
 import { createSandbox, fakeGithubToken, HOOKS_FOLDER } from './sandbox.ts';
 
 const windows = process.platform === 'win32';
@@ -25,6 +25,45 @@ function sandbox(t: TestContext) {
   t.after(() => s.dispose());
   return s;
 }
+
+test('Windows uses installed .exe files and never the current folder, including on Linux CI', () => {
+  const root = 'C:\\project';
+  const host = 'D:\\host';
+  const rejected = ['', '.', 'tools', 'C:bin', '\\bin', root, 'c:\\PROJECT\\tools'];
+  for (const name of names) {
+    const installed = host + '\\' + name + '.exe';
+    const probes: string[] = [];
+    const system = {
+      platform: 'win32' as const,
+      canonical: (file: string) => file,
+      runnable: (file: string) => {
+        probes.push(file);
+        return file === installed || file === root + '\\' + name + '.exe';
+      },
+    };
+    const none = hostTools(root, rejected.join(';'), system);
+    assert.throws(() => none.executable(name));
+    assert.deepEqual(probes, []);
+    const found = hostTools(root, [...rejected, host].join(';'), system);
+    assert.equal(found.search, host);
+    assert.equal(found.executable(name), installed);
+    assert.deepEqual(probes, [installed]);
+  }
+});
+
+test('a child receives exactly one search path regardless of inherited casing', () => {
+  const env = hookEnvironment(
+    { Path: 'old', path: 'old', pAtH: 'old', PATH: 'old', OTHER: 'keep' },
+    'host',
+  );
+  assert.deepEqual(
+    Object.keys(env).filter((k) => k.toUpperCase() === 'PATH'),
+    ['PATH'],
+  );
+  assert.equal(env.PATH, 'host');
+  assert.equal(env.OTHER, 'keep');
+  assert.equal(env.NoDefaultCurrentDirectoryInExePath, '1');
+});
 
 test('only absolute host folders can supply hook programs', (t) => {
   const s = sandbox(t);
@@ -46,12 +85,22 @@ for (const name of names)
   test('real hooks ignore checkout copies of ' + name, (t) => {
     const s = sandbox(t);
     const binary = hostTools(s.repository).executable('git');
+    const recorder = path.join(s.root, 'started.cjs');
+    const log = path.join(s.root, 'started.log');
+    writeFileSync(
+      recorder,
+      "require('node:fs').appendFileSync(" + JSON.stringify(log) + ",process.execPath+'\\n')",
+    );
     const git = (args: string[], first: string) =>
       spawnSync(binary, args, {
         cwd: s.repository,
         encoding: 'utf8',
         windowsHide: true,
-        env: { ...s.env, PATH: [first, process.env.PATH].join(path.delimiter) },
+        env: {
+          ...s.env,
+          NODE_OPTIONS: '--require="' + recorder.split(path.sep).join('/') + '"',
+          PATH: [first, process.env.PATH].join(path.delimiter),
+        },
       });
     const local = path.join(s.repository, 'tools');
     mkdirSync(local);
@@ -80,6 +129,10 @@ for (const name of names)
     assert.equal(git(['init', '--bare', remote], local).status, 0);
     const pushed = git(['push', remote, 'main'], local);
     assert.equal(pushed.status, 0, pushed.stderr);
+    const started = readFileSync(log, 'utf8').trim().split('\n');
+    assert.ok(started.length >= 5);
+    for (const file of started)
+      assert.equal(realpathSync.native(file), realpathSync.native(process.execPath));
   });
 
 for (const secret of [false, true])

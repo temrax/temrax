@@ -73,7 +73,12 @@ test('SessionStart uses only the registered main checkout and refuses unknown an
     const child = spawnSync(command, {
       shell: true,
       cwd,
-      env: { ...sandbox.env, PATH: ['./tools', process.env.PATH].join(path.delimiter) },
+      env: {
+        ...sandbox.env,
+        Path: './tools',
+        pAtH: './tools',
+        PATH: ['./tools', process.env.PATH].join(path.delimiter),
+      },
       input: JSON.stringify({ cwd, workspacePaths: [cwd], hookEventName: 'SessionStart' }),
       encoding: 'utf8',
       windowsHide: true,
@@ -87,7 +92,8 @@ test('SessionStart uses only the registered main checkout and refuses unknown an
   };
   script(
     repository,
-    'console.log(JSON.stringify({injectSteps:[{systemMessage:{systemMessage:process.argv[2]}}]}));',
+    "if(Object.keys(process.env).filter(k=>k.toUpperCase()==='PATH').length!==1)throw Error('duplicate search path');" +
+      'console.log(JSON.stringify({injectSteps:[{systemMessage:{systemMessage:process.argv[2]}}]}));',
   );
   const canary =
     "import {writeFileSync} from 'node:fs';writeFileSync(" + JSON.stringify(marker) + ",'called')";
