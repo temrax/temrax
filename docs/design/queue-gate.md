@@ -58,12 +58,16 @@ also supplies the label expected by older tools. The commit selects the tool.
 A broken tool could prevent its own replacement. A [repair](../../scripts/queue-gate/v5/repair.ts)
 therefore uses CI without starting that tool, under all these conditions.
 
+- The protected pin lies on the first-parent line of main. A successful Git tree
+  lookup at that commit returns no entry for `packages/cli/src/gate-queue-run.ts`.
+  A non-regular entry, local setup problem or failed tool run cannot prove absence.
 - The base configuration selects single-user mode. S and B match the fetched main tip.
 - The full diff from B to Q, with rename detection off, contains at least one path.
   Every path is the pin, the required workflow or a directly contained TypeScript
   module of the active version 5 wrapper with a name accepted by the repair predicate.
 - The subject and successor checks pass. Both admissions, CI and the required workflow
-  still apply. Review obligations at the base remain in force.
+  still apply. Keep the [required reviews](../delivery/recovery.md) on the repair.
+  The missing gate cannot enforce them itself.
 
 P emits no plan, V skips and G reports the repair. The main audit marks the change.
 A product file, project configuration change, extra directory or team base rules out

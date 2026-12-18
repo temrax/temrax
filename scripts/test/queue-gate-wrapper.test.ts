@@ -183,7 +183,7 @@ test('rules: the workflows entries are read exactly; any other form is unreadabl
 
 test('stage: the last queue-gate record decides; none is observing', () => {
   const stages = (...records: unknown[]) =>
-    Buffer.from(JSON.stringify({ delivery: { stages: records } }));
+    Buffer.from(JSON.stringify({ schemaVersion: 9, delivery: { stages: records } }));
   assert.deepEqual(stageOf(stages()), { stage: 'observing' });
   assert.deepEqual(
     stageOf(

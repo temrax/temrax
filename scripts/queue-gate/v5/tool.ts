@@ -13,10 +13,11 @@
 import { posix } from 'node:path';
 
 import type { Assignment } from './parts.ts';
+import { QUEUE_COMMAND_PATH, queueEntry } from './repair.ts';
 import { regularFileOf } from './tree.ts';
 
 /** The file of the pinned tool that holds `temrax gate queue-run`; a pin without it starts no gate. */
-export const QUEUE_COMMAND_PATH = 'packages/cli/src/gate-queue-run.ts';
+export { QUEUE_COMMAND_PATH } from './repair.ts';
 export const INSTALL_TIMEOUT_MS = 5 * 60_000;
 export const GATE_TIMEOUT_MS = 10 * 60_000;
 /** V runs the obligations, the tests included: the job's own limit is the bound that matters. */
@@ -100,7 +101,7 @@ export function prepareTool(
 ): Tool {
   const unavailable = (step: ToolStep): Tool => ({ kind: 'unavailable', step });
 
-  const entry = sources.git(['ls-tree', '-z', pin.commit, '--', QUEUE_COMMAND_PATH]);
+  const entry = sources.git(queueEntry(pin.commit));
   if (entry.status !== 0) return unavailable('fetch');
   if (regularFileOf(entry.stdout.toString('utf8'), QUEUE_COMMAND_PATH) === null)
     return { kind: 'unsupported' };

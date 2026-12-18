@@ -55,6 +55,11 @@ export function exactJsonOf(bytes: Uint8Array | null): unknown {
   }
 }
 
+/** Unknown configuration versions must not select a weaker stage. */
+export function supportedVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 9;
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

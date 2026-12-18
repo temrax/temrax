@@ -62,7 +62,7 @@ const TREE: RepositoryTree = {
       : path === 'test/glossary.test.mjs'
         ? "readFileSync('../docs/glossary.md')"
         : path === 'temrax.config.json'
-          ? '{"delivery":{"stages":[]}}'
+          ? '{"schemaVersion":9,"delivery":{"stages":[]}}'
           : '',
 };
 
@@ -100,7 +100,7 @@ function sources(
         }
       );
     },
-    baseConfiguration: () => '{}',
+    baseConfiguration: () => '{"schemaVersion":1}',
     changedPaths: async (base, head) => {
       asked.push(`changes ${base.slice(0, 1)}..${head.slice(0, 1)}`);
       return options.changes;
@@ -688,6 +688,7 @@ test('only the protected base can assign the Linux selection to the queue verifi
       baseConfiguration: (base) => {
         assert.equal(base, BASE);
         return JSON.stringify({
+          schemaVersion: 9,
           operation: { mode },
           delivery: {
             stages: [

@@ -1,8 +1,10 @@
 # Git hooks
 
 The hooks check every commit and push for secrets and against the search list before anything
-leaves the author's machine. They need Node (see `engines` in `package.json`) and
-[gitleaks](https://github.com/gitleaks/gitleaks) on `PATH`; without either, every hook blocks.
+leaves the author's machine. Install Git, Node (see `engines` in `package.json`) and
+[gitleaks](https://github.com/gitleaks/gitleaks) in absolute host directories on
+`PATH` outside the checkout. Missing tools block the hook. The hooks and CI use
+the scanner's default rules and a fresh empty ignore file outside the checkout.
 
 ## Set up
 

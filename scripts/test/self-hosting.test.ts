@@ -197,6 +197,8 @@ test('without a verdict the gate blocks protective changes and admits verified r
     'scripts/ci/gate.ts',
     'scripts/queue-gate/v5/main.ts',
     '.githooks/lib/checks.ts',
+    '.gitleaks.toml',
+    '.gitleaksignore',
     '.github/workflows/queue-gate.yml',
     '.github/workflows/another-check.yml',
     'scripts/pinned-review.ts',
