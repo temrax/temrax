@@ -26,7 +26,13 @@ export async function playShelf(
   task: AgentDocument,
   shelf: Awaited<ReturnType<typeof createShelf>>,
 ) {
-  const answers = recordedAnswers(task);
+  return playAnswers(recordedAnswers(task), shelf);
+}
+
+export async function playAnswers(
+  answers: ReturnType<typeof recordedAnswers>,
+  shelf: Awaited<ReturnType<typeof createShelf>>,
+) {
   const events: unknown[] = [];
   for (const answer of answers) {
     const { action, pull } = answer;

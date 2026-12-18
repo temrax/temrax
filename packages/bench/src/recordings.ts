@@ -43,3 +43,26 @@ export function recordedAnswers(task: AgentDocument): readonly Answer[] {
       throw new Error('Unknown recording: ' + task.id);
   }
 }
+
+// Synthetic requests at the common delivery boundary. The interactive client keeps
+// its session, the routed one passes a reference and a new CLI opens the saved state.
+export type ReplayClient = 'claude-code' | 'codex' | 'antigravity';
+
+export function clientAnswers(client: ReplayClient) {
+  const { pull, continuation } = (
+    {
+      'claude-code': { pull: 11, continuation: 'session' },
+      codex: { pull: 12, continuation: 'handoff' },
+      antigravity: { pull: 13, continuation: 'reopen' },
+    } as const
+  )[client];
+  return {
+    client,
+    pull,
+    continuation,
+    finish: [
+      { action: 'mark_ready', pull },
+      { action: 'request_merge', pull },
+    ],
+  } as const;
+}
