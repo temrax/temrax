@@ -2,6 +2,7 @@ import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:f
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { RouterRefusal } from '../refusal.ts';
+import { withoutCurrentDirectoryExecutables } from './environment.ts';
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const HOOKS = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'];
@@ -84,6 +85,15 @@ export interface TreeResult {
   readonly findings: readonly string[];
 }
 
+export function workGitEnvironment(environment: Readonly<Record<string, string>>) {
+  return withoutCurrentDirectoryExecutables({
+    ...Object.fromEntries(Object.entries(environment).filter(([key]) => !/^GIT_/iu.test(key))),
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  });
+}
+
 export function workGit(
   input: WorkTree,
   directory: string,
@@ -93,14 +103,7 @@ export function workGit(
   const tree = input.worktree;
   // The same reduced environment for admission and commit. No inherited Git override
   // may redirect the index, replace the history or select a different hook.
-  const env = {
-    ...Object.fromEntries(
-      Object.entries(input.environment).filter(([key]) => !/^GIT_/iu.test(key)),
-    ),
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_NO_LAZY_FETCH: '1',
-    GIT_TERMINAL_PROMPT: '0',
-  };
+  const env = workGitEnvironment(input.environment);
   async function git(cwd: string, ...args: string[]) {
     return run(input, cwd, args);
   }

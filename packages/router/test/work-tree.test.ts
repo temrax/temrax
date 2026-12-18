@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  copyFileSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { after, describe } from 'node:test';
 import { runWorkTurn } from '../src/work/turn.ts';
@@ -11,6 +18,29 @@ after(removeWorkFixtures);
 describe('Saving worker changes', { concurrency: 2 }, () => {
   test('one tool commit includes new and deleted files through both hooks', async () => {
     const f = workFixture();
+    const lookup = join(f.root, 'hook-lookup');
+    if (process.platform === 'win32') {
+      copyFileSync(process.execPath, join(f.tree, 'node.exe'));
+      appendFileSync(join(f.main, '.git', 'info', 'exclude'), '\nnode.exe\n');
+      const hook = join(f.main, '.githooks', 'pre-commit');
+      const script = join(f.main, '.githooks', 'lookup.cjs');
+      const trace = join(f.main, '.githooks', 'trace');
+      writeFileSync(
+        script,
+        [
+          "const { spawnSync } = require('node:child_process');",
+          "const { appendFileSync } = require('node:fs');",
+          "const run = spawnSync('node', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' });",
+          'if (run.status !== 0) process.exit(1);',
+          `appendFileSync(${JSON.stringify(lookup)}, run.stdout.trim() + '\\n');`,
+          `appendFileSync(${JSON.stringify(trace)}, 'pre-commit\\n');`,
+        ].join('\n') + '\n',
+      );
+      writeFileSync(
+        hook,
+        `#!/bin/sh\n"${process.execPath.replaceAll('\\', '/')}" "${script.replaceAll('\\', '/')}"\n`,
+      );
+    }
     f.onStart = () => {
       rmSync(join(f.tree, 'original'));
       writeFileSync(join(f.tree, 'new file'), 'after');
@@ -21,6 +51,14 @@ describe('Saving worker changes', { concurrency: 2 }, () => {
     assert.equal(result.head, f.git('rev-parse', 'HEAD'));
     assert.equal(f.git('rev-parse', 'HEAD^'), f.base);
     assert.equal(f.git('ls-tree', '--name-only', 'HEAD'), 'new file');
+    if (process.platform === 'win32')
+      assert.deepEqual(
+        readFileSync(lookup, 'utf8')
+          .trim()
+          .split(/\r?\n/u)
+          .map((path) => path.toLowerCase()),
+        [process.execPath.toLowerCase()],
+      );
     assert.deepEqual(
       readFileSync(join(f.main, '.githooks', 'trace'), 'utf8')
         .trim()
