@@ -103,6 +103,10 @@ test('SessionStart uses only the registered main checkout and refuses unknown an
   writeFileSync(planted, '#!/bin/sh\n: > ../unexpected\n', { mode: 0o755 });
   run(worktree, '--antigravity-hook');
   run(repository, '--antigravity-hook');
+  // Run the real bootstrap with the same mixed-case environment as the recorder.
+  cpSync(BOOTSTRAP, path.join(repository, 'scripts', 'bootstrap-hooks.ts'));
+  run(worktree, 'Git hooks verified.');
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(repository, '.githooks')));
   script(root, canary);
   run(root, warning);
   const bare = path.join(root, 'bare.git'),

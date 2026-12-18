@@ -135,6 +135,51 @@ for (const name of names)
       assert.equal(realpathSync.native(file), realpathSync.native(process.execPath));
   });
 
+test('a direct history scan filters every spelling of the Git search path', (t) => {
+  const s = sandbox(t);
+  const local = path.join(s.repository, 'tools');
+  mkdirSync(local);
+  const git = path.join(local, fileName('git'));
+  if (windows) copyFileSync(process.execPath, git);
+  else writeFileSync(git, '#!/bin/sh\n: > "$MARKER"\nexit 0\n', { mode: 0o755 });
+  const marker = path.join(s.root, 'unexpected');
+  const commit = (text: string) => {
+    s.write('sample.txt', text + '\n');
+    assert.equal(s.git(['add', '--', 'sample.txt']).status, 0);
+    assert.equal(s.git(['commit', '-qm', 'Sample']).status, 0);
+  };
+  commit('ordinary text');
+  const scan = (first: string) => {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(HOOKS_FOLDER, 'temrax-hook.ts'), 'scan-history', 'HEAD'],
+      {
+        cwd: s.repository,
+        windowsHide: true,
+        encoding: 'utf8',
+        env: {
+          ...s.env,
+          MARKER: marker,
+          Path: local,
+          pAtH: local,
+          PATH: [first, process.env.PATH].join(path.delimiter),
+        },
+      },
+    );
+    assert.equal(existsSync(marker), false);
+    return result;
+  };
+  const clean = scan(local);
+  assert.equal(clean.status, 0, clean.stderr);
+  commit('token = ' + fakeGithubToken());
+  commit('removed');
+  for (const first of ['tools', local]) {
+    const result = scan(first);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /gitleaks rule github-pat \[Z0\]/);
+  }
+});
+
 for (const secret of [false, true])
   test('the hook and workflow scans use host defaults, fixture present: ' + secret, (t) => {
     const s = sandbox(t);
