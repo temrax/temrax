@@ -1,6 +1,6 @@
 {
   "name": "@temrax/supervisor",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -49,11 +49,11 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.9.0"
+    "@temrax/core": "workspace:0.10.0"
   },
   "optionalDependencies": {
-    "@temrax/keeper-darwin-arm64": "workspace:0.9.0",
-    "@temrax/keeper-darwin-x64": "workspace:0.9.0",
-    "@temrax/keeper-win32-x64": "workspace:0.9.0"
+    "@temrax/keeper-darwin-arm64": "workspace:0.10.0",
+    "@temrax/keeper-darwin-x64": "workspace:0.10.0",
+    "@temrax/keeper-win32-x64": "workspace:0.10.0"
   }
 }

@@ -10,42 +10,44 @@ Temrax is still before 1.0. The [acceptance standard](docs/architecture/adr/0015
 
 ## Installation
 
-The short path below belongs to this development build. For the published CLI see
-[the 0.9.0 instructions](https://github.com/temrax/temrax/blob/v0.9.0/README.md#installation).
-Use Node.js 24.12 or a later 24.x, or Node.js 26.x, Git and a signed-in GitHub CLI.
+These instructions use [Temrax 0.10.0][release]. If you already use 0.9.0,
+follow the [0.9.0 instructions](https://github.com/temrax/temrax/blob/v0.9.0/README.md#installation)
+until you upgrade. Use Node.js 24.x from 24.12.0 or 26.x, Git and a signed-in
+GitHub CLI. Install Git and GitHub CLI in their standard locations.
 
 ## First pull request
 
-Start with an existing GitHub project on its current `main` branch. This example uses
-Vitest, an npm version 3 lockfile and an unprotected default branch you can update.
-Start from the trusted project root. With a distribution that includes this build,
-`npx temrax init` installs and runs the tool in npm's cache if there is no project
-copy. Check the package name and version at the npm prompt. The published 0.9.0
-build still requires the [previous delivery commands](https://github.com/temrax/temrax/blob/v0.9.0/README.md#first-pull-request).
-If your trusted installation is already on PATH, run
+Start in the trusted root of an existing GitHub project on its current `main`.
+This example uses Vitest, an npm version 3 lockfile and an unprotected default
+branch you can update. Run
 
 ```sh
-temrax init
+npx temrax@0.10.0 init
 ```
 
-Setup checks the project, GitHub access and process supervision. It writes the
-instructions for Codex and [Antigravity](https://antigravity.google/docs/rules/)
+Check the package name and version at the npm prompt. Setup detects the stack
+and available clients, then checks GitHub access and process supervision.
+It writes instructions for Codex and [Antigravity](https://antigravity.google/docs/rules/)
 in `AGENTS.md`. Claude Code imports them through `CLAUDE.md` and gets local read
 restrictions. Setup preserves existing instructions and stops on conflicting settings.
-New single-user projects require verification and the gate. Use Git and GitHub CLI
-from their standard installation locations. On a blocked launcher, run [doctor][doctor].
+New single-user projects require verification and the gate. If the launcher
+check fails, run [doctor][doctor].
 
-Open the project in your client and give it the task, for example
-“Commit the setup on main, then fix the empty-cart total and deliver the change.”
+Open the project in your client and give it a task such as
+“Check the setup and push those files to main. Then fix the empty-cart total,
+test it and deliver the change.”
 
-The agent uses an external Temrax installation and obtains any required reviews.
-It installs locked Node tools in a new worktree. For Python it creates a trusted
-external environment with `venv --copies`, installs pytest and the project's dependencies,
-then activates it. Verification hashes a regular interpreter file and refuses symlinks.
-An explicit `TEMRAX_PYTHON` takes precedence over the active environment. It runs `temrax deliver` on the pushed branch. Temrax finds
-the one ready pull request on that branch, verifies the checked-out commit and
-passes the evidence to the gate. Only the checked head can land. A moved base
-requires a fresh check. On `update_unconfirmed`, inspect GitHub before writing again.
+The agent installs locked dependencies in a clean checkout, obtains any required
+reviews and runs [`temrax deliver`](packages/cli/README.md#temrax-deliver)
+from a trusted installation outside the project. It can use
+`npx temrax@0.10.0 deliver` when the project has no local copy.
+Temrax finds the ready pull request, verifies the pushed commit and passes the
+result to the gate. A moved base requires a fresh check. On `update_unconfirmed`,
+inspect GitHub before writing again.
+
+For Python, the agent creates a trusted external environment with `venv --copies`,
+installs pytest and the project's dependencies there and activates it. Verification
+requires a regular interpreter file. An explicit `TEMRAX_PYTHON` takes precedence.
 
 See [compatibility](docs/delivery/compatibility.md) for the expert commands,
 [the Node adapter](packages/stack-node/README.md#static-checks) for lockfile support
@@ -55,26 +57,41 @@ and [the CLI manual][cli] for team delivery and diagnostics.
 
 The [release evidence][environments] distinguishes process supervision from a complete installation. Check the [remaining gaps][gaps] before choosing a host.
 
-| Runtime or platform                                                      | Evidence for 0.9.0                                                                                                                                                                          |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Node.js](packages/cli/package.json)                                     | [24.x from 24.12.0 and 26.x][environments]                                                                                                                                                  |
-| [Windows x64][environments]                                              | [Supervision on Windows 11 and Server 2025][environments]. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full Windows qualification open][gaps]. |
-| [Linux x64][environments]                                                | [Supervision in CI][environments]. [No live client review on native Linux][router-gaps].                                                                                                    |
-| [WSL2][environments]                                                     | [Supervision with Windows interop disabled][environments] and [a live review on the WSL launcher][probes].                                                                                  |
-| [Linux arm64 and Linux containers][environments]                         | [Implemented, unqualified][environments]                                                                                                                                                    |
-| [Windows arm64, WSL1, WSL2 with interop enabled and macOS][environments] | [Refused before reservation][environments]                                                                                                                                                  |
+| Runtime or platform                               | Evidence for 0.10.0                                                                                                                                                 |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Node.js](packages/cli/package.json)              | [24.x from 24.12.0 and 26.x][environments]                                                                                                                          |
+| Windows x64                                       | Supervision on Windows 11 and Server 2025. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full qualification open][gaps]. |
+| Linux x64                                         | Supervision in CI. The supervisor includes a static helper. [Live client review remains open][router-gaps].                                                         |
+| WSL2 x64                                          | Supervision with Windows interop disabled and [a live review on the WSL launcher][probes].                                                                          |
+| Linux arm64 and Linux containers                  | [Implemented, unqualified][gaps].                                                                                                                                   |
+| macOS 26                                          | [Hosted process proof](docs/delivery/macos-process-proof.md). Apple Silicon is the target, Intel is best effort. Neither is qualified.                              |
+| Windows arm64, WSL1 and WSL2 with interop enabled | [Unsupported][gaps].                                                                                                                                                |
 
-For each enabled [review channel][channels], the table lists its [billing routes][billing] and operations. The [read-profile probes][clients] qualify only the listed client versions and launchers on the [tested host](docs/delivery/router-evidence.md#client-qualification).
+macOS needs a logged-in desktop and two undocumented kernel interfaces. The
+[hosted runners](docs/delivery/macos-process-proof.md#limits) used administrator
+accounts with system integrity protection disabled. A standard account with
+protection enabled and the previous major macOS version remain untested.
 
-| Channel                         | Route and operations                                                                                   | Tested client and launcher                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| [`openai-agents-api`][channels] | [`api-first`][billing] for [`review` and `role`][channels]                                             | [Direct API, no CLI](docs/delivery/self-hosting.md#cost-bound-from-reported-usage) |
-| [`claude-cli`][channels]        | [`api-first` or `subscription-only`][probes] for [`review`][channels]                                  | [2.1.322, Windows native][clients]                                                 |
-| [`codex-cli`][channels]         | [`subscription-only`][probes] or a [billing switch from `api-first`][billing] for [`review`][channels] | [0.167.1, Windows native and WSL2][clients]                                        |
+### Review channels
 
-Google review remains [disabled and unqualified in this project][gaps]. [Review profile selection](packages/cli/README.md#temrax-review) checks eligibility before a call.
+The [router][channels] supports these channels. Each project selects its own
+profiles and data permissions. See [billing and fallback][billing] for the
+conditions on switching from API to subscription.
 
-The [library tests][router-gaps] cover restricted `qa` writes on [`claude-cli`][channels]. [`temrax route`][route] refuses `qa`. The [release limits](CHANGELOG.md#non-promises) explain what opting into `non-strict` reading means for data protection.
+| Channel             | Billing             | Operations   |
+| ------------------- | ------------------- | ------------ |
+| `openai-agents-api` | API                 | Review, role |
+| `gemini-api`        | API                 | Review       |
+| `agy-cli`           | Subscription        | Review       |
+| `codex-cli`         | Subscription        | Review       |
+| `claude-cli`        | API or subscription | Review, QA   |
+
+In [this repository](temrax.config.json) OpenAI reviews changes by Claude Code
+and Antigravity. Google reviews changes by Codex. [Profile selection](packages/cli/README.md#temrax-review)
+checks eligibility before a call. [Client qualification][clients] applies to
+the recorded launcher and version. The [Windows writing probes](docs/delivery/router-evidence.md#writing-probes)
+cover specific file operations. See the [release limits](CHANGELOG.md#non-promises)
+and [remaining gaps][gaps] before choosing a read profile.
 
 ## Component maturity
 
@@ -93,12 +110,12 @@ Single-user deliveries take their scope from the repository and their order from
 
 ### Other evidence from this repository
 
-| Component                                     | What the evidence shows                                                                                                                                                                                                     |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                |
-| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.9.0](CHANGELOG.md#packages). |
-| Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                 |
-| Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                            |
+| Component                                     | What the evidence shows                                                                                                                                                                                                      |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                 |
+| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.10.0](CHANGELOG.md#packages). |
+| Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                  |
+| Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                             |
 
 ## Development
 
@@ -117,7 +134,7 @@ The [product requirements](docs/requirements/prod.md) exclude these guarantees f
 - Compliance with rules expressed only in text
 - Superiority over other methods
 
-[release]: CHANGELOG.md#090
+[release]: CHANGELOG.md#0100
 [environments]: CHANGELOG.md#qualified-environments
 [gaps]: CHANGELOG.md#gaps
 [cli]: packages/cli/README.md
