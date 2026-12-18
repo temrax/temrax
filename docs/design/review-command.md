@@ -45,20 +45,21 @@ The command numbers the rounds of each role on a pull request, per record kind, 
 - The newest record of the role is effective for the pull request now (`verdictValidity`): no job
   runs. The command answers `current` with that record's outcome, so a rerun on the same pair never
   opens a round.
-- The newest record is stale: round n + 1, by the same role, on the new pair. A round above
-  `review.rounds` is `rounds_exhausted`, a domain block without a job.
+- A stale record opens round n + 1 with the same role. Each record gets its own number.
+  The highest number decides and duplicate numbers still conflict.
 
-The scope of round n + 1 is the view items of the stale record's delta paths, or every changed item
-when none of them is in the new view. A round below the last also takes every changed item; the last
-round (`n + 1 = review.rounds`) takes the delta alone when `review.shortCheck` is set, and the delta
-and every changed item when it is not. The scope is bound as the request's required items, and a fixed
-English block that names the round, the round limit and the scope items is appended to the caller's
-prompt, so the bound request names what to review.
+`review.rounds` limits the first head and each subsequent change of head in record order.
+A return to a previous head counts again. A simultaneous move of head and base costs one head.
+A refresh on the same head costs none. Exceeding the limit gives `rounds_exhausted` without a job.
+
+A follow-up takes the items of the delta paths and every changed item in the new view.
+On the last allowed head, `review.shortCheck` narrows that scope to the delta items when any
+are available. The bound prompt names the record number, head limit and required items.
 
 The plan of a round to review names its round, its scope (sorted view items), its delta and whether
 it is a short check. The delta is the stale record's delta paths as paths, sorted and without
 duplicates, whether or not they are in the new view; it is empty in round 1. A round is a short check
-only when its scope is the delta's own view items: the last round under `review.shortCheck` that
+only when its scope is the delta's own view items: a review on the last allowed head under `review.shortCheck` that
 falls back to every changed item, because none of the delta paths is in the new view, is no short
 check, so the reviewer is never told to review only the fixes while the scope holds every change.
 
@@ -205,7 +206,7 @@ adapter exactly as for `temrax gate`, through one composition both commands shar
 reports (`localReportStore`), and GitHub is only read.
 
 The platform's base is the tip of the base branch now, which the head need not contain: the merge
-queue does not ask for it. The reviewed pair is therefore the merge base of the tip and the head,
+queue does not ask for it. The initial pair is the merge base of the tip and the head,
 then the head, which is exactly what the pull request introduces. The view, the assignment, the job
 and the record's binding use that pair. Validity is judged as the gate judges it, against the tip
 and the head, so a record stays effective while the base branch changes no path of its view.
@@ -213,10 +214,16 @@ and the head, so a record stays effective while the base branch changes no path 
 Both subcommands first check the newest record under the [provider release](config-v6-provider-data.md)
 at the tip. A change outside that record's view leaves it effective even when the global planning
 view includes the path. A missing release for the provider and operation blocks planning with
-`view_refused`. When a new round is needed and the base branch changed a path of the planning view
-since the merge base, both subcommands refuse before any job with `base_moved_in_view` (exit 3).
-The base branch is then merged first. Two
-commits without a common ancestor refuse `no_merge_base`; commits missing from the records
+`view_refused`. If a new job needs a path that moved on the base since the merge base, both
+commands refuse with `base_moved_in_view` before starting it (exit 3).
+
+There is one exception. When the newest record for this role went stale because the base
+moved in its view and the head is unchanged, compare the files changed on each side since
+the merge base. Only disjoint changes allow a fresh review. Read the view again and bind the
+job and new record to the current tip and the unchanged head. The old verdict stays stale.
+The pull request scope for QA still starts at the merge base.
+
+Two commits without a common ancestor refuse `no_merge_base`; commits missing from the records
 repository refuse `git_failed`. With the local adapter nothing changes: its pair is the request's
 base and head.
 

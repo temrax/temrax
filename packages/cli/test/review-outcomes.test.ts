@@ -50,7 +50,9 @@ test(
     const calls = reviewCalls(pull.stub);
     assert.equal(calls.length, 1);
     assert.ok(
-      calls[0]!.input.includes('Role: code-review. Round 1 of 2. This is the first review'),
+      calls[0]!.input.includes(
+        'Role: code-review. Round 1. Head limit 2. This is the first review',
+      ),
     );
 
     // The same pair again: the verdict is effective, no job runs and the report repeats.
@@ -89,7 +91,7 @@ test(
     assert.equal((line.record as { round: number }).round, 2);
     const calls = reviewCalls(pull.stub);
     assert.equal(calls.length, 2);
-    assert.ok(calls[1]!.input.includes('Round 2 of 2. This is a short check'));
+    assert.ok(calls[1]!.input.includes('Round 2. Head limit 2. This is a short check'));
     assert.ok(calls[1]!.input.includes('Delta paths:\n- example.ts\n'));
     const verdicts = stored(pull, 'refs/temrax/verdicts', 'verdict');
     assert.deepEqual(verdicts.map((verdict) => verdict.binding.assignment.round).sort(), [1, 2]);

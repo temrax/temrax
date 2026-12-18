@@ -1,7 +1,7 @@
 // `temrax review --vcs github` without a helper or a client executable: GitHub answers with recorded
 // answers through the host's seam, Git's object read runs as a plain child process, and the
 // Responses API answers through a stub transport. Records and reports stay in the local records
-// repository, a working repository as Temrax's own main folder is. The reviewed pair is the merge
+// repository, a working repository as Temrax's own main folder is. The initial pair is the merge
 // base of the platform's base tip and the head, then the head; the gate's validity rule judges the
 // record against the tip. Repositories, records, accounts and keys are invented.
 import assert from 'node:assert/strict';
@@ -386,7 +386,7 @@ async function gateJudgement(p: Platform, host: Host) {
   return gate.judgement;
 }
 
-test('a verdict survives unrelated base edits and goes stale when a direct dependency changes', async (t) => {
+test('two changes to a dependency require fresh verdicts for the same head and only the latest counts', async (t) => {
   const config = {
     ...CONFIG,
     review: { ...CONFIG.review, required: [{ role: 'code-review', paths: 'repository' }] },
@@ -417,13 +417,93 @@ test('a verdict survives unrelated base edits and goes stale when a direct depen
   assert.deepEqual(validity.reasons, [
     { code: 'base_moved_in_view', paths: ['packages/b/src/y.ts'] },
   ]);
-  assert.equal(await run(p.args('status'), p.host), EXIT.refused);
-  assert.equal(p.last().refusal, 'base_moved_in_view');
   const stale = await gateJudgement(p, p.host);
   assert.ok(
     stale.reasons.some((reason) => reason.code === 'record_stale' && reason.record === digest),
   );
-  assert.equal(p.api.requests, 1);
+  let prior = digest;
+  for (const round of [2, 3]) {
+    if (round === 3) p.tip = p.commitOn(p.tip, { 'packages/b/src/y.ts': 'export const y = 5;\n' });
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, []);
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.equal(p.last().reviewBase, p.tip);
+    assert.equal(p.last().plan.round, round);
+    assert.deepEqual(p.last().plan.delta, ['packages/b/src/y.ts']);
+    assert.deepEqual(p.last().plan.scope, [
+      'base:packages/a/src/x.ts',
+      'base:packages/b/src/y.ts',
+      'candidate:packages/a/src/x.ts',
+      'candidate:packages/b/src/y.ts',
+    ]);
+    assert.equal(p.api.requests, round - 1);
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+    const current = p.last().record;
+    assert.equal(current.round, round);
+    assert.notEqual(current.digest, prior);
+    const { binding } = p.verdicts().find((v) => v.binding.assignment.round === round)!;
+    assert.equal(binding.base, p.tip);
+    assert.equal(binding.head, p.head);
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [current.digest]);
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.equal(p.last().reviewBase, p.tip);
+    assert.equal(p.last().plan.status, 'current');
+    prior = current.digest;
+  }
+
+  // Even a byte-identical patch on a different commit cannot reuse this refresh.
+  const interim = p.commitOn(p.head, { 'packages/a/src/x.ts': 'export const x = 2;\n' });
+  p.head = p.commitOn(interim, {
+    'packages/a/src/x.ts': "import { y } from '@temrax/b';\nexport const x = y;\n",
+  });
+  const mismatch = await gateJudgement(p, p.host);
+  assert.deepEqual(mismatch.counted.verdicts, []);
+  assert.ok(mismatch.reasons.some((r) => r.code === 'record_stale' && r.record === prior));
+  assert.equal(await run(p.args('run'), p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'base_moved_in_view');
+  assert.equal(p.api.requests, 3);
+
+  // Including a moved base in a new head costs the second head, even after three records.
+  for (const [value, expected] of [
+    [6, EXIT.passed],
+    [7, EXIT.domainBlocked],
+  ] as const) {
+    p.tip = p.commitOn(p.tip, { 'packages/b/src/y.ts': 'export const y = ' + value + ';\n' });
+    p.head = p.commitOn(p.tip, {
+      'packages/a/src/x.ts':
+        "import { y } from '@temrax/b';\nexport const x = y + " + value + ';\n',
+    });
+    const last = p.verdicts().find((v) => v.binding.assignment.round === (value === 6 ? 3 : 4))!;
+    const both = await p.validity(last);
+    assert.equal(both.status, 'stale');
+    assert.deepEqual(
+      both.reasons.map((r) => r.code),
+      ['head_changed', 'base_moved_in_view'],
+    );
+    assert.equal(await run(p.args('run'), p.host), expected);
+    if (expected === EXIT.passed) assert.equal(p.last().record.round, 4);
+    else assert.equal(p.last().reason.code, 'rounds_exhausted');
+    assert.equal(p.api.requests, 4);
+  }
+});
+
+test('disjoint base movement cannot start the first review or refresh a changed head', async (t) => {
+  const p = onPlatform(t);
+  p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 1;\n' });
+  p.head = p.commitOn(p.tip, { 'example.ts': 'export const example = 2;\n' });
+  const moved = p.commitOn(p.tip, { 'other.ts': 'export const other = 3;\n' });
+  const base = p.tip;
+  p.tip = moved;
+  for (const previous of [false, true]) {
+    if (previous) {
+      p.tip = base;
+      assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+      p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 6;\n' });
+      p.tip = moved;
+    }
+    assert.equal(await run(p.args('run'), p.host), EXIT.refused);
+    assert.equal(p.last().refusal, 'base_moved_in_view');
+    assert.equal(p.api.requests, previous ? 1 : 0);
+  }
 });
 
 test('team review requires CI, the attesting login at report and reuse, and an attested first role', async (t) => {
@@ -701,6 +781,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
     },
   };
   const p = onPlatform(t, config);
+  const prompts: string[] = [];
   const calls: string[] = [];
   const unavailable = new Set<string>();
   const host: Host = {
@@ -717,6 +798,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
       const level = request.generationConfig.thinkingConfig.thinkingLevel;
       calls.push((count ? 'count ' : 'review ') + level);
       if (count) return Response.json({ totalTokens: 80 });
+      prompts.push(request.contents[0].parts[0].text);
       if (unavailable.has(level))
         return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503 });
       return Response.json({
@@ -751,7 +833,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
     }
     return run(args, host);
   };
-  return { p, config, calls, unavailable, check };
+  return { p, config, calls, unavailable, check, prompts };
 }
 
 const author = { kind: 'author', family: 'claude', model: MODEL };
@@ -873,4 +955,46 @@ test('selection oracle: no eligible profile and a later head are distinct decisi
   assert.equal(await check('run', 'low', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
   assert.deepEqual(calls, ['count HIGH', 'review HIGH', 'count LOW', 'review LOW']);
   assert.equal(p.verdicts().length, 2);
+});
+
+test('a refresh sends only visible PR paths and assigns QA only to authored changes', async (t) => {
+  // The first reviewer can read both authored files. The refresh uses the same role
+  // with a narrower release. Only the unrelated base file belongs in the short delta.
+  const { p, config, check, prompts } = selection(t);
+  const base = {
+    ...config,
+    schemaVersion: 8,
+    review: { ...config.review, rounds: 1, shortCheck: true },
+    qa: {
+      required: [
+        { role: 'qa-authored', paths: ['example.ts'] },
+        { role: 'qa-base', paths: ['other.ts'] },
+      ],
+    },
+  };
+  p.tip = p.commitOn(p.tip, {
+    'temrax.config.json': JSON.stringify(base),
+    'other.ts': 'export const other = 1;\n',
+  });
+  p.head = p.commitOn(p.tip, {
+    'example.ts': 'export const example = 2;\n',
+    'unused/private.ts': 'export const hidden = 2;\n',
+  });
+  assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+  p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
+  assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(prompts.length, 1);
+  const [brief] = prompts;
+  assert.ok(brief);
+  assert.match(brief, /The head is unchanged\./u);
+  assert.match(brief, /Other differences are changes on the base branch\./u);
+  assert.deepEqual(
+    brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
+    '["example.ts"]',
+  );
+  assert.ok(!brief.includes('unused/private.ts'));
+  assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
+  assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
+  assert.equal(brief.split('No current QA plan.').length - 1, 1);
+  assert.ok(!brief.includes('qa-base'));
 });
