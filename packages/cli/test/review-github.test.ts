@@ -781,6 +781,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
     },
   };
   const p = onPlatform(t, config);
+  const prompts: string[] = [];
   const calls: string[] = [];
   const unavailable = new Set<string>();
   const host: Host = {
@@ -797,6 +798,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
       const level = request.generationConfig.thinkingConfig.thinkingLevel;
       calls.push((count ? 'count ' : 'review ') + level);
       if (count) return Response.json({ totalTokens: 80 });
+      prompts.push(request.contents[0].parts[0].text);
       if (unavailable.has(level))
         return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503 });
       return Response.json({
@@ -831,7 +833,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
     }
     return run(args, host);
   };
-  return { p, config, calls, unavailable, check };
+  return { p, config, calls, unavailable, check, prompts };
 }
 
 const author = { kind: 'author', family: 'claude', model: MODEL };
@@ -953,4 +955,46 @@ test('selection oracle: no eligible profile and a later head are distinct decisi
   assert.equal(await check('run', 'low', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
   assert.deepEqual(calls, ['count HIGH', 'review HIGH', 'count LOW', 'review LOW']);
   assert.equal(p.verdicts().length, 2);
+});
+
+test('a refresh sends only visible PR paths and assigns QA only to authored changes', async (t) => {
+  // The first reviewer can read both authored files. The refresh uses the same role
+  // with a narrower release. Only the unrelated base file belongs in the short delta.
+  const { p, config, check, prompts } = selection(t);
+  const base = {
+    ...config,
+    schemaVersion: 8,
+    review: { ...config.review, rounds: 1, shortCheck: true },
+    qa: {
+      required: [
+        { role: 'qa-authored', paths: ['example.ts'] },
+        { role: 'qa-base', paths: ['other.ts'] },
+      ],
+    },
+  };
+  p.tip = p.commitOn(p.tip, {
+    'temrax.config.json': JSON.stringify(base),
+    'other.ts': 'export const other = 1;\n',
+  });
+  p.head = p.commitOn(p.tip, {
+    'example.ts': 'export const example = 2;\n',
+    'unused/private.ts': 'export const hidden = 2;\n',
+  });
+  assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+  p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
+  assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(prompts.length, 1);
+  const [brief] = prompts;
+  assert.ok(brief);
+  assert.match(brief, /The head is unchanged\./u);
+  assert.match(brief, /Other differences are changes on the base branch\./u);
+  assert.deepEqual(
+    brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
+    '["example.ts"]',
+  );
+  assert.ok(!brief.includes('unused/private.ts'));
+  assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
+  assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
+  assert.equal(brief.split('No current QA plan.').length - 1, 1);
+  assert.ok(!brief.includes('qa-base'));
 });
