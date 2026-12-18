@@ -23,6 +23,7 @@ type Read = (url: string) => Promise<Response>;
 const request: Read = (url) =>
   fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
 interface Version extends Manifest {
+  stub?: boolean;
   dist: {
     integrity: string;
     tarball: string;
@@ -111,10 +112,46 @@ export function checkPins(source: Manifest, packed: Manifest) {
 
 // Only the two optional keepers lack predecessors. Keep the old dependency
 // graph check intact by accounting for the new names separately.
-const keepers = new Set(['@temrax/keeper-darwin-arm64', '@temrax/keeper-darwin-x64']);
+// npm retained one public stub per name before the first macOS publication.
+// Pin the two observed archives so an ordinary prior version cannot qualify.
+const placeholders = new Map([
+  [
+    '@temrax/keeper-darwin-arm64',
+    'sha512-1/NB0QXE3pPpW9nvveZ34COw97Q6o6OnUnMTNNUZViOymWrIVtsksUsuat2TVWcLkQON/K18QtMd5a7s0EE65g==',
+  ],
+  [
+    '@temrax/keeper-darwin-x64',
+    'sha512-whMdPTLkq3Sm/aTOBSUTlFfAIq3r10Cvt/gpjj4XvfPCwSIK+I8T/k2bPrUOqBhgOJNvn4mUKOl9XY+C4sozOg==',
+  ],
+]);
+const keepers = new Set(placeholders.keys());
 const firstVersion = '0.10.0';
 const byHand = (v: Version) =>
   v._npmUser?.trustedPublisher === undefined && v.dist.attestations?.provenance === undefined;
+
+function firstKeeperRecord(record: PackageRecord, entry: Version) {
+  if (entry.version !== firstVersion || entry.stub !== undefined || !byHand(entry)) return false;
+  const versions = Object.keys(record.versions);
+  if (versions.length === 1) return true;
+  const stage = '0.0.0-stage';
+  const stub = record.versions[stage];
+  const integrity = placeholders.get(record.name);
+  return (
+    versions.length === 2 &&
+    integrity !== undefined &&
+    stub?.name === record.name &&
+    stub.version === stage &&
+    stub.stub === true &&
+    stub.dist.integrity === integrity &&
+    stub.dist.tarball ===
+      registry + record.name + '/-/' + record.name.split('/').at(-1) + '-' + stage + '.tgz' &&
+    stub.scripts === undefined &&
+    stub.bin === undefined &&
+    stub.dependencies === undefined &&
+    stub.optionalDependencies === undefined &&
+    stub.peerDependencies === undefined
+  );
+}
 
 function firstKeepers(set: readonly WorkspacePackage[], previous: string) {
   if (!set.some((p) => p.manifest.version === firstVersion)) return new Set<string>();
@@ -160,8 +197,7 @@ async function firstPublication(
       entry.name === name &&
       entry.version === version &&
       record['dist-tags'].latest === version &&
-      Object.keys(record.versions).length === 1 &&
-      byHand(entry),
+      firstKeeperRecord(record, entry),
     'name already present or unexpected first publication for ' + name,
   );
   checkPins(source, entry);
@@ -278,9 +314,10 @@ async function checkVersion(read: Read, source: Manifest, row: Row, first: Reado
     );
     throw new Delayed('latest pending');
   }
-  if (first.has(row.name) && byHand(entry) && Object.keys(record.versions).length === 1)
+  if (first.has(row.name)) {
+    assert(firstKeeperRecord(record, entry), 'unexpected first publication for ' + row.name);
     row.manualWithoutProvenance = true;
-  else if (!trusted(entry)) row.issue = 'trusted provenance missing';
+  } else if (!trusted(entry)) row.issue = 'trusted provenance missing';
 }
 
 export function older(left: string, right: string) {
