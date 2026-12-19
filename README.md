@@ -149,6 +149,8 @@ The [product requirements](docs/requirements/prod.md) exclude these guarantees f
 
 ## Decisions, requirements and evidence
 
+The [guarantee table](docs/delivery/guarantees.md) explains which checks a green delivery covers. Read the [open gaps for 1.0](docs/delivery/gaps.md) for limits on team approvals, client isolation and platform evidence.
+
 The [architecture register](docs/architecture/README.md) records design decisions. The [requirements register](docs/requirements/README.md) defines what each component must do. The [claims table](docs/requirements/claims.md) identifies the test or observation each claim needs, including the cases where a control must refuse an action.
 
 For bugs, questions and proposals, see [Contributing](CONTRIBUTING.md). Report suspected vulnerabilities through the [private reporting channel](SECURITY.md).

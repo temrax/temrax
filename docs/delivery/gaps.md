@@ -1,0 +1,111 @@
+# Open gaps for the 1.0 target
+
+Read these limits alongside the [guarantees](guarantees.md). The
+[release notes](../../CHANGELOG.md) describe each published version.
+
+## Qualification
+
+- **Fresh installation.** The packaged checks and [assisted trials](client-runs.md)
+  cover different steps. Full fresh-host runs are pending. For each client and
+  platform, record the commands the user typed, active user time, interventions
+  per delivery, elapsed time to the first verified merge, median time from ready
+  to merge and cost per verified delivery. Separate agent build time from active
+  user time. Compare the delivered result with the original order.
+- **Windows.** Application control can deny the runtime. An installation check
+  cannot establish behavior under every policy. Windows arm64 is unsupported.
+  An x64 runtime under emulation may still start without a refusal.
+- **Linux and WSL.** Native Linux lacks a live client review. Qualification of
+  arm64 and containers remains open. WSL1 and WSL2 with Windows interop enabled
+  are unsupported.
+- **Mac desktop.** Test the shipped package with a standard account and system
+  integrity protection enabled. Check quarantine, first launch and the visible
+  background notice separately. The previous major version also needs a measurement.
+  The two kernel interfaces are undocumented. Headless use is unsupported.
+- **Managed Macs.** At the start, record device enrollment and configuration
+  payload names only. If a profile controls Login Items, Gatekeeper or
+  notifications, label the background-notice result **managed Mac only**.
+  Keep the unmanaged desktop result open until measured separately. An unknown
+  policy or an empty system log cannot establish what the user saw.
+- **Client isolation.** The [Windows probes](router-evidence.md#writing-probes)
+  cover specific operations. Headless Antigravity reported completed search
+  and delegation tools without evidence of the destination. Browser denial and
+  session-start hook discovery remain unverified. Interactive apps and native
+  Linux and macOS need separate evidence. A case-insensitive file check on
+  Windows cannot establish the same behavior on macOS.
+
+## Team and review
+
+- **Live app merge (claim 12).** Both observed GitHub merge groups failed the
+  required gate. The exercise showed queue overlap and refusals. The app had no
+  verified baseline. Fixing the test project changes the commit covered by the
+  one-time approval. A listed person would have to confirm the new commit.
+  [Offline setup and rollback](github-team.md) cannot establish that first green
+  merge. Validate the approval and merge path before relying on it in a team.
+- **Administration.** The setup check can accept a required workflow fixed to
+  a commit. Check its source and update policy. If someone rewinds the record
+  store outside Temrax, a GitHub read failure can prevent detection of that rewind.
+- **Identity and configuration.** The author model declaration can use an
+  unrecognized alias in single-family mode. The core library accepts assignment
+  overrides that the CLI does not forward. Keep control of the host and its settings.
+- **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
+  at the merge base. It does not rebuild the plan under today's provider release
+  or reject omitted base files. Replan after restricting access. Keep QA inputs
+  within the permissions of every provider that could receive the plan in a review.
+  A file filter on the review checkout alone cannot protect text in the prompt.
+- **Owner display.** [Review labels](../design/review-command.md) support English
+  and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
+  covers verdicts and severity labels. Stored codes stay English. There is no
+  project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
+
+## Verification and local trust
+
+- Use trusted executables outside the checkout. Local callers can supply a Git
+  executable before provenance checks. Launcher checks read recorded install
+  integrity without rehashing the entire installed tool. Check the installation
+  independently if it may have changed.
+- Case listing can create `.temrax/reports/` before clean-tree admission. Check
+  that Git ignores generated reports or a later check can refuse a dirty tree.
+- A tracked link records its target text. Changes beyond the checkout could
+  escape a reuse check. Shipped commands do not supply reuse grants.
+- Copying excluded contents to an allowed path can expose those contents.
+  Release matching folds ASCII case and does not normalize Unicode. Check each
+  spelling before permitting transmission.
+
+## Routing and observations
+
+- Use strict confinement for isolation. A gate that rejects a non-strict verdict
+  cannot retroactively prevent reads during that job.
+- A zero spending limit can block the Claude Code adapter on subscription. Budget warnings
+  allow paid attempts beyond the threshold. A truncated probe error can retain a
+  path fragment locally. The Responses adapter follows redirects, so use a trusted
+  provider endpoint.
+- Library callers must check attachments against their recorded binding, restrict
+  inherited environment variables and avoid links in QA restore targets. Git
+  filters can hide encoding-only changes to protected files. A path without a
+  drive can prevent a Windows worker from starting. An unsupported route can
+  leave a partial workspace.
+- Local reports can retain sensitive field names, the first word of a merge
+  subject and parts of paths with spaces in optional free text. The observer's
+  Git calls on Windows assume trusted host settings and directories. Protect
+  local records even when no prompts or answers are retained.
+- Some internal readers accept duplicate fields, rounded numbers, byte-order
+  marks or invalid calendar dates. An oversized version can produce a generic
+  invalid-record gap. Some nested report fields are open and sub-millisecond
+  timing can be lost. Do not use hand-edited internal records as evidence.
+
+## Process and capacity limits
+
+- Keep the helper store and state directories private to one host. A same-user
+  write can race a helper hash check. A symlinked slot within the state folder
+  can let a failed launch release a worktree lock before end confirmation.
+  Linux and macOS process identities can look alike across hosts.
+- A writer outside a POSIX job can hold a pipe open past a deadline or abort.
+  The caller may wait with the slot occupied. A disappearing Linux process can
+  briefly make its record unreadable. On macOS, inspecting an interrupted
+  generation during recovery can retire a live service and leave its end unconfirmed.
+- On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
+  without a normal end receipt. A scanner holding a lock file can make slot
+  state temporarily unreadable.
+- A refused PostgreSQL container lease can leave a hold until recovery or
+  operator release. An interruption during acquisition can leave a database
+  and role behind. Check those resources before reusing the environment.

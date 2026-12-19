@@ -152,6 +152,11 @@ apply to these assignments. Distinct applicable QA records with the same write s
 conflict (`round_conflict`). The store reader rejects duplicate sequences before a review
 can choose a plan or a composed gate can count one.
 
+The QA view uses only files from the merge base. The order and path checks above do
+not rebuild a stored QA view under the current provider release or reject base omissions.
+After tightening a release, obtain a fresh plan. The [view checks](config-v6-provider-data.md#checking-stored-records-at-the-gate-and-in-review-m1s1d)
+for verdicts and other role results have a different scope.
+
 For the remaining assignments the round rules below apply.
 The gate evaluates reviews by the verdict line and the base's `review.fixLevels`, using the
 [same rule as the review command](review-command.md). It evaluates QA and role results by their

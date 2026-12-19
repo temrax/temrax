@@ -68,9 +68,9 @@ the release does not name for `review` gets no probe (`blocked`, with the refusa
 
 ### Checking stored records at the gate and in review (M1.S1d)
 
-The local, preliminary and queue gates and `review` rebuild each stored record's own pair under
-the release in the current base configuration. The candidate and the old base supply Git objects
-only. The provider is `profile.used.provider`, including after a switch. A verdict requires
+For verdicts and non-QA role results, the local, preliminary and queue gates and `review`
+rebuild the recorded pair under the release in the current base configuration. The candidate
+and the old base supply Git objects only. The provider is `profile.used.provider`, including after a switch. A verdict requires
 `review` and a role result requires its recorded operation. Without that release there is no
 authorized view to compare. Even a matching global hash cannot establish validity. The view read
 fails with `view_refused`, so the gate reports `validity_unknown` and review cannot plan a round.
@@ -80,6 +80,11 @@ The hash includes the view rules. A change to the released sides or provider exc
 changes touching a released path on either side give `base_moved_in_view`. Review checks an
 existing record before applying the global movement check for a new round. The gate still checks
 omitted mandatory content separately.
+
+A stored QA plan follows the [QA assignment checks](gate.md#the-judgement). Its input
+is the merge base alone. The gate compares the order and covered paths against the
+current merge base. It does not rebuild that QA view for a later provider policy or
+check its base omissions. Replan after narrowing what a provider may receive.
 
 Within one judgement the base configuration is fixed and has at most one release per provider.
 The gate keys cached views and failures by the recorded base and head, provider and operation.

@@ -28,11 +28,17 @@ Record normal completion only after the job's completion port delivers
 `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
 read failure or outstanding writer leaves completion unconfirmed. Persist a non-EOF read error before the helper exits. Persist the receipt atomically.
 
-**Helper loss.** Verify helper death by PID and birth time. Reopen the request's fixed job name.
-Only `ERROR_FILE_NOT_FOUND` counts as absence. On success, read the active count, terminate any
-remaining members through that handle and confirm zero before releasing it. Other errors leave
-cleanup unconfirmed. A recorded root must also be gone. Report crash cleanup separately from
-normal EOF and exit status. Assignment at birth and disabled breakaway bind ordinary descendants
+**Helper loss.** Verify helper death by PID and birth time. A recorded root must also be
+gone. The keeper owns the only lasting job handle. Its death closes that handle and
+triggers kill-on-close. Cleanup checks the fixed job name. In normal use the name is
+already gone (`ERROR_FILE_NOT_FOUND`). If a handle still exists, cleanup must reopen
+the job, terminate remaining members and confirm zero. Other errors leave the end
+unconfirmed.
+
+`crash-cleanup` relies on kill-on-close when the job is gone. It supplies neither
+a fresh zero count nor a normal exit and output receipt. A member finishing kernel
+cleanup can outlive that result even though it can no longer run user code.
+Assignment at birth and disabled breakaway bind ordinary descendants
 to this job. Before the helper binds its identity, a dead spawner's reservation may be retired
 by winning the same exclusive binding file as the helper. An already bound helper is rechecked.
 
