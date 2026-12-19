@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseExactJson } from '../ci/exact-json.ts';
-import { installedProblems } from '../release-install.ts';
+import { installedProblems, windowsPackages } from '../release-install.ts';
 import {
   pendingPackages,
   RELEASE_ROOTS,
@@ -431,22 +431,31 @@ export function install(packages: readonly PackedPackage[]) {
       );
       assert(result.status === 0, 'npm ' + command[0] + ' failed');
     }
-    const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8')) as {
-      packages: Record<string, { version: string; integrity: string; resolved: string }>;
-    };
-    for (const pkg of packages) {
-      const installed = lock.packages['node_modules/' + pkg.name];
-      assert(
-        installed &&
-          installed.version === pkg.version &&
-          installed.integrity === pkg.sha512 &&
-          installed.resolved.startsWith(registry),
-        'lock mismatch at ' + pkg.name,
-      );
-    }
-    assert.deepEqual(installedProblems(project, packages), [], 'installed contents differ');
+    checkRegistryInstall(project, packages);
     return 'Windows x64 install and npm ls passed';
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+}
+
+export function checkRegistryInstall(project: string, packages: readonly PackedPackage[]) {
+  const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8')) as {
+    packages: Record<string, { version: string; integrity: string; resolved: string }>;
+  };
+  for (const pkg of packages) {
+    const installed = lock.packages['node_modules/' + pkg.name];
+    assert(
+      installed &&
+        installed.version === pkg.version &&
+        installed.integrity === pkg.sha512 &&
+        installed.resolved.startsWith(registry),
+      'lock mismatch at ' + pkg.name,
+    );
+  }
+  // npm locks every target but installs only the applicable platform packages.
+  assert.deepEqual(
+    installedProblems(project, windowsPackages(packages).withKeeper),
+    [],
+    'installed contents differ',
+  );
 }

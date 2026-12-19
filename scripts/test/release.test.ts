@@ -7,6 +7,7 @@
 // name, version, digest and file below is invented unless it is read from this repository.
 import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { checkRegistryInstall } from '../release-check/registry.ts';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1827,6 +1828,53 @@ test('an install holds exactly the release packages, with the platform package e
     `${KEEPER}: missing keeper.py`,
     `${KEEPER}: missing runtime`,
   ]);
+});
+
+test('Windows keeps macOS entries in the registry lock but never on disk', (t) => {
+  const project = scratch(t);
+  const cli = packedEntry('temrax', 'sha512-cli');
+  const keepers = [
+    packedEntry('@temrax/keeper-darwin-arm64', 'sha512-arm'),
+    packedEntry('@temrax/keeper-darwin-x64', 'sha512-x64'),
+  ];
+  const packages = [cli, ...keepers];
+  const windows = packedEntry(KEEPER, 'sha512-win');
+  function lock(entries: PackedPackage[]) {
+    const rows = entries.map(({ name, version, sha512 }) => [
+      'node_modules/' + name,
+      { version, integrity: sha512, resolved: 'https://registry.npmjs.org/' + name },
+    ]);
+    writeFileSync(
+      join(project, 'package-lock.json'),
+      JSON.stringify({ packages: Object.fromEntries(rows) }),
+    );
+  }
+  function put({ name, version }: PackedPackage) {
+    const folder = join(project, 'node_modules', name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name, version }));
+    return folder;
+  }
+  put(cli);
+  lock(packages);
+  checkRegistryInstall(project, packages);
+  for (const mac of keepers) {
+    lock(packages.filter((p) => p !== mac));
+    assert.throws(() => checkRegistryInstall(project, packages), /lock mismatch/);
+    lock(packages.map((p) => (p === mac ? { ...p, sha512: 'sha512-wrong' } : p)));
+    assert.throws(() => checkRegistryInstall(project, packages), /lock mismatch/);
+    lock(packages);
+    const folder = put(mac);
+    assert.throws(() => checkRegistryInstall(project, packages), /installed contents differ/);
+    rmSync(folder, { recursive: true });
+  }
+  const full = [...packages, windows];
+  lock(full);
+  assert.throws(() => checkRegistryInstall(project, full), /installed contents differ/);
+  put(windows);
+  assert.throws(() => checkRegistryInstall(project, full), {
+    actual: [`${KEEPER}: missing keeper.py`, `${KEEPER}: missing runtime`],
+  });
 });
 
 // ---- Declarations of both compilers ----
