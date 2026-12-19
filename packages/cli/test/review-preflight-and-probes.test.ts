@@ -341,43 +341,45 @@ test(
   compiledToyOptions(),
   async (t) => {
     const base = reviewOnly('required');
-    const pull = await setup(t, 'VERDICT: APPROVE', {
-      config: { ...base, review: { ...base.review, acceptNonStrict: true } },
-    });
-    const option = ['--read-confinement', 'non-strict'];
-    assert.equal(await run(pull.args('run', option), pull.world.host), EXIT.refused);
-    assert.equal(pull.lastLine().refusal, 'config_refused');
-    assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
-    const { world } = pull;
-    assert.equal(
-      await run(
-        [
-          'route',
-          '--repository',
-          world.repository,
-          '--base',
-          world.base,
-          '--candidate',
-          world.candidate,
-          '--role',
-          'code-review',
-          '--prompt-file',
-          world.file('route.txt', PROMPT),
-          '--result',
-          join(world.root, 'route.json'),
-          '--git',
-          gitPath(),
-          '--route',
-          'subscription-only',
-          '--claude',
-          pull.stub.executable,
-          ...option,
-        ],
-        world.host,
-      ),
-      EXIT.refused,
-    );
-    assert.equal(pull.lastLine().refusal, 'config_refused');
-    assert.equal(pull.stub.calls().length, 0);
+    for (const config of [base, { ...base, review: { ...base.review, acceptNonStrict: true } }]) {
+      const pull = await setup(t, 'VERDICT: APPROVE', {
+        config,
+      });
+      const option = ['--read-confinement', 'non-strict'];
+      assert.equal(await run(pull.args('run', option), pull.world.host), EXIT.refused);
+      assert.equal(pull.lastLine().refusal, 'config_refused');
+      assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
+      const { world } = pull;
+      assert.equal(
+        await run(
+          [
+            'route',
+            '--repository',
+            world.repository,
+            '--base',
+            world.base,
+            '--candidate',
+            world.candidate,
+            '--role',
+            'code-review',
+            '--prompt-file',
+            world.file('route.txt', PROMPT),
+            '--result',
+            join(world.root, 'route.json'),
+            '--git',
+            gitPath(),
+            '--route',
+            'subscription-only',
+            '--claude',
+            pull.stub.executable,
+            ...option,
+          ],
+          world.host,
+        ),
+        EXIT.refused,
+      );
+      assert.equal(pull.lastLine().refusal, 'config_refused');
+      assert.equal(pull.stub.calls().length, 0);
+    }
   },
 );

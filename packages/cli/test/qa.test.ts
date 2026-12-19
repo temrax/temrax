@@ -691,7 +691,11 @@ for (const [name, release, permitted] of [
       const [plan] = await w.records();
       assert.ok(plan!.binding.view.paths.includes('docs/note.md'));
       await w.judge();
-      const provider = apiHost(w.world, () => 'VERDICT: APPROVE');
+      let reviews = 0;
+      const provider = apiHost(w.world, () => {
+        reviews++;
+        return 'VERDICT: APPROVE';
+      });
       const sent: string[] = [];
       const exit = await run(
         [
@@ -725,6 +729,7 @@ for (const [name, release, permitted] of [
         },
       );
       assert.equal(exit, 0, JSON.stringify(w.last()));
+      assert.equal(reviews, 1);
       assert.ok(sent.length > 0);
       for (const request of sent) {
         assert.ok(request.includes('QA plan for qa (evidence only)'));

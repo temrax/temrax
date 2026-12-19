@@ -1,5 +1,5 @@
-// Recorded operation lines and their refused twins. No Git repository, client or running
-// collector is required to emit. The ordinary file collector owns every journal write.
+// Recorded operation lines and their refused twins. With an explicit configuration, emission needs
+// no Git repository, client or running collector in single-user mode. The ordinary file collector owns every journal write.
 import assert from 'node:assert/strict';
 import {
   existsSync,

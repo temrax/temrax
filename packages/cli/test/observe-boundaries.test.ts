@@ -46,11 +46,19 @@ test('a checkout cannot supply a verification fact', async (t) => {
   const before = w.listing(repository);
   const refs = () => git(repository, null, 'for-each-ref', 'refs/temrax/');
   const initial = refs();
-  for (const root of [[], ['--root', repository], ['--root', join(repository, '.temrax')]]) {
+  const unrelated = join(w.repository, 'store');
+  mkdirSync(unrelated);
+  for (const root of [
+    [],
+    ['--root', repository],
+    ['--root', join(repository, '.temrax')],
+    ['--root', unrelated],
+  ]) {
     assert.equal(await run(['observe', ...base, ...root], w.host), 3);
     assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'root_inside_checkout');
     assert.deepEqual(w.listing(repository), before);
     assert.equal(refs(), initial);
+    assert.deepEqual(readdirSync(unrelated), []);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), event);
   }
   seed(store, event);
@@ -134,15 +142,14 @@ test('emit uses the default main ref and never writes below a checkout', async (
     join(repository, 'temrax.config.json'),
     JSON.stringify(config({ namespace: 'local-watch' })),
   );
-  const emit = (root: string) =>
+  const emit = (root?: string) =>
     run(
       [
         'observe',
         'emit',
         '--repository',
         repository,
-        '--root',
-        root,
+        ...(root ? ['--root', root] : []),
         '--kind',
         'intervention',
         '--class',
@@ -159,6 +166,8 @@ test('emit uses the default main ref and never writes below a checkout', async (
   const before = w.listing(repository);
   assert.equal(await emit(repository), 0);
   assert.equal(w.output.stderr, 'observe emit: root_inside_checkout\n');
+  assert.equal(await emit(), 0);
+  assert.equal(w.output.stderr, 'observe emit: root_inside_checkout\n'.repeat(2));
   assert.deepEqual(w.listing(repository), before);
   assert.equal(await emit(store), 0);
   assert.equal(existsSync(join(store, '.temrax', 'local-watch')), false);
@@ -168,4 +177,74 @@ test('emit uses the default main ref and never writes below a checkout', async (
   assert.equal(event.kind, 'intervention');
   assert.deepEqual(event.payload, { class: 'correction', count: 2 });
   assert.deepEqual(event.context, { delivery: 'TOY.1' });
+});
+
+for (const issue of ['missing-ref', 'invalid-config'] as const) {
+  test('observation never falls back to working files: ' + issue, async (t) => {
+    const w = makeWorld(t);
+    const { repository, store } = observed(w, config({ namespace: 'checkout-watch' }));
+    const main = issue === 'missing-ref' ? 'refs/heads/missing' : MAIN;
+    const file = join(repository, 'temrax.config.json');
+    if (issue === 'invalid-config') {
+      writeFileSync(file, '{');
+      git(repository, '2030-01-06T00:00:00Z', 'commit', '-qam', 'Broken settings');
+      writeFileSync(file, JSON.stringify(config({ namespace: 'checkout-watch' })));
+    }
+    const args = ['--repository', repository, '--main', main, '--root', store];
+    const refusal = issue === 'missing-ref' ? 'repository_unreadable' : 'config_refused';
+    assert.equal(await run(['observe', ...args], w.host), 3);
+    assert.equal(JSON.parse(w.lines.at(-1)!).refusal, refusal);
+    assert.equal(
+      await run(
+        [
+          'observe',
+          'emit',
+          ...args,
+          '--kind',
+          'intervention',
+          '--class',
+          'correction',
+          '--count',
+          '1',
+          '--delivery',
+          'TOY.1',
+        ],
+        w.host,
+      ),
+      0,
+    );
+    assert.equal(w.output.stderr, 'observe emit: ' + refusal + '\n');
+    assert.deepEqual(readdirSync(store), []);
+  });
+}
+
+test('an explicit installation names its own observation namespace', async (t) => {
+  const w = makeWorld(t);
+  const { repository, store } = observed(w, config({ namespace: 'main-watch' }));
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'checkout-watch' })),
+  );
+  writeFileSync(
+    join(store, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'other-watch' })),
+  );
+  assert.equal(
+    await run(
+      [
+        'observe',
+        '--repository',
+        repository,
+        '--main',
+        MAIN,
+        '--config-dir',
+        store,
+        '--root',
+        store,
+      ],
+      w.host,
+    ),
+    0,
+  );
+  assert.deepEqual(readdirSync(join(store, '.temrax')), ['other-watch']);
 });
