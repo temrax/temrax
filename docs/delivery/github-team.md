@@ -109,4 +109,5 @@ Fetch the objects and check these equalities independently.
 Check the target history and post-merge audit. Reject a run with a missing binding, a stale
 publication or only preliminary green results. Keep credentials, key paths and raw HTTP
 traffic out of the evidence. The recorded responses in `github-team.test.ts` and
-`review-github.test.ts` exercise the adapter, stored review, preliminary gate and queue reads offline. Live platform observation supplies the landing proof.
+`review-github.test.ts` exercise the adapter, stored review, preliminary gate and queue reads offline. Only a live merge supplies the landing proof.
+The [first live app merge](gaps.md#team-and-review) remains open.

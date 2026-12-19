@@ -32,10 +32,10 @@ finding of a severity in `review.fixLevels`; otherwise it is `changes`. A findin
 
 The report lists the answer's finding lines by severity. Its labels come from a fixed table in
 English and German (the [glossary](../glossary.md) displays), chosen by `--locale` (`en` by default).
-REQ-REVIEW-008 is delivered in part: no configuration version so far has an owner-language field or
-finding patterns, and the verdict reading stays fixed on purpose, so that no repository pattern
-decides what reads as an approval. Configurable patterns and an owner-language setting wait for the
-configuration version after version 5.
+The choice changes report labels. Stored verdicts, finding codes and domain states stay
+in English. [Report tests](../../packages/review/test/report.test.ts) exercise both displays.
+There is no project-wide owner language or configurable verdict pattern. REQ-CONFIG-007 and
+REQ-REVIEW-008 are partial. A project setting cannot redefine what counts as approval.
 
 ## Rounds and the delta review
 

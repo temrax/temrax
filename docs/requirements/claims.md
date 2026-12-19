@@ -1,5 +1,7 @@
 # Claims and case pairs
 
+See the [guarantee table](../delivery/guarantees.md) for the scope of each claim and the [gap list](../delivery/gaps.md) for missing evidence.
+
 A claim counts as evidenced only when its specified verification level passes. For each protective claim, exercise a refusal with the expected reason and its permitted twin. Assess text rules using traces independent of the agent under assessment. The phase is the first acceptance that requires the claim. Add a row when a delivery package introduces a claim. Protection here identifies the evidence needed for a claim. Decisions on additional delivery reviews follow the separate list of protective functions.
 
 <!-- prettier-ignore -->

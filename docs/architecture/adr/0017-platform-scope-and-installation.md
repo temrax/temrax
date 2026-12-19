@@ -13,11 +13,11 @@ The owner amended the Windows helper of decisions 12, 13 and 18 on 2026-12-06; s
 
 Temrax must be usable by developers on Windows, Linux and macOS. The implementation inside may differ
 by platform. Process supervision (record 0007) needs a native helper per kernel: a Job Object helper
-on Windows and a subreaper keeper on Linux. Both are compiled on the user's host at first use today,
-with the inbox .NET Framework compiler and with `cc`. On a Windows 11 host with Smart App Control
+on Windows and a subreaper keeper on Linux. Earlier builds compiled helpers on first use
+with the .NET Framework compiler and `cc`. On a Windows 11 host with Smart App Control
 enforced, some freshly compiled unsigned helpers were blocked. The supervisor failed closed and
 reports such a failure as `helper_start_failed` or `policy_blocked`. Under App Control for Business
-the outcome depends on the organization's policy. macOS is refused before reservation. A bounded
+the outcome depends on the organization's policy. The original supervisor refused macOS. A bounded
 [macOS proof](../../delivery/macos-process-proof.md) found a mechanism that met the contract on
 hosted Apple Silicon and Intel runners. Record 0010 distributes JavaScript and declarations and
 names best-effort macOS support. Record 0009 does not cover executing shipped native code.
@@ -27,25 +27,25 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
 ### Platform scope
 
 1. Version 1 targets the environments in the table. Status values: `qualified` (claim 9 evidence
-   recorded there), implemented (the code path runs and is not refused, no evidence), refused
+   recorded there), implemented (code available, qualification incomplete), refused
    (refused before reservation with the named reason) and unknown. Environments outside the table
    are not targets. No release names them qualified.
 
 <!-- prettier-ignore -->
-| Environment | Architecture | Version 1 | Status today |
+| Environment | Architecture | Version 1 | Process evidence and current limits |
 | --- | --- | --- | --- |
-| Windows 11 | x64 | Target | `qualified` with runtime compilation; Smart App Control can block a fresh build, which fails closed |
-| Windows Server 2025 | x64 | CI host; its evidence counts for Windows x64 | `qualified` in hosted CI with runtime compilation |
+| Windows 11 | x64 | Target | Earlier supervision evidence. The shipped keeper uses a pinned Python runtime. Application control qualification remains open. |
+| Windows Server 2025 | x64 | CI host; its evidence counts for Windows x64 | Hosted supervision and [packaged installation](../../delivery/releasing.md#windows-install-proof) checks. |
 | Windows 11 and Server | arm64 | Not in version 1: refused with a named reason (decision 2) | refused for arm64 Node (`unsupported-windows-slot`); x64 Node under emulation is not refused yet and untested |
-| Linux | x64 | Target | `qualified` in hosted CI with runtime compilation |
+| Linux | x64 | Target | Hosted supervision evidence. The package ships a static keeper. |
 | Linux | arm64 | Target, qualified on a hosted arm64 runner | implemented |
-| WSL2 with Windows interop disabled | x64 | Target | `qualified` by a local run with runtime compilation |
+| WSL2 with Windows interop disabled | x64 | Target | Local supervision evidence with interop disabled. |
 | WSL2 with Windows interop enabled (its default) | any | Not a target | refused (`unsupported-wsl-interop`) |
 | WSL1 | any | Not a target | refused (`unsupported-wsl-version`) |
 | Linux container (Docker, Podman) | x64, arm64 | Target as a Linux environment with the prerequisites of decision 4 | unknown |
-| macOS 26 | arm64 (Apple Silicon) | Target | refused (`unsupported-platform`); the proof met the contract on a hosted runner |
-| macOS 26 | x64 (Intel) | Best effort (decision 3) | refused; the proof met the contract on a hosted runner |
-| macOS 15, the previous major version | arm64 | Measured before macOS qualifies (decision 8) | refused; not measured |
+| macOS 26 | arm64 (Apple Silicon) | Target | Implemented. Hosted proof passed. Standard-account and desktop evidence remain open. |
+| macOS 26 | x64 (Intel) | Best effort (decision 3) | Implemented. Hosted proof passed. Full qualification remains open. |
+| macOS 15, the previous major version | arm64 | Measured before macOS qualifies (decision 8) | Previous-version measurement pending. |
 
 2. Windows on arm64 is refused before reservation with a named reason until a later record adds
    it. The refusal also covers x64 Node under emulation: the supervisor runs no x64 helper there.
@@ -72,7 +72,7 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
 <!-- prettier-ignore -->
 | Environment | Mechanism and confirmed end | After helper loss | Documented limits | Evidence before it counts as qualified |
 | --- | --- | --- | --- | --- |
-| Windows x64 | Named Job Object assigned at birth, kill-on-close; end on `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and EOF of the output pipe ([note](../../delivery/windows-job-containment.md)) | `crash-cleanup` only when the reopened job is proven empty; otherwise `unconfirmed` | The workload runs with the caller's normal token on a single-user host | Claim 9 cases with the shipped signed helper on hosted Windows Server, on Windows 11 with Smart App Control enforced, and under an enforced App Control for Business policy with a rule that admits the helper's signer |
+| Windows x64 | Named Job Object assigned at birth, kill-on-close; end on `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and EOF of the output pipe ([note](../../delivery/windows-job-containment.md)) | `crash-cleanup` requires a gone root if recorded and an absent or verified empty job. In normal use cleanup relies on kill-on-close. | The workload runs with the caller's normal token on a single-user host | Claim 9 cases with the shipped signed helper on hosted Windows Server, on Windows 11 with Smart App Control enforced, and under an enforced App Control for Business policy with a rule that admits the helper's signer |
 | Linux x64 and arm64 | Keeper as subreaper, root in a new session behind a launch gate; end on `waitpid` `ECHILD` and EOF ([note](../../delivery/posix-job-containment.md)) | Always `unconfirmed` | Membership cannot be recovered after the subreaper dies | Claim 9 cases with the shipped keeper in hosted CI for each architecture, arm64 on a hosted arm64 runner |
 | WSL2, interop disabled | As Linux, plus the bridge's request-bound response for Windows callers | As Linux; a lost or malformed bridge reply is `unconfirmed` | Windows processes started through interop lie outside Linux ancestry; the distribution must stay configured for Linux workloads | Claim 9 cases in a WSL2 distribution with the shipped keeper |
 | Linux container | As Linux, inside the container | As Linux; stopping the container is keeper loss | Decision 4 | Claim 9 cases inside a container on a hosted Linux runner |
@@ -98,17 +98,19 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
    property of the mechanism, not a stronger promise.
 10. Background notices stay open until measured. Measure on a real desktop session whether macOS
     shows a notice per launchd job. If it does, choose a submission form without a persistent
-    background item before version 1.
+    background item before version 1. Record whether device management controls Login Items,
+    Gatekeeper or notifications. If it does, the observation covers only managed Macs.
+    Keep [unmanaged desktop evidence](../../delivery/gaps.md#qualification) open.
 
 ### Normal installation
 
 11. Normal installation and operation need no local helper compilation, no manual helper
     management, no administrator rights and no disabled security feature or exception. Prebuilt
     native artifacts are allowed.
-12. Runtime compilation remains only as a contributor mode for work on the helpers. It is explicit,
-    outside normal operation and unsupported under Smart App Control or an enforced App Control
-    policy. Until prebuilt helpers ship, today's runtime compilation stays in effect, and no release
-    claims normal installation.
+12. Running the Linux supervisor from TypeScript implicitly selects contributor mode.
+    It builds from source with `cc` on `PATH`, outside the release binary pin. Installed
+    JavaScript requires the pinned executable even if a cached copy exists. A missing or
+    changed file blocks startup. See [helper selection](../../../packages/supervisor/src/posix/compiler.ts).
 13. Ship the Linux x64 and arm64 keepers in `@temrax/supervisor`. Link musl statically so each
     architecture uses one binary across C libraries. Build both reproducibly from the same source
     with a pinned toolchain. The candidate and final tarballs must match byte for byte. The Linux
@@ -152,13 +154,10 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
 
 ## Consequences
 
-Packages follow this record in order: signed prebuilt helpers with runtime verification and release
-signing; the macOS implementation (its own supervisor branch, the keeper, an output channel in the
-job directory, the `temrax doctor` self-check); then the qualification runs of decision 6. The
-delivery notes for Windows and Linux describe today's runtime compilation and change with the
-package that ships prebuilt helpers. Each release's guarantee table (record 0010, decision 21;
-REQ-DIST-013) names per environment the mechanism, its qualification and its gaps. Evidence from
-earlier milestones stays valid within the environments where it ran.
+The [guarantee table](../../delivery/guarantees.md#platform-evidence) distinguishes the
+mechanism on each platform from qualification of the packaged release. Earlier results
+apply only to the environments and builds tested. See the [open checks](../../delivery/gaps.md#qualification)
+for desktop management policy, installation and background notices.
 
 Amendment of 2026-12-06: the owner decided that the Windows keeper is a Python script, `keeper.py`,
 run by the unchanged, publisher-signed `python.exe` of the official CPython embeddable distribution
@@ -176,8 +175,7 @@ decision 18 concerns macOS alone. Under decision 14 Smart App Control and App Co
 runtime's files, not the script; an App Control policy admits the keeper through a rule for the
 runtime's signer, and the evidence column of decision 6 reads so for Windows x64. Python security
 releases are taken up through Temrax releases: a new runtime version is a new pin in a new Temrax
-release, never an update in place. This amendment changes no product path. Until the package that
-ships the keeper lands, today's runtime compilation stays in effect under decision 12. The claim 9
+release, never an update in place. The claim 9
 contract of decision 5 and the mechanism of decision 6 are unchanged.
 
 ### Options considered
