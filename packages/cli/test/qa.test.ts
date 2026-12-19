@@ -11,9 +11,9 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 import { landingAnswer, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
-import { reviewOnly } from './support/review.ts';
+import { apiHost, reviewOnly } from './support/review.ts';
 import { claudeStub } from './support/stub-cli.ts';
-import { gitPath, KEY_NAME } from './support/world.ts';
+import { gitPath, KEY_NAME, MODEL } from './support/world.ts';
 
 const title = 'V9.9 TITLE-MARK';
 const answer = 'finished\nPLAN-MARK\nCheck the negative example.';
@@ -27,11 +27,20 @@ async function setup(
   rounds = 2,
   paths: string[] | null = ['src/'],
   budget?: 'warn' | 'default' | 'stop',
+  reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
 ) {
   const template = reviewOnly('required');
+  if (reviewer) {
+    template.router.assignments[0]!.profiles = ['sol'];
+  }
   const config = {
     ...template,
     schemaVersion: budget ? 9 : 8,
+    security: {
+      providerData: template.security.providerData.map((rule) =>
+        rule.provider === 'openai' && reviewer ? { ...rule, ...reviewer } : rule,
+      ),
+    },
     router: {
       ...template.router,
       route: budget ? 'api-first' : 'subscription-only',
@@ -53,15 +62,17 @@ async function setup(
       'docs/note.md': 'BASE-N',
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
-    delivery: {
-      'src/a.ts': 'CAND-1',
-      'src/new.ts': 'CAND-2',
-      '.temrax/test-concept.md': 'CAND-3',
-      'temrax.config.json': JSON.stringify({
-        ...config,
-        qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
-      }),
-    },
+    delivery: reviewer
+      ? { 'src/new.ts': 'CAND-2' }
+      : {
+          'src/a.ts': 'CAND-1',
+          'src/new.ts': 'CAND-2',
+          '.temrax/test-concept.md': 'CAND-3',
+          'temrax.config.json': JSON.stringify({
+            ...config,
+            qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
+          }),
+        },
   });
   const { work, world } = w;
   const local = (...args: string[]) => git(work, args);
@@ -223,6 +234,7 @@ async function setup(
     row,
     order,
     work,
+    host,
     service,
     world,
     stub,
@@ -660,3 +672,66 @@ for (const blocked of [false, true])
       assert.equal(JSON.parse(readFileSync(result, 'utf8')).warnings, undefined);
     },
   );
+
+for (const [name, release, permitted] of [
+  ['candidate only', { sides: ['candidate'] }, false],
+  ['excluded unchanged file', { sides: ['base', 'candidate'], exclude: ['docs/**'] }, false],
+  ['unmatched exclusion', { sides: ['base', 'candidate'], exclude: ['nothing-here/**'] }, true],
+  ['full release', { sides: ['base', 'candidate'] }, true],
+] as const) {
+  test(
+    'QA report in the selected review provider request: ' + name,
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, false, 2, ['src/'], undefined, release);
+      const canary = 'BASE-N';
+      const report = answer + '\n' + canary;
+      w.respond(report);
+      await w.finish();
+      const [plan] = await w.records();
+      assert.ok(plan!.binding.view.paths.includes('docs/note.md'));
+      await w.judge();
+      const provider = apiHost(w.world, () => 'VERDICT: APPROVE');
+      const sent: string[] = [];
+      const exit = await run(
+        [
+          'review',
+          'run',
+          ...w.common,
+          '--role',
+          'code-review',
+          '--route',
+          'api-first',
+          '--authors',
+          w.world.file(
+            'api-authors.json',
+            JSON.stringify({
+              candidate: w.row.head,
+              entries: [{ kind: 'author', family: 'claude', model: MODEL }],
+            }),
+          ),
+          '--prompt-file',
+          w.world.file('api-prompt.txt', 'Check the implementation.'),
+          '--result',
+          join(w.world.root, 'api-result.json'),
+        ],
+        {
+          ...w.host,
+          environment: provider.environment,
+          transport: async (url, init) => {
+            if (typeof init.body === 'string') sent.push(init.body);
+            return provider.transport(url, init);
+          },
+        },
+      );
+      assert.equal(exit, 0, JSON.stringify(w.last()));
+      assert.ok(sent.length > 0);
+      for (const request of sent) {
+        assert.ok(request.includes('QA plan for qa (evidence only)'));
+        assert.equal(request.split('No current QA plan.').length - 1, permitted ? 0 : 1);
+        assert.equal(request.includes(canary), permitted);
+        assert.equal(request.includes(JSON.stringify(report).slice(1, -1)), permitted);
+      }
+    },
+  );
+}

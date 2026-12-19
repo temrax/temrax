@@ -4,7 +4,14 @@
 // probe forgets it, and that every deny path a client receives exists as it starts. No network, no
 // listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -55,7 +62,7 @@ function setup(
   const stub = codexStub(join(world.root, 'codex'), { answer: 'VERDICT: APPROVE' });
   const codexHome = join(world.root, 'codex-home');
   let job = 0;
-  const route = async (extra: string[] = [], host: Host = world.host) => {
+  const invoke = async (extra: string[], host: Host) => {
     job += 1;
     const record = join(world.root, `probe-${job}.json`);
     const exit = await run(
@@ -85,12 +92,22 @@ function setup(
       ],
       host,
     );
+    return { exit, record };
+  };
+  const route = async (extra: string[] = [], host: Host = world.host) => {
+    const { exit, record } = await invoke(extra, host);
     return {
       exit,
       record: parseRouterJobRecord(readFileSync(record, 'utf8')),
     };
   };
-  return { world, stub, codexHome, route };
+  return {
+    world,
+    stub,
+    codexHome,
+    route,
+    invokeRefusal: async (extra: string[]) => (await invoke(extra, world.host)).exit,
+  };
 }
 
 const qualificationsOf = (world: World) => placesOf(world.home).qualifications;
@@ -298,12 +315,12 @@ test(
 );
 
 test(
-  'non-strict from the configuration or the option: no probe, the read-only profile with the credential files denied',
+  'non-strict permitted by the base, with and without the option: no probe, the read-only profile with the credential files denied',
   compiledToyOptions(),
   async (t) => {
     for (const [router, extra] of [
       [{ readConfinement: 'non-strict' }, []],
-      [{}, ['--read-confinement', 'non-strict']],
+      [{ readConfinement: 'non-strict' }, ['--read-confinement', 'non-strict']],
     ] as const) {
       const { world, stub, codexHome, route } = setup(t, router);
       // The Codex login exists, the key file does not: only the login is denied.
@@ -339,5 +356,43 @@ test(
     const job = await route(['--read-confinement', 'strict']);
     assert.equal(job.record.readConfinement, 'strict');
     assert.equal(stub.exec().length, 2);
+  },
+);
+
+test(
+  'non-strict requires the base before launch even with installation settings',
+  compiledToyOptions(),
+  async (t) => {
+    for (const [base, installation, override, allowed] of [
+      [{}, false, true, false],
+      [{ readConfinement: 'strict' }, false, true, false],
+      [{}, true, false, false],
+      [{}, true, true, false],
+      [{ readConfinement: 'non-strict' }, true, false, true],
+    ] as const) {
+      const { world, stub, route, invokeRefusal } = setup(t, base);
+      const extra: string[] = [];
+      if (installation) {
+        const dir = join(world.root, 'installation');
+        mkdirSync(dir);
+        writeFileSync(
+          join(dir, 'temrax.config.json'),
+          JSON.stringify(config({ readConfinement: 'non-strict' })),
+        );
+        extra.push('--config-dir', dir);
+      }
+      if (override) extra.push('--read-confinement', 'non-strict');
+      if (allowed) {
+        const job = await route(extra);
+        assert.equal(job.exit, EXIT.passed);
+        assert.equal(job.record.readConfinement, 'non-strict');
+        assert.equal(stub.exec().length, 1);
+      } else {
+        assert.equal(await invokeRefusal(extra), EXIT.refused);
+        assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
+        assert.equal(stub.exec().length, 0);
+        assert.equal(existsSync(qualificationsOf(world)), false);
+      }
+    }
   },
 );
