@@ -389,6 +389,7 @@ test(
         assert.equal(stub.exec().length, 1);
       } else {
         assert.equal(await invokeRefusal(extra), EXIT.refused);
+        assert.equal(existsSync(join(world.root, 'result-1.json')), false);
         assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
         assert.equal(stub.exec().length, 0);
         assert.equal(existsSync(qualificationsOf(world)), false);

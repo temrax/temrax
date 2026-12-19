@@ -660,6 +660,9 @@ test('slot recovery selects the verification state and leaves the shared state a
 
 test('slot refuses invalid state names, run overrides and checkout inboxes before starting', async (t) => {
   const w = makeWorld(t);
+  const state = placesOf(w.home).state;
+  const snapshot = () => (existsSync(state) ? w.listing(state) : null);
+  const before = snapshot();
   for (const name of ['../example', 'example/verify', 'nul', 'Example']) {
     for (const args of [
       ['reap'],
@@ -670,11 +673,26 @@ test('slot refuses invalid state names, run overrides and checkout inboxes befor
       const result = await slot(w, ...args, '--state-dir', name);
       assert.equal(result.exit, EXIT.refused);
       assert.equal(result.line.refusal, 'invalid_option');
+      assert.deepEqual(snapshot(), before);
     }
   }
+  const marker = join(w.root, 'started');
   const attempt = (...args: string[]) =>
-    slot(w, 'run', '--cwd', w.root, ...args, '--', ...print('x'));
+    slot(
+      w,
+      'run',
+      '--cwd',
+      w.root,
+      ...args,
+      '--',
+      node,
+      '-e',
+      "require('node:fs').writeFileSync(" + JSON.stringify(marker) + ",'started')",
+    );
   assert.equal((await attempt('--state-dir', 'other')).exit, EXIT.refused);
-  assert.equal((await attempt('--root', w.repository)).line.refusal, 'root_inside_checkout');
+  const refused = await attempt('--root', w.repository);
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.line.refusal, 'root_inside_checkout');
+  assert.equal(existsSync(marker), false);
   assert.equal(existsSync(join(placesOf(w.home).state, 'execution')), false);
 });

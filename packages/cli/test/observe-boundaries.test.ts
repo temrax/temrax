@@ -130,6 +130,31 @@ test('an absent configuration on main cannot enable a working-tree note', async 
     3,
   );
   assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'config_refused');
+  assert.equal(
+    await run(
+      [
+        'observe',
+        'emit',
+        '--repository',
+        repository,
+        '--main',
+        MAIN,
+        '--root',
+        store,
+        '--kind',
+        'intervention',
+        '--class',
+        'correction',
+        '--count',
+        '1',
+        '--delivery',
+        'TOY.1',
+      ],
+      w.host,
+    ),
+    0,
+  );
+  assert.equal(w.output.stderr, 'observe emit: config_refused\n');
   assert.deepEqual(w.listing(store), before);
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).payload.note, 'uncommitted note');
 });
@@ -141,6 +166,11 @@ test('emit uses the default main ref and never writes below a checkout', async (
   writeFileSync(
     join(repository, 'temrax.config.json'),
     JSON.stringify(config({ namespace: 'local-watch' })),
+  );
+  git(repository, '2030-01-06T00:00:00Z', 'commit', '-qam', 'Change local namespace');
+  assert.notEqual(
+    git(repository, null, 'rev-parse', 'HEAD'),
+    git(repository, null, 'rev-parse', 'refs/remotes/origin/main'),
   );
   const emit = (root?: string) =>
     run(

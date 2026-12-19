@@ -68,11 +68,14 @@ function capture() {
   const before = signals.map((signal) => process.listeners(signal));
   return {
     send(signal: (typeof signals)[number]) {
-      const added = process
-        .listeners(signal)
-        .filter((listener) => !before[signals.indexOf(signal)]!.includes(listener));
-      assert.equal(added.length, 1);
-      added[0]!(signal);
+      const added = signals.map((name, index) => {
+        const listeners = process
+          .listeners(name)
+          .filter((listener) => !before[index]!.includes(listener));
+        assert.equal(listeners.length, 1, name);
+        return listeners[0]!;
+      });
+      added[signals.indexOf(signal)]!(signal);
     },
     restored() {
       assert.deepEqual(
@@ -149,7 +152,6 @@ test('terminating a real verify step ends the child before capacity returns', as
     assert.ok(Number.isSafeInteger(child) && child > 0);
     assert.equal((await slots.status()).holds.length, 1);
     listeners.send('SIGTERM');
-    listeners.send('SIGINT');
     await until(async () => !(await slots.status()).holds.length);
     assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
     assert.notEqual(await running, EXIT.passed);
