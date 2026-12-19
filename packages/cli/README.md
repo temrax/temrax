@@ -88,6 +88,12 @@ and a working process launcher before it writes. The explicit directory form
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+The `clients` list reports command-line tools found on PATH. Setup writes all four
+files even when only desktop apps are installed.
+
+Successful setup writes one JSON result to standard output. In an interactive terminal
+it also ends with a short next step on standard error. Review the setup files before
+asking the client to deliver a change.
 
 Run it again to check the installation. Identical files stay unchanged. A different
 configuration, conflicting settings or an edited procedure block stops setup with
@@ -96,7 +102,8 @@ configuration, conflicting settings or an edited procedure block stops setup wit
 ## `temrax deliver`
 
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
-Temrax outside the checkout. Use one ready pull request to the same repository's
+Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
+when the project has no local copy. Use one ready pull request to the same repository's
 `main`. Include the current base in the branch, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
