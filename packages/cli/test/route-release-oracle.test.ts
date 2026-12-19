@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { providerDataOf, releaseFor } from '@temrax/router';
-import { routeJobConfig } from '../src/route-release.ts';
+import { readConfinement, routeJobConfig } from '../src/route-release.ts';
 
 const review = { provider: 'x', operations: ['review'], sides: ['base'], attachments: false };
 const both = [{ ...review, operations: ['review', 'role'] }];
@@ -65,3 +65,44 @@ test('the installation retains its global rules and checks the base release agai
     (error) => error instanceof ConfigRefusal && error.code === 'secret_value',
   );
 });
+
+// Base setting, installation (null means no installation), command, expected launch setting.
+for (const [base, installation, option, expected] of [
+  [undefined, null, null, 'strict'],
+  [undefined, null, 'non-strict', 'refused'],
+  [undefined, 'non-strict', null, 'refused'],
+  ['unreadable', 'non-strict', null, 'refused'],
+  ['strict', null, 'non-strict', 'refused'],
+  ['accept-only', null, 'non-strict', 'refused'],
+  ['non-strict', null, null, 'non-strict'],
+  ['non-strict', null, 'non-strict', 'non-strict'],
+  ['non-strict', 'non-strict', null, 'non-strict'],
+  ['non-strict', undefined, null, 'strict'],
+  ['non-strict', null, 'strict', 'strict'],
+] as const) {
+  test(
+    'read confinement ' +
+      [
+        base,
+        installation === null ? 'no installation' : 'installation ' + installation,
+        option,
+        expected,
+      ].join(' / '),
+    () => {
+      const setting = (value: string | undefined) =>
+        resolveConfig({
+          project: JSON.stringify({
+            schemaVersion: 6,
+            ...(value === 'accept-only'
+              ? { review: { acceptNonStrict: true } }
+              : { router: { readConfinement: value } }),
+          }),
+        });
+      const project = base === 'unreadable' ? null : setting(base);
+      const installed = installation === null ? null : setting(installation);
+      const decide = () => readConfinement(project, installed, option);
+      if (expected === 'refused') assert.throws(decide, { code: 'config_refused' });
+      else assert.equal(decide(), expected);
+    },
+  );
+}

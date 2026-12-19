@@ -16,7 +16,7 @@ import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { requireReadRole, routeJobConfig } from './route-release.ts';
+import { readConfinement, requireReadRole, routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
 import { workRoute } from './work-route.ts';
@@ -155,10 +155,16 @@ async function routeConfig(request: RouteRequest): Promise<JobConfig> {
     commit: request.base,
     gitExecutable: request.git,
   } as const;
-  const override = overrideText(request);
+  // Never overwrite the base permission with the value being checked.
+  const override = overrideText(
+    request.configDir === null && request.confinementOverride === 'non-strict'
+      ? { ...request, confinementOverride: null }
+      : request,
+  );
   try {
     if (request.configDir === null) {
       const project = await loadConfig({ source: base, override });
+      readConfinement(project, null, request.confinementOverride);
       requireReadRole(project, request.role);
       return project;
     }
@@ -168,6 +174,7 @@ async function routeConfig(request: RouteRequest): Promise<JobConfig> {
     });
     requireReadRole(installation, request.role);
     const project = await releaseSource(base);
+    readConfinement(project, installation, request.confinementOverride);
     if (project) requireReadRole(project, request.role);
     return routeJobConfig(installation, project);
   } catch (error) {
