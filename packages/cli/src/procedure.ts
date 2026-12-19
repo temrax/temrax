@@ -69,7 +69,7 @@ with trusted Temrax outside the checkout. It verifies and gates without user inp
 ` +
   rest;
 
-export const procedure =
+export const qaProcedure =
   singleUserProcedure
     .replace(
       '## Owner decisions',
@@ -80,3 +80,11 @@ export const procedure =
       'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.\n\n## DEFINE',
     ) +
   '\nIf the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.';
+
+export const procedure = qaProcedure.replace(
+  `run \`temrax deliver\`
+with trusted Temrax outside the checkout. It verifies and gates without user input.`,
+  `run \`temrax deliver\`
+from a trusted external installation. With no local copy, use \`npx temrax deliver\`.
+Temrax verifies and gates automatically.`,
+);
