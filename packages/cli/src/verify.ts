@@ -22,6 +22,7 @@ import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
 import { ConfigRefusal, mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
+import { verifyWithSlots, withVerificationSlots } from './verify-slots.ts';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
 import type {
@@ -53,7 +54,6 @@ import {
   repositoryHead,
   resolveCommit,
   runTeamAggregate,
-  runVerification,
   runVerificationPart,
   type VerificationInput,
   storeApproval,
@@ -670,14 +670,16 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           bound,
         );
         if (plan.parts.length === 1) {
-          const { green, execution, admission, result } = await runVerification(input);
+          const { green, execution, admission, result } = await verifyWithSlots(input);
           const reason =
             admission?.outcome === 'refused'
               ? admission.reason
               : (execution?.reason ?? result.reason);
           return { green, execution, reason };
         }
-        const part = await runVerificationPart(input, plan, index);
+        const { result: part } = await withVerificationSlots(input, (guarded) =>
+          runVerificationPart(guarded, plan, index),
+        );
         return {
           green: null,
           execution: part.outcome === 'executed' ? part : null,
@@ -816,7 +818,7 @@ async function aggregateCi(
             journal,
             boundLaunchers(candidate.repository, plan, request.tools),
           );
-          const verification = await runVerification(input);
+          const verification = await verifyWithSlots(input);
           resultFile = writeResultFile(places, verification);
           const execution = verification.execution;
           const confirmedEnd =
@@ -1201,7 +1203,7 @@ async function verifyOperation(
       journal!,
       bound,
     );
-    const verification = await runVerification(
+    const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
     onVerification?.(verification);
