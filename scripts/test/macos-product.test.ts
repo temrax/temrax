@@ -1,12 +1,12 @@
 // The two columns in docs/delivery/macos-process-proof.md are the independent
 // control. No prototype or product job, clock or network is needed to grade them.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { validate } from '../macos-product/installation.ts';
-import { initial, quarantine, record, save } from '../macos-product/measure.ts';
+import { installation, validate } from '../macos-product/installation.ts';
+import { initial, quarantine, record, run } from '../macos-product/measure.ts';
 import {
   compare,
   decide,
@@ -96,21 +96,68 @@ test('accept the official trio only at canonical entries outside the checkout', 
   );
   const run = (items = packages) => validate(root, repo, 'arm64', items);
   run();
-  assert.throws(() => validate(join(repo, 'install'), repo, 'arm64', packages), /checkout/);
-  assert.throws(() => run(packages.slice(0, 2)), /missing @temrax\/keeper/);
-  assert.throws(() => validate(root, repo, 'x64', packages), /mismatched @temrax\/keeper/);
+  const inside = join(repo, 'install');
+  assert.throws(() => validate(inside, repo, 'arm64', packages), {
+    message: 'checkout-based installation at ' + inside,
+  });
+  assert.throws(() => run(packages.slice(0, 2)), {
+    message: 'missing @temrax/keeper-darwin-arm64',
+  });
+  assert.throws(() => validate(root, repo, 'x64', packages), {
+    message: 'mismatched @temrax/keeper-darwin-x64',
+  });
   for (const p of packages) {
     const change = (v: Partial<typeof p>) =>
       run(packages.map((item) => (item === p ? { ...p, ...v } : item)));
-    assert.throws(() => change({ version: '0.9.0' }), /mismatched/);
-    assert.throws(() => change({ entry: join(repo, 'dist', 'entry') }), /redirected/);
+    assert.throws(() => change({ version: '0.9.0' }), { message: 'mismatched ' + p.name });
+    const redirected = { message: 'checkout-based, non-registry or redirected ' + p.name };
+    assert.throws(() => change({ entry: join(repo, 'dist', 'entry') }), redirected);
     for (const resolved of [
       'file:../pkg',
       'link:../pkg',
       'https://registry.npmjs.org/x.tgz',
       'http://127.0.0.1/a.tgz',
     ])
-      assert.throws(() => change({ resolved }), /non-registry/);
+      assert.throws(() => change({ resolved }), redirected);
+  }
+});
+
+test('read the installed manifests and reject a linked package even with matching lock versions', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'product-install-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lock: Record<string, { version: string; resolved: string; link?: boolean }> = {};
+  const version = '0.10.0';
+  for (const [name, entry] of [
+    ['temrax', 'src/main.js'],
+    ['@temrax/supervisor', 'src/posix/index.js'],
+    ['@temrax/keeper-darwin-arm64', 'keeper'],
+  ] as const) {
+    const dir = join(root, 'node_modules', name);
+    const supervisor = name === '@temrax/supervisor';
+    mkdirSync(join(dir, 'dist', 'src', 'posix'), { recursive: true });
+    writeFileSync(join(dir, 'dist', entry), '');
+    if (supervisor) writeFileSync(join(dir, 'dist/src/host.js'), '');
+    const exports = supervisor
+      ? { './posix': './dist/src/posix/index.js', './host': './dist/src/host.js' }
+      : undefined;
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version, exports }));
+    lock['node_modules/' + name] = {
+      version,
+      resolved:
+        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.0.tgz',
+    };
+  }
+  const read = () => {
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ packages: lock }));
+    return installation(root, join(root, 'checkout'), 'arm64');
+  };
+  assert.equal(read().packages.length, 3);
+  for (const [key, item] of Object.entries(lock)) {
+    item.link = true;
+    assert.throws(read, {
+      message: 'checkout-based or redirected ' + key.slice('node_modules/'.length),
+    });
+    delete item.link;
   }
 });
 
@@ -167,6 +214,7 @@ function good(): Evidence {
 
 test('the reference coalition passes 18 observations and the process group misses exactly three', () => {
   const pass = decide(good());
+  assert.equal(pass.verdict, 'passed');
   assert.equal(pass.exit, 0);
   assert.equal(pass.rows.length, 19);
   assert.equal(pass.rows.filter((r) => r.result === 'passed').length, 18);
@@ -175,6 +223,7 @@ test('the reference coalition passes 18 observations and the process group misse
     ['abort/survivor'],
   );
   const bad = decide({ ...good(), observations: column(true) });
+  assert.equal(bad.verdict, 'failed');
   assert.equal(bad.exit, 1);
   assert.deepEqual(bad.failed, ['orphan/orphan-alive', 'abort/survivor', 'timeout/settled']);
   assert.deepEqual(bad.violations, ['orphan/orphan-alive']);
@@ -210,6 +259,21 @@ test('only known states can count and every replacement must be witnessed in the
   check('client-restart/recovered-running', { state: 'unconfirmed' });
   check('pipe-writer/writer-alive', { runs: 1 });
   check('pipe-writer/writer-alive', { living: [] });
+  assert.deepEqual(check('abort/requested', { living: ['child', 'grandchild', 'root'] }), [
+    'abort/requested',
+  ]);
+  assert.deepEqual(check('pipe-writer/writer-alive', { living: ['daemon'] }), [
+    'pipe-writer/writer-alive',
+  ]);
+  assert.deepEqual(
+    check('orphan/orphan-exited', {
+      state: 'unconfirmed',
+      living: ['daemon'],
+      replacement: 'refused',
+      runs: 0,
+    }),
+    ['orphan/orphan-exited'],
+  );
   check('orphan/orphan-alive', { replacement: 'permitted', runs: 1 });
   check('orphan/orphan-alive', { replacement: undefined });
   check('orphan/orphan-alive', { state: 'confirmed-end', replacement: 'permitted', runs: 1 });
@@ -256,42 +320,100 @@ test('host limitations, absent attributes and actual launch are separate from po
     ...good(),
     assessment: { status: 0, stdout: 'accepted', stderr: '', error: undefined },
   };
-  assert.equal(record(report).exit, 0);
-  assert.equal(record({ ...report, assessment: { ...report.assessment, status: 3 } }).exit, 0);
+  for (const status of [0, 3]) {
+    const result = record({ ...report, assessment: { ...report.assessment, status } });
+    assert.equal(result.verdict, 'passed');
+    assert.equal(result.exit, 0);
+  }
   for (const change of [
     { installed: false },
     { desktop: false },
     { firstLaunch: 'not attempted' },
     { firstLaunch: 'failed' },
+    { observations: column().slice(1) },
+    {
+      observations: column().map((o) =>
+        o.id === 'pipe-writer/writer-alive' ? { ...o, runs: 1 } : o,
+      ),
+    },
     { errors: ['stopped'] },
     { violations: ['false end'] },
     { leaks: ['daemon'] },
-  ] as Partial<Evidence>[])
-    assert.equal(record({ ...report, ...change }).exit, 1);
-  const absent = record(initial('macos-15'));
-  assert.equal(absent.verdict, 'desktop unavailable');
-  assert.deepEqual(absent.failed, []);
-  assert(absent.missingFacts.includes('attributes before'));
+  ] satisfies Partial<Evidence>[]) {
+    const result = record({ ...report, ...change });
+    assert.equal(result.verdict, 'failed');
+    assert.equal(result.exit, 1);
+  }
 });
 
-test('the uploaded location retains both setup and case failures', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'product-test-'));
-  t.after(() => rmSync(dir, { force: true, recursive: true }));
-  const file = join(dir, 'product.json');
-  for (const observations of [[], column().slice(1)]) {
-    const report = {
-      ...initial('macos-26'),
-      ...good(),
-      os: '26',
-      errors: ['failure'],
-      observations,
-    };
-    assert.equal(save(file, report, []), 1);
+test('only a successful setup with no GUI domain can attribute missing cases to the session', () => {
+  const setup = initial('macos-15');
+  const absent = record({ ...setup, installed: true });
+  assert.equal(absent.verdict, 'desktop unavailable');
+  assert.equal(absent.exit, 1);
+  assert(absent.limitations.includes('No GUI domain for the runner account'));
+  assert.deepEqual(absent.failed, []);
+  assert.equal(absent.missing.length, 19);
+  for (const change of [
+    { installed: false },
+    { errors: ['setup'] },
+    { violations: ['end'] },
+    { leaks: ['writer'] },
+    { observations: column(true) },
+  ]) {
+    const failed = record({ ...setup, installed: true, ...change });
+    assert.equal(failed.verdict, 'failed');
+    assert.equal(failed.exit, 1);
+  }
+});
+
+test('an unreadable attribute listing is missing even if both outputs are empty', () => {
+  function snapshot(status: number) {
+    const attributes = { status, stdout: '', stderr: '', error: undefined };
+    return { sha256: 'same', attributes, quarantine: quarantine(attributes) };
+  }
+  const report = { ...initial('macos-26'), ...good() };
+  for (const [before, after] of [
+    [0, 0],
+    [1, 1],
+    [1, 0],
+    [0, 1],
+  ] as const) {
+    const r = record({ ...report, before: snapshot(before), after: snapshot(after) });
+    assert.equal(r.missingFacts.includes('attributes before'), before !== 0);
+    assert.equal(r.missingFacts.includes('attributes after'), after !== 0);
+    assert.equal(r.errors.includes('Installed keeper or its attributes changed'), before !== after);
+    if (before !== after) assert.equal(r.verdict, 'failed');
+  }
+});
+
+test('setup exceptions and failed measurements keep the final upload and working evidence', async (t) => {
+  for (const early of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), 'product-test-'));
+    t.after(() => rmSync(dir, { force: true, recursive: true }));
+    const file = join(dir, 'product.json');
+    let witness = '';
+    const result = await run('macos-26', file, async (report, _checkout, root, flush) => {
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      witness = join(root, 'evidence');
+      writeFileSync(witness, 'retained');
+      report.os = '26';
+      flush();
+      if (early) throw new Error('setup');
+      Object.assign(report, good(), { observations: column().slice(1), errors: ['case'] });
+    });
+    assert.equal(result.exit, 1);
+    assert.equal(readFileSync(witness, 'utf8'), 'retained');
     const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.verdict, 'failed');
     assert.equal(saved.os, '26');
-    assert.deepEqual(saved.errors, ['failure']);
+    assert.deepEqual(saved.errors, early ? ['Error: setup'] : ['case']);
     assert(saved.missing.includes('normal-end/after-exit'));
     assert.equal(saved.rows.length, 19);
+    assert.equal(
+      saved.rows.filter((r: { result: string }) => r.result === 'passed').length,
+      early ? 0 : 16,
+    );
     assert.equal(saved.exit, 1);
   }
 });

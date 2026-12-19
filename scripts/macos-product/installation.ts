@@ -19,9 +19,9 @@ interface Package {
 }
 
 export function validate(root: string, checkout: string, arch: string, packages: Package[]) {
-  if (!['x64', 'arm64'].includes(arch)) throw new Error('mismatched architecture');
+  if (!['x64', 'arm64'].includes(arch)) throw new Error('mismatched keeper architecture: ' + arch);
   if (root === checkout || root.startsWith(checkout + sep))
-    throw new Error('checkout-based installation');
+    throw new Error('checkout-based installation at ' + root);
   const keeper = '@temrax/keeper-darwin-' + arch;
   for (const [name, suffix] of [
     ['temrax', 'dist/src/main.js'],
@@ -40,7 +40,7 @@ export function validate(root: string, checkout: string, arch: string, packages:
       pkg.resolved !== registry + name + '/-/' + tarball ||
       pkg.entry !== join(root, 'node_modules', name, suffix)
     )
-      throw new Error('non-registry or redirected ' + name);
+      throw new Error('checkout-based, non-registry or redirected ' + name);
   }
 }
 
@@ -66,10 +66,11 @@ export function installation(root: string, checkout: string, arch: string) {
         throw new Error('mismatched ' + name);
       throw new Error('missing ' + name);
     }
-    if (realpathSync.native(file) !== file) throw new Error('redirected ' + name);
+    if (realpathSync.native(file) !== file || lock['node_modules/' + name]?.link)
+      throw new Error('checkout-based or redirected ' + name);
     const manifest = JSON.parse(readFileSync(file, 'utf8'));
     const record = lock['node_modules/' + name];
-    if (manifest.name !== name || record?.version !== manifest.version || record?.link)
+    if (manifest.name !== name || record?.version !== manifest.version)
       throw new Error('mismatched ' + name);
     return {
       name,
@@ -90,7 +91,7 @@ export function installation(root: string, checkout: string, arch: string) {
     posix !== supervisor.entry ||
     host !== join(root, 'node_modules', '@temrax', 'supervisor', 'dist', 'src', 'host.js')
   )
-    throw new Error('redirected supervisor export');
+    throw new Error('redirected @temrax/supervisor export');
   if (
     createRequire(posix).resolve(keeper + '/package.json') !==
     join(root, 'node_modules', keeper, 'package.json')

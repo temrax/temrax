@@ -129,16 +129,20 @@ export interface Evidence {
 export function decide(evidence: Evidence) {
   const results = compare(evidence.observations);
   const violations = [...new Set([...evidence.violations, ...results.violations])];
-  const complete =
+  const intact =
     evidence.installed &&
-    evidence.desktop &&
-    evidence.firstLaunch === 'passed' &&
     !results.failed.length &&
-    !results.missing.length &&
     !results.unexpected.length &&
     !violations.length &&
     !evidence.errors.length &&
     !evidence.leaks.length;
-  const verdict = complete ? 'passed' : !evidence.desktop ? 'desktop unavailable' : 'failed';
+  const complete =
+    intact && evidence.desktop && evidence.firstLaunch === 'passed' && !results.missing.length;
+  const noSession =
+    intact &&
+    !evidence.desktop &&
+    evidence.firstLaunch === 'not attempted' &&
+    !evidence.observations.length;
+  const verdict = complete ? 'passed' : noSession ? 'desktop unavailable' : 'failed';
   return { ...results, violations, verdict, exit: complete ? 0 : 1 };
 }

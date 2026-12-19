@@ -66,7 +66,19 @@ export function initial(runner: string): Report {
 }
 
 export function record(report: Report) {
-  const outcome = decide(report);
+  const { before, after } = report;
+  const errors = [...report.errors];
+  if (
+    before &&
+    after &&
+    (before.sha256 !== after.sha256 ||
+      before.attributes.status !== after.attributes.status ||
+      before.attributes.stdout !== after.attributes.stdout)
+  )
+    errors.push('Installed keeper or its attributes changed');
+  const limitations = [...report.limitations];
+  if (!report.desktop) limitations.push('No GUI domain for the runner account');
+  const outcome = decide({ ...report, errors });
   const missingFacts = [
     !report.os && 'macOS version',
     !report.build && 'build',
@@ -78,15 +90,15 @@ export function record(report: Report) {
     (report.doctor?.status == null || !report.doctor.stdout) && 'doctor',
   ].filter(Boolean);
   const { observations, ...facts } = report;
-  return { ...facts, ...outcome, missingFacts };
+  return { ...facts, errors, limitations, ...outcome, missingFacts };
 }
 
-export function save(file: string, report: Report, paths: string[]) {
+function save(file: string, report: Report, paths: string[]) {
   const result = record(report);
   let text = JSON.stringify(result, null, 2);
   for (const path of paths) if (path) text = text.replaceAll(path, '<runner>');
   writeFileSync(file, text + '\n');
-  return result.exit;
+  return result;
 }
 
 async function measure(report: Report, checkout: string, root: string, flush: () => void) {
@@ -107,7 +119,6 @@ async function measure(report: Report, checkout: string, root: string, flush: ()
   report.desktop =
     spawnSync('/bin/launchctl', ['print', 'gui/' + uid], { stdio: 'ignore', timeout: 5000 })
       .status === 0;
-  if (!report.desktop) report.limitations.push('No GUI domain for the runner account');
   flush();
   const expected = report.runner === 'macos-26-intel' ? 'x64' : 'arm64';
   if (
@@ -155,16 +166,10 @@ async function measure(report: Report, checkout: string, root: string, flush: ()
     // Doctor can launch helpers itself. Preserve the real first launch above.
     report.doctor = call(process.execPath, [install.cli, 'doctor'], 120000);
     report.after = snapshot(install.keeper);
-    if (
-      report.before.sha256 !== report.after.sha256 ||
-      report.before.attributes.stdout !== report.after.attributes.stdout
-    )
-      report.errors.push('Installed keeper or its attributes changed');
   }
 }
 
-if (import.meta.main) {
-  const [runner, file] = process.argv.slice(2) as [string, string];
+export async function run(runner: string, file: string, collect = measure) {
   const checkout = realpathSync.native(process.cwd());
   const report = initial(runner);
   const paths = [checkout, dirname(file), tmpdir(), homedir(), dirname(process.execPath)];
@@ -174,14 +179,18 @@ if (import.meta.main) {
   try {
     const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-product-'));
     paths.unshift(root);
-    await measure(report, checkout, root, flush);
+    await collect(report, checkout, root, flush);
   } catch (error) {
     report.errors.push(String(error));
-  } finally {
-    process.exitCode = save(file, report, paths);
-    const result = record(report);
-    console.log(result.runner, result.os, result.build, result.account, result.verdict);
-    for (const row of result.rows) console.log(row.id, row.result);
-    console.log('See product.json for diagnostics and recorded observations.');
   }
+  return save(file, report, paths);
+}
+
+if (import.meta.main) {
+  const [runner, file] = process.argv.slice(2) as [string, string];
+  const result = await run(runner, file);
+  process.exitCode = result.exit;
+  console.log(result.runner, result.os, result.build, result.account, result.verdict);
+  for (const row of result.rows) console.log(row.id, row.result);
+  console.log('See product.json for diagnostics and recorded observations.');
 }
