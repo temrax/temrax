@@ -125,9 +125,26 @@ only the common ancestor of that branch and the pull request head. It supplies t
 role as the system instruction and applies the provider's exclusions to the base tree,
 including the project test concept. Neither the checkout nor a prompt file supplies input.
 
-The order joins title and body with two line feeds. Replace CRLF with LF, remove trailing
-whitespace on each line, then remove trailing empty lines. Hash the UTF-8 bytes without
-a final newline. For a planning result the existing binding names the merge base on both
+QA, review and both gates use the same GitHub order. Normalize CRLF to LF and trim
+trailing whitespace on each line. For a body with package text followed by one
+`## Evidence` heading and one later `## Owner words` heading, omit the evidence
+heading and its contents up to the next heading. Keep that next heading and every
+line after it. This lets CI, review, measurement and Observer lines change without
+invalidating the plan. Missing, repeated, altered or out-of-order template headings
+leave the whole body bound. Look for headings only in the body. Package text needs
+at least one nonblank line, which can be the package heading.
+
+The two template headings must start in column one and match exactly after
+normalization. The next heading can start with one to six hashes followed by a
+space, a tab or the end of the line, with up to three spaces of indentation.
+If a boundary occurs inside a code fence or HTML comment, or an underline could
+mark a heading within Evidence, keep the whole body.
+
+Join the title and retained body with two line feeds, remove trailing empty lines and
+hash the UTF-8 bytes without a final newline. A plan bound to an earlier full body
+that included the omitted section needs one new QA run after the tool changes.
+
+For a planning result the existing binding names the merge base on both
 sides, the order digest in `request` and the report digest in `diff`. The plan writer is
 the declared writer. The assignment number orders writes per pull request and QA role,
 independent of review rounds. Store the report under the result record's digest before

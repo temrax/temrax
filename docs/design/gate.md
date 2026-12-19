@@ -134,9 +134,11 @@ input:
   each acceptance naming it gives `image_changed`.
 
 For a QA assignment the composition reads the pull request title and body from GitHub,
-including in the merge queue. The GitHub adapter uses the selected access, including
-the app installation for preliminary checks. The bare local adapter has no pull request
-text and never contacts GitHub. If the text is unavailable, the sole reason for this assignment
+including in the merge queue. It omits only the Evidence section of an unambiguous
+template, using the same normalization as planning and review. The GitHub adapter uses
+the selected access, including the app installation for preliminary checks. The bare local
+adapter has no pull request text and never contacts GitHub. If the text is unavailable,
+the sole reason for this assignment
 is `qa_order_unreadable`. Without a QA result for this role the reason is `assignment_missing`.
 Only `operation: qa` counts. A role call cannot substitute for it.
 

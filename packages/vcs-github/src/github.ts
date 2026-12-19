@@ -384,12 +384,64 @@ function normalizedOrder(pull: Record<string, unknown>) {
     (typeof pull.body !== 'string' && pull.body !== null)
   )
     return null;
-  const text = pull.title + '\n\n' + (pull.body ?? '');
-  if (!text.isWellFormed()) return null;
+  const body = pull.body ?? '';
+  if (!pull.title.isWellFormed() || !body.isWellFormed()) return null;
+  const title = normalizedLines(pull.title).join('\n');
+  return [title, '', ...orderBody(normalizedLines(body))].join('\n').trimEnd();
+}
+
+function normalizedLines(text: string) {
   return text
     .replaceAll('\r\n', '\n')
     .split('\n')
-    .map((line: string) => line.trimEnd())
-    .join('\n')
-    .trimEnd();
+    .map((line) => line.trimEnd());
+}
+
+const heading = /^ {0,3}#{1,6}(?:[ \t]|$)/u;
+const templateHeading = /^\s*#+\s*(?:Evidence|Owner\s+words)\b/iu;
+
+function orderBody(lines: readonly string[]) {
+  const evidence = lines.indexOf('## Evidence');
+  const owner = lines.indexOf('## Owner words');
+  if (
+    evidence < 1 ||
+    owner <= evidence ||
+    !lines.slice(0, evidence).some((line) => line.length > 0) ||
+    lines.some((line, index) => index !== evidence && index !== owner && templateHeading.test(line))
+  )
+    return lines;
+
+  // Owner words guarantees a boundary. Never guess which paragraph a Setext underline titles.
+  const next = lines.findIndex((line, index) => index > evidence && heading.test(line));
+  if (
+    lines.slice(evidence + 1, next).some((line) => /^ {0,3}(?:=+|-+)$/u.test(line)) ||
+    hasLiteralBoundary(lines, evidence, next, owner)
+  )
+    return lines;
+  return [...lines.slice(0, evidence), ...lines.slice(next)];
+}
+
+// A template quoted in a code fence or an HTML comment cannot authorize an omission.
+function hasLiteralBoundary(
+  lines: readonly string[],
+  evidence: number,
+  next: number,
+  owner: number,
+) {
+  let fence = '';
+  let comment = false;
+  for (let index = 0; index <= owner; index++) {
+    const line = lines[index]!;
+    if ((index === evidence || index === next || index === owner) && (fence || comment))
+      return true;
+    if (fence) {
+      if (line.trimStart().startsWith(fence) && /^ {0,3}(?:`+|~+)$/u.test(line)) fence = '';
+    } else if (comment || /^ {0,3}<!--/u.test(line)) {
+      comment = !line.includes('-->');
+    } else {
+      // A backtick in the info string rules out a backtick fence, as in an inline span.
+      fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[1] ?? '';
+    }
+  }
+  return false;
 }
