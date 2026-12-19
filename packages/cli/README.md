@@ -106,6 +106,17 @@ gate. A failed check, changed head or missing evidence stops delivery. If the
 base moves, include it and repeat the checks. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
+## CLI protection checks
+
+A reviewer can receive a QA plan only when the project releases the base and all
+files in the plan's view to that provider. The review prompt otherwise says
+`No current QA plan.` A command or installation cannot enable non-strict reading
+unless the base already permits it.
+
+Observe outside all worktrees and take project settings from the main commit.
+Verification forwards interrupts and recovers ended slot holders in its own state
+folder. Live jobs retain their protection until their end is confirmed.
+
 ## `temrax qa`
 
 Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
