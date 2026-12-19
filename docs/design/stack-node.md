@@ -222,17 +222,20 @@ suite's `tests` is its number of direct cases and suites, its `failures` plus `e
 number of those that failed, its `skipped` at least its skipped cases; the root's counts, where
 written, are totals; `disabled` is 0.
 
-**What the core does with it (later packages).** Resolve the tool `node` to the project's own Node
-from trusted settings, never Temrax's; create each step's output folders and remove stale outputs
-(a report the candidate committed included) before dispatch; run with an explicit environment
-without `NODE_TEST_CONTEXT`; treat `tool_failed`, `unavailable` and a blocked qualification as
-blocking.
+**Local execution.** The verification CLI defaults `--node` to `process.execPath`, the
+runtime running Temrax. Supply a trusted executable outside the checkout when the project
+requires a different Node. The caller is responsible for that choice. Launcher checks use
+recorded install integrity and do not rehash the whole installation.
+
+Before dispatch, create each step's output folders and remove stale outputs, including
+committed reports. Use an explicit environment without `NODE_TEST_CONTEXT`. Block on
+`tool_failed`, `unavailable` or failed qualification.
 
 **Threat model.** External boundary, read exactly: request text (the protocol reader), the JUnit
 report bytes, the project's `package.json` (`JSON.parse`, scripts by grammar), `pnpm-lock.yaml` or
 `package-lock.json` (the fixed subsets), and at the run the installed manifests and install
 record. In scope: a run with no cases or an unreadable report counted green; a
-runner started outside the supervisor or with Temrax's own Node; an argument passed through to a
+runner started outside the supervisor, an argument passed through to a
 tool or a shell; an adapter that calls back into the core; evidence of one runner used for another
 obligation; image evidence beyond the image obligation. Internal boundary, trusted: values between
 Temrax modules; hostile objects from own callers are out of scope. Out of scope: test quality of
