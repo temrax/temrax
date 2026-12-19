@@ -1,6 +1,6 @@
 {
   "name": "@temrax/review",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -30,8 +30,8 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.0",
-    "@temrax/router": "workspace:0.10.0",
-    "@temrax/schema": "workspace:0.10.0"
+    "@temrax/core": "workspace:0.10.1",
+    "@temrax/router": "workspace:0.10.1",
+    "@temrax/schema": "workspace:0.10.1"
   }
 }

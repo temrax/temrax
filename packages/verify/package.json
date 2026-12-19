@@ -1,6 +1,6 @@
 {
   "name": "@temrax/verify",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -30,9 +30,9 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.0",
-    "@temrax/schema": "workspace:0.10.0",
-    "@temrax/slots": "workspace:0.10.0",
-    "@temrax/supervisor": "workspace:0.10.0"
+    "@temrax/core": "workspace:0.10.1",
+    "@temrax/schema": "workspace:0.10.1",
+    "@temrax/slots": "workspace:0.10.1",
+    "@temrax/supervisor": "workspace:0.10.1"
   }
 }
