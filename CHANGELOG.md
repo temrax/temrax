@@ -9,6 +9,75 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.1
+
+This patch fixes two failures during the first delivery in an existing project.
+Temrax now reads test locations from Vitest 5.1.2 and keeps its verification
+reports outside the checkout. You can leave the project's ignore rules intact.
+
+### Packages
+
+The same 25 packages as in [0.10.0](#0100) ship together at 0.10.1. The
+supervisor selects the optional Windows or macOS keeper for the host and
+includes the Linux helpers. The supported Node.js lines are unchanged.
+
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| On the current default branch of a supported project, setup writes the client instructions even if no client command is on PATH. Successful interactive setup shows the next step. Repeat setup preserves the previous unedited instructions and refuses conflicts. | Mechanics | [Setup](packages/cli/README.md#temrax-init) |
+| Vitest locations require a line and a column. Neither changes test identity. Unknown fields still invalidate the listing. | Mechanics | [Listing and report tests](packages/runner-vitest/test/runner.test.ts) |
+| Installed test steps keep reports outside the checkout. A dirty tree can still stop verification. | Mechanics | [First verification](packages/cli/test/verify-first.test.ts) |
+| New single-user projects require verification and the local gate. Delivery passes the verified revision to the gate. Interrupted verification provides no green result. An active job retains its slot until its end is confirmed. | Mechanics | [Delivery](packages/cli/README.md#temrax-deliver) |
+| The CLI withholds a QA plan from a reviewer whose provider lacks access to the required inputs. Editing only the Evidence section of an unambiguous pull request template keeps the order intact. | Mechanics | [CLI checks](packages/cli/README.md#cli-protection-checks) and [plan validity](docs/design/gate.md#the-judgement) |
+| The gate discloses a counted same-family review or non-strict read review. A wider read profile requires permission at the base. | Mechanics | [Review limits](docs/delivery/guarantees.md#contracts-and-reviews) |
+| Inspect the setup files before committing. Stop on a refusal and preserve the original acceptance criteria. | Text rule | [Delivery instructions](packages/cli/src/procedure.ts) |
+
+### Non-promises
+
+A green local delivery covers the selected checks and revision. It cannot
+enforce a protected merge on GitHub or prove that an agent followed instructions.
+Neither a process test nor a packaged installation check qualifies a complete
+desktop workflow.
+
+### Qualified environments
+
+- Use Node.js 24.x from 24.12.0 or 26.x. Process evidence covers Windows 11 and
+  Server 2025 x64, Linux x64 in CI and WSL2 x64 with Windows interop disabled.
+  The [release workflow](docs/delivery/releasing.md#workflows) tests the packed
+  suite on Node.js 24.12 and 26. Its [Windows installation proof](docs/delivery/releasing.md#windows-install-proof)
+  is a smoke test. For [PR 447](https://github.com/temrax/temrax/pull/447), the [candidate workflow](.github/workflows/release-candidate.yml)
+  builds a disposable version (`<run ID>.0.0`). Only the candidate and final tag
+  runs provide release evidence for 0.10.1. Fresh installation trials measure
+  the first verified merge separately.
+- The [hosted macOS run](https://github.com/temrax/temrax/actions/runs/50499293024)
+  used the published **0.10.0** packages. Apple Silicon on macOS 26 and 15 and
+  Intel on macOS 26 each passed first launch and all 18 applicable process checks.
+  Each account was an administrator with system integrity protection disabled.
+  The keeper had no quarantine attribute. The standalone policy assessment
+  rejected it even though the actual launch succeeded.
+
+### Gaps
+
+- Fresh installations of 0.10.1 still need timed deliveries on each client and
+  platform. Desktop apps can be absent from the detected command list and can
+  prompt for permission. The [assisted trials](docs/delivery/client-runs.md)
+  cover earlier builds.
+- Apple Silicon is the macOS target. Intel remains best effort. A standard
+  account with system integrity protection enabled and the visible background
+  notice still need a desktop trial. A logged-in desktop and two undocumented
+  kernel interfaces are required.
+- Native Linux lacks a live client review. Linux arm64 and containers remain
+  unqualified. Windows arm64, WSL1 and WSL2 with interop enabled are unsupported.
+  A first live team merge with the app account remains open.
+- Windows probes cover specific operations. Interactive apps and
+  [Antigravity reads](docs/design/work-path.md#antigravity) have gaps.
+  Non-strict review permits reads outside the supplied view.
+- Both macOS keeper packages were first published by hand at 0.10.0.
+  Those versions lack trusted publisher provenance. Their first trusted
+  publication requires [two publisher connections](docs/delivery/releasing.md#publisher-setup).
+
 ## 0.10.0
 
 In a single-user GitHub project, run `temrax init` on the current default branch.
