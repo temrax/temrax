@@ -35,7 +35,7 @@ import type {
   Slots,
 } from '@temrax/slots';
 import type { Host } from './host.ts';
-import { rootState } from './observe.ts';
+import { insideCheckout, rootState } from './observe-root.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -308,13 +308,21 @@ function runRequest(host: Host, line: CommandLine): RunRequest {
   if (delivery !== undefined && !DELIVERY.test(delivery))
     throw new CliRefusal('invalid_option', 'option --delivery takes a delivery identifier');
   const rootGiven = options.value('--root') ?? options.value('--config-dir');
-  const root = rootGiven === undefined ? null : hostPath(host, rootGiven, '--root');
+  let root = rootGiven === undefined ? null : hostPath(host, rootGiven, '--root');
   if (root !== null) {
     const state = rootState(host.platform, root);
     if (state === 'absent')
       throw new CliRefusal('source_missing', 'the observation root does not exist');
     if (state === 'refused')
       throw new CliRefusal('source_refused', 'the observation root is a link or no folder');
+    if (insideCheckout(root)) {
+      if (options.value('--root') !== undefined)
+        throw new CliRefusal(
+          'root_inside_checkout',
+          'Choose an observation root outside every checkout.',
+        );
+      root = null;
+    }
   }
   return {
     request: exclusive

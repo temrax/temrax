@@ -67,7 +67,13 @@ function setup(t: TestContext) {
       (channel === 'stderr' ? stderr : stdout).push(Buffer.from(bytes).toString()),
   };
   const emit = async (args: string[], overrides: Partial<Host> = {}) => {
-    assert.equal(await run(['observe', 'emit', ...args], { ...host, ...overrides }), 0);
+    assert.equal(
+      await run(['observe', 'emit', '--config-dir', repository, ...args], {
+        ...host,
+        ...overrides,
+      }),
+      0,
+    );
     assert.deepEqual(stdout, []);
   };
   const destination = fileDestination(streamLayout(root, settings, stream));
@@ -470,13 +476,14 @@ test('an identifier refused by the inbox filter leaves one gap without the attri
 
 test('emit uses the named stream and root without waiting for a collector', async (t) => {
   const { emit, stderr, repository, folder } = setup(t);
-  const target = join(repository, '.temrax', settings.namespace, 'evaluation');
+  const external = join(repository, 'other-store');
+  const target = join(external, '.temrax', settings.namespace, 'evaluation');
   mkdirSync(join(target, 'collector.lock'), { recursive: true });
   await emit([
     '--repository',
     repository,
     '--root',
-    repository,
+    external,
     '--stream',
     'evaluation',
     '--kind',
