@@ -1872,7 +1872,9 @@ test('Windows keeps macOS entries in the registry lock but never on disk', (t) =
   lock(full);
   assert.throws(() => checkRegistryInstall(project, full), /installed contents differ/);
   put(windows);
-  assert.throws(() => checkRegistryInstall(project, full), /missing keeper.py/);
+  assert.throws(() => checkRegistryInstall(project, full), {
+    actual: [`${KEEPER}: missing keeper.py`, `${KEEPER}: missing runtime`],
+  });
 });
 
 // ---- Declarations of both compilers ----
