@@ -102,3 +102,31 @@ test('keep normalization and input checks for absent, ambiguous and malformed te
   );
   assert.equal(await read(template.replace('EVID-MARK', '\ud800')), null);
 });
+
+for (const [name, prefix, example] of [
+  ['an inline backtick span', '```foo```', '```'],
+  ['an inline comment opener', 'Use `<!--` here', '```md\n-->'],
+] as const) {
+  test(name + ' leaves real template headings visible', async () => {
+    const body = prefix + '\n## Evidence\nE\n## Owner words\nW';
+    assert.equal(await read(body), title + '\n\n' + prefix + '\n## Owner words\nW');
+  });
+
+  test(name + ' cannot hide prose between two fenced examples', async () => {
+    const body = [
+      prefix,
+      example,
+      '## Evidence',
+      'E',
+      '```',
+      'Acceptance',
+      '```',
+      '## Owner words',
+      'W',
+      '```',
+    ].join('\n');
+    assert.equal(await read(body), title + '\n\n' + body);
+    const edited = body.replace('Acceptance', 'Changed');
+    assert.equal(await read(edited), title + '\n\n' + edited);
+  });
+}

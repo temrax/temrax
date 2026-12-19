@@ -436,11 +436,11 @@ function hasLiteralBoundary(
       return true;
     if (fence) {
       if (line.trimStart().startsWith(fence) && /^ {0,3}(?:`+|~+)$/u.test(line)) fence = '';
-    } else if (comment) {
-      if (line.includes('-->')) comment = line.lastIndexOf('<!--') > line.lastIndexOf('-->');
+    } else if (comment || /^ {0,3}<!--/u.test(line)) {
+      comment = !line.includes('-->');
     } else {
-      fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1] ?? '';
-      comment = !fence && line.lastIndexOf('<!--') > line.lastIndexOf('-->');
+      // A backtick in the info string rules out a backtick fence, as in an inline span.
+      fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[1] ?? '';
     }
   }
   return false;
