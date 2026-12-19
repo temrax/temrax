@@ -23,25 +23,16 @@ includes the Linux helpers. The supported Node.js lines are unchanged.
 
 ### Guarantees
 
-- **Mechanics.** [Setup](packages/cli/README.md#temrax-init) writes the client
-  instructions even if it finds no client on PATH. A successful interactive
-  run shows the next step. Repeat setup preserves the previous unedited
-  instructions and refuses conflicting edits.
-- **Mechanics.** [Vitest](packages/runner-vitest/README.md) locations require
-  both a line and a column. Neither changes test identity. Unknown fields
-  still invalidate the listing. [Verification](packages/verify/README.md)
-  keeps its reports separate from project files and still checks for a dirty tree.
-- **Mechanics.** A new single-user setup requires verification and the local
-  gate. [Delivery](packages/cli/README.md#temrax-deliver) passes the result for
-  the checked revision to the gate. An interrupted verification supplies no
-  green result. A job keeps its slot until its end is confirmed.
-- **Mechanics.** The [CLI](packages/cli/README.md#cli-protection-checks)
-  withholds a QA plan from a reviewer whose provider lacks access to the
-  required inputs. A wider read profile needs permission at the base.
-  A change confined to the pull request's Evidence section keeps the QA order
-  intact.
-- **Text rule.** Inspect setup changes before committing them. Ask the agent to
-  stop on a refusal and preserve the original acceptance criteria.
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| On the current default branch of a supported project, setup writes the client instructions even if no client command is on PATH. Successful interactive setup shows the next step. Repeat setup preserves the previous unedited instructions and refuses conflicts. | Mechanics | [Setup](packages/cli/README.md#temrax-init) |
+| Vitest locations require a line and a column. Neither changes test identity. Unknown fields still invalidate the listing. | Mechanics | [Listing and report tests](packages/runner-vitest/test/runner.test.ts) |
+| Installed test steps keep reports outside the checkout. A dirty tree can still stop verification. | Mechanics | [First verification](packages/cli/test/verify-first.test.ts) |
+| New single-user projects require verification and the local gate. Delivery passes the verified revision to the gate. Interrupted verification provides no green result. An active job retains its slot until its end is confirmed. | Mechanics | [Delivery](packages/cli/README.md#temrax-deliver) |
+| The CLI withholds a QA plan from a reviewer whose provider lacks access to the required inputs. Editing only the Evidence section of an unambiguous pull request template keeps the order intact. | Mechanics | [CLI checks](packages/cli/README.md#cli-protection-checks) and [plan validity](docs/design/gate.md#the-judgement) |
+| The gate discloses a counted same-family review or non-strict read review. A wider read profile requires permission at the base. | Mechanics | [Review limits](docs/delivery/guarantees.md#contracts-and-reviews) |
+| Inspect the setup files before committing. Stop on a refusal and preserve the original acceptance criteria. | Text rule | [Delivery instructions](packages/cli/src/procedure.ts) |
 
 ### Non-promises
 
@@ -54,7 +45,8 @@ desktop workflow.
 
 - Use Node.js 24.x from 24.12.0 or 26.x. Process evidence covers Windows 11 and
   Server 2025 x64, Linux x64 in CI and WSL2 x64 with Windows interop disabled.
-  The [Windows installation proof](docs/delivery/releasing.md#windows-install-proof)
+  The [release workflow](docs/delivery/releasing.md#workflows) tests the packed
+  suite on Node.js 24.12 and 26. Its [Windows installation proof](docs/delivery/releasing.md#windows-install-proof)
   is a smoke test.
 - The [hosted macOS run](https://github.com/temrax/temrax/actions/runs/50499293024)
   used the published **0.10.0** packages. Apple Silicon on macOS 26 and 15 and
@@ -76,6 +68,12 @@ desktop workflow.
 - Native Linux lacks a live client review. Linux arm64 and containers remain
   unqualified. Windows arm64, WSL1 and WSL2 with interop enabled are unsupported.
   A first live team merge with the app account remains open.
+- Windows probes cover specific operations. Interactive apps and
+  [Antigravity reads](docs/design/work-path.md#antigravity) have gaps.
+  Non-strict review permits reads outside the supplied view.
+- Both macOS keeper packages were first published by hand at 0.10.0.
+  Those versions lack trusted publisher provenance. Their first trusted
+  publication requires [two publisher connections](docs/delivery/releasing.md#publisher-setup).
 
 ## 0.10.0
 
