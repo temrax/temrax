@@ -23,8 +23,10 @@ identity binds, never from the label, which it does not. `@temrax/core/project-f
 stack and runner adapters share without importing each other: `isInside`, `findPackageBin`,
 `readProjectManifest`, `dependsOn` (a dependency entry must be a version string, else unknown);
 `findPackageBin`'s option `folder` resolves a workspace member's own tool. An obligation may name a
-`folder` (a workspace member): its commands run there, and its report and listing lie below
-`<folder>/.temrax/reports/`.
+`folder` (a workspace member): its commands run there and use logical names below
+`<folder>/.temrax/reports/`. The CLI resolves those names in a private directory for one verification,
+outside the checkout. It binds the installed reporters' destinations at dispatch, saves stdout listings
+and reports there and gives the adapter the same directory. No Git exclusion is needed for these files.
 
 **Where a runner is declared (claims 4 and 18).** A runner that answers "no tests" lets every test
 file it would run count as source, so a changed test would run nowhere: that answer needs the
@@ -51,9 +53,9 @@ workspace file (`vitest.config.*`, `vitest.workspace.*`) or has a script that na
 (a hoisted Vitest may run there). When only the root declares Vitest, its
 suite runs at the root over the candidates below the root. When only members declare it, each
 declaring member is a suite of its own, with its candidates below the member, its own Vitest and its step
-run with the member as working folder, report, results and listing below
-`<member>/.temrax/reports/` (obligation `w<n>`, step `vitest-w<n>`, members sorted), and the report's
-file names, which Vitest writes relative to its root, read below the member. Anything else is
+run with the member as working folder. Its report, results and listing have logical paths below
+`<member>/.temrax/reports/` (obligation `w<n>`, step `vitest-w<n>`, members sorted). The adapter reads the report's
+file names, which Vitest writes relative to its root, below the member. Anything else is
 `unknown` with a reason: `manifest_unread`, `workspace_unread`, `two_declarations` (root and a member:
 which suite runs the member's tests is configuration code), `configuration_without_declaration`,
 `nested_members`, `launcher_missing`, `no_candidate`. Candidates are the files Vitest's default

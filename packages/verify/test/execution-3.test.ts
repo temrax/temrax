@@ -2,7 +2,15 @@
 // foreign files, tool files, links, the exclusive window, the runtime limit and ignore files.
 // Fixtures: support/execution-cases.ts.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SlotRefusal } from '@temrax/slots';
@@ -124,7 +132,7 @@ test('a tool file changed during the run stops it before the next dispatch', asy
 });
 
 test('an output path whose folder an earlier attempt turned into a link is never written through', async (t) => {
-  const world = await executionWorld(t);
+  const world = await executionWorld(t, { externalReports: true });
   const obligations = world.obligations((step) =>
     step.class === 'test'
       ? {
@@ -138,7 +146,7 @@ test('an output path whose folder an earlier attempt turned into a link is never
   const linking = (_call: unknown, root: string) => {
     mkdirSync(join(root, '.toy-out'), { recursive: true });
     rmSync(join(root, '.toy-out/sub'), { recursive: true, force: true });
-    symlinkSync(join(root, 'docs'), join(root, '.toy-out/sub'), 'junction');
+    symlinkSync(join(world.world.toy.repository, 'docs'), join(root, '.toy-out/sub'), 'junction');
     return { outcome: 'ended', exitCode: 1, output: 'complete', cancel: null } as const;
   };
   const run = executed(
@@ -155,7 +163,7 @@ test('an output path whose folder an earlier attempt turned into a link is never
 });
 
 test('a report on standard output is saved at its path before the adapter reads it', async (t) => {
-  const world = await executionWorld(t);
+  const world = await executionWorld(t, { externalReports: true });
   const obligations = world.obligations((step) =>
     step.class === 'test'
       ? { report: { path: `.toy-reports/${step.members[0]!.split('/').at(-1)}.out`, stdout: true } }
@@ -191,10 +199,11 @@ test('a report on standard output is saved at its path before the adapter reads 
     }),
   );
   assert.equal(run.verdict, 'passed');
+  assert.equal(existsSync(join(world.world.toy.repository, '.toy-reports')), false);
   const alpha = world.stepOf('alpha');
   assert.equal(
     readFileSync(
-      join(world.world.toy.repository, `.toy-reports/${alpha.members[0]!.split('/').at(-1)}.out`),
+      join(world.reports, `.toy-reports/${alpha.members[0]!.split('/').at(-1)}.out`),
       'utf8',
     ),
     green,

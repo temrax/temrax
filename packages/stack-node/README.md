@@ -58,3 +58,7 @@ The built-in Node test runner needs no installed launcher.
 | `steps`     | one test step per obligation (at most 1,000 members per step for a runner that names them; a whole-suite runner only for all of its files) with the runner's command, its report source (`.temrax/reports/<step>.xml`, below the obligation's member folder when it names one, written by the command or saved from its stdout), qualification and listing (`<step>.list.json`, next to the report) |
 | `inventory` | `listed` from the runner's listing report (found from the step's report path, never its label), `not_listable` for a runner without list mode, `failed` when the listing cannot be read                                                                                                                                                                                                             |
 | `evidence`  | the runner's reading of the step's report with its other outputs and listing; a missing or refused report or output is `tool_failed`                                                                                                                                                                                                                                                                |
+
+The report and listing names in the protocol are relative. The CLI supplies a private
+`reportRoot` outside the checkout for one verification. With this option the adapter reads
+only there, even if a file with the same name exists in the checkout.

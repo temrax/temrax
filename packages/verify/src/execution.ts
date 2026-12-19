@@ -104,6 +104,11 @@ export interface ExecutionHost {
 }
 export type AdmittedPlan = Extract<Admission, { outcome: 'admitted' }>;
 export interface ExecutionInput {
+  /** When supplied by the CLI, installed test reporters share this private directory with the adapter. */
+  readonly reports?: {
+    readonly root: string;
+    bind(root: string, obligation: Obligation): readonly string[] | null;
+  };
   /** 32 lowercase hex digits, new for each run. */
   readonly run: string;
   readonly admission: AdmittedPlan;
@@ -991,6 +996,38 @@ type Dispatched =
       readonly stop: boolean;
     };
 
+// An external report is never a permitted change in the checkout. Ordinary build
+// and static outputs still use the checkout and its tracked-entry checks.
+function outputBinding(context: RunContext, obligation: Obligation) {
+  const { step, report } = obligation;
+  const { checkout, reports } = context.input;
+  const external = step.class === 'test' && reports !== undefined;
+  const root = external ? reports.root : checkout.repository;
+  const paths = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  const args = external ? reports.bind(root, obligation) : step.command.args;
+  function safe() {
+    if (external) {
+      try {
+        const project = realpathSync.native(checkout.repository);
+        if (
+          realpathSync.native(root) !== root ||
+          isInside(project, root) ||
+          isInside(root, project)
+        )
+          return false;
+      } catch {
+        return false;
+      }
+    }
+    return paths.every(
+      (path) =>
+        pathIsSafe(checkout.repository, context.tracked, path) &&
+        (!external || pathIsSafe(root, [], path)),
+    );
+  }
+  return { root, args, safe, external, writable: external ? [] : paths };
+}
+
 async function dispatchOnce(
   context: RunContext,
   obligation: Obligation,
@@ -1001,7 +1038,7 @@ async function dispatchOnce(
   const journal = context.journal!;
   const { step, report } = obligation;
   const checkout = input.checkout.repository;
-  const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  const { root, args, safe, external, writable } = outputBinding(context, obligation);
   // The hold first: acquiring it may wait, and nothing may pass between the checks and the start.
   const hold = await holdFor(context, step);
   if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
@@ -1016,9 +1053,9 @@ async function dispatchOnce(
     if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
     // Every path the step may write is checked right before anything is removed, on every attempt:
     // an earlier attempt may have left a link on the way.
-    if (!writable.every((path) => pathIsSafe(checkout, context.tracked, path)))
+    if (!args || !safe())
       return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
-    prepareOutputs(checkout, step.outputs, report?.path ?? null);
+    prepareOutputs(root, step.outputs, report?.path ?? null);
     for (const path of writable) context.written.add(path);
     // Stale outputs were removed after the check listed the untracked entries: listed again.
     entriesBefore = await checkBefore.index.untrackedEntries();
@@ -1061,7 +1098,7 @@ async function dispatchOnce(
       {
         executable: tool.executable,
         cwd: local(checkout, step.command.cwd),
-        args: [...tool.args, ...step.command.args],
+        args: [...tool.args, ...args],
         env: input.environment,
         // Exactly the bound environment: nothing of the verifier's own environment reaches the job.
         inherit: false,
@@ -1167,17 +1204,22 @@ async function dispatchOnce(
   // The report: the step's own file, or its captured stdout saved at the report path, written only
   // while the path is still safe.
   let reportData: Buffer | null = null;
-  if (report !== null) {
+  const readable = !external || safe();
+  if (report !== null && readable) {
     if (report.stdout) {
-      if (classified.complete && !overflow && pathIsSafe(checkout, context.tracked, report.path)) {
+      if (
+        classified.complete &&
+        !overflow &&
+        (external || pathIsSafe(root, context.tracked, report.path))
+      ) {
         try {
-          writeFileSync(local(checkout, report.path), Buffer.concat(stdout), { flag: 'wx' });
-          reportData = reportBytes(checkout, report.path);
+          writeFileSync(local(root, report.path), Buffer.concat(stdout), { flag: 'wx' });
+          reportData = reportBytes(root, report.path);
         } catch {
           reportData = null;
         }
       }
-    } else reportData = reportBytes(checkout, report.path);
+    } else reportData = reportBytes(root, report.path);
   }
   const reportDigest = reportData === null ? null : await store(context, reportData);
   let evidence: RunnerEvidence | null = null;
@@ -1197,9 +1239,9 @@ async function dispatchOnce(
   if (refusal) evidence = null;
   const cases = step.class === 'test' ? (evidence?.cases ?? null) : null;
   const outputs =
-    step.outputs.length === 0
+    step.outputs.length === 0 || (external && !safe())
       ? null
-      : await store(context, outputManifest(checkout, step.outputs, report?.path ?? null));
+      : await store(context, outputManifest(root, step.outputs, report?.path ?? null));
   const usable =
     step.class !== 'test' ||
     (cases !== null &&
@@ -1288,8 +1330,8 @@ async function reuseOriginal(
     return null;
   };
   if (step.resources.length > 0) return fresh('inputs_changed');
-  const checkout = input.checkout.repository;
-  const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  const { root, args, safe, external, writable } = outputBinding(context, obligation);
+  if (!args || (external && !safe())) return fresh('outputs_changed');
   const check = openMoment(context, 'before');
   let index: Awaited<ReturnType<typeof indexJournals>>;
   let entries: readonly string[];
@@ -1306,7 +1348,7 @@ async function reuseOriginal(
   const state = untrackedState(context, writable, entries);
   if (state.unbound) return fresh('inputs_unbound');
   const outputs =
-    step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs, report?.path ?? null);
+    step.outputs.length === 0 ? null : outputManifest(root, step.outputs, report?.path ?? null);
   if (outputs !== null && outputs.includes('"outside:')) return fresh('outputs_changed');
   const resume = input.reuse?.resume ?? null;
   const resumed =
@@ -1349,10 +1391,9 @@ async function reuseOriginal(
     const digest = original.terminal.record.receipt!.report;
     if (digest === null) return fresh('incomplete_receipt');
     const bytes = await readEvidence(input.store, digest);
-    if (bytes === null || !pathIsSafe(checkout, context.tracked, path))
-      return fresh('outputs_changed');
-    prepareOutputs(checkout, [], path);
-    writeFileSync(local(checkout, path), bytes, { flag: 'wx' });
+    if (bytes === null || !safe()) return fresh('outputs_changed');
+    prepareOutputs(root, [], path);
+    writeFileSync(local(root, path), bytes, { flag: 'wx' });
   }
   const record: StepRecord = {
     schemaVersion: 1,
@@ -1380,8 +1421,7 @@ async function reuseOriginal(
     step: step.id,
   });
   // The original's outputs stay as they are; later checks allow them like dispatched ones.
-  for (const path of [...step.outputs, ...(report === null ? [] : [report.path])])
-    context.written.add(trimmed(path));
+  for (const path of writable) context.written.add(path);
   return {
     step: step.id,
     outcome: 'passed',

@@ -95,9 +95,10 @@ function ask<K extends StackOperation>(
   runners: readonly PythonRunner[],
   operation: K,
   input: Extract<StackRequest, { operation: K }>['input'],
+  reportRoot?: string,
 ) {
   const request = stackRequestText<K>(operation, tree, input as never);
-  const response = servePythonRequest(request, pythonStack({ root, runners }));
+  const response = servePythonRequest(request, pythonStack({ root, reportRoot, runners }));
   const answer = parseStackResponse<K>(response, request);
   return answer.outcome === 'answered'
     ? { outcome: answer.outcome, output: answer.output }
@@ -299,10 +300,16 @@ test('a listing reached through a link is not read', (t) => {
   symlinkSync(join(root, 'elsewhere'), join(root, '.temrax', 'reports'), 'junction');
   const step = identifyStep(toyStep());
   assert.deepEqual(
-    ask(root, [toyRunner(toyTests)], 'inventory', {
-      steps: [step],
-      reports: [{ step: step.id, report: '.temrax/reports/toy.list.txt' }],
-    }),
+    ask(
+      project(t, {}),
+      [toyRunner(toyTests)],
+      'inventory',
+      {
+        steps: [step],
+        reports: [{ step: step.id, report: '.temrax/reports/toy.list.txt' }],
+      },
+      root,
+    ),
     { outcome: 'answered', output: { steps: [{ step: step.id, outcome: 'failed', files: null }] } },
   );
 });
@@ -315,7 +322,22 @@ test('evidence reads the report against the listing; a missing or refused one is
   const root = project(t, files);
   const step = identifyStep(toyStep());
   const evidence = (at: string, runners = [toyRunner(toyTests)], body = step) =>
-    ask(at, runners, 'evidence', { step: body, report: '.temrax/reports/toy.xml', exit: 0 });
+    ask(root, runners, 'evidence', { step: body, report: '.temrax/reports/toy.xml', exit: 0 }, at);
+  const count = (at: string) =>
+    ask(
+      root,
+      [toyRunner(toyTests)],
+      'inventory',
+      { steps: [step], reports: [{ step: step.id, report: '.temrax/reports/toy.list.txt' }] },
+      at,
+    );
+  const empty = project(t, {});
+  const failed = count(empty),
+    listed = count(project(t, files));
+  assert.equal(failed.outcome === 'answered' && failed.output.steps[0]!.outcome, 'failed');
+  assert.equal(listed.outcome === 'answered' && listed.output.steps[0]!.outcome, 'listed');
+  assert.deepEqual(evidence(empty), { outcome: 'refused', reason: 'tool_failed' });
+  assert.equal(evidence(project(t, files)).outcome, 'answered');
   const request = stackRequestText(
     'evidence',
     tree,

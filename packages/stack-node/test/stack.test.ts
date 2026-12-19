@@ -101,11 +101,12 @@ function ask<K extends StackOperation>(
   runner: StackRunner,
   operation: K,
   input: Extract<StackRequest, { operation: K }>['input'],
+  reportRoot?: string,
 ) {
   const request = stackRequestText<K>(operation, tree, input as never);
   const response = serveStackRequest(
     request,
-    nodeStack({ root, runners: [runner], workspaces: noWorkspaces }),
+    nodeStack({ root, reportRoot, runners: [runner], workspaces: noWorkspaces }),
   );
   const answer = parseStackResponse<K>(response, request);
   return answer.outcome === 'answered'
@@ -413,17 +414,18 @@ test('a build or static step has nothing to list', (t) => {
 test('a report reached through a link is no report', (t) => {
   const root = project(t, toyProject);
   const elsewhere = project(t, { 'toy.xml': '<testsuites/>' });
+  const reports = project(t, {});
   const runner = toyRunner(['test/a.test.mjs']);
   const step = testStepOf(root, runner);
-  mkdirSync(join(root, '.temrax'), { recursive: true });
+  mkdirSync(join(reports, '.temrax'), { recursive: true });
   try {
-    symlinkSync(elsewhere, join(root, '.temrax', 'reports'), 'junction');
+    symlinkSync(elsewhere, join(reports, '.temrax', 'reports'), 'junction');
   } catch {
     t.skip('no links on this host');
     return;
   }
   assert.deepEqual(
-    ask(root, runner, 'evidence', { step, report: '.temrax/reports/toy.xml', exit: 0 }),
+    ask(root, runner, 'evidence', { step, report: '.temrax/reports/toy.xml', exit: 0 }, reports),
     {
       outcome: 'refused',
       reason: 'tool_failed',
@@ -585,7 +587,11 @@ test('the listing is found through the report path the step identity binds, neve
     reason: 'invalid_request',
   });
   const own = [{ step: step.id, report: '.temrax/reports/toy.list.json' }];
-  const listed = ask(root, listing, 'inventory', { steps: [relabelled], reports: own });
+  const inventory = { steps: [relabelled], reports: own };
+  const empty = project(t, {});
+  const missing = ask(root, listing, 'inventory', inventory, empty);
+  assert.equal(missing.outcome === 'answered' && missing.output.steps[0]!.outcome, 'failed');
+  const listed = ask(project(t, toyProject), listing, 'inventory', inventory, root);
   assert.deepEqual(listed.outcome === 'answered' && listed.output.steps[0]!.outcome, 'listed');
 });
 
@@ -634,12 +640,16 @@ test('evidence hands the runner its other outputs; a missing one is tool_failed'
   });
   const step = testStepOf(root, runner);
   const input = { step, report: '.temrax/reports/toy.xml', exit: 0 };
-  assert.deepEqual(ask(root, runner, 'evidence', input), {
-    outcome: 'refused',
-    reason: 'tool_failed',
+  const checkout = project(t, {
+    ...toyProject,
+    '.temrax/reports/toy.extra.json': 'wrong',
+    '.temrax/reports/toy.xml': 'stale',
   });
+  const evidence = (reports: string) => ask(checkout, runner, 'evidence', input, reports);
+  for (const reports of [project(t, {}), root])
+    assert.deepEqual(evidence(reports), { outcome: 'refused', reason: 'tool_failed' });
   writeFileSync(join(root, '.temrax/reports/toy.extra.json'), 'extra');
-  assert.equal(ask(root, runner, 'evidence', input).outcome, 'answered');
+  assert.equal(evidence(root).outcome, 'answered');
   assert.deepEqual(given, ['extra']);
   // Only the step's report is a report: its other output is not.
   assert.deepEqual(

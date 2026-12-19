@@ -5,7 +5,7 @@
 import type { StepDraft } from '@temrax/core/evidence';
 import type { PythonRunner } from './runners.ts';
 
-/** Where a test step's report goes: below the checkout's own `.temrax/reports/` folder. */
+/** The logical path of the test report under the verifier's report root. */
 export function reportPath(group: string): string {
   return `.temrax/reports/${group}.xml`;
 }

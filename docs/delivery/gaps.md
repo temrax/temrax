@@ -63,8 +63,6 @@ Read these limits alongside the [guarantees](guarantees.md). The
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation
   independently if it may have changed.
-- Case listing can create `.temrax/reports/` before clean-tree admission. Check
-  that Git ignores generated reports or a later check can refuse a dirty tree.
 - A tracked link records its target text. Changes beyond the checkout could
   escape a reuse check. Shipped commands do not supply reuse grants.
 - Copying excluded contents to an allowed path can expose those contents.

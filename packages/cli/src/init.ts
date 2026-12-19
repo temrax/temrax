@@ -14,7 +14,7 @@ import { hostPath, parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
-import { procedure, singleUserProcedure, previousProcedure } from './procedure.ts';
+import { procedure, qaProcedure, singleUserProcedure, previousProcedure } from './procedure.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -41,7 +41,7 @@ const deny = [
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
 const block = [start, '', procedure, end].join('\n');
-const layouts = [procedure, singleUserProcedure, previousProcedure].flatMap((text) => [
+const layouts = [procedure, qaProcedure, singleUserProcedure, previousProcedure].flatMap((text) => [
   [start, text, end].join('\n'),
   [start, '', text, end].join('\n'),
 ]);
@@ -163,5 +163,13 @@ export async function init(argv: readonly string[], host: Host) {
       changed: changes.map((c) => c.name),
     }),
   );
+  // Keep stdout as a single JSON result, including when piped to another tool.
+  host
+    .terminal?.()
+    ?.show(
+      changes.length
+        ? 'Next, review the setup files with your client before committing them.'
+        : 'Next, open the project in your client and ask it to deliver a change.',
+    );
   return EXIT.passed;
 }

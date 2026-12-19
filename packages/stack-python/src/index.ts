@@ -8,7 +8,7 @@
 // it, and its listing decides which files run. The adapter offers no reuse. Unmapped changed paths
 // are named.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InventoryFile, StepDraft } from '@temrax/core/evidence';
 import {
@@ -41,6 +41,8 @@ export type PythonStackAnswer<K extends StackOperation> =
 export interface PythonStackOptions {
   /** Absolute path of the checkout the adapter answers for (its working folder). */
   readonly root: string;
+  /** The verifier owns this directory. The protocol only carries logical paths. */
+  readonly reportRoot?: string;
   readonly runners: readonly PythonRunner[];
 }
 
@@ -143,11 +145,13 @@ export function pythonStack(options: PythonStackOptions): PythonStack {
   }
 
   /**
-   * The bytes of a report the run wrote below the checkout: a regular file reached without a link
+   * The bytes of a report in the bound report directory: a regular file reached without a link
    * at any step from the root, else none (a link could show another file as the report).
    */
   function readReport(path: string): Uint8Array | null {
     try {
+      const root = options.reportRoot ?? options.root;
+      if (options.reportRoot && realpathSync.native(root) !== root) return null;
       const segments = path.split('/');
       for (let end = 1; end <= segments.length; end += 1) {
         const entry = lstatSync(join(root, ...segments.slice(0, end)));

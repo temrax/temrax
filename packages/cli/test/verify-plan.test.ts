@@ -3,7 +3,16 @@
 // leaves its step without an inventory, whatever the adapter says of the missing report. A stub
 // adapter and stub executions; invented names and files in the test's own folder.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  readdirSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -79,11 +88,13 @@ const listing = {
  * the reports it gets: `listed` for a report given, `not_listable` otherwise. */
 function planned(
   checkout: string,
+  reportRoot: string,
   tools = { command: 'example', listing: 'example', other: 'example' },
 ): { change: PlannedChange; asked: string[][] } {
   const asked: string[][] = [];
   const adapter = {
-    async inventory(_steps: unknown, reports: readonly { step: string }[] = []) {
+    async inventory(_steps: unknown, reports: readonly { step: string; report: string }[] = []) {
+      for (const report of reports) assert.equal(report.report, '.temrax/reports/list.json');
       asked.push(reports.map((entry) => entry.step));
       const listed = new Set(reports.map((entry) => entry.step));
       return {
@@ -103,6 +114,7 @@ function planned(
     },
   } as unknown as StackAdapter;
   const change = {
+    reportRoot,
     candidate: { repository: checkout, git: 'git' },
     basePlan: { steps: [step('listed', tools.command), step('plain', tools.other)] },
     facts: new Map([
@@ -130,7 +142,8 @@ async function inventoryWith(
   tools: readonly string[] = ['example'],
 ) {
   const checkout = folder(t);
-  const { change, asked } = planned(checkout);
+  const root = folder(t);
+  const { change, asked } = planned(checkout, root);
   const execution: Execution = async () => {
     if (result === null) throw new Error('not expected to start');
     return result;
@@ -143,7 +156,15 @@ async function inventoryWith(
   const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
   assert.equal(answer.outcome, 'answered');
   const steps = answer.outcome === 'answered' ? answer.output.steps : [];
-  return { outcomes: steps.map((entry) => [entry.step, entry.outcome]), asked, checkout };
+  return {
+    root,
+    host,
+    profile,
+    change,
+    outcomes: steps.map((entry) => [entry.step, entry.outcome]),
+    asked,
+    checkout,
+  };
 }
 
 test('a listing that ended with exit code 0 is the inventory; its failing twins have none', async (t) => {
@@ -153,6 +174,15 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
     ['plain', 'not_listable'],
   ]);
   assert.deepEqual(passed.asked, [['listed']]);
+  assert.deepEqual(readdirSync(passed.checkout), []);
+  assert.equal(readFileSync(join(passed.root, listing.report), 'utf8'), ended(0).stdout);
+  const foreign = join(passed.checkout, listing.report);
+  mkdirSync(join(passed.checkout, '.temrax/reports'), { recursive: true });
+  writeFileSync(foreign, 'foreign');
+  const twin = planned(passed.checkout, folder(t));
+  await countInventory(passed.host, twin.change, passed.profile, verifyPlaces(folder(t)));
+  assert.deepEqual(twin.asked, [['listed']]);
+  assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
   // Exit 1 after a valid listing, an unconfirmed end, no exit code, and no tool: failed, never the
   // adapter's `not_listable` for a missing report.
   for (const [label, result, tools] of [
@@ -211,7 +241,7 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
       bindLaunchers(checkout, [vitest])[0]?.outcome,
       scenario === 'matching' || scenario === 'other step' ? 'bound' : scenario,
     );
-    const { change, asked } = planned(checkout, {
+    const { change, asked } = planned(checkout, folder(t), {
       command: vitest,
       other: playwright,
       listing: scenario === 'other step' ? playwright : vitest,
@@ -245,7 +275,8 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
 
 test('a listing whose report path is a link or an alias does not run and has no inventory', async (t) => {
   const checkout = folder(t);
-  const { change } = planned(checkout);
+  const root = folder(t);
+  const { change } = planned(checkout, root);
   let starts = 0;
   const host = {
     execution: () => async () => {
@@ -257,9 +288,9 @@ test('a listing whose report path is a link or an alias does not run and has no 
     environment: {},
     tools: new Map([['example', { executable: process.execPath, args: [] }]]),
   };
-  mkdirSync(join(checkout, '.temrax'), { recursive: true });
+  mkdirSync(join(root, '.temrax'), { recursive: true });
   // The reports folder is a file: the path cannot be written.
-  writeFileSync(join(checkout, '.temrax', 'reports'), 'not a folder');
+  writeFileSync(join(root, '.temrax', 'reports'), 'not a folder');
   const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
   assert.equal(answer.outcome === 'answered' && answer.output.steps[0]!.outcome, 'failed');
   assert.equal(starts, 0);

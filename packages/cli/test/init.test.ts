@@ -152,8 +152,13 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
   let main = '';
   let launch = false;
   const calls: string[][] = [];
+  const shown: string[] = [];
   const client: Host = {
     ...host,
+    terminal: () => ({
+      show: (text) => shown.push(text),
+      ask: async () => assert.fail('setup never prompts'),
+    }),
     github: () => ({
       run: async (args) => {
         calls.push([...args]);
@@ -168,6 +173,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
   async function refuse(reason: string) {
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, reason);
+    assert.deepEqual(shown, []);
     for (const file of [...files, '.claude'])
       assert.equal(existsSync(join(dir, file)), false, file);
   }
@@ -212,6 +218,8 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(answer.hostChecked, true);
     assert.equal(answer.stack, 'node');
     assert.deepEqual(answer.changed, files);
+    assert.equal(shown.length, 1);
+    assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
     const expected = [
       'api',
@@ -232,6 +240,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
 for (const [index, digest] of [
   'ad1e967676fe6d039811bd0606b09271a769e2f1580fe64b3c8f27691b0fe778',
   'c3116cc3650c0b8defc07e3d35d2b92cc56dd159768fd6f48616bb1c82a64741',
+  'fc53450893235a8b949d923dd34beaeb629bb61d58035f40328b2c8ea5ddc644',
 ].entries()) {
   test('setup preserves previous layout ' + index + ' but refuses an edit', async (t) => {
     const p = project(t);
@@ -255,3 +264,52 @@ for (const [index, digest] of [
     assert.equal(p.read('AGENTS.md'), changed);
   });
 }
+
+test('setup without command-line clients still serves desktop apps and npx users', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const dir = join(root, 'project');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'package.json'), '{}');
+  const setup = ['init', '--repository', dir];
+  const noClients = {
+    ...host,
+    environment: { ...host.environment, PATH: '' },
+    terminal: () => null,
+  };
+  assert.equal(await run(setup, noClients), EXIT.passed);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]!), {
+    command: 'init',
+    exit: 0,
+    stack: 'node',
+    clients: [],
+    hostChecked: false,
+    changed: files,
+  });
+  for (const file of files) assert.ok(existsSync(join(dir, file)));
+  assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8').trim(), '@AGENTS.md');
+  const original = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+  const text = original.replace(/\s+/gu, ' ');
+  assert.ok(text.includes('npx temrax deliver'));
+  assert.ok(text.includes('no local copy'));
+  const hints: string[] = [];
+  const interactive = {
+    ...noClients,
+    terminal: () => ({
+      show: (line: string) => hints.push(line),
+      ask: async () => assert.fail('no input'),
+    }),
+  };
+  assert.equal(await run(setup, interactive), EXIT.passed);
+  assert.equal(lines.length, 2);
+  assert.deepEqual(JSON.parse(lines[1]!).changed, []);
+  assert.equal(hints.length, 1);
+  assert.match(hints[0]!, /open.*client/iu);
+  writeFileSync(
+    join(dir, 'AGENTS.md'),
+    original.replace('npx temrax deliver', 'different command'),
+  );
+  assert.equal(await run(setup, interactive), EXIT.refused);
+  assert.equal(JSON.parse(lines[2]!).refusal, 'init_conflict');
+  assert.equal(hints.length, 1);
+});
