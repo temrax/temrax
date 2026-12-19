@@ -251,6 +251,28 @@ const pythonFiles = {
 };
 const projectPython = process.env['TEMRAX_PYTHON'];
 
+function projectEnvironment(root: string) {
+  // Use a separate environment with a regular interpreter. Only reuse the pinned
+  // test dependencies of the suite. No install, network access or changes to its Python.
+  const venv = join(root, 'project-python');
+  execFileSync(
+    projectPython!,
+    [
+      '-I',
+      '-c',
+      `
+import pathlib, site, sys, sysconfig, venv
+venv.create(sys.argv[1], symlinks=False, with_pip=False)
+folder = next(pathlib.Path(p) for p in site.getsitepackages([sys.argv[1]]) if p.endswith("site-packages"))
+(folder / "suite.pth").write_text(sysconfig.get_path("purelib") + "\\n", encoding="utf-8")
+`,
+      venv,
+    ],
+    { cwd: root },
+  );
+  return venv;
+}
+
 test(
   'delivery runs the real pytest suite with the project interpreter',
   {
@@ -259,24 +281,7 @@ test(
   async (t) => {
     const { world, row, hostFor, service, target } = await delivery(t, 'python');
     const host = hostFor([row]);
-    // Use a separate environment with a regular interpreter. Only reuse the pinned
-    // test dependencies of the suite. No install, network access or changes to its Python.
-    const venv = join(world.world.root, 'project-python');
-    execFileSync(
-      projectPython!,
-      [
-        '-I',
-        '-c',
-        `
-import pathlib, site, sys, sysconfig, venv
-venv.create(sys.argv[1], symlinks=False, with_pip=False)
-folder = next(pathlib.Path(p) for p in site.getsitepackages([sys.argv[1]]) if p.endswith("site-packages"))
-(folder / "suite.pth").write_text(sysconfig.get_path("purelib") + "\\n", encoding="utf-8")
-`,
-        venv,
-      ],
-      { cwd: world.world.root },
-    );
+    const venv = projectEnvironment(world.world.root);
     const exit = await deliverProject(
       {
         ...host,
@@ -391,6 +396,10 @@ test(
       },
       { ...pythonFiles, '.gitignore': '__pycache__/\n.pytest_cache/\n' },
     );
+    const interpreter = join(
+      projectEnvironment(w.root),
+      process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+    );
     for (let i = 0; i < 2; i++) {
       assert.equal(
         await run(
@@ -404,7 +413,7 @@ test(
             '--git',
             gitPath(),
             '--python',
-            projectPython!,
+            interpreter,
           ],
           w.host,
         ),
