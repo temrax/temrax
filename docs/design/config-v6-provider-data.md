@@ -98,6 +98,8 @@ and provider exclusions. Neither the candidate nor the working tree can grant pe
   The base release replaces any installation release, even when absent or empty. Its entries must
   also pass the installation's secret patterns. The same release governs the view and dispatch.
 - In both cases the per-run layer can select the route and read confinement only.
+  The effective choice `non-strict` requires `router.readConfinement` set to
+  `non-strict` in the base commit, even with an installation. A stricter choice is allowed.
 
 Use the existing versioned configuration loader for the base. With an installation, a file
 containing only `schemaVersion: 6` and `security.providerData` suffices. No project profile or

@@ -151,8 +151,10 @@ independent of review rounds. Store the report under the result record's digest 
 adding the record. Only the record decides the gate. A refusal before binding writes
 nothing. A failed job after binding records `blocked` and can be retried.
 
-On covered changes a review receives the matching report, checked by digest, or the line
-"No current QA plan." The tool adds the following instructions once.
+On covered changes the selected review provider receives a matching report, checked
+by digest, only if its review release includes the base side and permits every file
+in the plan's view. Otherwise the prompt says "No current QA plan." This disclosure
+check leaves gate validity unchanged. The tool adds the following instructions once.
 
 > An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.
 > A test that deviates from the QA plan is a finding.

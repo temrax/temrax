@@ -535,11 +535,13 @@ temrax observe emit --kind time_span --cut plan-3 --role architect --phase plann
 temrax observe emit --kind amendment --cut plan-3 --subject late_question --class avoidable
 ```
 
-The command reads the same `--repository`, `--config-dir`, `--root` and `--stream` as collection.
+The command reads the same `--repository`, `--main`, `--config-dir`, `--root` and `--stream` as collection.
 The repository can come from `TEMRAX_OBS_REPOSITORY`, the root from the configured namespace's
-`ROOT` variable. The CLI reads the project configuration and samples the clock once. It writes
-one event through the filtered inbox of that stream and returns without taking the journal lock,
-reading Git or client files, starting a process or running collection. The next ordinary collection
+`ROOT` variable. The root must be outside all checkouts. The CLI reads settings from
+the selected Git commit (default `refs/remotes/origin/main`) unless given an explicit
+configuration directory. It samples the clock once and writes one event through the
+filtered inbox without taking the journal lock, reading client files or running collection.
+The next ordinary collection
 appends the event and reports it. Only the collector writes the journal.
 
 The `observe-emit` adapter reads format `1` (the default for `--format-version`). Its input is the
