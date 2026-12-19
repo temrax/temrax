@@ -176,13 +176,15 @@ test(
       { billing: 'subscription', answer: 'VERDICT: APPROVE' },
       { config: { ...older, schemaVersion: 3 } },
     );
-    const exit = await run(
-      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
-      world.host,
-    );
-    assert.equal(exit, EXIT.refused);
-    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
-    assert.equal(stub.calls().length, 0);
+    for (const value of ['strict', 'non-strict']) {
+      const exit = await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', value]),
+        world.host,
+      );
+      assert.equal(exit, EXIT.refused);
+      assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
+      assert.equal(stub.calls().length, 0);
+    }
     assert.equal(
       await run(
         routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'loose']),

@@ -1,3 +1,4 @@
+import { intervention } from '../../../observer/test/support/world.ts';
 // An invented project for `temrax observe`: a repository with a worktree whose line was
 // squash-merged as delivery TOY.1 (the subject's first word), a worktree whose line is not merged, and the telemetry
 // a host would hold for them (a Claude Code transcript, Codex rollouts, router results). Every
@@ -60,6 +61,7 @@ function commit(folder: string, at: string, file: string, text: string, message:
 
 export interface Observed {
   readonly repository: string;
+  readonly store: string;
   readonly worktree: string;
   readonly runs: string;
   /** The reviewed head of TOY.1 and the head of the line that is not merged. */
@@ -83,9 +85,10 @@ export function observed(
   mkdirSync(repository);
   git(repository, null, 'init', '--quiet', '--initial-branch=main');
   writeFileSync(join(repository, 'temrax.config.json'), `${JSON.stringify(config)}\n`);
-  // A verification reads the base's configuration from Git: with line files it is committed.
+  const store = join(world.root, 'observation-store');
+  mkdirSync(store);
   const files = Object.entries(lineFiles);
-  if (files.length > 0) git(repository, null, 'add', '--', 'temrax.config.json');
+  git(repository, null, 'add', '--', 'temrax.config.json');
   commit(repository, '2030-01-01T00:00:00Z', 'README.md', 'toy\n', 'toy start');
   const worktree = join(world.root, 'wt-toy-one');
   git(
@@ -204,6 +207,7 @@ export function observed(
   put(join(runs, 'open'), 'result.json', result(open, false));
   put(join(runs, 'legacy'), 'result.json', '{"job":"example-job","status":"DONE","attempts":[]}\n');
   return {
+    store,
     repository,
     worktree: real,
     runs,
@@ -221,6 +225,23 @@ export function observed(
       };
       walk(folder);
       return found.sort();
+    },
+  };
+}
+
+export function verificationFact() {
+  return {
+    ...intervention(),
+    eventId: 'e'.repeat(64),
+    kind: 'verification_outcome',
+    context: { delivery: 'TOY.1', client: 'verify' },
+    source: { adapter: 'verify-result', adapterVersion: 2, formatVersion: '1' },
+    payload: {
+      run: 'c'.repeat(64),
+      candidate: 'd'.repeat(40),
+      status: 'passed',
+      complete: true,
+      gateValid: null,
     },
   };
 }

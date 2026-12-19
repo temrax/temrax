@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { folderKey } from '@temrax/telemetry';
 
 /**
@@ -24,4 +24,16 @@ export function rootState(
     return 'refused';
   }
   return folderKey(platform, real) === folderKey(platform, resolved) ? 'folder' : 'refused';
+}
+
+// A linked checkout has a .git file. The hook can check the ancestry without
+// opening the client input or asking a possibly unrelated repository for its refs.
+export function insideCheckout(root: string) {
+  let folder = resolve(root);
+  for (;;) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return true;
+    const parent = dirname(folder);
+    if (parent === folder) return false;
+    folder = parent;
+  }
 }

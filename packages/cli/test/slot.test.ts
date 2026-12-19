@@ -285,7 +285,7 @@ test('a run that waits emits the wait reason slot or host into the observation i
           .map((name) => JSON.parse(readFileSync(join(inbox, name), 'utf8')))
       : [];
   let rounds = 0;
-  const both = async (first: string[], second: string[]) => {
+  const both = async (first: string[], second: string[], waiterConfig = root) => {
     // The holder holds until the waiter is in the queue (its own record says so), not for a time.
     const latch = join(world.root, `latch-${(rounds += 1)}`);
     writeFileSync(latch, '');
@@ -313,7 +313,7 @@ test('a run that waits emits the wait reason slot or host into the observation i
         '--cwd',
         world.root,
         '--config-dir',
-        root,
+        waiterConfig,
         '--delivery',
         'TOY.1',
         ...second,
@@ -344,6 +344,17 @@ test('a run that waits emits the wait reason slot or host into the observation i
   // Behind the window, it waits for the host.
   const host = await both(['--exclusive'], []);
   assert.equal((host.line.waited as { reason: string }).reason, 'host');
+  writeFileSync(
+    join(world.repository, 'temrax.config.json'),
+    JSON.stringify(V3({ load: 1, acquisitionDeadlineMs: 60000 })),
+  );
+  const unobserved = await both([], [], world.repository);
+  assert.equal(unobserved.exit, EXIT.passed);
+  assert.deepEqual((unobserved.line.waited as { observation: unknown }).observation, {
+    start: 'off',
+    end: 'off',
+  });
+  assert.equal(existsSync(join(world.repository, '.temrax')), false);
   const written = events();
   assert.deepEqual(
     written.map((event) => [event.payload.edge, event.payload.waitReason]),
@@ -589,4 +600,99 @@ test('an interrupted slot run cancels through the API and restores both listener
   const next = await slot(world, 'run', '--cwd', world.root, '--', ...print('ready'));
   assert.equal(next.exit, EXIT.passed);
   assert.deepEqual(listeners(), before);
+});
+
+test('slot recovery selects the verification state and leaves the shared state alone', async (t) => {
+  const world = makeWorld(t);
+  const name = 'example-verify';
+  const folder = project(world, {
+    schemaVersion: 4,
+    execution: { slots: { stateDir: 'reviews' } },
+    evidence: { verify: { stateDir: name } },
+  });
+  const reviews = join(
+    writeState(world, [holdOf(1, endedHolder(4194201))], 'reviews'),
+    'state.json',
+  );
+  const before = readFileSync(reviews);
+  const target = writeState(
+    world,
+    [
+      holdOf(2, endedHolder(4194202)),
+      holdOf(3, endedHolder(4194203), { generation: 1, token: zero }),
+    ],
+    name,
+  );
+  mkdirSync(join(target + '.jobs', acquisition(3)), { recursive: true });
+  const selected = async (op: string, ...args: string[]) => {
+    const result = await slot(world, op, '--state-dir', name, '--config-dir', folder, ...args);
+    assert.equal(result.line.stateDir, name);
+    assert.deepEqual(readFileSync(reviews), before);
+    return result.line;
+  };
+  const status = await selected('status');
+  assert.deepEqual(
+    (status.holds as { acquisition: string }[]).map((h) => h.acquisition),
+    [acquisition(2), acquisition(3)],
+  );
+  assert.equal((await selected('cancel', '--acquisition', acquisition(1))).reason, 'not_held');
+  const reaped = await selected('reap');
+  assert.deepEqual(
+    (reaped.released as { acquisition: string }[]).map((h) => h.acquisition),
+    [acquisition(2)],
+  );
+  assert.ok(
+    (reaped.operatorSteps as string[]).some((s) =>
+      s.includes('temrax slot release --state-dir ' + name + ' --operator'),
+    ),
+  );
+  assert.equal(
+    (await selected('release', '--operator', acquisition(3), '--reason', 'host-restarted')).outcome,
+    'released',
+  );
+  assert.deepEqual((await selected('status')).holds, []);
+  assert.equal(
+    JSON.parse(readFileSync(join(placesOf(world.home).state, 'execution', OPERATOR_LOG), 'utf8'))
+      .stateDir,
+    name,
+  );
+});
+
+test('slot refuses invalid state names, run overrides and checkout inboxes before starting', async (t) => {
+  const w = makeWorld(t);
+  const state = placesOf(w.home).state;
+  const snapshot = () => (existsSync(state) ? w.listing(state) : null);
+  const before = snapshot();
+  for (const name of ['../example', 'example/verify', 'nul', 'Example']) {
+    for (const args of [
+      ['reap'],
+      ['status'],
+      ['cancel', '--acquisition', acquisition(1)],
+      ['release', '--operator', acquisition(1), '--reason', 'host-restarted'],
+    ]) {
+      const result = await slot(w, ...args, '--state-dir', name);
+      assert.equal(result.exit, EXIT.refused);
+      assert.equal(result.line.refusal, 'invalid_option');
+      assert.deepEqual(snapshot(), before);
+    }
+  }
+  const marker = join(w.root, 'started');
+  const attempt = (...args: string[]) =>
+    slot(
+      w,
+      'run',
+      '--cwd',
+      w.root,
+      ...args,
+      '--',
+      node,
+      '-e',
+      "require('node:fs').writeFileSync(" + JSON.stringify(marker) + ",'started')",
+    );
+  assert.equal((await attempt('--state-dir', 'other')).exit, EXIT.refused);
+  const refused = await attempt('--root', w.repository);
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.line.refusal, 'root_inside_checkout');
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(join(placesOf(w.home).state, 'execution')), false);
 });

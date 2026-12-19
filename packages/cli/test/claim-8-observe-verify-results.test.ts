@@ -35,14 +35,16 @@ test('claim 8 at `--verify-results`: a folder that is missing, relative or linke
     project.repository,
     '--main',
     MAIN,
+    '--root',
+    project.store,
     '--delivery-pattern',
     PATTERN,
     '--router-results',
     project.runs,
     ...folders.flatMap((folder) => ['--verify-results', folder]),
   ];
-  // What a refused line must leave alone: the namespace below the repository and the results.
-  const namespace = join(project.repository, '.temrax');
+  // What a refused line must leave alone: the namespace below the external root and the results.
+  const namespace = join(project.store, '.temrax');
   rmSync(namespace, { recursive: true, force: true });
   const resultsBefore = world.listing(results);
 
@@ -90,7 +92,7 @@ test('claim 8 at `--verify-results`: a folder that is missing, relative or linke
   assert.equal(await run(argv(results), world.host), EXIT.passed);
   assert.equal(existsSync(namespace), true);
   const report = JSON.parse(
-    readFileSync(join(project.repository, last(world).reportJson as string), 'utf8'),
+    readFileSync(join(project.store, last(world).reportJson as string), 'utf8'),
   );
   assert.deepEqual(
     report.run.sources.find((source: { adapter: string }) => source.adapter === 'verify-result'),

@@ -167,13 +167,13 @@ function projectWithRecords(
   ) => {
     const baseArgs = args.slice(0, 7);
     baseArgs[4] = main;
-    assert.equal(await run([...baseArgs, ...options], host), EXIT.passed);
+    assert.equal(await run([...baseArgs, '--root', project.store, ...options], host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
     const report: ObservationReport = JSON.parse(
-      readFileSync(join(repository, line.reportJson), 'utf8'),
+      readFileSync(join(project.store, line.reportJson), 'utf8'),
     );
     const journal = await readJournal(
-      fileDestination(streamLayout(repository, { namespace: 'observation' }, 'operational')),
+      fileDestination(streamLayout(project.store, { namespace: 'observation' }, 'operational')),
     );
     assert.deepEqual([journal.invalid, journal.outOfChain], [0, 0]);
     return {

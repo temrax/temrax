@@ -23,7 +23,9 @@ export class ObservationPathError extends Error {
 export interface StreamLayout {
   readonly namespace: ObservationNamespace;
   readonly stream: ObservationStream;
-  /** The repository root as the operating system resolves it. */
+  /** The repository for Git refs when journal files and reports live elsewhere. */
+  readonly repository?: string;
+  /** The observation root as the operating system resolves it. */
   readonly root: string;
   /** Folder levels of the namespace below the root, for example `.temrax`, `observation`. */
   readonly namespaceLevels: readonly string[];

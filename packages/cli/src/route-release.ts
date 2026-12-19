@@ -1,4 +1,4 @@
-import { workSettings, type EffectiveConfig } from '@temrax/core/config';
+import { workSettings, type EffectiveConfig, type ReadConfinement } from '@temrax/core/config';
 import { providerDataOf } from '@temrax/router';
 import { checkConfiguredSecrets, compileSecretPatterns } from '@temrax/schema/config';
 import type { JobConfig } from './job-run.ts';
@@ -29,4 +29,19 @@ export function routeJobConfig(
     ...(providerData === null ? {} : { providerData }),
   };
   return { router, models, credentials, security };
+}
+
+// The base authorizes wider reads. An installation can still choose a stricter setting.
+export function readConfinement(
+  base: EffectiveConfig | null,
+  installation: EffectiveConfig | null,
+  requested: ReadConfinement | null,
+): ReadConfinement {
+  const effective = requested ?? (installation ?? base)?.router.readConfinement ?? 'strict';
+  if (effective === 'non-strict' && base?.router.readConfinement !== 'non-strict')
+    throw new CliRefusal(
+      'config_refused',
+      'Non-strict reading needs permission in the base configuration.',
+    );
+  return effective;
 }

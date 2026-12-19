@@ -203,7 +203,11 @@ export function teamRef(layout: StreamLayout, account: string): string {
 
 export async function teamRefs(layout: StreamLayout): Promise<string[]> {
   const prefix = streamPrefix(layout) + 'team/';
-  const result = await checked(layout.root, ['for-each-ref', '--format=%(refname)', prefix]);
+  const result = await checked(layout.repository ?? layout.root, [
+    'for-each-ref',
+    '--format=%(refname)',
+    prefix,
+  ]);
   return result.split('\n').filter(Boolean);
 }
 
@@ -250,7 +254,7 @@ function checkCommit(
 }
 
 function openGitJournal(layout: StreamLayout, ref: string, team?: string): JournalDestination {
-  const repository = layout.root;
+  const repository = layout.repository ?? layout.root;
   let next = 0;
   let previous: string | null = null;
   function accept(line: string) {

@@ -102,8 +102,11 @@ leases, never persisted).
   holder ended, or the operator releases it. Every other way to end a protected run through this
   package refuses while the run has no confirmed end: `release` and a second `run` (`run_active`),
   `reap` (`holder_living` or `run_unconfirmed`), the operator release (`run_active` while the
-  supervisor still works on the job). While a command holds its slot, the CLI routes received
-  interrupts and termination requests through this API. Direct operating-system kills and
+  supervisor still works on the job). While `slot run` or `verify` holds its slot, the CLI routes
+  SIGINT and SIGTERM through this API. Verification also aborts pending waits and reaps
+  its configured folder before the first acquisition. Use `temrax slot status --state-dir <name>`
+  to inspect a separate verification folder. The same selector applies to `cancel`,
+  `reap` and `release`. Direct operating-system kills and
   calls to the supervisor below this API remain outside its control.
 - `reap()` is the release after a crash (REQ-SLOTS-001); the operator release below is its
   operator-confirmed form for one hold and has the same precondition (the holder proven ended). It

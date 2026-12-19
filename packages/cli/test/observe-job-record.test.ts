@@ -24,6 +24,8 @@ function args(project: Observed): string[] {
     project.repository,
     '--main',
     MAIN,
+    '--root',
+    project.store,
     '--delivery-pattern',
     PATTERN,
     '--router-results',
@@ -95,7 +97,7 @@ async function observe(t: test.TestContext, prepare: (project: Observed) => void
   prepare(project);
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const line = last(world);
-  return { line, report: reportOf(project.repository, line) };
+  return { line, report: reportOf(project.store, line) };
 }
 
 test('A1c-1 and A1c-4: a result with its job record journals and values the probe call, and its probe gate is not inferred again', async (t) => {
@@ -188,7 +190,7 @@ test('a result observed before its job record: the later record still replaces t
   const project = observed(world, V2);
   // First run: the result alone; its probe gate is inferred and journaled.
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const first = reportOf(project.repository, last(world));
+  const first = reportOf(project.store, last(world));
   assert.deepEqual(gapsOf(first, 'router-probe-gate'), [
     ['probe_gate_cost', 'router-probe-gate', 'cost/missing_cost', 1],
   ]);
@@ -200,7 +202,7 @@ test('a result observed before its job record: the later record still replaces t
     jobRecord(digestOf(join(project.runs, 'approve', 'result.json'))),
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const second = reportOf(project.repository, last(world));
+  const second = reportOf(project.store, last(world));
   assert.deepEqual(gapsOf(second, 'router-probe-gate'), []);
   assert.equal(second.deliveries[0]!.cost.valued, 4);
 });

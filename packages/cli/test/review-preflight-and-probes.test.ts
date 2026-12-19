@@ -190,7 +190,10 @@ test(
   async (t) => {
     // Each confinement in a world of its own, so that each review run is a round-1 job.
     for (const confinement of ['strict', 'non-strict'] as const) {
-      const pull = await setup(t, 'VERDICT: APPROVE');
+      const config = reviewOnly('required');
+      const pull = await setup(t, 'VERDICT: APPROVE', {
+        config: { ...config, router: { ...config.router, readConfinement: confinement } },
+      });
       const option = ['--read-confinement', confinement];
       const fromReview = join(pull.world.root, 'probe-review.json');
       assert.equal(
@@ -329,6 +332,54 @@ test(
         assert.equal(probeRecordOf(file).probes.length, 1);
         assert.equal(stored(pull, 'refs/temrax/verdicts', 'verdict').length, 1);
       }
+    }
+  },
+);
+
+test(
+  'review refuses non-strict before launch even when such verdicts would count',
+  compiledToyOptions(),
+  async (t) => {
+    const base = reviewOnly('required');
+    for (const config of [base, { ...base, review: { ...base.review, acceptNonStrict: true } }]) {
+      const pull = await setup(t, 'VERDICT: APPROVE', {
+        config,
+      });
+      const option = ['--read-confinement', 'non-strict'];
+      assert.equal(await run(pull.args('run', option), pull.world.host), EXIT.refused);
+      assert.equal(pull.lastLine().refusal, 'config_refused');
+      assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
+      const { world } = pull;
+      assert.equal(
+        await run(
+          [
+            'route',
+            '--repository',
+            world.repository,
+            '--base',
+            world.base,
+            '--candidate',
+            world.candidate,
+            '--role',
+            'code-review',
+            '--prompt-file',
+            world.file('route.txt', PROMPT),
+            '--result',
+            join(world.root, 'route.json'),
+            '--git',
+            gitPath(),
+            '--route',
+            'subscription-only',
+            '--claude',
+            pull.stub.executable,
+            ...option,
+          ],
+          world.host,
+        ),
+        EXIT.refused,
+      );
+      assert.equal(pull.lastLine().refusal, 'config_refused');
+      assert.equal(pull.stub.calls().length, 0);
     }
   },
 );

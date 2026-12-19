@@ -30,6 +30,8 @@ test('an invalid record is excluded and disclosed in the report while the delive
     project.repository,
     '--main',
     MAIN,
+    '--root',
+    project.store,
     '--delivery-pattern',
     PATTERN,
     '--router-results',
@@ -37,7 +39,7 @@ test('an invalid record is excluded and disclosed in the report while the delive
   ];
   const report = (): ObservationReport => {
     const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-    return JSON.parse(readFileSync(join(project.repository, line.reportJson as string), 'utf8'));
+    return JSON.parse(readFileSync(join(project.store, line.reportJson as string), 'utf8'));
   };
   const results = () =>
     readdirSync(project.runs, { recursive: true, withFileTypes: true })
@@ -52,7 +54,7 @@ test('an invalid record is excluded and disclosed in the report while the delive
 
   // An inbox record that is not JSON, one of an unknown version, and a router result that is not
   // JSON.
-  const inbox = join(project.repository, ...STREAM, 'inbox');
+  const inbox = join(project.store, ...STREAM, 'inbox');
   writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
   writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":4,"kind":"usage"}\n');
   mkdirSync(join(project.runs, 'broken'));
