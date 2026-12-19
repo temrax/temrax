@@ -21,3 +21,7 @@ text with one response text; a request the protocol reader refuses is answered `
 | `steps`     | one whole-suite test step per group (the group must be the runner's whole file set) with its report `.temrax/reports/<step>.xml`, qualification, listing |
 | `inventory` | `listed` from the runner's listing report at the path its listing names, `failed` without it or when it cannot be read                                   |
 | `evidence`  | the runner's reading of the step's report against its listing; a missing or refused report or listing is `tool_failed`                                   |
+
+The report and listing names in the protocol are relative. The CLI supplies a private
+`reportRoot` outside the checkout for one verification. With this option the adapter reads
+only there, even if a file with the same name exists in the checkout.

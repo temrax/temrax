@@ -58,18 +58,30 @@ function runnerTools(root: string) {
  * The adapter `name` with its runners, answering for the checkout at `root`; `checks` are the
  * kinds the trusted configuration requires (only the `node` adapter has build and static parts).
  */
-export function composeStack(name: 'node', root: string, checks?: readonly CheckKind[]): NodeStack;
-export function composeStack(name: 'python', root: string): PythonStack;
+export function composeStack(
+  name: 'node',
+  root: string,
+  checks?: readonly CheckKind[],
+  reportRoot?: string,
+): NodeStack;
+export function composeStack(
+  name: 'python',
+  root: string,
+  checks?: readonly CheckKind[],
+  reportRoot?: string,
+): PythonStack;
 export function composeStack(
   name: InstalledStack,
   root: string,
   checks: readonly CheckKind[] = [],
+  reportRoot?: string,
 ): NodeStack | PythonStack {
   switch (name) {
     case 'node': {
       const tools = runnerTools(root);
       return nodeStack({
         root,
+        reportRoot,
         runners: [
           nodeRunner({ root }),
           vitestRunner({ root, tool: tools.vitest }),
@@ -79,7 +91,7 @@ export function composeStack(
       });
     }
     case 'python':
-      return pythonStack({ root, runners: [pytestRunner({ root })] });
+      return pythonStack({ root, reportRoot, runners: [pytestRunner({ root })] });
   }
 }
 
@@ -89,12 +101,13 @@ export function serveStack(
   root: string,
   text: string,
   checks: readonly CheckKind[] = [],
+  reportRoot?: string,
 ): string {
   switch (name) {
     case 'node':
-      return serveStackRequest(text, composeStack(name, root, checks));
+      return serveStackRequest(text, composeStack(name, root, checks, reportRoot));
     case 'python':
-      return servePythonRequest(text, composeStack(name, root));
+      return servePythonRequest(text, composeStack(name, root, checks, reportRoot));
   }
 }
 
@@ -153,6 +166,7 @@ export interface StackTransportOptions {
   readonly checks?: readonly CheckKind[];
   /** Absolute path of the bound tree's checkout, the adapter's working folder. */
   readonly cwd: string;
+  readonly reportRoot?: string;
   /** The explicit environment of the adapter process. */
   readonly environment: Readonly<Record<string, string>>;
   readonly deadline?: number;
@@ -171,7 +185,9 @@ export function supervisedStackTransport(options: StackTransportOptions): StackT
         executable: options.node,
         cwd: options.cwd,
         args,
-        env: options.environment,
+        env: options.reportRoot
+          ? { ...options.environment, TEMRAX_ADAPTER_REPORTS: options.reportRoot }
+          : options.environment,
         input: request,
         deadline: options.deadline,
       });

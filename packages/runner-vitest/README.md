@@ -22,6 +22,9 @@ process; the entry layer composes it with `@temrax/stack-node`. Design:
 --json --allowOnly=false` on stdout under the configuration's own root. Vitest's configuration
   selects the files; each listed file must be a member, else the inventory fails, and the report
   must equal the listing case by case.
+- **Listing format.** Vitest 5.1.2 can add a source location. Accept it only with both
+  `line` and `column` as non-negative safe integers. Coordinates do not identify a case.
+  Unknown fields in an entry or location invalidate the listing.
 - **Qualification:** only the exact step it builds; an image obligation is `capture_unproven`.
 - **Evidence:** read against the listing case by case; a missing or empty listing, a listed case
   that did not run, a passed case that was not listed, a case that passed on a retry or JSON results

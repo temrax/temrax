@@ -12,7 +12,7 @@ const passing =
 export const PROJECT = {
   'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
   'test/a.test.mjs': passing,
-  '.gitignore': '.temrax/\n',
+  '.gitignore': '',
 };
 export const CONTRACT = {
   schemaVersion: 1,

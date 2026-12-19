@@ -11,6 +11,14 @@ if (import.meta.main) {
   if (started === null) process.exitCode = 2;
   else {
     const request = readFileSync(0, 'utf8');
-    process.stdout.write(serveStack(started.adapter, process.cwd(), request, started.checks));
+    process.stdout.write(
+      serveStack(
+        started.adapter,
+        process.cwd(),
+        request,
+        started.checks,
+        process.env['TEMRAX_ADAPTER_REPORTS'],
+      ),
+    );
   }
 }

@@ -6,9 +6,8 @@ import type { StepBody } from '@temrax/schema/verify';
 import type { RunnerObligation, StackRunner } from './runners.ts';
 
 /**
- * Where a test step's report goes: below the `.temrax/reports/` folder of the folder its command
- * runs in (the checkout, or a workspace member `folder`), named after the step's label with the
- * runner's report extension (`xml` or `json`).
+ * The logical report name includes the workspace member when present.
+ * The CLI resolves it under the verification's private report root.
  */
 export function reportPath(label: string, extension = 'xml', folder?: string): string {
   const report = `.temrax/reports/${label}.${extension}`;

@@ -5,8 +5,15 @@
 // fixtures in support/verify.ts. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  readFileSync,
+  readdirSync,
+  existsSync,
+  unlinkSync,
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
@@ -203,4 +210,55 @@ test('dirty_tree explains a clean CRLF clone and the same LF commit still passes
   );
   assert.equal(world.line().outcome, 'passed', JSON.stringify(world.line().admission));
   assert.equal(world.line().hint, undefined);
+});
+
+test('two first runs keep a new Node project clean and foreign files still block admission', async (t) => {
+  const w = verifyWorld(t, { schemaVersion: 7, evidence: { verify: { effectLevel: 'required' } } });
+  const status = () =>
+    execFileSync(
+      gitPath(),
+      ['-C', w.repository, 'status', '--porcelain', '--untracked-files=all', '--ignored'],
+      { encoding: 'utf8' },
+    ).trimEnd();
+  const verify = () =>
+    run(
+      ['verify', 'run', '--repository', w.repository, '--base', w.base, '--git', gitPath()],
+      w.host,
+    );
+  const exclude = () => readFileSync(join(w.repository, '.git', 'info', 'exclude'), { flag: 'r' });
+  const original = existsSync(join(w.repository, '.git', 'info', 'exclude')) ? exclude() : null;
+  assert.equal(status(), '');
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await verify(), EXIT.passed, w.lines.at(-1));
+    assert.equal(w.line().outcome, 'passed');
+    assert.equal(w.line().counts.cases, 2);
+    assert.match(w.line().green, /^[a-f0-9]{64}$/u);
+    assert.equal(status(), '');
+    assert.equal(existsSync(join(w.repository, '.temrax')), false);
+    assert.equal(readFileSync(join(w.repository, '.gitignore'), 'utf8'), '');
+    assert.deepEqual(
+      existsSync(join(w.repository, '.git', 'info', 'exclude')) ? exclude() : null,
+      original,
+    );
+  }
+  for (const path of ['notes.txt', '.temrax/reports/node.xml']) {
+    const foreign = join(w.repository, path);
+    mkdirSync(dirname(foreign), { recursive: true });
+    writeFileSync(foreign, 'foreign');
+    assert.equal(status(), '?? ' + path);
+    assert.equal(await verify(), EXIT.domainBlocked);
+    const answer = w.line();
+    assert.deepEqual(answer.admission, { outcome: 'refused', reason: 'dirty_tree' });
+    assert.equal(answer.stopped, 'admission');
+    assert.deepEqual(answer.obligations, []);
+    assert.equal(answer.green, null);
+    const saved = parseVerifyResult(readFileSync(answer.resultFile, 'utf8'));
+    assert.deepEqual(
+      [saved.verdict, saved.reason, saved.plan.bound, saved.gateValid],
+      ['blocked', 'stale_plan', false, false],
+    );
+    assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
+    assert.equal(status(), '?? ' + path);
+    unlinkSync(foreign);
+  }
 });

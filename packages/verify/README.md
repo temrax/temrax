@@ -428,6 +428,11 @@ Then, build steps first, then static steps, then tests, window steps last:
 - A `blocked` qualification blocks that obligation alone; it is never dispatched, the others still
   run and the plan stays as it is. An unknown tool (`tool_unresolved`) and a test step without a
   report source (`no_results`) block the same way.
+- The CLI supplies `reports` for installed test steps. The plan binds logical output paths.
+  The CLI maps exact reporter options to a private directory outside the checkout at dispatch.
+  Listings, reports and their companions share that directory through retries and evidence reads.
+  The CLI removes it on return. No checkout path becomes writable as a result.
+  Build and static outputs still belong to the checkout.
 - Every path a step may write (its outputs and report) is checked right before anything is removed,
   on every attempt: no tracked entry may have its name or lie below it, compared without regard to
   case or Unicode form; and every entry on its way that exists must be what its name says, with no

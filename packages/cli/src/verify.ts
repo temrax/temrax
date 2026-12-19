@@ -75,6 +75,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
+import { reportArguments, verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -735,6 +736,7 @@ async function aggregateCi(
   const vcs = githubAggregate(runner, host.environment);
   const run = randomBytes(16).toString('hex');
   let resultFile: string | null = null;
+  using reports = verificationReports();
   const answer = await runTeamAggregate({
     vcs,
     run,
@@ -760,6 +762,7 @@ async function aggregateCi(
         mkdirSync(folder, { recursive: true });
       const contract = request.contract;
       const planned = await planCandidate({
+        reportRoot: reports.open(places.root),
         host,
         candidate,
         base: start,
@@ -961,6 +964,7 @@ async function verifyOperation(
   const profile: Profile = { environment, tools: request.tools };
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
+  using reports = verificationReports();
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
 
@@ -997,6 +1001,7 @@ async function verifyOperation(
     ])
       mkdirSync(folder, { recursive: true });
     planned = await planCandidate({
+      reportRoot: reports.open(places.root),
       host,
       candidate,
       base: request.base,
@@ -1057,7 +1062,8 @@ async function verifyOperation(
       throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
     throw error;
   }
-  if (window === null) return afterStart();
+  // Keep the report directory alive through the last adapter read.
+  if (window === null) return await afterStart();
   try {
     return await afterStart();
   } catch (error) {
@@ -1294,6 +1300,7 @@ function verificationInput(
       obligations: obligationsOf(planned),
       checkout: candidate,
       adapter: planned.adapter,
+      reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
       slots: openSlots({ stateRoot, settings }),
       tools: request.tools,
       launchers: bound.launchers,

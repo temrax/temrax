@@ -1,3 +1,6 @@
+import { verifyWorld } from './support/verify.ts';
+import { gitPath } from './support/world.ts';
+import { run } from '../src/cli.ts';
 // The installed `node` stack adapter run as its own process through the supervisor, and the test
 // step it proposes run through the supervisor too: the path verify takes (record 0004 decisions
 // 9 to 11). Invented project in the test's own folder; no network, no port.
@@ -248,6 +251,28 @@ const pythonFiles = {
 };
 const projectPython = process.env['TEMRAX_PYTHON'];
 
+function projectEnvironment(root: string) {
+  // Use a separate environment with a regular interpreter. Only reuse the pinned
+  // test dependencies of the suite. No install, network access or changes to its Python.
+  const venv = join(root, 'project-python');
+  execFileSync(
+    projectPython!,
+    [
+      '-I',
+      '-c',
+      `
+import pathlib, site, sys, sysconfig, venv
+venv.create(sys.argv[1], symlinks=False, with_pip=False)
+folder = next(pathlib.Path(p) for p in site.getsitepackages([sys.argv[1]]) if p.endswith("site-packages"))
+(folder / "suite.pth").write_text(sysconfig.get_path("purelib") + "\\n", encoding="utf-8")
+`,
+      venv,
+    ],
+    { cwd: root },
+  );
+  return venv;
+}
+
 test(
   'delivery runs the real pytest suite with the project interpreter',
   {
@@ -256,24 +281,7 @@ test(
   async (t) => {
     const { world, row, hostFor, service, target } = await delivery(t, 'python');
     const host = hostFor([row]);
-    // Use a separate environment with a regular interpreter. Only reuse the pinned
-    // test dependencies of the suite. No install, network access or changes to its Python.
-    const venv = join(world.world.root, 'project-python');
-    execFileSync(
-      projectPython!,
-      [
-        '-I',
-        '-c',
-        `
-import pathlib, site, sys, sysconfig, venv
-venv.create(sys.argv[1], symlinks=False, with_pip=False)
-folder = next(pathlib.Path(p) for p in site.getsitepackages([sys.argv[1]]) if p.endswith("site-packages"))
-(folder / "suite.pth").write_text(sysconfig.get_path("purelib") + "\\n", encoding="utf-8")
-`,
-        venv,
-      ],
-      { cwd: world.world.root },
-    );
+    const venv = projectEnvironment(world.world.root);
     const exit = await deliverProject(
       {
         ...host,
@@ -373,5 +381,54 @@ test(
       failed: 0,
       skipped: 1,
     });
+  },
+);
+
+test(
+  'two first runs with real pytest leave only Python caches in the checkout',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      { ...pythonFiles, '.gitignore': '__pycache__/\n.pytest_cache/\n' },
+    );
+    const interpreter = join(
+      projectEnvironment(w.root),
+      process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+    );
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        await run(
+          [
+            'verify',
+            'run',
+            '--repository',
+            w.repository,
+            '--base',
+            w.base,
+            '--git',
+            gitPath(),
+            '--python',
+            interpreter,
+          ],
+          w.host,
+        ),
+        0,
+        w.lines.at(-1),
+      );
+      assert.equal(w.line().outcome, 'passed');
+      assert.equal(w.line().counts.cases, 3);
+      assert.match(w.line().green, /^[a-f0-9]{64}$/u);
+      const state = execFileSync(
+        gitPath(),
+        ['-C', w.repository, 'status', '--porcelain', '--ignored'],
+        { encoding: 'utf8' },
+      );
+      assert.doesNotMatch(state, /\?\?|\.temrax/u);
+    }
   },
 );

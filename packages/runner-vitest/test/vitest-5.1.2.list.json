@@ -1,0 +1,34 @@
+[
+  {
+    "name": "sum > adds",
+    "file": "<root>/src/sum.test.ts",
+    "location": {
+      "line": 3,
+      "column": 3
+    }
+  },
+  {
+    "name": "sum > carries",
+    "file": "<root>/src/sum.test.ts",
+    "location": {
+      "line": 4,
+      "column": 3
+    }
+  },
+  {
+    "name": "zero",
+    "file": "<root>/src/sum.test.ts",
+    "location": {
+      "line": 6,
+      "column": 1
+    }
+  },
+  {
+    "name": "trims",
+    "file": "<root>/src/text.spec.ts",
+    "location": {
+      "line": 2,
+      "column": 1
+    }
+  }
+]
