@@ -100,7 +100,7 @@ test('a command that changes the bound tree leaves nothing to trust after it', a
 });
 
 test('stale outputs and reports of an earlier attempt are removed before the next; tracked ones are never touched', async (t) => {
-  const world = await executionWorld(t);
+  const world = await executionWorld(t, { externalReports: true });
   const checkout = world.world.toy.repository;
   // Attempt 1 writes a green report and a build output but fails; attempt 2 writes no report: the
   // stale green report must not count.
@@ -117,6 +117,8 @@ test('stale outputs and reports of an earlier attempt are removed before the nex
     ),
   );
   assert.equal(existsSync(join(checkout, '.toy-reports/beta.json')), false);
+  assert.equal(existsSync(join(world.reports, '.toy-reports/beta.json')), false);
+  assert.equal(readFileSync(join(checkout, 'toy/dist/built.js'), 'utf8'), 'built\n');
   const beta = result(run, world, 'beta');
   assert.ok(beta.outcome === 'blocked' && beta.reason === 'no_results');
   // A report path naming a tracked file, or the same file in another case, blocks the obligation
@@ -128,7 +130,7 @@ test('stale outputs and reports of an earlier attempt are removed before the nex
     'DOCS/toy.md',
     ...(foldsCase ? ['Docs/new-report.json'] : []),
   ]) {
-    const tracked = await executionWorld(t);
+    const tracked = await executionWorld(t, { externalReports: true });
     const obligations = tracked.obligations((step) =>
       step.class === 'test' ? { report: { path, stdout: true } } : {},
     );

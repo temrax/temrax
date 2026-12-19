@@ -49,6 +49,7 @@ import {
   type MatrixInput,
 } from './queue-parts.ts';
 import type { Host } from './host.ts';
+import { verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import {
@@ -341,7 +342,9 @@ export async function verifyQueueRun(
 
   try {
     // Count the cases in V's checkout: this runs candidate code.
+    using reports = verificationReports();
     let planned = await planCandidate({
+      reportRoot: reports.open(places.root),
       host,
       candidate: target,
       base: plan.subject.base,

@@ -1,3 +1,6 @@
+import { verifyWorld } from './support/verify.ts';
+import { gitPath } from './support/world.ts';
+import { run } from '../src/cli.ts';
 // The installed `node` stack adapter run as its own process through the supervisor, and the test
 // step it proposes run through the supervisor too: the path verify takes (record 0004 decisions
 // 9 to 11). Invented project in the test's own folder; no network, no port.
@@ -373,5 +376,50 @@ test(
       failed: 0,
       skipped: 1,
     });
+  },
+);
+
+test(
+  'two first runs with real pytest leave only Python caches in the checkout',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      { ...pythonFiles, '.gitignore': '__pycache__/\n.pytest_cache/\n' },
+    );
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        await run(
+          [
+            'verify',
+            'run',
+            '--repository',
+            w.repository,
+            '--base',
+            w.base,
+            '--git',
+            gitPath(),
+            '--python',
+            projectPython!,
+          ],
+          w.host,
+        ),
+        0,
+        w.lines.at(-1),
+      );
+      assert.equal(w.line().outcome, 'passed');
+      assert.equal(w.line().counts.cases, 3);
+      assert.match(w.line().green, /^[a-f0-9]{64}$/u);
+      const state = execFileSync(
+        gitPath(),
+        ['-C', w.repository, 'status', '--porcelain', '--ignored'],
+        { encoding: 'utf8' },
+      );
+      assert.doesNotMatch(state, /\?\?|\.temrax/u);
+    }
   },
 );

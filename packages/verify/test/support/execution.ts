@@ -100,6 +100,7 @@ export function ends(
 
 export interface ExecutionWorld {
   readonly world: ToyWorld;
+  readonly reports: string;
   readonly admission: AdmittedPlan;
   readonly store: EvidenceStore;
   readonly storeFolder: string;
@@ -193,7 +194,10 @@ export function toyAdapter(
 
 export async function executionWorld(
   context: TestContext,
-  options: WorldOptions & { readonly environment?: Readonly<Record<string, string>> } = {},
+  options: WorldOptions & {
+    readonly externalReports?: boolean;
+    readonly environment?: Readonly<Record<string, string>>;
+  } = {},
 ): Promise<ExecutionWorld> {
   const environment = options.environment ?? toyEnvironment;
   const tools = toyTools(temporaryFolder(context, 'tools'));
@@ -214,6 +218,9 @@ export async function executionWorld(
   const windowEntry: ExecutionWorld['windowEntry'] = { entry: 'window' };
   const acquired: { request: string; acquisition: string }[] = [];
   const checkout = world.toy.repository;
+  const reports = options.externalReports
+    ? realpathSync.native(temporaryFolder(context, 'reports'))
+    : checkout;
   const obligations: ExecutionWorld['obligations'] = (change = () => ({})) =>
     admitted.steps.map((step) => ({
       step,
@@ -266,7 +273,7 @@ export async function executionWorld(
             const queue = queues.get(key);
             const script = queue && queue.length > 1 ? queue.shift()! : queue?.[0];
             if (script === undefined) throw new Error(`no script for ${key}`);
-            const answer = await script(call, checkout);
+            const answer = await script(call, key === 'build' ? checkout : reports);
             if ('throws' in answer) throw answer.throws;
             return answer;
           },
@@ -297,7 +304,10 @@ export async function executionWorld(
       admission: admitted,
       obligations: obligations(),
       checkout: { repository: checkout, git: world.toy.git },
-      adapter: toyAdapter(checkout),
+      adapter: toyAdapter(reports),
+      reports: options.externalReports
+        ? { root: reports, bind: (_root, { step }) => step.command.args }
+        : undefined,
       slots,
       tools,
       environment,
@@ -315,6 +325,7 @@ export async function executionWorld(
   };
   return {
     world,
+    reports,
     admission: admitted,
     store,
     storeFolder,

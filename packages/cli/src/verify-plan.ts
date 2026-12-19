@@ -2,7 +2,7 @@
 // the installed stack adapter through the supervisor, the change plan, the step facts the adapter
 // gives for the planned groups and the case inventory with the listings run through the
 // supervisor. Every rule is `@temrax/verify`'s; this module only wires the trusted parts.
-import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigRefusal, mergeGovernanceSettings } from '@temrax/core/config';
 import {
@@ -154,6 +154,7 @@ type StackStepEntry = Extract<
 >['output']['steps'][number];
 
 export interface PlannedChange {
+  readonly reportRoot?: string;
   readonly candidate: GitRepository;
   readonly head: string;
   readonly tree: string;
@@ -167,6 +168,8 @@ export interface PlannedChange {
 }
 
 export interface PlanInput {
+  /** Absent for planning without inventory or execution. */
+  readonly reportRoot?: string;
   readonly host: Host;
   readonly candidate: GitRepository;
   readonly base: string;
@@ -200,7 +203,11 @@ export function installedAdapter(
   candidate: GitRepository,
   configuration: BaseConfiguration,
   tree: string,
-  input: { readonly profile: Pick<Profile, 'environment'>; readonly places: VerifyPlaces },
+  input: {
+    readonly profile: Pick<Profile, 'environment'>;
+    readonly places: VerifyPlaces;
+    readonly reportRoot?: string;
+  },
 ): StackAdapter {
   const adapter = configuration.settings.stack.adapter;
   if (!isInstalledStack(adapter)) throw new PlanStopped('adapter_unknown');
@@ -212,6 +219,7 @@ export function installedAdapter(
       checks: [...(configuration.settings.stack.checks ?? [])],
       cwd: candidate.repository,
       environment: input.profile.environment,
+      reportRoot: input.reportRoot,
     }),
     tree,
   );
@@ -325,6 +333,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     base,
     configuration,
     adapter,
+    reportRoot: input.reportRoot,
     basePlan: planned.basePlan,
     selection: planned.selection,
     facts,
@@ -540,11 +549,17 @@ export async function countInventory(
     if (tool === undefined) continue;
     const cwd = listing.cwd === '.' ? '' : listing.cwd;
     if (cwd !== '' && !writablePath(checkout, cwd, true)) continue;
-    if (!writablePath(checkout, listing.report)) continue;
-    const reportFile = join(checkout, ...listing.report.split('/'));
-    rmSync(reportFile, { force: true });
+    const root = planned.reportRoot;
+    if (
+      !root ||
+      !listing.stdout ||
+      realpathSync.native(root) !== root ||
+      !writablePath(root, listing.report)
+    )
+      continue;
+    const reportFile = join(root, ...listing.report.split('/'));
     mkdirSync(join(reportFile, '..'), { recursive: true });
-    if (!writablePath(checkout, listing.report)) continue;
+    if (!writablePath(root, listing.report)) continue;
     const result = await execution({
       executable: tool.executable,
       cwd: cwd === '' ? checkout : join(checkout, ...cwd.split('/')),
@@ -564,10 +579,12 @@ export async function countInventory(
       result.code !== 0
     )
       continue;
-    if (listing.stdout) {
-      // Checked again right before the write: nothing may have put a link on the way.
-      if (!writablePath(checkout, listing.report)) continue;
-      writeFileSync(reportFile, result.stdout, { flag: 'w' });
+    // A listing may run project code. Never follow a replacement or overwrite a file it planted.
+    try {
+      if (realpathSync.native(root) !== root || !writablePath(root, listing.report)) continue;
+      writeFileSync(reportFile, result.stdout, { flag: 'wx' });
+    } catch {
+      continue;
     }
     reports.push({ step: step.id, report: listing.report });
     unlisted.delete(step.id);

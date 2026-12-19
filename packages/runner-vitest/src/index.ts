@@ -215,7 +215,17 @@ interface Listed {
   readonly files: ReadonlyMap<string, number>;
 }
 
-/** Vitest's `list --json` answer: an array of `{ name, file, projectName? }`, none empty. */
+function sourceLocation(value: unknown): boolean {
+  const coordinate = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 2 &&
+    coordinate(value['line']) &&
+    coordinate(value['column'])
+  );
+}
+
+// Vitest 5 adds a location to each listed case. It is metadata, outside the case identity.
 function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
   const document = parse(bytes, 'unreadable_listing');
   if (!Array.isArray(document)) throw new VitestReportRefusal('unreadable_listing');
@@ -227,7 +237,10 @@ function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
   for (const entry of document) {
     if (
       !isRecord(entry) ||
-      Object.keys(entry).some((key) => key !== 'name' && key !== 'file' && key !== 'projectName') ||
+      Object.keys(entry).some(
+        (key) => key !== 'name' && key !== 'file' && key !== 'projectName' && key !== 'location',
+      ) ||
+      (entry['location'] !== undefined && !sourceLocation(entry['location'])) ||
       typeof entry['name'] !== 'string' ||
       typeof entry['file'] !== 'string' ||
       (entry['projectName'] !== undefined && typeof entry['projectName'] !== 'string')

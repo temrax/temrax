@@ -1,8 +1,9 @@
 // The `vitest` runner against an invented project and reports in the shapes Vitest 4 writes
 // (probed against Vitest 4.1.10; names and paths invented). Claim 18 at the runner boundary.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -501,4 +502,105 @@ test('exact titles distinguish suites and repeated titles retain only checked to
       }),
     { name: 'VitestReportRefusal' },
   );
+});
+
+// Captured from Vitest 5.1.2 list --json --allowOnly=false. Only the project root is a placeholder.
+test('locations preserve per-file counts and exact identities, including repeated titles', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  const own = step(['src/a.test.ts', 'src/b.spec.mts']);
+  const entry = (file: string, name: string) => ({ file: absolute(root, file), name });
+  const first = entry('src/a.test.ts', 'a > one');
+  const second = entry('src/a.test.ts', 'a > two');
+  const third = { ...entry('src/b.spec.mts', 'b'), projectName: 'test' };
+  const location = { line: 3, column: 5 };
+  const entries = [
+    { ...first, location: { line: 0, column: 0 } },
+    { ...second, location: { line: Number.MAX_SAFE_INTEGER, column: Number.MAX_SAFE_INTEGER } },
+    { ...third, location },
+  ];
+  const inventory = (rows: unknown[], exact = false) =>
+    runner.inventory(Buffer.from(JSON.stringify(rows)), own, exact);
+  assert.deepEqual(inventory(entries), [
+    { path: 'src/a.test.ts', testKind: 'vitest', cases: 2 },
+    { path: 'src/b.spec.mts', testKind: 'vitest', cases: 1 },
+  ]);
+  assert.deepEqual(inventory(entries, true), inventory([first, second, third], true));
+  assert.deepEqual(inventory([entries[0], { ...first, location }], true), [
+    { path: 'src/a.test.ts', testKind: 'vitest', cases: 2, detail: null },
+  ]);
+  assert.throws(() => inventory([{ ...entry('other.test.ts', 'x'), location }], true), {
+    code: 'foreign_file',
+  });
+  const bad = [
+    null,
+    [3, 5],
+    7,
+    '3:5',
+    {},
+    { line: 3 },
+    { column: 5 },
+    { ...location, offset: 9 },
+    ...['line', 'column'].flatMap((key) =>
+      [-1, 3.5, '3', null, true, Number.MAX_SAFE_INTEGER + 1, 'overflow'].map((value) => ({
+        ...location,
+        [key]: value,
+      })),
+    ),
+  ];
+  const valid = { ...first, location };
+  assert.equal(inventory([valid])[0]?.cases, 1);
+  for (const invalid of bad) {
+    const bytes = Buffer.from(
+      JSON.stringify([{ ...first, location: invalid }]).replace('"overflow"', '1e400'),
+    );
+    for (const exact of [false, true])
+      assert.throws(() => runner.inventory(bytes, own, exact), {
+        name: 'VitestReportRefusal',
+        code: 'unreadable_listing',
+      });
+  }
+});
+
+test('a Vitest 5.1.2 list agrees with four independently named results and rejects a foreign field', (t) => {
+  const root = project(t, {
+    'package.json': manifest,
+    ...vitestPackage,
+    'src/sum.test.ts': '',
+    'src/text.spec.ts': '',
+  });
+  const runner = vitestRunner({ root });
+  const own = step(['src/sum.test.ts', 'src/text.spec.ts']);
+  const rows = JSON.parse(
+    readFileSync(new URL('./vitest-5.1.2.list.json', import.meta.url), 'utf8'),
+  ) as { file: string; name: string }[];
+  for (const row of rows) row.file = row.file.replace('<root>', () => root.split('\\').join('/'));
+  const bytes = Buffer.from(JSON.stringify(rows));
+  assert.deepEqual(runner.inventory(bytes, own), [
+    { path: 'src/sum.test.ts', testKind: 'vitest', cases: 3 },
+    { path: 'src/text.spec.ts', testKind: 'vitest', cases: 1 },
+  ]);
+  const evidence = (title: string) => {
+    const files = {
+      'src/sum.test.ts': [
+        [title, 'passed'],
+        ['sum > carries', 'passed'],
+        ['zero', 'passed'],
+      ],
+      'src/text.spec.ts': [['trims', 'passed']],
+    } as const;
+    return read(root, {
+      step: own,
+      listing: bytes,
+      report: junit(files),
+      outputs: [jsonResults(root, files)],
+    });
+  };
+  assert.deepEqual(evidence('sum > adds').cases, { total: 4, passed: 4, failed: 0, skipped: 0 });
+  assert.throws(() => evidence('sum > add'), { code: 'listing_mismatch' });
+  const twin = Buffer.from(JSON.stringify([{ ...rows[0], extra: true }, ...rows.slice(1)]));
+  assert.throws(() => runner.inventory(twin, own), {
+    name: 'VitestReportRefusal',
+    code: 'unreadable_listing',
+  });
 });
