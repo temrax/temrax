@@ -47,7 +47,10 @@ desktop workflow.
   Server 2025 x64, Linux x64 in CI and WSL2 x64 with Windows interop disabled.
   The [release workflow](docs/delivery/releasing.md#workflows) tests the packed
   suite on Node.js 24.12 and 26. Its [Windows installation proof](docs/delivery/releasing.md#windows-install-proof)
-  is a smoke test.
+  is a smoke test. For [PR 447](https://github.com/temrax/temrax/pull/447), the [candidate workflow](.github/workflows/release-candidate.yml)
+  builds a disposable version (`<run ID>.0.0`). Only the candidate and final tag
+  runs provide release evidence for 0.10.1. Fresh installation trials measure
+  the first verified merge separately.
 - The [hosted macOS run](https://github.com/temrax/temrax/actions/runs/50499293024)
   used the published **0.10.0** packages. Apple Silicon on macOS 26 and 15 and
   Intel on macOS 26 each passed first launch and all 18 applicable process checks.
