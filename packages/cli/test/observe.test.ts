@@ -54,6 +54,7 @@ function args(project: Observed, extra: readonly string[] = []): string[] {
     project.repository,
     '--main',
     MAIN,
+    ...(extra.includes('--root') ? [] : ['--root', project.store]),
     '--delivery-pattern',
     PATTERN,
     '--router-results',
@@ -89,13 +90,23 @@ test('collection records all changed groups once per landing, including an unreg
   const observe = async () => {
     assert.equal(
       await run(
-        ['observe', '--repository', root, '--main', MAIN, '--delivery-pattern', PATTERN],
+        [
+          'observe',
+          '--repository',
+          root,
+          '--main',
+          MAIN,
+          '--root',
+          world.root,
+          '--delivery-pattern',
+          PATTERN,
+        ],
         world.host,
       ),
       EXIT.passed,
     );
     const line = last(world);
-    return { appended: line.appended, report: reportOf(root, line) };
+    return { appended: line.appended, report: reportOf(world.root, line) };
   };
   function land(n: number, title: string, files: string[]) {
     for (const file of files) writeFileSync(join(root, file), `example ${n}\n`);
@@ -111,7 +122,10 @@ test('collection records all changed groups once per landing, including an unreg
   land(5, subject('TOY.4', 4), ['last.txt']);
   const emit = async (...args: string[]) => {
     assert.equal(
-      await run(['observe', 'emit', '--repository', root, ...args], world.host),
+      await run(
+        ['observe', 'emit', '--repository', root, '--main', MAIN, '--root', world.root, ...args],
+        world.host,
+      ),
       EXIT.passed,
     );
   };
@@ -144,7 +158,7 @@ test('collection records all changed groups once per landing, including an unreg
     at: '2030-01-06T10:00:00.000Z',
   });
   assert.equal(next.report.run!.merges.unregistered, 1);
-  const destination = fileDestination(streamLayout(root, observationDefaults, 'operational'));
+  const destination = fileDestination(streamLayout(world.root, observationDefaults, 'operational'));
   const journal = await readJournal(destination);
   const changes = journal.entries.filter(({ event }) => event.source.adapter === 'process-change');
   assert.equal(changes.length, 2);
@@ -154,11 +168,11 @@ test('collection records all changed groups once per landing, including an unreg
 test('a long unregistered history cannot consume the budget for the reported deliveries', async (t) => {
   const world = makeWorld(t, { config: V2 });
   const root = world.repository;
-  const target = ['--repository', root];
+  const target = ['--repository', root, '--root', world.root, '--main', MAIN];
   const observe = async () => {
-    const args = ['observe', ...target, '--main', MAIN, '--delivery-pattern', PATTERN];
+    const args = ['observe', ...target, '--delivery-pattern', PATTERN];
     assert.equal(await run(args, world.host), EXIT.passed);
-    return reportOf(root, last(world));
+    return reportOf(world.root, last(world));
   };
 
   // Build a real first-parent line in one Git call per batch. Each unregistered pull
@@ -254,7 +268,7 @@ test('observe journals the project and writes its report below the namespace onl
     line.report as string,
     /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.md$/u,
   );
-  const report = reportOf(project.repository, line);
+  const report = reportOf(project.store, line);
   assert.equal(report.stream, 'operational');
   assert.deepEqual(report.run!.sources, [
     { adapter: 'claude-transcript', read: 1, refused: 0, lines: 3, outside: 0, outsideMembers: [] },
@@ -309,7 +323,7 @@ test('observe journals the project and writes its report below the namespace onl
   assert.deepEqual(world.listing(world.home), before.home);
   assert.deepEqual(world.listing(project.runs), before.runs);
   // No raw session id, prompt, folder or other path in any written byte.
-  for (const file of namespaceFiles(project.repository)) {
+  for (const file of namespaceFiles(project.store)) {
     const text = readFileSync(file, 'utf8');
     for (const canary of [
       SESSION_CANARY,
@@ -328,12 +342,12 @@ test('a second run appends nothing new and reports the same figures', async (t) 
   const world = makeWorld(t);
   const project = observed(world, V2);
   await run(args(project), world.host);
-  const first = reportOf(project.repository, last(world));
+  const first = reportOf(project.store, last(world));
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const line = last(world);
   assert.equal(line.appended, 0);
-  const second = reportOf(project.repository, line);
+  const second = reportOf(project.store, line);
   assert.deepEqual(second.figures, first.figures);
   assert.deepEqual(second.deliveries, first.deliveries);
 });
@@ -344,16 +358,14 @@ test('a version 1 configuration works with the documented defaults and stays unc
   const config = readFileSync(join(project.repository, 'temrax.config.json'));
   assert.equal(await run(args(project), world.host), EXIT.passed);
   assert.deepEqual(readFileSync(join(project.repository, 'temrax.config.json')), config);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   // The default predicate asks for a verification record the project does not have.
   assert.deepEqual(
     [report.deliveries[0]!.state, report.deliveries[0]!.reasons],
     ['not_checked', ['verification_missing']],
   );
   assert.equal(report.figures.costPerCheckedDelivery.state, 'unknown');
-  assert.ok(
-    existsSync(join(project.repository, '.temrax', 'observation', 'operational', 'journal')),
-  );
+  assert.ok(existsSync(join(project.store, '.temrax', 'observation', 'operational', 'journal')));
 });
 
 test('a version 2 configuration names the namespace and the destination', async (t) => {
@@ -369,16 +381,14 @@ test('a version 2 configuration names the namespace and the destination', async 
     encoding: 'utf8',
   });
   assert.deepEqual(refs.split('\n'), ['refs/temrax/toy-watch/operational/journal', '']);
-  assert.ok(
-    !existsSync(join(project.repository, '.temrax', 'toy-watch', 'operational', 'journal')),
-  );
+  assert.ok(!existsSync(join(project.store, '.temrax', 'toy-watch', 'operational', 'journal')));
 });
 
 test('an evaluation run is absent from the operational report', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);
   assert.equal(await run(args(project, ['--stream', 'evaluation']), world.host), EXIT.passed);
-  const evaluation = reportOf(project.repository, last(world));
+  const evaluation = reportOf(project.store, last(world));
   assert.equal(evaluation.stream, 'evaluation');
   assert.equal(evaluation.deliveries[0]!.state, 'checked');
   // The operational run reads no router results: no approval reaches it from the evaluation run.
@@ -386,7 +396,7 @@ test('an evaluation run is absent from the operational report', async (t) => {
     (value, index, all) => value !== '--router-results' && all[index - 1] !== '--router-results',
   );
   assert.equal(await run(operational, world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.equal(report.stream, 'operational');
   assert.equal(report.journal.otherStreamEntries, 0);
   assert.deepEqual(
@@ -479,7 +489,7 @@ test('--delivery-pattern takes 200 characters and finds the delivery; 201 are re
   assert.equal(last(world).refusal, 'invalid_option');
   assert.ok(!existsSync(join(project.repository, '.temrax')));
   assert.equal(await run(withPattern(project, patternOf(200)), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0 });
   assert.equal(report.deliveries[0]!.delivery, 'TOY.1');
 });
@@ -511,7 +521,7 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
     'main',
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.deepEqual(report.run!.sources[0], {
     adapter: 'claude-transcript',
     read: 1,
@@ -536,19 +546,13 @@ test('a journal the collector cannot continue exits 1 and still reports what it 
   const world = makeWorld(t);
   const project = observed(world, V2);
   // A segment numbered 1 without segment 0: the journal is broken, and nothing is appended to it.
-  const journalFolder = join(
-    project.repository,
-    '.temrax',
-    'observation',
-    'operational',
-    'journal',
-  );
+  const journalFolder = join(project.store, '.temrax', 'observation', 'operational', 'journal');
   mkdirSync(journalFolder, { recursive: true });
   writeFileSync(join(journalFolder, '0000000000000001.jsonl'), '{}\n');
   assert.equal(await run(args(project), world.host), EXIT.domainBlocked);
   const line = last(world);
   assert.deepEqual([line.exit, line.collect, line.appended], [1, 'journal_broken', 0]);
-  const report = reportOf(project.repository, line);
+  const report = reportOf(project.store, line);
   assert.equal(report.run!.collect, 'journal_broken');
   assert.equal(report.journal.lines, 0);
   assert.deepEqual(readdirSync(journalFolder), ['0000000000000001.jsonl']);
@@ -575,7 +579,7 @@ test('a transcript is read only when the folder it records is a worktree; a link
   writeFileSync(join(target, 'hidden.jsonl'), original);
   symlinkSync(target, join(projects, folder!, 'linked'), 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.deepEqual(report.run!.sources[0], {
     adapter: 'claude-transcript',
     read: 1,
@@ -602,7 +606,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
   renameSync(sessions, moved);
   symlinkSync(moved, sessions, 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.deepEqual(report.run!.sources[1], {
     adapter: 'codex-rollout',
     read: 0,
@@ -616,7 +620,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
   renameSync(projects, join(world.root, 'projects-elsewhere'));
   symlinkSync(join(world.root, 'projects-elsewhere'), projects, 'junction');
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const again = reportOf(project.repository, last(world));
+  const again = reportOf(project.store, last(world));
   assert.deepEqual(again.run!.sources[0], {
     adapter: 'claude-transcript',
     read: 0,
@@ -632,10 +636,10 @@ test('a default telemetry root that is a link is refused and counted; a given on
   const linkedRuns = join(world.root, 'runs-link');
   symlinkSync(project.runs, linkedRuns, 'junction');
   const refused = args(project).map((value) => (value === project.runs ? linkedRuns : value));
-  rmSync(join(project.repository, '.temrax'), { recursive: true, force: true });
+  rmSync(join(project.store, '.temrax'), { recursive: true, force: true });
   assert.equal(await run(refused, world.host), EXIT.refused);
   assert.equal(last(world).refusal, 'source_refused');
-  assert.ok(!existsSync(join(project.repository, '.temrax')));
+  assert.ok(!existsSync(join(project.store, '.temrax')));
   // Every spelling of a linked folder is refused: a trailing separator, `.`, and as another option.
   for (const spelling of [`${linkedRuns}/`, `${linkedRuns}/.`, `${linkedRuns}${sep}`]) {
     const argv = args(project).map((value) => (value === project.runs ? spelling : value));
@@ -646,7 +650,7 @@ test('a default telemetry root that is a link is refused and counted; a given on
       EXIT.refused,
     );
     assert.equal(last(world).refusal, 'source_refused');
-    assert.ok(!existsSync(join(project.repository, '.temrax')), spelling);
+    assert.ok(!existsSync(join(project.store, '.temrax')), spelling);
   }
 });
 
@@ -667,7 +671,7 @@ test('a leading UTF-8 mark permits candidate lookup but leaves the version 1 rea
     ];
   });
   const destination = fileDestination(
-    streamLayout(project.repository, { namespace: 'observation' }, 'operational'),
+    streamLayout(project.store, { namespace: 'observation' }, 'operational'),
   );
   const collect = async (prefix: string) => {
     for (const { file, text } of results) writeFileSync(file, prefix + text);
@@ -676,7 +680,7 @@ test('a leading UTF-8 mark permits candidate lookup but leaves the version 1 rea
       EXIT.passed,
     );
     const line = last(world);
-    const report = reportOf(project.repository, line);
+    const report = reportOf(project.store, line);
     assert.equal(line.verifyResultsAwaitingBinding, 1);
     assert.equal(report.run!.routerResultsAwaitingBinding, 1);
     return { report, entries: (await readJournal(destination)).entries, appended: line.appended };
@@ -762,7 +766,7 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   const line = last(world);
   // The result of the line that is not merged waits for its binding.
   assert.equal(line.verifyResultsAwaitingBinding, 1);
-  const report = reportOf(project.repository, line);
+  const report = reportOf(project.store, line);
   assert.deepEqual(
     report.run!.sources.find((source) => source.adapter === 'verify-result'),
     { adapter: 'verify-result', read: 5, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
@@ -798,7 +802,7 @@ test('gap 1 closed: under the default predicate a live verify result makes a del
         fixture.replace('1'.repeat(40), project.merged),
       );
     assert.equal(await run(args(project, ['--verify-results', results]), world.host), EXIT.passed);
-    const [toy] = reportOf(project.repository, last(world)).deliveries;
+    const [toy] = reportOf(project.store, last(world)).deliveries;
     return [toy!.delivery, toy!.state, toy!.reasons];
   };
   assert.deepEqual(await deliveryOf(false), ['TOY.1', 'not_checked', ['verification_missing']]);
@@ -827,7 +831,7 @@ test('REQ-OBS-018: a transcript of any client version is read; the run facts nam
   newer[4] = { ...newer[4], exampleMember: true };
   write(newer);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.deepEqual(report.run!.sources[0], {
     adapter: 'claude-transcript',
     read: 1,
@@ -845,7 +849,7 @@ test('REQ-OBS-018: a transcript of any client version is read; the run facts nam
   for (const index of [1, 2]) changed[index].message.usage.iterations[0].output_tokens += 1;
   write(changed);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const again = reportOf(project.repository, last(world));
+  const again = reportOf(project.store, last(world));
   assert.equal(again.run!.olderReadingKept, 1);
   assert.equal(again.deliveries[0]!.cost.valued, 2);
 });
@@ -899,7 +903,7 @@ test('observe joins selected Codex activity across folders and replays it once',
   put(archived, 'foreign', header(foreign, { ...link, cwd: world.temporary }));
   const collect = async () => {
     assert.equal(await run(args(project, ['--codex-home', home]), world.host), EXIT.passed);
-    return reportOf(project.repository, last(world));
+    return reportOf(project.store, last(world));
   };
   const report = await collect();
   const source = report.run!.sources.find((source) => source.adapter === 'codex-rollout');
@@ -922,7 +926,7 @@ test('observe joins selected Codex activity across folders and replays it once',
     ],
   );
   const journal = await readJournal(
-    fileDestination(streamLayout(project.repository, observationDefaults, 'operational')),
+    fileDestination(streamLayout(project.store, observationDefaults, 'operational')),
   );
   const edges = journal.entries
     .map((entry) => entry.event)
@@ -947,7 +951,7 @@ test('observe joins selected Codex activity across folders and replays it once',
     ...world.lines,
     world.output.stdout,
     world.output.stderr,
-    ...namespaceFiles(project.repository).flatMap((path) => [path, readFileSync(path, 'utf8')]),
+    ...namespaceFiles(project.store).flatMap((path) => [path, readFileSync(path, 'utf8')]),
   ]) {
     assert.doesNotMatch(text, /canary-/u);
     assert.ok(!text.includes(PROMPT_CANARY));
@@ -997,7 +1001,7 @@ test('tied Codex markers leave the journal byte identical under both folder and 
     }),
   ]);
   const destination = fileDestination(
-    streamLayout(project.repository, observationDefaults, 'operational'),
+    streamLayout(project.store, observationDefaults, 'operational'),
   );
   const argv = args(project, ['--codex-home', home]);
   let baseline: string[] | undefined;

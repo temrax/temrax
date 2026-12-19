@@ -883,7 +883,14 @@ test('doctor inspects the slot state on every platform: a hold of an ended proce
     (blocked?.detail.holds as { holderState: string }[]).map((entry) => entry.holderState),
     ['ended'],
   );
-  assert.ok(report(world).operatorSteps.some((step) => step.includes('temrax slot reap')));
+  const command = 'temrax slot reap --state-dir toy-pool';
+  assert.ok(
+    report(world).operatorSteps.some(
+      (step) =>
+        step.includes(command) &&
+        step.includes('temrax slot release --state-dir toy-pool --operator'),
+    ),
+  );
   // The doctor only reads: the record is unchanged and no lock file stays.
   assert.deepEqual(readFileSync(join(location, 'state.json')), before);
   assert.deepEqual(readdirSync(location), ['state.json']);
@@ -894,16 +901,26 @@ test('doctor inspects the slot state on every platform: a hold of an ended proce
   assert.equal(readFileSync(join(location, 'state.json'), 'utf8'), 'not a record');
   // After a reap the state passes.
   writeFileSync(join(location, 'state.json'), JSON.stringify(record));
-  const config = join(world.root, 'toy-project');
-  mkdirSync(config);
-  writeFileSync(
-    join(config, 'temrax.config.json'),
-    JSON.stringify({
-      schemaVersion: 3,
-      execution: { slots: { stateDir: 'toy-pool' }, resources: [] },
-    }),
+  const other = join(state, 'execution', 'example-verify');
+  mkdirSync(other);
+  writeFileSync(join(other, 'state.json'), JSON.stringify(record));
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'slots.example-verify')?.reason, 'reap_needed');
+  assert.ok(
+    report(world).operatorSteps.some((step) =>
+      step.includes('temrax slot reap --state-dir example-verify'),
+    ),
   );
-  assert.equal(await run(['slot', 'reap', '--config-dir', config], world.host), EXIT.passed);
+  assert.equal(await run(command.split(' ').slice(1), world.host), EXIT.passed);
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'slots.example-verify')?.reason, 'reap_needed');
+  assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
+  assert.equal(
+    await run(['slot', 'reap', '--state-dir', 'example-verify'], world.host),
+    EXIT.passed,
+  );
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'slots.example-verify')?.status, 'passed');
   await run(['doctor'], world.host);
   assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
 });

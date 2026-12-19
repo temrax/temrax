@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema/observer-event';
-import { mergedPull, store } from './support/timing-pull.ts';
+import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,6 +24,7 @@ function project(t: TestContext, schemaVersion = 2) {
   const world = makeWorld(t);
   const {
     repository: root,
+    store,
     runs,
     merged,
   } = observed(world, {
@@ -64,6 +65,8 @@ function project(t: TestContext, schemaVersion = 2) {
         'observe',
         '--repository',
         root,
+        '--root',
+        store,
         '--main',
         MAIN,
         '--delivery-pattern',
@@ -81,12 +84,14 @@ function project(t: TestContext, schemaVersion = 2) {
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(line.collect, 'collected');
-    const report: ObservationReport = JSON.parse(readFileSync(join(root, line.reportJson), 'utf8'));
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(store, line.reportJson), 'utf8'),
+    );
     const delivery = report.deliveries.find((item) => item.delivery === 'TOY.1')!;
     const gaps = report.gaps.filter((gap) => gap.adapter === adapter);
     return { line, report, delivery, gaps };
   }
-  return { world, root, commit, calls, answers, vcs, observe, merged };
+  return { world, root, store, commit, calls, answers, vcs, observe, merged };
 }
 
 test('a slow process history leaves gaps while collection and the platform report finish', async (t) => {
@@ -105,7 +110,7 @@ test('a slow process history leaves gaps while collection and the platform repor
 });
 
 test('the registered source measures 24 ready minutes and the wait for CI only once', async (t) => {
-  const { world, root, commit, calls, observe } = project(t, 5);
+  const { world, root, store, commit, calls, observe } = project(t, 5);
 
   const local = await observe(['--ci', 'none']);
   assert.equal(calls.length, 0);
@@ -162,9 +167,9 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   ])
     assert.ok(!outgoing.includes(value), value);
   const journal = world
-    .listing(join(root, '.temrax', 'observation', 'operational', 'journal'))
+    .listing(join(store, '.temrax', 'observation', 'operational', 'journal'))
     .map((name) =>
-      readFileSync(join(root, '.temrax', 'observation', 'operational', 'journal', name), 'utf8'),
+      readFileSync(join(store, '.temrax', 'observation', 'operational', 'journal', name), 'utf8'),
     )
     .join('');
   assert.ok(journal.includes(commit));
@@ -180,7 +185,7 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
 });
 
 test('the CLI keeps version 2 JSON and Markdown available to previous readers', async (t) => {
-  const { root, observe } = project(t);
+  const { root, store, observe } = project(t);
   const current = await observe();
   const v3 = await observe([...options, '--report-version', '3']);
   assert.equal(v3.report.format, 'temrax-observation-report/3');
@@ -195,7 +200,7 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
   assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
-  const text = (path: string) => readFileSync(join(root, path), 'utf8');
+  const text = (path: string) => readFileSync(join(store, path), 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);
   assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
   for (const item of [current.line.report, current.line.reportJson]) {
@@ -472,7 +477,7 @@ function oracle(full: TimingReport, missing: TimingReport) {
 }
 
 test('two review rounds and a dropped entry survive replay and the team projection', async (t) => {
-  const { world, root, merged, answers, vcs, observe } = project(t);
+  const { world, root, store, merged, answers, vcs, observe } = project(t);
   const base = vcs.data.repository.pullRequest.mergeCommit.parents.nodes[0]!.oid;
   answers.timeline.data.repository.pullRequest.headRefOid = merged;
   vcs.data.repository.pullRequest.headRefOid = merged;
@@ -494,7 +499,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   });
   const folder = join(world.root, 'rounds');
   const source = [...options, '--record-repository', repository, '--router-results', folder];
-  store(root, 'verdicts', rounds(folder, base, merged, false));
+  storeRounds(root, 'verdicts', rounds(folder, base, merged, false));
   const missing = (await observe(source)).report.timing;
   const partial = await observe([...source, '--router-job-records', join(folder, '1')]);
   assert.equal(partial.report.timing.totals.review.seconds, 40);
@@ -503,7 +508,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   const { report, line } = await observe(all);
   const full = report.timing;
   oracle(full, missing);
-  assert.match(readFileSync(join(root, line.report), 'utf8'), /queue drop .*120 s/u);
+  assert.match(readFileSync(join(store, line.report), 'utf8'), /queue drop .*120 s/u);
   assert.deepEqual((await observe([])).report.timing, full);
   for (const mutate of [
     (a: TimingReport, b: TimingReport) => Object.assign(b.totals.review, { seconds: 0 }),
@@ -540,9 +545,9 @@ test('two review rounds and a dropped entry survive replay and the team projecti
       mergeGovernance: { approvers: ['toy-owner'] },
     }),
   );
-  store(root, 'verdicts', rounds(folder, base, merged, true));
-  const team = await observe(all);
-  const companion = readTeamReport(readFileSync(join(root, team.line.teamReportJson), 'utf8'));
+  storeRounds(root, 'verdicts', rounds(folder, base, merged, true));
+  const team = await observe([...all, '--config-dir', root]);
+  const companion = readTeamReport(readFileSync(join(store, team.line.teamReportJson), 'utf8'));
   assert.equal(companion.schemaVersion, 2);
   oracle(companion.timing, missing);
   const journal = git(

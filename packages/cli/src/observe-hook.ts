@@ -20,7 +20,7 @@ import {
   readTelemetryRecord,
 } from '@temrax/telemetry';
 import type { Host } from './host.ts';
-import { rootState } from './observe-root.ts';
+import { insideCheckout, rootState } from './observe-root.ts';
 import { EXIT, type ExitCode } from './outcome.ts';
 import { hostPath } from './options.ts';
 
@@ -67,7 +67,7 @@ export async function observeHook(
     const named = host.environment[variable];
     if (!named || !host.stdin) return EXIT.passed;
     const root = resolve(hostPath(host, named, variable));
-    if (rootState(host.platform, root) !== 'folder') return EXIT.passed;
+    if (rootState(host.platform, root) !== 'folder' || insideCheckout(root)) return EXIT.passed;
     const layout = streamLayout(root, observationDefaults, 'operational');
     const at = (host.now?.() ?? new Date()).toISOString();
     const remaining = deadline - performance.now();

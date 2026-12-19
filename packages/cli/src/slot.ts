@@ -35,7 +35,7 @@ import type {
   Slots,
 } from '@temrax/slots';
 import type { Host } from './host.ts';
-import { rootState } from './observe.ts';
+import { insideCheckout, rootState } from './observe-root.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -44,6 +44,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import { hostPath } from './settings.ts';
 
 const CONFIG = { '--config-dir': 'value' } as const;
+const RECOVERY = { ...CONFIG, '--state-dir': 'value' } as const;
 const DOCKER = { '--docker': 'value' } as const;
 
 /** The operations of `temrax slot` and the options each takes. */
@@ -59,10 +60,10 @@ export const SLOT_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--root': 'value',
     '--delivery': 'value',
   },
-  status: { ...CONFIG },
-  cancel: { ...CONFIG, '--acquisition': 'value' },
-  reap: { ...CONFIG, ...DOCKER },
-  release: { ...CONFIG, ...DOCKER, '--operator': 'value', '--reason': 'value' },
+  status: { ...RECOVERY },
+  cancel: { ...RECOVERY, '--acquisition': 'value' },
+  reap: { ...RECOVERY, ...DOCKER },
+  release: { ...RECOVERY, ...DOCKER, '--operator': 'value', '--reason': 'value' },
 };
 
 /** What the operator states when releasing a hold no other path can end. */
@@ -308,13 +309,21 @@ function runRequest(host: Host, line: CommandLine): RunRequest {
   if (delivery !== undefined && !DELIVERY.test(delivery))
     throw new CliRefusal('invalid_option', 'option --delivery takes a delivery identifier');
   const rootGiven = options.value('--root') ?? options.value('--config-dir');
-  const root = rootGiven === undefined ? null : hostPath(host, rootGiven, '--root');
+  let root = rootGiven === undefined ? null : hostPath(host, rootGiven, '--root');
   if (root !== null) {
     const state = rootState(host.platform, root);
     if (state === 'absent')
       throw new CliRefusal('source_missing', 'the observation root does not exist');
     if (state === 'refused')
       throw new CliRefusal('source_refused', 'the observation root is a link or no folder');
+    if (insideCheckout(root)) {
+      if (options.value('--root') !== undefined)
+        throw new CliRefusal(
+          'root_inside_checkout',
+          'Choose an observation root outside every checkout.',
+        );
+      root = null;
+    }
   }
   return {
     request: exclusive
@@ -440,14 +449,13 @@ async function releaseHold(
   }
 }
 
-const KEPT_STEPS: Readonly<Record<string, string>> = {
-  holder_unknown:
-    'The process of a hold could not be identified; run temrax slot reap again once the host answers identity questions.',
-  run_unconfirmed:
-    'A hold of an ended process keeps a run whose end is not confirmed: end every process it may have left through the operating system (restart the host), then run temrax slot release --operator with the acquisition and --reason host-restarted or processes-ended; it is refused while the supervisor cannot show that the helper of the job ended.',
-  lease_unconfirmed:
-    'A hold of an ended process keeps a resource lease whose end is not confirmed: remove what the lease made (for postgres-docker its database and role), then run temrax slot release --operator with the acquisition and --reason resource-removed.',
-};
+function keptSteps(stateDir: string): Readonly<Record<string, string>> {
+  return {
+    holder_unknown: `The process of a hold could not be identified; run temrax slot reap --state-dir ${stateDir} again once the host answers identity questions.`,
+    run_unconfirmed: `A hold of an ended process keeps a run whose end is not confirmed: end every process it may have left through the operating system (restart the host), then run temrax slot release --state-dir ${stateDir} --operator with the acquisition and --reason host-restarted or processes-ended; it is refused while the supervisor cannot show that the helper of the job ended.`,
+    lease_unconfirmed: `A hold of an ended process keeps a resource lease whose end is not confirmed: remove what the lease made (for postgres-docker its database and role), then run temrax slot release --state-dir ${stateDir} --operator with the acquisition and --reason resource-removed.`,
+  };
+}
 
 /** What one operation needs, read from the command line before anything is written. */
 type Prepared =
@@ -491,17 +499,29 @@ export async function slot(argv: readonly string[], host: Host): Promise<ExitCod
     );
   // Every refusal of the command line and the configuration comes before anything is written.
   const line = commandLine(operation, rest);
-  const setup = await configuration(host, line.options);
+  const configured = await configuration(host, line.options);
+  const stateRoot = placesOf(host.home).state;
+  const stateDir = line.options.value('--state-dir') ?? configured.settings.slots.stateDir;
+  try {
+    slotStateLocation(stateRoot, stateDir);
+  } catch (error) {
+    if (error instanceof ConfigRefusal)
+      throw new CliRefusal('invalid_option', 'option --state-dir takes a slot state name');
+    throw error;
+  }
+  const setup = {
+    ...configured,
+    settings: { ...configured.settings, slots: { ...configured.settings.slots, stateDir } },
+  };
   const prepared = prepare(host, operation, line);
   const docker = ['run', 'reap', 'release'].includes(operation)
     ? dockerClient(host, line.options, setup.settings)
     : null;
-  const stateRoot = placesOf(host.home).state;
   const head = {
     command: 'slot',
     operation,
     configuration: setup.view,
-    stateDir: setup.settings.slots.stateDir,
+    stateDir,
   };
   createPrivateFolder(stateRoot, host.platform, host.environment);
   // Status and cancel ask no resource adapter; the others may end leases.
@@ -538,7 +558,8 @@ export async function slot(argv: readonly string[], host: Host): Promise<ExitCod
         const report = await slots.reap();
         const attention = report.kept.filter((entry) => entry.reason !== 'holder_living');
         const exit = attention.length === 0 ? EXIT.passed : EXIT.domainBlocked;
-        const operatorSteps = [...new Set(attention.map((entry) => KEPT_STEPS[entry.reason]!))];
+        const steps = keptSteps(stateDir);
+        const operatorSteps = [...new Set(attention.map((entry) => steps[entry.reason]!))];
         host.write(JSON.stringify({ ...head, exit, ...report, operatorSteps }));
         return exit;
       }

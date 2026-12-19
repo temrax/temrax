@@ -1121,7 +1121,7 @@ export async function slotStateChecks(stateRoot: string, steps: string[]): Promi
         : null;
     if (reason === 'reap_needed')
       steps.push(
-        `A hold or waiting contender of the slot state ${location} belongs to an ended process. Run temrax slot reap; a hold it keeps with run_unconfirmed or lease_unconfirmed needs temrax slot release --operator after its processes or its resource were ended through the operating system.`,
+        `A hold or waiting contender of the slot state ${location} belongs to an ended process. Run temrax slot reap --state-dir ${name}. A hold it keeps with run_unconfirmed or lease_unconfirmed needs temrax slot release --state-dir ${name} --operator after its processes or its resource were ended through the operating system.`,
       );
     if (reason === 'holder_unknown')
       steps.push(

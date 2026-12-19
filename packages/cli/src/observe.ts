@@ -97,7 +97,8 @@ import { hostPath, gitExecutable } from './settings.ts';
 import { reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
-import { rootState } from './observe-root.ts';
+import { resolveCommit, VerifyRefusal } from '@temrax/verify';
+import { insideCheckout, rootState } from './observe-root.ts';
 import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords } from './observe-records.ts';
@@ -121,6 +122,7 @@ const TARGET_OPTIONS = {
   '--git': 'value',
   '--repository': 'value',
   '--root': 'value',
+  '--main': 'value',
   '--config-dir': 'value',
   '--stream': 'value',
 } as const;
@@ -134,7 +136,6 @@ export const OBSERVE_OPTIONS = {
   '--codex-home': 'list',
   '--measurement-line': 'value',
   '--report-version': 'value',
-  '--main': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
@@ -165,7 +166,6 @@ interface ObserveRequest {
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
-  readonly configDir: string;
   readonly stream: ObservationStream;
   readonly main: string;
   readonly deliveryPattern: string;
@@ -228,11 +228,14 @@ function observeBase(host: Host, options: ParsedOptions) {
       ? hostPath(host, named, `${observationVariablePrefix}REPOSITORY`)
       : hostPath(host, requiredValue(options, '--repository'), '--repository'),
   );
+  const main = options.value('--main') ?? DEFAULT_MAIN;
+  if (!MAIN_REF.test(main))
+    throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
-    configDir:
-      configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
+    main,
+    configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
   // Checked before the configuration is read: a link named by the host or the command line is never
   // followed.
@@ -245,7 +248,7 @@ function observeBase(host: Host, options: ParsedOptions) {
       'the folder of option --repository is a link or no folder',
     );
   // A missing configuration folder stays the loader's refusal (`config_refused`); a link is refused here.
-  if (rootState(host.platform, base.configDir) === 'refused')
+  if (base.configDir !== null && rootState(host.platform, base.configDir) === 'refused')
     throw new CliRefusal(
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
@@ -259,14 +262,12 @@ function observeBase(host: Host, options: ParsedOptions) {
 function observeRequest(
   host: Host,
   options: ParsedOptions,
-  base: { readonly repository: string; readonly configDir: string },
+  base: ReturnType<typeof observeBase>,
   prefix: string,
 ): ObserveRequest {
   const { repository } = base;
   const root = folderOption(host, options, '--root', `${prefix}ROOT`, repository);
-  const main = options.value('--main') ?? DEFAULT_MAIN;
-  if (!MAIN_REF.test(main))
-    throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
+  const { main } = base;
   const deliveryPattern = options.value('--delivery-pattern') ?? DEFAULT_DELIVERY_PATTERN;
   try {
     if (deliveryPattern.length === 0 || deliveryPattern.length > 200) throw new SyntaxError();
@@ -325,7 +326,6 @@ function observeRequest(
     platform: host.platform,
     repository,
     root: root.path,
-    configDir: base.configDir,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -368,12 +368,38 @@ function observeRequest(
     if (state === 'refused')
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
+  requireExternalRoot(request.root);
   return request;
 }
 
-// The configuration of the repository (or `--config-dir`): its observation section from version 2,
+function requireExternalRoot(root: string) {
+  if (insideCheckout(root))
+    throw new CliRefusal(
+      'root_inside_checkout',
+      'Choose an observation root outside every checkout.',
+    );
+}
+
+async function settingsSource(
+  host: Host,
+  options: ParsedOptions,
+  base: ReturnType<typeof observeBase>,
+) {
+  if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
+  const git = gitExecutable(host, options);
+  const commit = await resolveCommit({ repository: base.repository, git }, base.main);
+  if (!commit)
+    throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
+  return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
+}
+
+// The configuration of the main commit (or the explicit installation): observation from version 2,
 // the documented defaults in version 1. The file is only read, never changed.
-async function observeSettings(request: { readonly configDir: string }): Promise<{
+async function observeSettings(
+  host: Host,
+  options: ParsedOptions,
+  base: ReturnType<typeof observeBase>,
+): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
   readonly assignmentRoles: readonly string[];
@@ -381,7 +407,7 @@ async function observeSettings(request: { readonly configDir: string }): Promise
 }> {
   try {
     const config = await loadConfig({
-      source: { kind: 'installation', directory: request.configDir },
+      source: await settingsSource(host, options, base),
     });
     return {
       config,
@@ -390,6 +416,8 @@ async function observeSettings(request: { readonly configDir: string }): Promise
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
+    if (error instanceof VerifyRefusal)
+      throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
     if (error instanceof ConfigRefusal)
       throw new CliRefusal(
         'config_refused',
@@ -988,7 +1016,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
     const base = observeBase(host, options);
-    const { config, settings, assignmentRoles } = await observeSettings(base);
+    const { config, settings, assignmentRoles } = await observeSettings(host, options, base);
     const event = operationEvent(options, stream, observedAt, assignmentRoles);
     if (event.kind === 'gap') warn(event.payload.reason);
     const prefix = observationNamespace(settings).variablePrefix;
@@ -998,6 +1026,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
       warn(state === 'absent' ? 'source_missing' : 'source_refused');
       return EXIT.passed;
     }
+    requireExternalRoot(root);
     const account =
       operationSettings(config).mode === 'team'
         ? await observerAccount(host, options, base.repository)
@@ -1033,7 +1062,11 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options);
   const ci = ciChoice(options);
-  const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(base);
+  const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
+    host,
+    options,
+    base,
+  );
 
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
@@ -1114,7 +1147,10 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   );
   const account = team ? await observerAccount(host, options, request.repository) : undefined;
   const local = { ...settings, privateAccount: account ?? undefined };
-  const layout = streamLayout(request.root, local, request.stream);
+  const layout = {
+    ...streamLayout(request.root, local, request.stream),
+    repository: request.repository,
+  };
   const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
     delivery,
     merges: merges.merges.filter((merge) => merge.delivery === delivery),

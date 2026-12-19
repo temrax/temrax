@@ -41,6 +41,8 @@ export async function delivery(
     project.repository,
     '--main',
     MAIN,
+    '--root',
+    project.store,
     '--delivery-pattern',
     PATTERN,
     '--router-results',
@@ -53,7 +55,7 @@ export async function delivery(
   assert.equal(await run(argv, world.host), EXIT.passed);
   const line = JSON.parse(world.lines.at(-1)!) as Record<string, any>;
   const report = JSON.parse(
-    readFileSync(join(project.repository, line.reportJson as string), 'utf8'),
+    readFileSync(join(project.store, line.reportJson as string), 'utf8'),
   ) as ObservationReport;
   const toy = report.deliveries.find((entry) => entry.delivery === 'TOY.1')!;
   return {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -9,7 +9,15 @@ import {
 } from '@temrax/schema/observer-event';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { git, MAIN, observed, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
+import { INBOX_NAME, STREAM } from './support/claim-7.ts';
+import {
+  git,
+  MAIN,
+  observed,
+  verificationFact,
+  PROMPT_CANARY,
+  SESSION_CANARY,
+} from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
 
 test('observe binds the local account, shares only measurements and leaves single-user observation alone', async (t) => {
@@ -19,7 +27,7 @@ test('observe binds the local account, shares only measurements and leaves singl
     destination: 'git-ref',
     freeText: true,
   };
-  const { repository, runs } = observed(world, {
+  const { repository, runs, store, worktree } = observed(world, {
     schemaVersion: 7,
     operation: { mode: 'team' },
     observation,
@@ -36,18 +44,54 @@ test('observe binds the local account, shares only measurements and leaves singl
     },
     mergeGovernance: { approvers: ['toy-owner'] },
   });
-  const args = ['observe', '--repository', repository, '--main', MAIN, '--router-results', runs];
+  const args = [
+    'observe',
+    '--repository',
+    repository,
+    '--main',
+    MAIN,
+    '--root',
+    store,
+    '--router-results',
+    runs,
+  ];
   const output = () => JSON.parse(world.lines.at(-1)!);
-  const report = () =>
-    readTeamReport(readFileSync(join(repository, output().teamReportJson), 'utf8'));
+  const report = () => readTeamReport(readFileSync(join(store, output().teamReportJson), 'utf8'));
   const prefix = 'refs/temrax/observation/operational/';
   git(repository, null, 'config', 'temrax.account', 'First');
   assert.equal(await run(args, world.host), EXIT.passed, world.lines.at(-1));
+  const nested = join(worktree, 'ignored');
+  const fact = verificationFact();
+  const seed = (root: string) => {
+    const inbox = join(root, ...STREAM, 'private', 'person-first', 'inbox');
+    mkdirSync(inbox, { recursive: true });
+    const file = join(inbox, INBOX_NAME(1));
+    writeFileSync(file, JSON.stringify(fact) + '\n');
+    return file;
+  };
+  const file = seed(nested);
+  const snapshot = () => [
+    world.listing(repository),
+    world.listing(worktree),
+    git(repository, null, 'for-each-ref', 'refs/temrax/'),
+  ];
+  const before = snapshot();
+  assert.equal(
+    await run(
+      args.map((arg) => (arg === store ? nested : arg)),
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(output().refusal, 'root_inside_checkout');
+  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), fact);
+  assert.equal(await run(args, world.host), EXIT.passed);
   const companion = report();
   assert.equal(companion.people.length, 1);
   assert.equal(companion.people[0]!.account, 'First');
   assert.equal(companion.team.deliveries, 1);
-  const local = JSON.parse(readFileSync(join(repository, output().reportJson), 'utf8'));
+  const local = JSON.parse(readFileSync(join(store, output().reportJson), 'utf8'));
   assert.deepEqual(companion.team.perDelivery, local.figures.costPerCheckedDelivery.perDelivery);
   assert.ok(companion.team.total?.maxUsd);
   const journal = (ref: string) => git(repository, null, 'show', prefix + ref + ':entries.jsonl');
@@ -73,6 +117,9 @@ test('observe binds the local account, shares only measurements and leaves singl
     '"source":{',
   ])
     assert.ok(!team.includes(canary));
+  seed(store);
+  assert.equal(await run(args, world.host), EXIT.passed);
+  assert.ok(journal('private/person-first/journal').includes(fact.eventId));
   const tip = git(repository, null, 'rev-parse', prefix + 'team/person-first');
   git(repository, null, 'config', '--unset', 'temrax.account');
   assert.equal(await run(args, world.host), EXIT.domainBlocked);
@@ -85,7 +132,7 @@ test('observe binds the local account, shares only measurements and leaves singl
     join(repository, 'temrax.config.json'),
     JSON.stringify({ schemaVersion: 2, observation }),
   );
-  assert.equal(await run(args, world.host), EXIT.passed);
+  assert.equal(await run([...args, '--config-dir', repository], world.host), EXIT.passed);
   assert.equal(output().teamReportJson, undefined);
   assert.ok(journal('journal').includes('"model"'));
   assert.equal(git(repository, null, 'rev-parse', prefix + 'team/person-first'), tip);

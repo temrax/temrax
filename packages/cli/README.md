@@ -106,6 +106,17 @@ gate. A failed check, changed head or missing evidence stops delivery. If the
 base moves, include it and repeat the checks. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
+## CLI protection checks
+
+A reviewer can receive a QA plan only when the project releases the base and all
+files in the plan's view to that provider. The review prompt otherwise says
+`No current QA plan.` A command or installation cannot enable non-strict reading
+unless the base already permits it.
+
+Observe outside all worktrees and take project settings from the main commit.
+Verification forwards interrupts and recovers ended slot holders in its own state
+folder. Live jobs retain their protection until their end is confirmed.
+
 ## `temrax qa`
 
 Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
@@ -182,8 +193,13 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    reaches any CLI.
 
    **Read confinement.** The Codex CLI runs under the read confinement profile of
-   `router.readConfinement` (configuration version 4) or of `--read-confinement`, which only a
-   version-4 configuration accepts; absent, `strict`. Under `strict` the probe of the Codex CLI is
+   `router.readConfinement` (version 4 or later), by default `strict`. The option
+   `--read-confinement` can select `strict` even when the base allows wider reads.
+   For both `route` and `review run`, selecting `non-strict` requires the same explicit
+   setting in the base commit, including when the choice comes from an installation.
+   Otherwise the command refuses before launch (`config_refused`).
+   `review.acceptNonStrict` governs whether a verdict counts.
+   Under `strict` the probe of the Codex CLI is
    not repeated before every review: a passed probe is remembered in
    `<home>/.temrax/state/qualifications`, one record per key: the client's `--version` answer; the
    digest of every file of its installation (natively every file below the installation root of
@@ -583,11 +599,11 @@ are in `docs/design/personal-host.md` of the repository.
 temrax slot run --cwd <dir> [--config-dir <dir>] [--lanes <n> | --exclusive] [--label <id>]
                 [--resource <name>]... [--docker <file>] [--root <dir>] [--delivery <id>]
                 -- <file> [<argument>]...
-temrax slot status [--config-dir <dir>]
-temrax slot cancel --acquisition <acquisition> [--config-dir <dir>]
-temrax slot reap [--config-dir <dir>] [--docker <file>]
+temrax slot status [--config-dir <dir>] [--state-dir <name>]
+temrax slot cancel --acquisition <acquisition> [--config-dir <dir>] [--state-dir <name>]
+temrax slot reap [--config-dir <dir>] [--state-dir <name>] [--docker <file>]
 temrax slot release --operator <acquisition> --reason host-restarted|processes-ended|resource-removed
-                    [--config-dir <dir>] [--docker <file>]
+                    [--config-dir <dir>] [--state-dir <name>] [--docker <file>]
 ```
 
 `slot` is the slot API of `@temrax/slots` on this host: N load slots and one exclusive window per
@@ -597,6 +613,11 @@ hold). The operation is the first word; each operation takes
 only its own options, and `--resource` is a list option. The slot state lives in
 `<home>/.temrax/state/execution/<state folder>`, the job directories of its protected runs beside
 it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
+
+For status, cancellation, reaping and operator release, `--state-dir` selects a folder
+by its validated slot name under `execution`. This overrides only the name. For example,
+use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir` names
+`example-verify`. Doctor prints the command for the affected folder.
 
 1. **Configuration** only from `--config-dir` (the folder holding `temrax.config.json`; nothing is
    searched). Version 3: its `execution` section (slot count, lanes, the window, acquisition
@@ -621,7 +642,8 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
    `operational` stream of the configuration's namespace: phase `slot`, wait reason `host` when
    the exclusive window is held, requested by this run or by a contender that arrived earlier, and
    `slot` otherwise; source `temrax-slot`, the span named after the acquisition, the delivery from
-   `--delivery`. No free text and no path. Without `--root` and `--config-dir` nothing is emitted.
+   `--delivery`. No free text and no path. An explicit `--root` inside a checkout refuses the command.
+   Without an explicit root, a missing `--config-dir` or one in a checkout disables emission.
    The output's `waited` names the reason, the milliseconds and what the inbox answered.
 4. **`status`** lists holds (acquisition, entry, label, slots, holder and whether the supervisor
    says it lives, times, `running`, a cancel request), waiting contenders and recent reaps.
@@ -778,6 +800,11 @@ exactly `HEAD`'s tree (`dirty_tree` otherwise). Exit 0 `holds` with the moved pa
 `stale` with the reason (`green_missing`, `head_not_merged`, `test_impact`, …) and its detail. At
 tier 1 (`node`, `python`) every move of the base has a test impact.
 
+Before its first slot acquisition, verification reaps holders proven to have ended.
+SIGINT and SIGTERM abort a pending wait or ask the slot API to cancel the active job.
+A cancelled verification exits unsuccessfully and supplies no green digest.
+Capacity remains reserved until the end is confirmed.
+
 **Aggregate run** (REQ-VERIFY-014, REQ-VERIFY-015 single-user part): `aggregate` is `run` over the
 window from `--base` to `HEAD` between `startAggregate` and `finishAggregate` of the marker store at
 the base's `git.markerRef`. It starts only on the owner's assignment of exactly that window:
@@ -831,8 +858,11 @@ option replaces its variable. These variables lie in the observation prefix, whi
 keeps out of its evidence. A host that names no repository and a call without `--repository` are
 refused before anything is read or written.
 
-1. **Configuration** from `temrax.config.json` in `--config-dir`, by default in the repository
-   folder; the file is read, never changed. Version 2: its `observation` section (destination,
+1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
+   (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
+   Collection and `observe emit` both use this rule. An unresolved ref or unreadable
+   configuration never selects settings from the working tree. Version 2 uses the
+   `observation` section (destination,
    namespace, free text, path treatment, predicate). Version 1 has no such section: the documented
    defaults apply (`file`, namespace `observation`, free text off, paths pseudonymized, predicate
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
@@ -896,8 +926,12 @@ refused before anything is read or written.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
-   `<root>/.temrax/<namespace>/<stream>/reports/<UTC time>.md` and `.json`; `--root` (default the
-   repository folder) is the folder that holds the namespace.
+   `<root>/.temrax/<namespace>/<stream>/reports/<UTC time>.md` and `.json`; `--root` or the
+   namespace's `ROOT` variable must name an existing folder outside every checkout.
+   Falling back to the checkout also gives `root_inside_checkout`. Collection refuses,
+   `observe emit` warns and exits zero, and the hook silently skips publication.
+   For `git-ref`, the journal refs belong to `--repository`. Inbox and reports still
+   live under the external root.
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The output line: `command`, `exit`, `stream`, `collect` (the

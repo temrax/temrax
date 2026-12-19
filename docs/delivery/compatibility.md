@@ -65,10 +65,10 @@ A supplied executable is never evidence of a passed probe.
 | `gate queue-plan` | Workflow + `--parts --repository --remote --repository-name --pull-request --base --head --group --contract --run-id --attempt --out --git --node --gh` |
 | `gate queue-run` | Workflow + `--remote --repository-name --base --group --run --attempt --enforcing --out --gh --git --plan-digest --part-digest --history-out` |
 | `slot run` | `--config-dir --docker --cwd --lanes --exclusive --label --resource --root --delivery` |
-| `slot status` | `--config-dir` |
-| `slot cancel` | `--config-dir --acquisition` |
-| `slot reap` | `--config-dir --docker` |
-| `slot release` | `--config-dir --docker --operator --reason` |
+| `slot status` | `--config-dir --state-dir` |
+| `slot cancel` | `--config-dir --state-dir --acquisition` |
+| `slot reap` | `--config-dir --state-dir --docker` |
+| `slot release` | `--config-dir --state-dir --docker --operator --reason` |
 | `verify plan` | Checkout |
 | `verify approve` | Checkout + Approval |
 | `verify confirm` | Checkout + Approval + `--head --enforcing` |
@@ -82,7 +82,7 @@ A supplied executable is never evidence of a passed probe.
 | `verify aggregate-release` | `--repository --base --git --run` |
 | `verify --ci-shard` | `--ci-out --git` |
 | `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect` |
-| `observe emit` | Journal + `--kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
+| `observe emit` | Journal + `--main --kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
 | `observe hook` | `--client` |
 
 The plain `route` row covers review and role jobs. Work has its own set of options.

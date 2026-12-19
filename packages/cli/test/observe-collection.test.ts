@@ -42,6 +42,8 @@ const args = (project: Observed, extra: readonly string[] = []) => [
   project.repository,
   '--main',
   MAIN,
+  '--root',
+  project.store,
   '--delivery-pattern',
   PATTERN,
   '--router-results',
@@ -101,11 +103,11 @@ test('a record of a removed worktree is read below a project folder and stored w
   removeWorktree(project);
   // Without a project folder the record of a folder that is no worktree is not read.
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  let report = reportOf(project.repository, last(world));
+  let report = reportOf(project.store, last(world));
   assert.equal(report.run!.sources[0]!.read, 0);
   // Below a named project folder it is read and stored; no window binds it, so it is unattributed.
   assert.equal(await run(args(project, ['--project-folder', world.root]), world.host), EXIT.passed);
-  report = reportOf(project.repository, last(world));
+  report = reportOf(project.store, last(world));
   assert.equal(report.run!.sources[0]!.read, 1);
   assert.ok(report.figures.unattributed.valued >= 2);
 });
@@ -114,10 +116,10 @@ test('a record collected and then deleted by the client is still in the report',
   const world = makeWorld(t);
   const project = observed(world, V2);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const first = reportOf(project.repository, last(world));
+  const first = reportOf(project.store, last(world));
   rmSync(transcriptOf(world, project));
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const second = reportOf(project.repository, last(world));
+  const second = reportOf(project.store, last(world));
   assert.equal(second.run!.sources[0]!.read, 0);
   assert.equal(second.deliveries[0]!.cost.valued, first.deliveries[0]!.cost.valued);
   assert.equal(second.deliveries[0]!.cost.maxUsd, first.deliveries[0]!.cost.maxUsd);
@@ -130,7 +132,7 @@ test('a rollout Codex moved to archived sessions is read like one in sessions', 
   const archived = join(world.home, '.codex', 'archived_sessions');
   renameSync(sessions, archived);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.equal(report.run!.sources.find((source) => source.adapter === 'codex-rollout')!.read, 1);
   // Twin: a Codex home named on the host replaces the user's own.
   const elsewhere = join(world.root, 'other-codex-home');
@@ -140,7 +142,7 @@ test('a rollout Codex moved to archived sessions is read like one in sessions', 
     environment: { ...world.host.environment, [`${PREFIX}CODEX_HOMES`]: elsewhere },
   };
   assert.equal(await run(args(project), host), EXIT.passed);
-  const other = reportOf(project.repository, last(world));
+  const other = reportOf(project.store, last(world));
   assert.equal(other.run!.sources.find((source) => source.adapter === 'codex-rollout')!.read, 0);
 });
 
@@ -187,7 +189,7 @@ test('a gate decision record binds a reviewed head whose branch was deleted', as
   // Without the record the approval of TOY.1's head waits beside the open line's review.
   assert.equal(await run(args(project), world.host), EXIT.passed);
   let line = last(world);
-  let report = reportOf(project.repository, line);
+  let report = reportOf(project.store, line);
   assert.equal(report.run!.routerResultsAwaitingBinding, 2);
   assert.notEqual(line.staleness.oldestUnstored, null);
   assert.match(line.stalenessLine, /oldest source record not yet stored \d{4}-/u);
@@ -195,7 +197,7 @@ test('a gate decision record binds a reviewed head whose branch was deleted', as
   storeDecision(project, 11, project.merged);
   assert.equal(await run(args(project), world.host), EXIT.passed);
   line = last(world);
-  report = reportOf(project.repository, line);
+  report = reportOf(project.store, line);
   assert.equal(report.run!.routerResultsAwaitingBinding, 1);
   assert.equal(report.deliveries[0]!.state, 'checked');
   // A record of a pull request the main line did not merge binds nothing.
@@ -205,7 +207,7 @@ test('a gate decision record binds a reviewed head whose branch was deleted', as
   git(other.repository, null, 'branch', '-D', 'toy/one');
   storeDecision(other, 99, other.merged);
   assert.equal(await run(args(other), lone.host), EXIT.passed);
-  assert.equal(reportOf(other.repository, last(lone)).run!.routerResultsAwaitingBinding, 2);
+  assert.equal(reportOf(other.store, last(lone)).run!.routerResultsAwaitingBinding, 2);
 });
 
 test('the staleness line names the collection before; the measurement line is off unless asked', async (t) => {
@@ -254,7 +256,7 @@ for (const [schemaVersion, enabled, hostSwitch, expected] of [
     assert.ok(!('measurementLine' in last(world)));
     assert.equal(await run(args(project, ['--measurement-line', 'TOY.1']), host), EXIT.passed);
     const output = last(world);
-    const line = measurementLine(reportOf(project.repository, output), 'TOY.1');
+    const line = measurementLine(reportOf(project.store, output), 'TOY.1');
     assert.match(line!, /^Observer: TOY\.1 checked /u);
     assert.equal('measurementLine' in output, expected);
     if (expected) assert.equal(output.measurementLine, line);
@@ -306,10 +308,10 @@ test('a head the queue landed on a moved base binds its window and review throug
   const world = makeWorld(t);
   const project = landed(world);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const without = reportOf(project.repository, last(world));
+  const without = reportOf(project.store, last(world));
   storeDecision(project, 11, project.merged);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  const withRecord = reportOf(project.repository, last(world));
+  const withRecord = reportOf(project.store, last(world));
   const toy = (report: ObservationReport) =>
     report.deliveries.find((item) => item.delivery === 'TOY.1')!;
   // Without the record no window binds the session and the review waits; with it both bind.
@@ -342,7 +344,11 @@ test('a repository the host names as a link is refused before anything is read',
   // Twin: the real folder is read.
   const real = {
     ...world.host,
-    environment: { ...world.host.environment, TEMRAX_OBS_REPOSITORY: project.repository },
+    environment: {
+      ...world.host.environment,
+      TEMRAX_OBS_REPOSITORY: project.repository,
+      [PREFIX + 'ROOT']: project.store,
+    },
   };
   assert.equal(
     await run(['observe', '--main', MAIN, '--delivery-pattern', PATTERN], real),
@@ -363,10 +369,10 @@ test('a reviewed commit Git no longer knows binds through its decision record', 
     `${JSON.stringify(approval, null, 2)}\n`,
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  assert.equal(reportOf(project.repository, last(world)).run!.routerResultsAwaitingBinding, 2);
+  assert.equal(reportOf(project.store, last(world)).run!.routerResultsAwaitingBinding, 2);
   storeDecision(project, 11, gone, project.merged);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  assert.equal(reportOf(project.repository, last(world)).run!.routerResultsAwaitingBinding, 1);
+  assert.equal(reportOf(project.store, last(world)).run!.routerResultsAwaitingBinding, 1);
 });
 
 test('a project folder that is a file system root reads the records below it', async (t) => {
@@ -377,11 +383,11 @@ test('a project folder that is a file system root reads the records below it', a
   assert.equal(await run(args(project, ['--project-folder', root]), world.host), EXIT.passed);
   // Every record below the root is the project's: the removed worktree's, and on a POSIX host also
   // the other fixture's, which records a folder below `/`. Without the root as project folder none.
-  const report = reportOf(project.repository, last(world));
+  const report = reportOf(project.store, last(world));
   assert.ok(report.run!.sources[0]!.read >= 1);
   assert.ok(report.figures.unattributed.valued >= 2);
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  assert.equal(reportOf(project.repository, last(world)).run!.sources[0]!.read, 0);
+  assert.equal(reportOf(project.store, last(world)).run!.sources[0]!.read, 0);
 });
 
 test('the previous collection advances when a run appends nothing; a busy run counts its inbox', async (t) => {
@@ -393,7 +399,7 @@ test('the previous collection advances when a run appends nothing; a busy run co
   assert.equal(lines[2].appended, 0);
   assert.equal(lines[2].staleness.previousCollection, lines[1].staleness.collectedAt);
   // A collector that holds the lock makes this run busy: what it emitted stays in the inbox.
-  const stream = join(project.repository, '.temrax', 'observation', 'operational');
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
   const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
   assert.equal(held.status, 'acquired');
   try {
@@ -417,6 +423,8 @@ test('a job record waiting for its result names the oldest record not yet stored
     project.repository,
     '--main',
     MAIN,
+    '--root',
+    project.store,
     '--delivery-pattern',
     PATTERN,
   ];

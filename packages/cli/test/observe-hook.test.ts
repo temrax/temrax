@@ -158,9 +158,16 @@ test('an absent, relative, linked or non-directory root never opens stdin or fal
   symlinkSync(root, link, 'junction');
   const file = world.file('ordinary-file', 'ordinary');
   const missing = join(world.root, 'missing');
+  const linked = join(world.root, 'hook-linked');
+  git(world.repository, null, 'worktree', 'add', '-q', '--detach', linked, 'HEAD');
+  const below = join(linked, 'store');
+  mkdirSync(below);
+  const beforeLinked = world.listing(linked);
   const before = world.listing(world.repository);
   let reads = 0;
   for (const value of [
+    world.repository,
+    below,
     undefined,
     '',
     'relative',
@@ -190,6 +197,7 @@ test('an absent, relative, linked or non-directory root never opens stdin or fal
   assert.deepEqual(readdirSync(root), []);
   assert.ok(!readdirSync(world.root).includes('missing'));
   assert.deepEqual(world.listing(world.repository), before);
+  assert.deepEqual(world.listing(linked), beforeLinked);
   assert.deepEqual(world.lines, []);
   assert.deepEqual(world.output, { stdout: '', stderr: '' });
 });

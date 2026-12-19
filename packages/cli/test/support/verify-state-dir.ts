@@ -53,8 +53,11 @@ export interface StateWorld extends World {
   execution(): string[];
 }
 
-export function stateWorld(t: TestContext, baseConfig: unknown): StateWorld {
-  const world = makeWorld(t, { config: baseConfig, candidateFiles: PROJECT });
+export function stateWorld(t: TestContext, baseConfig: unknown, step = passing): StateWorld {
+  const world = makeWorld(t, {
+    config: baseConfig,
+    candidateFiles: { ...PROJECT, 'test/a.test.mjs': step },
+  });
   const contract = world.file('contract.json', JSON.stringify(CONTRACT));
   const state = placesOf(world.home).state;
   const line = () => JSON.parse(world.lines.at(-1)!);

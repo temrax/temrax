@@ -22,7 +22,7 @@ import {
 } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import type { ReviewView } from '@temrax/router';
-import { rulesDigest } from '@temrax/router';
+import { providerDataOf, releaseFor, releaseRules, rulesDigest } from '@temrax/router';
 import {
   assignReview,
   domainAnswer,
@@ -99,7 +99,7 @@ import {
   utf8File,
 } from './review-input.ts';
 import { checkOutputFiles, writeJobRecordOf } from './route.ts';
-import { requireReadRole } from './route-release.ts';
+import { readConfinement, requireReadRole } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -341,12 +341,15 @@ async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
-  request?: Pick<RunRequest, 'override'>,
+  request?: Pick<RunRequest, 'override' | 'confinement'>,
 ): Promise<Planned> {
   const { vcs, pull } = await readPull(host, target);
   const config = await baseConfig(target, pull.base, request?.override);
   checkCi(target.ci, config);
-  if (request) requireReadRole(config, target.role);
+  if (request) {
+    readConfinement(config, null, request.confinement);
+    requireReadRole(config, target.role);
+  }
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
   const records = await roleRecords(target);
@@ -640,6 +643,7 @@ interface RunRequest {
   readonly probeRecordFile: string | null;
   readonly firstRole: string | null;
   readonly locale: Locale;
+  readonly confinement: ReadConfinement | null;
   readonly override: string | undefined;
   readonly callerProvider: string | null;
 }
@@ -676,7 +680,11 @@ function runRequest(host: Host, options: ParsedOptions): RunRequest {
     probeRecordFile,
     firstRole: firstRole === undefined ? null : identifier(firstRole, '--first-role'),
     locale: choice(options, '--locale', LOCALES, 'en'),
-    override: overrideText(route as Route | undefined, confinement),
+    confinement,
+    override: overrideText(
+      route as Route | undefined,
+      confinement === 'non-strict' ? null : confinement,
+    ),
     callerProvider: caller ?? null,
   };
 }
@@ -785,7 +793,25 @@ function writeProbeRecord(
   ).file;
 }
 
-async function withQa(host: Host, target: PullTarget, planned: Planned, prompt: string) {
+// QA reads the base tree, including unchanged files outside the review's own view.
+function qaRelease(config: EffectiveConfig, provider: string | undefined) {
+  if (!provider) return null;
+  const choice = releaseFor(providerDataOf(config.security), provider, 'review');
+  if (!choice.released || !choice.release.sides.includes('base')) return null;
+  const rules = releaseRules({
+    exclude: [...config.security.exclude, ...(choice.release.exclude ?? [])],
+    secretPatterns: config.security.secretPatterns,
+  });
+  return rules.excluded;
+}
+
+async function withQa(
+  host: Host,
+  target: PullTarget,
+  planned: Planned,
+  prompt: string,
+  provider: string | undefined,
+) {
   const { config, pair, pull } = planned;
   if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
     return prompt;
@@ -801,6 +827,7 @@ async function withQa(host: Host, target: PullTarget, planned: Planned, prompt: 
     'A test that deviates from the QA plan is a finding.',
   ];
   const missing = 'No current QA plan.';
+  const excluded = qaRelease(config, provider);
   const order = await orderReader(
     host,
     target.adapter,
@@ -822,7 +849,9 @@ async function withQa(host: Host, target: PullTarget, planned: Planned, prompt: 
     const body =
       current?.validity.status === 'effective' &&
       current.standing.counts &&
-      current.record.state === 'finished'
+      current.record.state === 'finished' &&
+      excluded !== null &&
+      !current.record.binding.view.paths.some(excluded)
         ? await localReport(await commonFolder(repo), target.number, current.digest).catch(
             () => null,
           )
@@ -929,7 +958,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       JSON.stringify(planned.authored.filter((path) => visible.has(path)));
   }
   const prompt = scopedPrompt(
-    await withQa(host, target, planned, brief),
+    await withQa(host, target, planned, brief, profiles[0]?.provider),
     scopeBlock(target.role, plan, review.rounds),
   );
   const bound = bindJobRequest(head, jobRead, {
