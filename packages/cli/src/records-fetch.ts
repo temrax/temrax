@@ -9,9 +9,9 @@
 // `http.*` header, cookie or credential setting), and Git runs with a home folder of its own that
 // is empty, so no `.netrc` of the user's is read.
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import type { PublishedTip } from '@temrax/gate';
 import {
@@ -96,7 +96,7 @@ async function runTransport(
   if (!isAbsolute(git.git) || !isAbsolute(git.repository))
     throw new FetchRefusal('remote_unusable');
   await checkOwnConfiguration(git);
-  const home = await mkdtemp(join(tmpdir(), 'temrax-records-home-'));
+  const home = disposableFolder('temrax-records-home');
   try {
     return await transportRun(git, transport, args, home);
   } finally {

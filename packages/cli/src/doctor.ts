@@ -6,7 +6,6 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -42,6 +41,7 @@ import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
 import {
+  disposableFolder,
   exerciseHelper,
   HELPER_STORE_VARIABLE,
   helperStore,
@@ -240,10 +240,9 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
-  // A folder the ownership check refused: the cause is the folder's owner or access list, and an
-  // elevated shell is the usual way to get a folder owned by the administrators group.
+  // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
-    return `Temrax uses a helper-store or job folder only when you own it and no one else may write it; the check refused ${cause.detail ?? 'a folder'}. A folder created from an elevated shell belongs to the Administrators group: run Temrax from a normal shell, or make yourself the owner of that folder. No process was started.`;
+    return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
   if (cause.call === 'provision') {
     switch (cause.detail) {
       case 'macos-desktop-required':
@@ -279,8 +278,9 @@ const storeName = () => {
 
 /** Setup needs the real launcher, without running the optional reviewer and client probes. */
 export async function checkLauncher(host: Host) {
-  const work = disposableWork(host);
+  let work: Work | undefined;
   try {
+    work = disposableWork(host);
     const passed = await runTree(
       host.execution(work.slot('launcher')),
       host.node,
@@ -290,10 +290,10 @@ export async function checkLauncher(host: Host) {
     if (!passed) work.retained = true;
     return passed;
   } catch (error) {
-    work.retained = error instanceof UnconfirmedEnd;
+    if (work) work.retained = error instanceof UnconfirmedEnd;
     return false;
   } finally {
-    if (!work.retained) rmSync(work.folder, { recursive: true, force: true });
+    if (work && !work.retained) rmSync(work.folder, { recursive: true, force: true });
   }
 }
 
@@ -420,11 +420,16 @@ const INSPECTION_UNCONFIRMED = 'inspection_unconfirmed';
 // One disposable folder per run, private to the user, removed at the end unless a workload's end
 // stayed unconfirmed (then it is kept and named, since removing it could race the workload).
 function disposableWork(host: Host): Work {
-  const folder = mkdtempSync(join(host.temporary, 'temrax-doctor-'));
+  const folder = disposableFolder('temrax-doctor', host.home);
   const work = join(folder, 'work');
-  createPrivateFolder(work, host.platform, host.environment);
   const checkouts = join(work, 'checkouts');
-  mkdirSync(checkouts);
+  try {
+    createPrivateFolder(work, host.platform, host.environment);
+    mkdirSync(checkouts);
+  } catch (error) {
+    rmSync(folder, { recursive: true, force: true });
+    throw error;
+  }
   return {
     folder,
     checkouts,
@@ -604,7 +609,23 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   // The mark is read once, before any probe: a subscription probe runs only where it allows.
   const personal = inspectPersonalHost(personalHostPlace(host));
   const env = hostEnvironment(host);
-  const work = disposableWork(host);
+  let work: Work;
+  try {
+    work = disposableWork(host);
+  } catch (error) {
+    checks.push(failedCheck('native.helper', error, 'work_folder_unavailable'));
+    checks.push(check('native.launcher', 'not_run', 'work_folder_unavailable'));
+    steps.push(
+      error instanceof HelperFailure
+        ? helperStep(error.record)
+        : 'Check the private work folder under ~/.temrax/state for links and write access by other accounts.',
+    );
+    return finish(
+      await doctorOutcome(checks, configurations),
+      { launchers: [], clients: [] },
+      null,
+    );
+  }
   try {
     // The supervisor's helper, then the native launcher through it.
     checks.push(await helperCheck(host, work, steps));
@@ -615,6 +636,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       'probe_failed',
     );
     checks.push(nativeCheck);
+    const failure = nativeCheck.detail.helper as HelperFailureRecord | undefined;
+    if (failure?.cause.call === 'owner-check') {
+      const step = helperStep(failure);
+      if (!steps.includes(step)) steps.push(step);
+    }
     const nativePassed = nativeCheck.status === 'passed';
 
     if (git !== undefined) {
@@ -867,7 +893,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         entry.reason === ADAPTER_NO_ANSWER,
     );
     if (linuxWork !== null && !work.retained) {
-      const removed = await host.wslShell(settings.wsl!, `rm -rf '${linuxWork}'\n`);
+      const removed = await host.wslShell(
+        settings.wsl!,
+        wslWorkScript(posix.basename(linuxWork), 'remove'),
+      );
       if (removed.code !== 0)
         steps.push(`Remove the disposable folder ${linuxWork} in the WSL distribution.`);
     }
@@ -1303,6 +1332,31 @@ export interface WslQualification {
   readonly unconfirmed: boolean;
 }
 
+// WSL has its own home. Check the distribution's user and mode bits there before
+// starting its bridge. Only a generated basename ever enters the shell script.
+function wslWorkScript(name: string, action: 'create' | 'remove'): string {
+  if (!/^temrax-doctor-[0-9a-f-]{36}$/u.test(name)) throw new Error('invalid-work-name');
+  return [
+    'set -eu',
+    'PATH=/usr/bin:/bin',
+    'unset CDPATH',
+    'umask 077',
+    'case "$HOME" in /*) ;; *) exit 1 ;; esac',
+    'cd -P "$HOME"',
+    'private() { [ "$(find . -maxdepth 0 -uid "$(id -u)" ! -perm /022 -print)" = . ]; }',
+    'for dir in .temrax state tmp; do',
+    ...(action === 'create' ? ['  mkdir -p "$dir"'] : []),
+    '  [ ! -L "$dir" ] && [ -d "$dir" ] || exit 1',
+    '  cd -P "$dir"',
+    '  private',
+    'done',
+    ...(action === 'create'
+      ? [`mkdir ${name}`, `cd -P ${name}`, 'private', 'pwd -P']
+      : [`rm -rf -- ${name}`]),
+    '',
+  ].join('\n');
+}
+
 // Check the distribution before running a process tree through the bridge.
 export async function qualifyWsl(
   host: Pick<Host, 'wslShell' | 'wslExecution'>,
@@ -1338,7 +1392,20 @@ export async function qualifyWsl(
       `Disable Windows interop in the WSL distribution ${wsl.distribution} ([interop] enabled=false in /etc/wsl.conf, then wsl --terminate ${wsl.distribution}). Temrax never changes this setting.`,
     );
   if (reason !== null) return none;
-  const linuxWork = `/var/tmp/temrax-doctor-${randomUUID()}`;
+  const name = `temrax-doctor-${randomUUID()}`;
+  const work = await host.wslShell(wsl, wslWorkScript(name, 'create'));
+  const linuxWork = work.stdout.replace(/\r?\n$/u, '');
+  if (
+    work.code !== 0 ||
+    !posix.isAbsolute(linuxWork) ||
+    /[\r\n\0]/u.test(linuxWork) ||
+    posix.normalize(linuxWork) !== linuxWork ||
+    !linuxWork.endsWith('/.temrax/state/tmp/' + name)
+  ) {
+    checks.push(check('wsl.launcher', 'blocked', 'work_folder_unavailable'));
+    steps.push('Check ownership and write access to ~/.temrax/state/tmp in the WSL distribution.');
+    return none;
+  }
   const execution = host.wslExecution({ ...wsl, slot: posix.join(linuxWork, 'slot-launcher') });
   const launcherCheck = await probe(
     'wsl.launcher',

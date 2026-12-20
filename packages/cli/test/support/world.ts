@@ -144,11 +144,11 @@ export function makeHost(
   // Windows keeps the personal-host mark in the local application data folder.
   const localFolder = join(root, 'local-app-data');
   mkdirSync(home);
-  mkdirSync(temporary);
   if (process.platform === 'win32') mkdirSync(localFolder);
   // The home of the test is private as a real user's home is: the supervisor refuses slots that
   // other users can write.
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
+  mkdirSync(temporary);
   const lines: string[] = [];
   const output = { stdout: '', stderr: '' };
   const host: Host = {
@@ -160,7 +160,6 @@ export function makeHost(
         : {}),
     },
     home,
-    temporary,
     node: process.execPath,
     transport: () => {
       throw new Error('no network in tests');
@@ -217,4 +216,12 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
       return found.sort();
     },
   };
+}
+
+// Pre-existing work root so before/after snapshots detect any disposable directory left behind.
+export function makeDoctorWorld(t: TestContext): World {
+  const world = makeWorld(t);
+  const temporary = join(world.home, '.temrax', 'state', 'tmp');
+  mkdirSync(temporary, { recursive: true, mode: 0o700 });
+  return { ...world, temporary };
 }

@@ -40,7 +40,7 @@ import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directo
 import type { JobDirectoryReport } from '../src/job-directories.ts';
 import { cliBaseEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
-import { gitPath, makeWorld, MODEL } from './support/world.ts';
+import { gitPath, makeDoctorWorld as makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
@@ -132,7 +132,12 @@ function wslWorld(t: test.TestContext, shell: string) {
   createPrivateFolder(slotParent, process.platform, process.env);
   let executions = 0;
   const host = {
-    wslShell: async () => ({ code: 0, stdout: shell }),
+    wslShell: async (_target: unknown, script: string) => ({
+      code: 0,
+      stdout: script.includes('binfmt_misc')
+        ? shell
+        : '/invented/.temrax/state/tmp/' + /mkdir (temrax-doctor-[0-9a-f-]+)/u.exec(script)?.[1],
+    }),
     // A stand-in for the bridge: the same supervised execution, on this host.
     wslExecution: () => {
       executions += 1;
@@ -179,6 +184,37 @@ test('WSL without a compiler and with interop disabled is qualified by its own p
   assert.equal(qualified.passed, true);
   assert.equal(executions(), 1);
 });
+
+test(
+  'the WSL work probe refuses a writable root before launching its bridge',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const { world, host, wsl, executions } = wslWorld(t, `status=disabled\n${WSL2}\n`);
+    const shell = host.wslShell;
+    const local = {
+      ...host,
+      wslShell: async (_target: unknown, script: string) => {
+        if (script.includes('binfmt_misc')) return shell(_target, script);
+        const result = childProcess.spawnSync('/bin/sh', ['-s'], {
+          input: script,
+          encoding: 'utf8',
+          env: { HOME: world.home },
+        });
+        return { code: result.status, stdout: result.stdout };
+      },
+    };
+    chmodSync(world.temporary, 0o722);
+    const refused = await qualifyWsl(local, wsl, [], [], world.home);
+    assert.equal(refused.passed, false);
+    assert.equal(executions(), 0);
+    assert.deepEqual(readdirSync(world.temporary), []);
+    chmodSync(world.temporary, 0o700);
+    const accepted = await qualifyWsl(local, wsl, [], [], world.home);
+    assert.equal(accepted.passed, true);
+    assert.equal(dirname(accepted.linuxWork!), world.temporary);
+    assert.equal(executions(), 1);
+  },
+);
 
 test('WSL1 and WSL with an interop variable remain unqualified', async (t) => {
   for (const [shell, reason] of [
@@ -696,11 +732,17 @@ test('a helper store others may write is refused and named, never an unconfirmed
     failure: { cause: { call: string; detail: string | null } };
   }[];
   if (process.platform === 'win32') {
-    // The refusal names the folder, and the operator step names an elevated shell as a cause.
+    // The refusal names the folder, and the step points to the independently planted grant.
     assert.equal(store?.failure.cause.call, 'owner-check');
     assert.ok(store?.failure.cause.detail?.endsWith(open));
     assert.ok(
-      result.operatorSteps.some((step) => step.includes(open) && step.includes('elevated shell')),
+      result.operatorSteps.some(
+        (step) =>
+          step.includes(open) &&
+          step.includes('write access by other accounts') &&
+          step.includes('Explicit write grants') &&
+          !step.includes('elevated shell'),
+      ),
     );
     const context = helper!.detail.context as { elevation: string };
     assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));

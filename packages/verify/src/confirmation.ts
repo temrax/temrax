@@ -3,9 +3,9 @@
 // request, before the enqueue, in a plan approval that names the request's subject. This
 // module forms that merge and judges the change against the contract's scope; the command plans,
 // counts and stores as `approve` does.
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { disposableFolder } from '@temrax/supervisor/host';
 import type {
   ContractHead,
   PlanSubject,
@@ -70,7 +70,7 @@ async function checkSources(target: GitRepository, base: string, head: string) {
 }
 
 /**
- * Runs `use` in a scratch repository of this module below the system's temporary folder: bare, with
+ * Runs `use` in a scratch repository of this module under checked Temrax state: bare, with
  * the object format of `target`, reading `target`'s objects through its alternates and writing its
  * own. It holds no configuration, attributes, refs or replace objects of `target`, so a merge formed
  * in it is Git's own merge of the two commits and writes nothing into `target`. The folder is removed
@@ -83,7 +83,7 @@ async function inScratch<T>(
   const objects = join(await commonDirectory(target), 'objects');
   const format = (await gitText(target, ['rev-parse', '--show-object-format'])).trim();
   if (format !== 'sha1' && format !== 'sha256') throw new VerifyRefusal('git_failed');
-  const folder = await mkdtemp(join(tmpdir(), 'temrax-merge-'));
+  const folder = disposableFolder('temrax-merge');
   try {
     await mkdir(join(folder, 'refs'));
     await mkdir(join(folder, 'objects', 'info'), { recursive: true });

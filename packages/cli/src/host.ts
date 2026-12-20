@@ -1,7 +1,6 @@
 import type { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
-import { homedir, tmpdir } from 'node:os';
-import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
@@ -30,15 +29,13 @@ export interface ShellAnswer {
 }
 
 // Everything a command takes from the machine it runs on. Tests replace the parts they control:
-// the home and temporary folders, the environment, the HTTP transport, the output and the
+// the home folder, the environment, the HTTP transport, the output and the
 // executions.
 export interface Host {
   readonly platform: NodeJS.Platform;
   readonly environment: Readonly<Record<string, string | undefined>>;
   // The user's home folder, the root of the CLI's places.
   readonly home: string;
-  // Where `doctor` makes its disposable folders.
-  readonly temporary: string;
   // The Node executable that runs the CLI; the Git reader runs on it.
   readonly node: string;
   readonly transport: Transport;
@@ -135,7 +132,6 @@ export function processHost(): Host {
     platform: process.platform,
     environment: process.env,
     home: homedir(),
-    temporary: realpathSync.native(tmpdir()),
     node: process.execPath,
     transport: (url, init) => fetch(url, init),
     write: (line) => process.stdout.write(`${line}\n`),

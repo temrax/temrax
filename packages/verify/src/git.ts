@@ -6,9 +6,9 @@
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, mkdtemp, readdir, readlink, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readdir, readlink, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import { VerifyRefusal } from './refusal.ts';
 
@@ -390,7 +390,7 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
   const indexFile = async () => {
     if (closed) throw new Error('The commit index is closed');
     const pending = (folder ??= (async () => {
-      const created = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+      const created = disposableFolder('temrax-verify-index');
       try {
         await gitText(target, ['read-tree', commit], undefined, join(created, 'index'));
       } catch (error) {

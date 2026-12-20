@@ -506,10 +506,12 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
               [--vcs github --gh <file> --repository-name <owner/name>]
 ```
 
-`doctor` works with disposable files only: one folder of its own below the system's temporary
-folder (private to the user) and, for WSL, one below `/var/tmp` in the distribution; both are
-removed at the end. Each check runs in a job directory of its own there, so one unconfirmed end
-blocks no other check. Only when a check's process end stays unconfirmed are the run's disposable
+`doctor` creates a disposable folder under `~/.temrax/state/tmp` on the host and, for WSL,
+under that path in the distribution user's home. Temrax checks ownership and
+write access on each use. On Windows, check for explicit write grants to other accounts even
+when inheritance is disabled. Temrax removes both disposable folders at the end. Each check
+runs in a job directory of its own there, so one unconfirmed end blocks no other check.
+Only when a check's process end stays unconfirmed are the run's disposable
 folders kept and named in the operator steps, since removing them could race the workload.
 `doctor` never writes into the CLI's persistent job directories: on Linux and in WSL the
 supervisor inspects a disposable copy of a job directory's records; a Windows job directory is not

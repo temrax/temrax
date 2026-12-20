@@ -492,7 +492,6 @@ test('V admits the full selection and dispatches just its part without green', a
     };
     const host: Host = {
       home,
-      temporary: root,
       node: tool,
       platform: process.platform,
       environment: change.otherEnvironment ? { PATH: home } : environment,
