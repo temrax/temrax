@@ -326,9 +326,11 @@ decides:
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
    counts as changed), a link that is not a link to the same target, a file that is not a regular
-   file with exactly the bytes of its blob (Git hashes it without any conversion: no attribute,
-   line-end, encoding or filter applies, so a checkout that converts line ends is not the bound
-   tree) or, except on Windows, which records none, whose owner executable bit differs from its mode
+   file containing its blob bytes or exactly Git's built-in checkout line endings for that path.
+   Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
+   core.eol settings. A remaining difference confined to line endings has its own reason,
+   `dirty_tree_line_endings`. Filter programs never run. A file also counts as changed when,
+   except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
