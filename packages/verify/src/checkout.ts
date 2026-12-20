@@ -51,10 +51,7 @@ async function prepare(root: string, objects: string, commit: string) {
       : '[core]\n repositoryformatversion = 0\n',
   );
   await writeFile(join(dir, 'objects', 'info', 'alternates'), objects + '\n');
-  await writeFile(
-    join(dir, 'info', 'attributes'),
-    '* !filter !ident !working-tree-encoding !crlf\n',
-  );
+  await writeFile(join(dir, 'info', 'attributes'), '* !filter !ident !working-tree-encoding\n');
 }
 
 export async function checkoutDifference(

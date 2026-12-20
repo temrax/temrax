@@ -238,6 +238,10 @@ test('text follows core.eol while unmarked files, input and live attributes cann
   assert.equal(f.read('unmarked'), lf);
   await f.check();
   await f.twin('unmarked', crlf);
+  f.write('.git/info/attributes', 'unmarked text eol=crlf\n');
+  assert.match(f.run('check-attr', 'eol', '--', 'unmarked'), /eol: crlf/u);
+  await f.twin('unmarked', crlf);
+  rmSync(f.path('.git/info/attributes'));
   const user = join(f.root, 'git', 'attributes');
   mkdirSync(join(f.root, 'git'));
   writeFileSync(user, '* text eol=crlf\n');
@@ -374,4 +378,26 @@ test('a named driver and checkout hook run only in the positive control', async 
   f.run('checkout', '--', 'filtered.trip');
   for (const name of ['hook', 'local'])
     assert.ok(readFileSync(marker(name), 'utf8').includes('ran'));
+});
+
+test('legacy crlf attributes retain the checkout rules of the commit', async (t) => {
+  const f = await fixture(t, { '.gitattributes': 'off -crlf\nin crlf=input\n', off: lf, in: lf });
+  f.clone('core.autocrlf=true');
+  for (const name of ['off', 'in']) {
+    assert.equal(f.run('cat-file', 'blob', ':' + name), lf);
+    assert.equal(f.read(name), lf);
+    assert.match(f.run('ls-files', '--eol', '--', name), /^i\/lf\s+w\/lf/u);
+  }
+  await f.check();
+  await f.twin('off', crlf);
+  await f.twin('in', crlf);
+});
+test('legacy crlf enables the configured checkout EOL even with autocrlf disabled', async (t) => {
+  const f = await fixture(t, { '.gitattributes': 'on crlf\n', on: lf });
+  f.clone('core.autocrlf=false', 'core.eol=crlf');
+  assert.equal(f.run('cat-file', 'blob', ':on'), lf);
+  assert.match(f.run('ls-files', '--eol', '--', 'on'), /^i\/lf\s+w\/crlf/u);
+  assert.equal(f.read('on'), crlf);
+  await f.check();
+  await f.twin('on', 'first\nsecond\r\n');
 });
