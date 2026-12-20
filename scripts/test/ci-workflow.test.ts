@@ -614,7 +614,11 @@ function versionFixture() {
     for (const [index, path] of manifests.entries()) {
       const record =
         index === 0
-          ? { name: 'temrax', version, dependencies: { '@temrax/lib-0': 'workspace:' + version } }
+          ? {
+              name: 'temrax',
+              version,
+              dependencies: { '@temrax/lib-0': 'workspace:' + version, external: '1.0.0' },
+            }
           : { name: '@temrax/lib-' + (index - 1), version };
       files.set(rev + ':' + path, JSON.stringify(record, null, 2) + '\n');
     }
@@ -657,6 +661,7 @@ test('only a pure version change removes product jobs, including in the merge gr
   for (const step of ['Install dependencies', 'Check formatting', TYPES])
     assert.equal(result['static: ' + step], 'skipped');
   assert.equal((await run({ ...group, dropOutputs: ['version-only'] }))['ci-gate'], 'failure');
+  assert.equal((await run({ ...group, failing: ['static'] }))['ci-gate'], 'failure');
   fixture.changes.push('packages/toy/src/toy.ts');
   assert.deepEqual(jobsThatRan(await run(pr)), [
     'ci-gate',
@@ -668,7 +673,12 @@ test('only a pure version change removes product jobs, including in the merge gr
 });
 
 test('a lock resolution, extra file, script, stale pin, lost history or mode change keeps normal selection', async () => {
-  for (const file of ['package.json', 'docs/readme.md', 'packages/cli/src/main.ts']) {
+  for (const file of [
+    'package.json',
+    'docs/readme.md',
+    '.github/workflows/release.yml',
+    'packages/cli/src/main.ts',
+  ]) {
     const f = versionFixture();
     f.changes.push(file);
     assert.equal(await f.versionOnly(BASE, SHA), false);
@@ -679,16 +689,25 @@ test('a lock resolution, extra file, script, stale pin, lost history or mode cha
     ['pnpm-lock.yaml', '\n', '\nversion: link:../elsewhere\n'],
     ['packages/cli/package.json', 'workspace:2.0.1', 'workspace:2.0.0'],
     ['packages/cli/package.json', '"version"', '"scripts": {}, "version"'],
+    ['packages/cli/package.json', '"external": "1.0.0"', '"external": "1.0.1"'],
+    ['packages/lib-0/package.json', '2.0.1', '2.0.0'],
+    ['packages/lib-0/package.json', '2.0.1', '2.0.2'],
+    ['packages/lib-0/package.json', '{', ''],
+    ['CHANGELOG.md', '## 2.0.1', '## missing'],
     ['CHANGELOG.md', '## 2.0.0', '## prior'],
   ] as const) {
     const key = SHA + ':' + path,
       original = f.files.get(key)!;
+    assert.ok(original.includes(from), path);
     f.files.set(key, original.replace(from, to));
     assert.equal(await f.versionOnly(BASE, SHA), false);
     f.files.set(key, original);
   }
   f.chmod();
   assert.equal(await f.versionOnly(BASE, SHA), false);
+  const absent = versionFixture();
+  absent.changes.length = 0;
+  assert.equal(await absent.versionOnly(BASE, SHA), false);
 });
 
 test('run: Markdown alone runs the format check and its contract test, no type check and no gitleaks', async () => {
