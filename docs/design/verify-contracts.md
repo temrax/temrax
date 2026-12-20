@@ -247,6 +247,10 @@ record refusal codes and order (at most 64 KiB). Fields, all required: `schemaVe
 blocked obligation and at least one case; `failed` has a failed obligation. No free text, path or
 raw identifier. Telemetry turns a refused or unknown-version result into a gap, never a zero.
 
+## Verify result format, version 2
+
+Version 2 of `verify-result` records only a checkout refusal. The verdict is `blocked` and the reason is `dirty_tree` or `dirty_tree_line_endings`. The plan is unbound with null scaffold and approval. Obligation counts are zero, cases are null and the gate is false in required mode or null in observing mode. The same identity and timing constraints apply. Other outcomes still use version 1.
+
 ## The contract store in job V (row M7.6f)
 
 `checkContract` takes a version-2 head only as its package's authorized contract in the contract store

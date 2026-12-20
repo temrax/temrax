@@ -269,12 +269,20 @@ twice, an entry whose object is not itself a blob (Git's listing names the type 
 forged tree can point a file entry at a tag), or a ref name Git refuses is `approval_store_broken`.
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
-of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
+of plumbing subcommands, without hooks, a file-system monitor,
 replace objects, grafts, commit-graph files, lazy fetch or any transport, with literal pathspecs,
 and with `core.ignorecase` false on every platform; the hooks folder and the graft file it names
 lie below this module's own file, so they can never exist. The approval commits name an invented
 identity and are not signed. A file read at a commit must be a blob object itself, never a tag that
 leads to one.
+
+Only a read-only Git config query can see system and user settings. It selects the last
+value for each of `core.autocrlf` and `core.eol` in Git scope order. When raw bytes differ,
+a private index reads the commit and its attributes. Git writes the expected bytes to
+temporary files with `checkout-index --temp`. No live attributes, configured drivers,
+working-tree encodings or ident expansion participate. A diagnostic comparison treats
+CRLF and LF alike only to classify a refusal. A lone CR or missing newline counts as
+a content change.
 
 ## Contract store (REQ-GATE-016, REQ-PROD-016)
 
@@ -628,13 +636,14 @@ Missing current inventory, failed tests and incomplete receipts still prevent a 
 cases, admits the plan with the current inventory and executes its obligations. A passed
 run yields a green record and the verify
 result. A configuration that cannot be read blocks as `required` (`unbound_plan`); a missing
-inventory blocks `inventory_missing`; admission refusals block `stale_plan` (a stale plan, a dirty
-tree, a base that is no ancestor), `selection_unknown` or `unbound_plan` (anything else, and a
+inventory blocks `inventory_missing`. Admission preserves `dirty_tree`, `dirty_tree_line_endings`
+and `selection_unknown`. It records `stale_plan` for a stale plan or a base that is no
+ancestor. Other admission failures give `unbound_plan` (including a
 refusal thrown while admitting); an execution that refuses blocks `stale_plan` or `unbound_plan`,
 and a refusal thrown while executing `interrupted`. Anything else thrown is a fault of the caller
 and propagates.
 
-The verify result (format version 1, `@temrax/schema/verify-result`) is read back through its
+The verify result (version 2 for either dirty tree reason, otherwise version 1, `@temrax/schema/verify-result`) is read back through its
 reader and put into the evidence store in every case (`recorded`). Its counts leave known-failing
 obligations out; `not_run` counts as blocked. Observing and required are the same run with the
 same verdict, reason, counts and dispatches: `observing` records `gateValid` `null` and never
