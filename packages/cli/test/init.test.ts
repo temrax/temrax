@@ -9,7 +9,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -17,6 +17,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
+import { assertEmptyWorkRoot, share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext) {
@@ -150,6 +151,8 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
   const local = (...args: string[]) => git(dir, args);
   local('init', '--quiet', '--initial-branch', 'main');
   let main = '';
+  const workRoot = join(host.home, '.temrax', 'state', 'tmp');
+  let launches = 0;
   let launch = false;
   const calls: string[][] = [];
   const shown: string[] = [];
@@ -166,6 +169,8 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
       },
     }),
     execution: (slot) => {
+      launches++;
+      assert.equal(dirname(dirname(dirname(slot))), workRoot);
       if (!launch) throw new Error('launcher refused');
       return host.execution(slot);
     },
@@ -213,9 +218,18 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     main = head;
     await refuse('launcher_failed');
     launch = true;
+    // The launcher is now available. The existing root alone must prevent setup.
+    const intact = share(workRoot);
+    await refuse('launcher_failed');
+    assert.equal(launches, 1);
+    intact();
+    assertEmptyWorkRoot(workRoot);
+    fs.renameSync(workRoot, join(root, 'shared'));
     assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
     assert.equal(answer.hostChecked, true);
+    assert.equal(launches, 2);
+    assertEmptyWorkRoot(workRoot);
     assert.equal(answer.stack, 'node');
     assert.deepEqual(answer.changed, files);
     assert.equal(shown.length, 1);
@@ -229,7 +243,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
       '--jq',
       '.commit.sha | @json',
     ];
-    assert.deepEqual(calls, [expected, expected, expected]);
+    assert.deepEqual(calls, [expected, expected, expected, expected]);
   } finally {
     fs.realpathSync = original;
     syncBuiltinESMExports();

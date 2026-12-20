@@ -29,6 +29,26 @@ const COMMANDS = {
 
 type CommandName = keyof typeof COMMANDS;
 
+const HELP = {
+  init: 'temrax init [--repository <dir>]\nSet up the project in the current or named directory without replacing existing files.',
+  deliver:
+    'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
+  qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
+  route:
+    'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
+  doctor:
+    'temrax doctor [--git <file>] [--config-dir <dir>] [--probe-profiles] [options]\nCheck the launcher, configured clients, WSL and slot state. Supply client settings for profile probes.',
+  observe:
+    'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation or hook --client claude-code for one time marker.',
+  slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
+  verify:
+    'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+  review:
+    'temrax review <status|run> --repository <dir> --pull-request <n> --repository-name <owner/name> --role <role> [options]\nInspect a review or run it with --authors <file> --prompt-file <file> --result <new file>.',
+  gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
+  host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
+} satisfies Record<CommandName, string>;
+
 export const USAGE = [
   'temrax <command> [options]',
   '',
@@ -68,6 +88,10 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
   }
   if (!Object.hasOwn(COMMANDS, name))
     return refusal(host, new CliRefusal('unknown_command', 'this command does not exist'), null);
+  if (rest.length === 1 && rest[0] === '--help') {
+    host.write(HELP[name as CommandName]);
+    return EXIT.passed;
+  }
   const command = COMMANDS[name as CommandName];
   try {
     return await command(rest, host);

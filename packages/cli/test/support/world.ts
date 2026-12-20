@@ -1,6 +1,8 @@
 // An invented world for the CLI tests: a home folder, a temporary folder and a Git repository
 // with two commits, all below one folder of the test's own. Every name, model and key is invented.
+import '../../../supervisor/test/support/work-home.ts';
 import '../../../supervisor/test/support/helper-store.ts';
+import { createOwnedFolder } from '../../../supervisor/src/windows/folders.ts';
 import { realGitBehind } from '../../../supervisor/test/support/real-git.ts';
 import { execFileSync } from 'node:child_process';
 import {
@@ -144,11 +146,11 @@ export function makeHost(
   // Windows keeps the personal-host mark in the local application data folder.
   const localFolder = join(root, 'local-app-data');
   mkdirSync(home);
-  mkdirSync(temporary);
   if (process.platform === 'win32') mkdirSync(localFolder);
   // The home of the test is private as a real user's home is: the supervisor refuses slots that
   // other users can write.
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
+  mkdirSync(temporary);
   const lines: string[] = [];
   const output = { stdout: '', stderr: '' };
   const host: Host = {
@@ -160,7 +162,6 @@ export function makeHost(
         : {}),
     },
     home,
-    temporary,
     node: process.execPath,
     transport: () => {
       throw new Error('no network in tests');
@@ -217,4 +218,17 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
       return found.sort();
     },
   };
+}
+
+// A first run starts without state. Other probes compare a pre-existing private work root.
+export function makeDoctorWorld(t: TestContext, start: 'fresh' | 'existing' = 'existing'): World {
+  const world = makeWorld(t, start === 'fresh' ? { personal: null } : {});
+  const temporary = join(world.home, '.temrax', 'state', 'tmp');
+  if (start === 'existing') {
+    if (process.platform === 'win32') {
+      createOwnedFolder(dirname(temporary));
+      createOwnedFolder(temporary);
+    } else mkdirSync(temporary, { recursive: true, mode: 0o700 });
+  }
+  return { ...world, temporary };
 }

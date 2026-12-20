@@ -21,7 +21,7 @@
 
 `temrax` without a command prints the usage and exits 0.
 
-Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
+Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
 never repeats an input value.
@@ -38,19 +38,22 @@ never repeats an input value.
 
 A finished review that requests changes (1) is never confused with a job that could not run (2).
 
+Use `temrax <command> --help` to see a command's usage without starting it.
+
 ## Places
 
 Every place derives from the home folder of the user who runs the CLI. No option, environment
 variable or repository file moves them.
 
-| Place                                 | Content                                                                            |
-| ------------------------------------- | ---------------------------------------------------------------------------------- |
-| `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                    |
-| `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                         |
-| `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                  |
-| `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files        |
-| `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key |
-| `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log          |
+| Place                                 | Content                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                      |
+| `<home>/.temrax/state/tmp`            | Checked private root for disposable work, independent of the system temporary folder |
+| `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                           |
+| `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                    |
+| `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files          |
+| `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key   |
+| `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
 
 The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
@@ -503,10 +506,12 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
               [--vcs github --gh <file> --repository-name <owner/name>]
 ```
 
-`doctor` works with disposable files only: one folder of its own below the system's temporary
-folder (private to the user) and, for WSL, one below `/var/tmp` in the distribution; both are
-removed at the end. Each check runs in a job directory of its own there, so one unconfirmed end
-blocks no other check. Only when a check's process end stays unconfirmed are the run's disposable
+`doctor` creates a disposable folder under `~/.temrax/state/tmp` on the host and, for WSL,
+under that path in the distribution user's home. Temrax checks ownership and
+write access on each use. On Windows, check write access by other accounts.
+Explicit write grants can remain after inheritance is disabled. Temrax removes both disposable folders at the end. Each check
+runs in a job directory of its own there, so one unconfirmed end blocks no other check.
+Only when a check's process end stays unconfirmed are the run's disposable
 folders kept and named in the operator steps, since removing them could race the workload.
 `doctor` never writes into the CLI's persistent job directories: on Linux and in WSL the
 supervisor inspects a disposable copy of a job directory's records; a Windows job directory is not

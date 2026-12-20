@@ -1,5 +1,7 @@
 // `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
+import { share } from '../../supervisor/test/support/work-root.ts';
+import { ownFolder } from '../../supervisor/src/windows/folders.ts';
 import { freshHelperStore } from '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -25,7 +27,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
 import type { ProviderAdapter, ToolCall } from '@temrax/router';
 import { run } from '../src/cli.ts';
-import { qualifyWsl, slotStateChecks } from '../src/doctor.ts';
+import { helperDiagnosis, qualifyWsl, slotStateChecks } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -40,7 +42,7 @@ import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directo
 import type { JobDirectoryReport } from '../src/job-directories.ts';
 import { cliBaseEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
-import { gitPath, makeWorld, MODEL } from './support/world.ts';
+import { gitPath, makeDoctorWorld as makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
@@ -69,21 +71,60 @@ test('doctor refuses a client it cannot probe before reporting a healthy host', 
   assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'invalid_option');
 });
 
-test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
-  const world = makeWorld(t);
+test('owner-check names explicit write grants at both elevations without assuming a wrong owner', () => {
+  for (const elevation of ['not_elevated', 'elevated'] as const) {
+    const diagnosis = helperDiagnosis(
+      [
+        {
+          outcome: 'helper_start_failed',
+          cause: {
+            call: 'owner-check',
+            executable: 'fixture',
+            code: null,
+            errno: null,
+            status: 1,
+            signal: null,
+            detail: 'work-folder',
+          },
+          evidence: 'not_queried',
+          policy: null,
+        },
+      ],
+      elevation,
+    );
+    assert.equal(diagnosis.elevation, elevation);
+    assert.equal(diagnosis.steps.length, 1);
+    const step = diagnosis.steps[0]!;
+    assert.match(step, /work-folder/u);
+    assert.match(step, /write access by other accounts/u);
+    assert.match(step, /Explicit write grants can remain after inheritance is disabled/u);
+    assert.doesNotMatch(step, /belongs to the Administrators group|make yourself the owner/u);
+  }
+});
+
+function firstRun(t: test.TestContext) {
+  const world = makeWorld(t, 'fresh');
+  const state = join('home', '.temrax', 'state');
   const before = world.listing(world.root);
+  assert.ok(!before.includes(state));
+  const expected = [...before, state, join(state, 'tmp')].sort();
+  return { world, expected };
+}
+
+test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
+  const { world, expected } = firstRun(t);
   const exit = await run(['doctor'], world.host);
   assert.equal(exit, EXIT.passed);
   const result = report(world);
   assert.equal(find(result, 'native.launcher')?.status, 'passed');
   assert.deepEqual(result.supportMatrix.launchers, ['native']);
-  assert.deepEqual(world.listing(world.root), before);
+  assert.deepEqual(world.listing(world.root), expected);
   // The remembered qualifications are listed, here none; listing them writes nothing.
   assert.deepEqual(find(result, 'qualifications.codex')?.detail, { maxAgeDays: 7, entries: [] });
 });
 
 test('a launcher whose probe fails is not qualified, and doctor exits 1', async (t) => {
-  const world = makeWorld(t);
+  const { world, expected } = firstRun(t);
   const failing: Execution = async () => ({
     started: true,
     code: 0,
@@ -93,7 +134,6 @@ test('a launcher whose probe fails is not qualified, and doctor exits 1', async 
     expired: false,
     confirmedEnd: false,
   });
-  const before = world.listing(world.root);
   const exit = await run(['doctor'], { ...world.host, execution: () => failing });
   assert.equal(exit, EXIT.domainBlocked);
   const result = report(world);
@@ -104,7 +144,7 @@ test('a launcher whose probe fails is not qualified, and doctor exits 1', async 
     detail: {},
   });
   assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.deepEqual(world.listing(world.root), before);
+  assert.deepEqual(world.listing(world.root), expected);
 });
 
 test('a probe without a confirmed end keeps only its own disposable folder and names it', async (t) => {
@@ -132,7 +172,12 @@ function wslWorld(t: test.TestContext, shell: string) {
   createPrivateFolder(slotParent, process.platform, process.env);
   let executions = 0;
   const host = {
-    wslShell: async () => ({ code: 0, stdout: shell }),
+    wslShell: async (_target: unknown, script: string) => ({
+      code: 0,
+      stdout: script.includes('binfmt_misc')
+        ? shell
+        : '/invented/.temrax/state/tmp/' + /mkdir (temrax-doctor-[0-9a-f-]+)/u.exec(script)?.[1],
+    }),
     // A stand-in for the bridge: the same supervised execution, on this host.
     wslExecution: () => {
       executions += 1;
@@ -179,6 +224,37 @@ test('WSL without a compiler and with interop disabled is qualified by its own p
   assert.equal(qualified.passed, true);
   assert.equal(executions(), 1);
 });
+
+test(
+  'the WSL work probe refuses a writable root before launching its bridge',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const { world, host, wsl, executions } = wslWorld(t, `status=disabled\n${WSL2}\n`);
+    const shell = host.wslShell;
+    const local = {
+      ...host,
+      wslShell: async (_target: unknown, script: string) => {
+        if (script.includes('binfmt_misc')) return shell(_target, script);
+        const result = childProcess.spawnSync('/bin/sh', ['-s'], {
+          input: script,
+          encoding: 'utf8',
+          env: { HOME: world.home },
+        });
+        return { code: result.status, stdout: result.stdout };
+      },
+    };
+    chmodSync(world.temporary, 0o722);
+    const refused = await qualifyWsl(local, wsl, [], [], world.home);
+    assert.equal(refused.passed, false);
+    assert.equal(executions(), 0);
+    assert.deepEqual(readdirSync(world.temporary), []);
+    chmodSync(world.temporary, 0o700);
+    const accepted = await qualifyWsl(local, wsl, [], [], world.home);
+    assert.equal(accepted.passed, true);
+    assert.equal(dirname(accepted.linuxWork!), world.temporary);
+    assert.equal(executions(), 1);
+  },
+);
 
 test('WSL1 and WSL with an interop variable remain unqualified', async (t) => {
   for (const [shell, reason] of [
@@ -679,15 +755,11 @@ test('a helper store others may write is refused and named, never an unconfirmed
   const world = makeWorld(t);
   const open = join(freshHelperStore(t), 'open');
   mkdirSync(open);
-  if (process.platform === 'win32')
-    childProcess.execFileSync(
-      join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
-      [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
-      { stdio: 'ignore', windowsHide: true },
-    );
-  else chmodSync(open, 0o777);
+  if (process.platform === 'win32') ownFolder(open);
+  const intact = share(open);
   process.env.TEMRAX_HELPER_STORE = open;
   await run(['doctor'], world.host);
+  intact();
   const result = report(world);
   const helper = find(result, 'native.helper');
   assert.equal(helper?.status, 'blocked');
@@ -696,11 +768,17 @@ test('a helper store others may write is refused and named, never an unconfirmed
     failure: { cause: { call: string; detail: string | null } };
   }[];
   if (process.platform === 'win32') {
-    // The refusal names the folder, and the operator step names an elevated shell as a cause.
+    // The refusal names the folder, and the step points to the independently planted grant.
     assert.equal(store?.failure.cause.call, 'owner-check');
     assert.ok(store?.failure.cause.detail?.endsWith(open));
     assert.ok(
-      result.operatorSteps.some((step) => step.includes(open) && step.includes('elevated shell')),
+      result.operatorSteps.some(
+        (step) =>
+          step.includes(open) &&
+          step.includes('write access by other accounts') &&
+          step.includes('Explicit write grants') &&
+          !step.includes('elevated shell'),
+      ),
     );
     const context = helper!.detail.context as { elevation: string };
     assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));
@@ -776,6 +854,7 @@ test('a helper whose process creation is refused is named by its class; nothing 
   const [disposable] = helper!.detail.artifacts as {
     failure: { cause: { code: string; call: string } };
   }[];
+  assert.doesNotMatch(result.operatorSteps.join(' '), /write access by other accounts/u);
   assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
   assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'verify');
   // The launcher's job was proven never started: its class, not an unconfirmed end, and the

@@ -1,4 +1,5 @@
 // A toy project in a temporary Git repository, with invented steps, groups and contract heads.
+import '../../../supervisor/test/support/work-home.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

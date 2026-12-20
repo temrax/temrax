@@ -1,9 +1,9 @@
 import { once } from 'node:events';
-import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { lstatSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { disposableFolder } from '../disposable.ts';
 import type { Command } from '../posix/state.ts';
 
 // The caller has validated the command. The frame ends before the first byte of stdin.
@@ -28,7 +28,7 @@ export async function openChannel(
   environment: Readonly<Record<string, string>>,
 ) {
   const request = frame(command, environment);
-  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-io-'));
+  const dir = disposableFolder('io');
   const path = join(dir, 'io');
   const sockets = new Set<Socket>();
   const pending = new Set<Socket>();

@@ -13,7 +13,7 @@ import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { StubCall } from './support/stub-cli.ts';
-import { KEY_NAME, makeWorld, MODEL } from './support/world.ts';
+import { KEY_NAME, makeDoctorWorld as makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
