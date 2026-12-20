@@ -337,7 +337,7 @@ test('an unbound delivery cannot become an invented verification attribution', (
 test('version 2 preserves a blocked checkout and its timing without exporting the reason', () => {
   const blocked = liveTwin((record) => {
     record.schemaVersion = 2;
-    record.reason = 'dirty_tree_line_endings';
+    record.reason = 'dirty_tree';
     record.verdict = 'blocked';
     record.mode = 'required';
     record.gateValid = false;

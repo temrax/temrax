@@ -2,7 +2,7 @@
 // come from the verifier. Both Git config files, hook and filter belong to this test.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { admitPlan } from '../src/index.ts';
@@ -26,7 +26,10 @@ const files = {
   '.gitattributes': attributes,
   'folder/.gitattributes': '*.win text eol=lf\n',
   'folder/nested.win': lf,
-  'two names.win': lf,
+  'two n\u00e4mes.win': lf,
+  mixed: 'one\r\ntwo\n',
+  short: 'a\n',
+  longer: 'three\nlines\nhere\n',
   'same.unix': lf,
   'file.plain': lf,
   'bytes.bin': lf,
@@ -37,12 +40,12 @@ const files = {
   'filtered.trip': lf,
 };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, baseFiles: Record<string, string> = files) {
   const root = temporaryFolder(t, 'eol');
   const system = join(root, 'system');
   const global = join(root, 'global');
   const previous = new Map(
-    ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'].map(
+    ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME'].map(
       (key) => [key, process.env[key]] as const,
     ),
   );
@@ -56,7 +59,8 @@ async function fixture(t: TestContext) {
   process.env.GIT_CONFIG_GLOBAL = global;
   writeFileSync(system, '');
   writeFileSync(global, '');
-  const world = await toyWorld(t, { baseFiles: files });
+  process.env.XDG_CONFIG_HOME = root;
+  const world = await toyWorld(t, { baseFiles });
   const repository = join(root, 'checkout');
   const git = (...args: string[]) =>
     execFileSync(gitExecutable, args, {
@@ -70,7 +74,7 @@ async function fixture(t: TestContext) {
         GIT_CONFIG_GLOBAL: global,
       },
     });
-  const run = (...args: string[]) => git('-C', repository, ...args);
+  const run = (...args: string[]) => git('-C', repository, '-c', 'core.fsmonitor=false', ...args);
   const path = (name: string) => join(repository, name);
   const read = (name: string) => readFileSync(path(name), 'utf8');
   const write = (name: string, data: string) => writeFileSync(path(name), data);
@@ -88,7 +92,9 @@ async function fixture(t: TestContext) {
   }
   const candidate = { repository, git: gitExecutable };
   async function check(expected = 'admitted') {
+    const before = snapshot();
     const result = await admitPlan(world.admission({ candidate }));
+    assert.deepEqual(snapshot(), before);
     assert.equal(
       result.outcome === 'refused' ? result.reason : result.outcome,
       expected,
@@ -109,8 +115,20 @@ async function fixture(t: TestContext) {
     await check();
   }
   function snapshot() {
-    const paths = run('ls-files', '-z').split('\0').slice(0, -1);
-    return [...paths, '.git/config', '.git/index'].map((name) => readFileSync(path(name)));
+    const contents = new Map<string, Buffer>();
+    function collect(folder: string) {
+      for (const item of readdirSync(path(folder), { withFileTypes: true })) {
+        if (item.name === '.git') continue;
+        const name = join(folder, item.name);
+        if (item.isDirectory()) collect(name);
+        else contents.set(name, readFileSync(path(name)));
+      }
+    }
+    collect('');
+    collect('.git/info');
+    for (const file of ['.git/config', '.git/index', '.git/HEAD'])
+      contents.set(file, readFileSync(path(file)));
+    return contents;
   }
   return {
     root,
@@ -123,7 +141,6 @@ async function fixture(t: TestContext) {
     write,
     twin,
     path,
-    snapshot,
     candidate,
     head: world.head,
   };
@@ -131,14 +148,17 @@ async function fixture(t: TestContext) {
 
 test('a real autocrlf clone keeps the exact checkout of each committed path', async (t) => {
   const f = await fixture(t);
-  f.clone('core.autocrlf=true');
+  writeFileSync(f.system, '[core]\n autocrlf = true\n');
+  f.clone();
   assert.match(f.run('ls-files', '--eol', '--', 'unmarked'), /^i\/lf\s+w\/crlf/u);
   for (const [name, blob] of Object.entries(files)) {
     assert.equal(f.run('cat-file', 'blob', ':' + name), blob, name);
     const converted = [
       '.gitattributes',
       'folder/.gitattributes',
-      'two names.win',
+      'two n\u00e4mes.win',
+      'short',
+      'longer',
       'file.plain',
       'unmarked',
       'alpha.auto',
@@ -146,9 +166,10 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
     ].includes(name);
     assert.equal(f.read(name), converted ? blob.replaceAll('\n', '\r\n') : blob, name);
   }
-  const before = f.snapshot();
   await f.check();
-  assert.deepEqual(f.snapshot(), before);
+  await f.twin('unmarked', lf, 'admitted');
+  await f.twin('mixed', 'one\r\ntwo\r\n');
+  await f.twin('unmarked', crlf + 'third\r\n', 'dirty_tree');
   await f.twin('unmarked', 'first\nsecond\r\n');
   for (const name of ['same.unix', 'folder/nested.win', 'bytes.bin', 'bytes.raw'])
     await f.twin(name, crlf);
@@ -167,7 +188,6 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   await f.check('dirty_tree');
   f.run('restore', '--staged', '--', 'unmarked');
   await f.check();
-  assert.deepEqual(f.snapshot().slice(0, -1), before.slice(0, -1));
 });
 
 test('system, global and local settings have Git precedence and external attributes cannot authorize a change', async (t) => {
@@ -186,17 +206,26 @@ test('system, global and local settings have Git precedence and external attribu
 
 test('text follows core.eol while unmarked files, input and live attributes cannot opt in', async (t) => {
   const f = await fixture(t);
-  writeFileSync(f.system, '[core]\n autocrlf = true\n eol = lf\n');
+  writeFileSync(f.system, '[core]\n autocrlf = false\n eol = lf\n');
   writeFileSync(f.global, '[core]\n autocrlf = false\n eol = crlf\n');
-  f.clone();
+  f.clone('core.autocrlf=false');
   assert.equal(f.read('file.plain'), crlf);
   assert.equal(f.read('unmarked'), lf);
   await f.check();
   await f.twin('unmarked', crlf);
+  const user = join(f.root, 'git', 'attributes');
+  mkdirSync(join(f.root, 'git'));
+  writeFileSync(user, '* text eol=crlf\n');
+  assert.match(f.run('check-attr', 'eol', '--', 'unmarked'), /eol: crlf/u);
+  await f.twin('unmarked', crlf);
+  rmSync(user);
   const external = join(f.root, 'attrs');
   writeFileSync(external, 'unmarked text eol=crlf\n');
   f.run('config', '--file', f.global, 'core.attributesFile', external);
   await f.twin('unmarked', crlf);
+  f.run('config', '--file', f.global, 'core.eol', 'lf');
+  await f.check('dirty_tree_line_endings');
+  f.run('config', '--file', f.global, 'core.eol', 'crlf');
   f.run('config', 'core.eol', 'lf');
   await f.check('dirty_tree_line_endings');
   for (const name of ['file.plain', 'alpha.auto']) {
@@ -205,34 +234,96 @@ test('text follows core.eol while unmarked files, input and live attributes cann
   }
   assert.equal(f.read('file.plain'), lf);
   await f.check();
-  f.run('config', 'core.autocrlf', 'input');
+});
+
+test('repository true overrides global false in a real clone', async (t) => {
+  const f = await fixture(t);
+  writeFileSync(f.global, '[core]\n autocrlf = false\n');
+  f.clone('core.autocrlf=true');
+  assert.equal(f.read('unmarked'), crlf);
   await f.check();
-  await f.twin('file.plain', crlf);
+});
+
+test('input keeps LF on checkout and forbids CRLF', async (t) => {
+  const f = await fixture(t);
+  f.clone('core.autocrlf=input');
+  assert.equal(f.read('unmarked'), lf);
+  await f.check();
+  await f.twin('unmarked', crlf);
+});
+
+test('nested checkout rules distinguish identical blobs', async (t) => {
+  const f = await fixture(t, {
+    '.gitattributes': '* text eol=lf\n',
+    'sub/.gitattributes': '*.txt text eol=crlf\n',
+    'top.txt': lf,
+    'sub/a.txt': lf,
+  });
+  f.clone('core.autocrlf=true');
+  assert.equal(f.read('top.txt'), lf);
+  assert.equal(f.read('sub/a.txt'), crlf);
+  assert.equal(f.run('cat-file', 'blob', ':sub/a.txt'), f.run('cat-file', 'blob', ':top.txt'));
+  await f.check();
+  await f.twin('top.txt', crlf);
+});
+
+test('committed ident expansion and encoding are not line-ending conversions', async (t) => {
+  const wide = 'a\0\n\0';
+  const f = await fixture(t, {
+    '.gitattributes': '*.md ident\nwide working-tree-encoding=UTF-16LE\n',
+    'id.md': '$Id$\n',
+    wide,
+  });
+  f.clone('core.autocrlf=false');
+  const expanded = f.read('id.md');
+  assert.match(expanded, /^\$Id: [a-f0-9]+ \$\n$/u);
+  assert.equal(f.read('wide'), wide);
+  assert.equal(f.run('cat-file', 'blob', ':wide'), 'a\n');
+  assert.equal(f.run('cat-file', 'blob', ':id.md'), '$Id$\n');
+  f.write('wide', 'a\n');
+  await f.check('dirty_tree');
+  f.write('id.md', '$Id$\n');
+  await f.check();
+  await f.twin('wide', wide, 'dirty_tree');
 });
 
 test('a named driver and checkout hook run only in the positive control', async (t) => {
   const f = await fixture(t);
-  f.clone('core.autocrlf=true');
+  writeFileSync(f.system, '[core]\n autocrlf = true\n');
+  f.clone();
   const hooks = join(f.root, 'hooks');
+  const templates = join(f.root, 'templates');
   mkdirSync(hooks);
+  mkdirSync(join(templates, 'hooks'), { recursive: true });
   const marker = (name: string) => join(f.root, name).split(sep).join('/');
-  writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho ran > "' + marker('hook') + '"\n', {
-    mode: 0o755,
-  });
-  f.run('config', '--file', f.global, 'core.hooksPath', hooks);
-  const command = 'echo ran >> "' + marker('filter') + '"; cat';
-  for (const direction of ['clean', 'smudge'])
-    f.run('config', '--file', f.global, 'filter.trip.' + direction, command);
-  f.run('config', '--file', f.global, 'filter.trip.required', 'true');
+  const script = (name: string) => 'echo ran >> "' + marker(name) + '"';
+  const program = (path: string, name: string) =>
+    writeFileSync(path, '#!/bin/sh\n' + script(name) + '\n', { mode: 0o755 });
+  program(join(hooks, 'post-checkout'), 'hook');
+  program(join(templates, 'hooks', 'post-checkout'), 'template');
+  program(join(f.root, 'monitor.sh'), 'monitor');
+  for (const scope of [f.system, f.global]) {
+    const config = (name: string, value: string) => f.run('config', '--file', scope, name, value);
+    config('core.hooksPath', hooks);
+    config('core.fsmonitor', marker('monitor.sh'));
+    config('init.templateDir', templates);
+    for (const direction of ['clean', 'smudge'])
+      config('filter.trip.' + direction, script(direction) + '; cat');
+    config('filter.trip.process', script('process') + '; exit 1');
+    config('filter.trip.required', 'true');
+  }
   await f.check();
   await f.twin('filtered.trip', 'first\nsecond\r\n');
-  f.run('config', 'filter.trip.smudge', command);
+  f.run('config', 'filter.trip.smudge', script('local') + '; cat');
   assert.equal(await isWorkingTreeClean(f.candidate, f.head), true);
   await f.check('unsafe_git_configuration');
-  assert.equal(existsSync(marker('hook')), false);
-  assert.equal(existsSync(marker('filter')), false);
+  for (const name of ['hook', 'template', 'monitor', 'clean', 'smudge', 'local', 'process'])
+    assert.equal(existsSync(marker(name)), false, name);
+  // Positive control with the test's ordinary smudge filter and hook.
+  for (const scope of [f.system, f.global])
+    f.run('config', '--file', scope, '--unset', 'filter.trip.process');
   rmSync(f.path('filtered.trip'));
   f.run('checkout', '--', 'filtered.trip');
-  assert.equal(readFileSync(marker('hook'), 'utf8').trim(), 'ran');
-  assert.ok(readFileSync(marker('filter'), 'utf8').includes('ran'));
+  for (const name of ['hook', 'local'])
+    assert.ok(readFileSync(marker(name), 'utf8').includes('ran'));
 });

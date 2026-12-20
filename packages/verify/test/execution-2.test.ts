@@ -2,7 +2,14 @@
 // crashes, a changed tree, stale outputs of an earlier attempt, the start journalled whole and the
 // jobs the slot API stopped. Fixtures: support/execution-cases.ts.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan, loadJournal, readExecutionRecord } from '../src/index.ts';
@@ -232,4 +239,35 @@ test('a step that changes only a forbidden line ending invalidates its tree', as
   assert.equal(run.verdict, 'blocked');
   assert.equal(run.reason, 'stale_plan');
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+});
+
+test('converted content is checked again immediately after a command', async (t) => {
+  for (const edit of [false, true]) {
+    const world = await executionWorld(t);
+    const { toy } = world.world;
+    toy.run('config', 'core.autocrlf', 'true');
+    const path = join(toy.repository, 'toy/src/alpha.ts');
+    unlinkSync(path);
+    toy.run('checkout', '--', 'toy/src/alpha.ts');
+    assert.equal(readFileSync(path, 'utf8'), 'export const alpha = 4;\r\n');
+    const run = executed(
+      await executePlan(
+        world.input({
+          ...allGreen,
+          build: ends(0, undefined, () => {
+            if (edit) writeFileSync(path, 'export const alpha = 5;\r\n');
+          }),
+        }),
+      ),
+    );
+    if (!edit) {
+      assert.equal(run.verdict, 'passed');
+      continue;
+    }
+    const build = result(run, world, 'build');
+    assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+    assert.equal(run.verdict, 'blocked');
+    assert.equal(run.reason, 'stale_plan');
+    assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+  }
 });

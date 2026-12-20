@@ -745,7 +745,18 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   put('merged', result(project.merged));
   put('open', result(project.open));
   put('partial', result(project.merged).slice(0, 120));
-  put('later', result(project.merged).replace('"schemaVersion": 1', '"schemaVersion": 2'));
+  put('later', result(project.merged).replace('"schemaVersion": 1', '"schemaVersion": 3'));
+  const blocked = {
+    ...JSON.parse(result(project.merged)),
+    schemaVersion: 2,
+    run: 'e'.repeat(64),
+    reason: 'dirty_tree',
+    verdict: 'blocked',
+    gateValid: false,
+    counts: { obligations: 0, fresh: 0, reused: 0, passed: 0, failed: 0, blocked: 0, cases: null },
+    plan: { basePlan: null, scaffold: null, approval: null, bound: false },
+  };
+  put('checkout', JSON.stringify(blocked));
   // A record of the earlier recorded format naming the open line: among live results it is no
   // result of `temrax verify`, so it is a gap, never an outcome and never bound.
   const recorded = readFileSync(
@@ -769,10 +780,25 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   const report = reportOf(project.store, line);
   assert.deepEqual(
     report.run!.sources.find((source) => source.adapter === 'verify-result'),
-    { adapter: 'verify-result', read: 5, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
+    { adapter: 'verify-result', read: 6, refused: 0, lines: 0, outside: 0, outsideMembers: [] },
   );
   const [toy] = report.deliveries;
   assert.equal(toy!.delivery, 'TOY.1');
+  const journal = await readJournal(
+    fileDestination(streamLayout(project.store, { namespace: 'observation' }, 'operational')),
+  );
+  const checkout = journal.entries
+    .map(({ event }) => event)
+    .filter(
+      (event) => event.source.adapter === 'verify-result' && event.source.formatVersion === '2',
+    );
+  assert.equal(checkout.length, 1);
+  const event = checkout[0]!;
+  assert.ok(event.kind === 'verification_outcome');
+  assert.deepEqual(
+    [event.context.delivery, event.payload.candidate, event.payload.complete, event.payload.status],
+    ['TOY.1', project.merged, false, 'blocked'],
+  );
   // The passed result of its merged head is journaled with TOY.1.
   assert.equal((toy!.coverage.sources as Record<string, boolean>)['verify-result'], true);
   const verifyGaps = report.gaps.filter((gap) => gap.adapter === 'verify-result');

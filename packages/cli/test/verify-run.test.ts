@@ -207,12 +207,15 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
   assert.equal(clean.outcome, 'passed');
   assert.ok(clean.green);
   assert.equal(clean.hint, undefined);
+  assert.equal(clean.admission, null);
+  assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), world.candidate);
   assert.equal(
     parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).candidate,
     world.candidate,
   );
   assert.deepEqual(snapshot(), before);
   assert.equal(parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).verdict, 'passed');
+  assert.equal(git('-C', clone, 'status', '--porcelain'), '');
   for (const [changed, reason] of [
     [checkedOut.replace('\r\n', '\n'), 'dirty_tree_line_endings'],
     ['// changed\r\n' + checkedOut, 'dirty_tree'],
@@ -230,6 +233,8 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
       [2, 'blocked', false, null],
     );
     assert.deepEqual(refused.obligations, []);
+    assert.equal(refused.stopped, 'admission');
+    assert.doesNotMatch(JSON.stringify(refused), /git clone -c core\.autocrlf=false/u);
     if (reason === 'dirty_tree_line_endings')
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
     else assert.match(refused.hint, /staged, modified and untracked/u);
@@ -247,6 +252,7 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
   );
   assert.equal(world.line().outcome, 'passed', JSON.stringify(world.line().admission));
   assert.equal(world.line().hint, undefined);
+  assert.deepEqual(world.line().counts, clean.counts);
 });
 
 test('two first runs keep a new Node project clean and foreign files still block admission', async (t) => {
@@ -286,6 +292,7 @@ test('two first runs keep a new Node project clean and foreign files still block
     assert.equal(await verify(), EXIT.domainBlocked);
     const answer = w.line();
     assert.deepEqual(answer.admission, { outcome: 'refused', reason: 'dirty_tree' });
+    assert.equal(answer.reason, 'dirty_tree');
     assert.equal(answer.stopped, 'admission');
     assert.deepEqual(answer.obligations, []);
     assert.equal(answer.green, null);
