@@ -850,6 +850,29 @@ test('only the two approved first publications can finish without provenance', a
   );
 });
 
+test('the macOS keeper at 0.10.1 still requires provenance as the only published version', async () => {
+  const name = '@temrax/keeper-darwin-arm64';
+  const version = '0.10.1';
+  const integrity = sha512(Buffer.from('packed ' + name));
+  const tarball =
+    'https://registry.npmjs.org/@temrax/keeper-darwin-arm64/-/keeper-darwin-arm64-0.10.1.tgz';
+  const read = async (url: string, method?: 'HEAD') => {
+    if (method === 'HEAD') {
+      assert.equal(url, tarball);
+      return new Response(null);
+    }
+    return Response.json({
+      name,
+      'dist-tags': { latest: version },
+      versions: { [version]: { name, version, dist: { integrity, tarball } } },
+    });
+  };
+  await assert.rejects(
+    reconcile([{ name, version, sha512: integrity }], Infinity, read, async () => {}),
+    { message: 'npm propagation incomplete for ' + name },
+  );
+});
+
 test('comparison refuses an unexpected existing version, publisher, pin or archive', async () => {
   const { workspace, npm, manifest, published, check } = transition();
   published.add(darwin[0]!);
