@@ -180,11 +180,14 @@ function verifyInstalledEntries(stage, consumer) {
     }
     if (folder === 'cli') {
       assert.match(packed.bin.temrax, /\.js$/);
-      execFileSync(
-        windows ? 'cmd.exe' : join(consumer, 'node_modules/.bin/temrax'),
-        windows ? ['/d', '/c', 'node_modules\\.bin\\temrax.cmd'] : [],
-        { cwd: consumer, env },
-      );
+      const invoke = (...args) =>
+        execFileSync(
+          windows ? 'cmd.exe' : join(consumer, 'node_modules/.bin/temrax'),
+          windows ? ['/d', '/c', 'node_modules\\.bin\\temrax.cmd', ...args] : args,
+          { cwd: consumer, env, encoding: 'utf8' },
+        );
+      invoke();
+      assert.equal(invoke('--version'), source.version + '\n');
     }
   }
   return imports;

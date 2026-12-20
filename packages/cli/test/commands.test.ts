@@ -36,8 +36,8 @@ test('both version flags print the CLI package version even inside another packa
   const { version } = JSON.parse(readFileSync(manifest, 'utf8'));
   assert.notEqual(version, decoy);
   const entry = fileURLToPath(import.meta.resolve('../src/main.ts'));
-  for (const flag of ['--version', '-v']) {
-    const result = spawnSync(process.execPath, [entry, flag], {
+  const invoke = (...args: string[]) =>
+    spawnSync(process.execPath, [entry, ...args], {
       cwd: world.repository,
       env: {
         ...process.env,
@@ -48,10 +48,16 @@ test('both version flags print the CLI package version even inside another packa
       encoding: 'utf8',
       windowsHide: true,
     });
+  for (const flag of ['--version', '-v']) {
+    const result = invoke(flag);
     assert.equal(result.status, 0);
     assert.equal(result.stdout, version + '\n');
     assert.equal(result.stderr, '');
   }
+  const nested = invoke('doctor', '--version');
+  assert.equal(nested.status, 3);
+  assert.match(nested.stdout, /^[^\r\n]+\n$/u);
+  assert.equal(JSON.parse(nested.stdout).refusal, 'invalid_option');
 });
 
 test('each command describes its own syntax without touching the host', async (t) => {
@@ -98,7 +104,6 @@ test('each command describes its own syntax without touching the host', async (t
     ['init', '--hepl'],
     ['route', '--help', 'extra'],
     ['route', '-h', 'extra'],
-    ['doctor', '--version'],
     ['route', '--version'],
     ['route', '-v'],
     ['doctor', '--help', '--help'],
