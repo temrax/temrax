@@ -19,7 +19,7 @@
   operator's contract choice and checks the records a merge queue run is to judge from.
 - `host` marks this host as personal for the subscription of named providers, or removes the mark.
 
-`temrax` without a command prints the usage and exits 0.
+`temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
 
 Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
