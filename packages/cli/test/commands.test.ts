@@ -1,6 +1,6 @@
 // The command table, the refusals before any job and the exit codes of a result.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Result } from '@temrax/schema';
@@ -17,11 +17,47 @@ function lastLine(lines: string[]): Record<string, unknown> {
 
 test('no command prints the usage and exits 0', async (t) => {
   const world = makeWorld(t);
-  for (const line of [[], ['help'], ['--help']]) {
+  for (const line of [[], ['help'], ['--help'], ['-h']]) {
     assert.equal(await run(line, world.host), EXIT.passed);
     assert.equal(world.lines.at(-1), USAGE);
   }
   assert.match(world.lines[0]!, /^temrax <command>/u);
+});
+
+test('both version flags print the CLI package version even inside another package', (t) => {
+  const world = makeWorld(t);
+  const decoy = '0.0.0-example';
+  writeFileSync(
+    join(world.repository, 'package.json'),
+    JSON.stringify({ name: 'temrax', version: decoy }),
+  );
+  // The packed suite redirects both resolutions to the installed package.
+  const manifest = fileURLToPath(import.meta.resolve('../package.json'));
+  const { version } = JSON.parse(readFileSync(manifest, 'utf8'));
+  assert.notEqual(version, decoy);
+  const entry = fileURLToPath(import.meta.resolve('../src/main.ts'));
+  const invoke = (...args: string[]) =>
+    spawnSync(process.execPath, [entry, ...args], {
+      cwd: world.repository,
+      env: {
+        ...process.env,
+        HOME: world.home,
+        USERPROFILE: world.home,
+        npm_package_version: decoy,
+      },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  for (const flag of ['--version', '-v']) {
+    const result = invoke(flag);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, version + '\n');
+    assert.equal(result.stderr, '');
+  }
+  const nested = invoke('doctor', '--version');
+  assert.equal(nested.status, 3);
+  assert.match(nested.stdout, /^[^\r\n]+\n$/u);
+  assert.equal(JSON.parse(nested.stdout).refusal, 'invalid_option');
 });
 
 test('each command describes its own syntax without touching the host', async (t) => {
@@ -57,6 +93,8 @@ test('each command describes its own syntax without touching the host', async (t
     const usage = lines.pop()!;
     assert.ok(usage.startsWith('temrax ' + name));
     assert.ok(usage.includes(example));
+    assert.equal(await run([name, '-h'], host), EXIT.passed);
+    assert.equal(lines.pop(), usage);
     assert.equal(lines.length, 0);
   }
   for (const line of [
@@ -65,7 +103,9 @@ test('each command describes its own syntax without touching the host', async (t
     ['init', '--', '--help'],
     ['init', '--hepl'],
     ['route', '--help', 'extra'],
-    ['route', '-h'],
+    ['route', '-h', 'extra'],
+    ['route', '--version'],
+    ['route', '-v'],
     ['doctor', '--help', '--help'],
     ['doctor', '--git', '--help'],
   ]) {
@@ -106,8 +146,9 @@ test('help starts with no usable system temp folder', (t) => {
   }
 });
 
-test('help after the slot separator reaches the child unchanged', async (t) => {
+test('help and version flags after the slot separator reach the child unchanged', async (t) => {
   const world = makeWorld(t);
+  const flags = ['--help', '-h', '--version', '-v'];
   assert.equal(
     await run(
       [
@@ -118,24 +159,32 @@ test('help after the slot separator reaches the child unchanged', async (t) => {
         '--',
         process.execPath,
         '-e',
-        'process.stdout.write(process.argv[1])',
+        'process.stdout.write(JSON.stringify(process.argv.slice(1)))',
         '--',
-        '--help',
+        ...flags,
       ],
       world.host,
     ),
     EXIT.passed,
   );
-  assert.equal(world.output.stdout, '--help');
+  assert.deepEqual(JSON.parse(world.output.stdout), flags);
 });
 
 test('the command table lists no placeholder and refuses unknown commands', async (t) => {
   const world = makeWorld(t);
   await run(['--help'], world.host);
   assert.doesNotMatch(world.lines[0]!, /\brender\b/);
-  for (const command of ['render', 'deploy']) {
-    assert.equal(await run([command], world.host), EXIT.refused);
-    assert.equal(lastLine(world.lines).refusal, 'unknown_command');
+  for (const args of [['render'], ['deploy', 'private-argument'], ['--versoin']]) {
+    const before = world.lines.length;
+    assert.equal(await run(args, world.host), 3);
+    assert.equal(world.lines.length, before + 1);
+    assert.deepEqual(lastLine(world.lines), {
+      command: null,
+      exit: 3,
+      refusal: 'unknown_command',
+      message:
+        'Temrax is installed. This command is unknown. Run temrax --help to list available commands.',
+    });
   }
 });
 
