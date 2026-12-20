@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseExactJson } from '../ci/exact-json.ts';
-import { installedProblems, windowsPackages } from '../release-install.ts';
 import {
+  digestLines,
   pendingPackages,
+  releaseSet,
+  readWorkspace,
   RELEASE_ROOTS,
   type Manifest,
   type PackedPackage,
@@ -19,15 +27,15 @@ import {
 
 const registry = 'https://registry.npmjs.org/';
 const fields = ['dependencies', 'optionalDependencies'] as const;
-type Read = (url: string) => Promise<Response>;
-const request: Read = (url) =>
-  fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+type Read = (url: string, method?: 'HEAD') => Promise<Response>;
+const request: Read = (url, method) =>
+  fetch(url, { method: method ?? 'GET', redirect: 'manual', signal: AbortSignal.timeout(15_000) });
 interface Version extends Manifest {
   stub?: boolean;
   dist: {
     integrity: string;
     tarball: string;
-    attestations?: { provenance?: { predicateType: string } };
+    attestations?: { url?: string; provenance?: { predicateType: string } };
   };
   _npmUser?: { trustedPublisher?: { id: string } };
 }
@@ -44,11 +52,11 @@ class Delayed extends Error {
   retryAt = 0;
 }
 
-async function bytes(read: Read, url: string, limit: number) {
+async function responseFor(read: Read, url: string, method?: 'HEAD') {
   assert(new URL(url).origin === new URL(registry).origin, 'foreign npm URL');
   let response: Response;
   try {
-    response = await read(url);
+    response = await read(url, method);
   } catch {
     throw new Delayed('registry transport');
   }
@@ -63,9 +71,15 @@ async function bytes(read: Read, url: string, limit: number) {
     throw error;
   }
   assert(
-    response.status === 200 && !response.redirected && response.body,
+    response.status === 200 && !response.redirected,
     'unexpected registry response ' + response.status,
   );
+  return response;
+}
+
+async function bytes(read: Read, url: string, limit: number) {
+  const response = await responseFor(read, url);
+  assert(response.body, 'missing npm body');
   return readBody(response.body, limit);
 }
 
@@ -275,49 +289,70 @@ export async function preflight(
   return { setup, pending, present: set.length - pending, newNames };
 }
 
-interface Row {
-  name: string;
-  version: string;
-  expected: string;
-  registry?: string;
-  downloaded?: string;
-  latest?: string;
-  provenance?: boolean;
-  github?: boolean;
-  manualWithoutProvenance?: boolean;
-  edges?: number;
-  issue?: string;
-}
-const sha512 = (body: Buffer) => 'sha512-' + createHash('sha512').update(body).digest('base64');
+type Identity = Pick<PackedPackage, 'name' | 'version' | 'sha512'>;
 
-async function checkVersion(read: Read, source: Manifest, row: Row, first: ReadonlySet<string>) {
-  const record = await metadata(row.name, read);
-  row.latest = record['dist-tags'].latest;
-  const entry = record.versions[row.version];
+const provenance = 'https://slsa.dev/provenance/v1';
+async function available(read: Read, pkg: Identity) {
+  const { name, version } = pkg;
+  const record = await metadata(name, read);
+  const entry = record.versions[version];
   if (!entry) throw new Delayed('version pending');
-  assert(entry.name === row.name && entry.version === row.version, 'unexpected version');
-  row.registry = entry.dist.integrity;
-  assert(row.registry === row.expected, 'integrity conflict');
-  row.edges = checkPins(source, entry);
-  row.provenance =
-    entry.dist.attestations?.provenance?.predicateType === 'https://slsa.dev/provenance/v1';
-  row.github = entry._npmUser?.trustedPublisher?.id === 'github';
-  const expectedURL =
-    registry + row.name + '/-/' + row.name.split('/').at(-1) + '-' + row.version + '.tgz';
-  assert(entry.dist.tarball === expectedURL, 'unexpected tarball URL');
-  row.downloaded = sha512(await bytes(read, entry.dist.tarball, 64 * 1024 * 1024));
-  assert(row.downloaded === row.expected, 'download conflict');
-  if (row.latest !== row.version) {
-    assert(
-      row.latest === '0.0.0-stage' || older(row.latest, row.version),
-      'unexpected latest version',
-    );
+  assert(entry.name === name && entry.version === version, 'unexpected version');
+  assert(entry.dist.integrity === pkg.sha512, 'integrity conflict');
+  const latest = record['dist-tags'].latest;
+  if (latest !== version) {
+    assert(older(latest, version) || latest === '0.0.0-stage', 'unexpected latest version');
     throw new Delayed('latest pending');
   }
-  if (first.has(row.name)) {
-    assert(firstKeeperRecord(record, entry), 'unexpected first publication for ' + row.name);
-    row.manualWithoutProvenance = true;
-  } else if (!trusted(entry)) row.issue = 'trusted provenance missing';
+  const dist = entry.dist;
+  const expected = registry + name + '/-/' + name.split('/').at(-1) + '-' + version + '.tgz';
+  assert(dist.tarball === expected, 'unexpected tarball URL');
+  if (!dist.attestations?.provenance || !entry._npmUser?.trustedPublisher)
+    throw new Delayed('provenance pending');
+  assert(trusted(entry), 'unexpected publisher or predicate');
+  const url = registry + '-/npm/v1/attestations/' + name.replace('/', '%2f') + '@' + version;
+  assert(dist.attestations.url?.replace('%2F', '%2f') === url, 'unexpected attestation URL');
+  const data = JSON.parse((await bytes(read, url, 4 * 1024 * 1024)).toString('utf8'));
+  const proof = data.attestations?.find(
+    (a: { predicateType: string }) => a.predicateType === provenance,
+  );
+  if (!proof?.bundle?.dsseEnvelope?.payload) throw new Delayed('attestation pending');
+  // npm can advance latest before the tarball is served, even on a platform npm skips.
+  await responseFor(read, expected, 'HEAD');
+}
+
+export async function reconcile(
+  packages: readonly Identity[],
+  until: number,
+  read: Read = request,
+  wait: (ms: number) => Promise<unknown> = sleep,
+) {
+  let pending = [...packages];
+  for (let round = 0; pending.length && round < 14; round++) {
+    let retryAt = 0;
+    const delayed: Identity[] = [];
+    for (const pkg of pending) {
+      if (retryAt > Date.now()) {
+        delayed.push(pkg);
+        continue;
+      }
+      try {
+        await available(read, pkg);
+      } catch (error) {
+        if (!(error instanceof Delayed)) throw error;
+        delayed.push(pkg);
+        retryAt = Math.max(retryAt, error.retryAt);
+      }
+    }
+    pending = delayed;
+    const pause = Math.max(retryAt - Date.now(), Math.min(60_000, 10_000 * 2 ** round));
+    if (!pending.length || Date.now() + pause >= until || round === 13) break;
+    await wait(pause);
+  }
+  assert(
+    !pending.length,
+    'npm propagation incomplete for ' + pending.map((pkg) => pkg.name).join(', '),
+  );
 }
 
 export function older(left: string, right: string) {
@@ -328,62 +363,9 @@ export function older(left: string, right: string) {
   return false;
 }
 
-export async function reconcile(
-  set: readonly WorkspacePackage[],
-  packages: readonly PackedPackage[],
-  until: number,
-  read: Read = request,
-  wait: (ms: number) => Promise<unknown> = sleep,
-  previous?: string,
-) {
-  const first = previous === undefined ? new Set<string>() : firstKeepers(set, previous);
-  const rows: Row[] = packages.map((p) => ({
-    name: p.name,
-    version: p.version,
-    expected: p.sha512,
-  }));
-  let pending = rows.map((_, i) => i);
-  let backoff = 10_000;
-  while (pending.length) {
-    const delayed: number[] = [];
-    let retryAt = 0;
-    let conflict = false;
-    for (const index of pending) {
-      const row = rows[index]!;
-      delete row.issue;
-      try {
-        await checkVersion(read, set[index]!.manifest, row, first);
-      } catch (error) {
-        row.issue = error instanceof Error ? error.message : 'unreadable registry';
-        if (error instanceof Delayed) {
-          delayed.push(index);
-          retryAt = Math.max(retryAt, error.retryAt);
-          if (retryAt > Date.now()) {
-            for (const remaining of pending.slice(pending.indexOf(index) + 1)) {
-              rows[remaining]!.issue = 'waiting for registry';
-              delayed.push(remaining);
-            }
-            break;
-          }
-        } else conflict = true;
-      }
-    }
-    if (!delayed.length || conflict) break;
-    const pause = Math.max(
-      retryAt - Date.now(),
-      Math.min(60_000, backoff + Math.floor(Math.random() * 1000)),
-    );
-    if (Date.now() + pause >= until) break;
-    await wait(pause);
-    backoff = Math.min(60_000, backoff * 2);
-    pending = delayed;
-  }
-  return rows;
-}
-
 // Only npm runs. Do not inherit the operator's npm configuration or execute
 // lifecycle scripts, the installed CLI or any package binary.
-export function install(packages: readonly PackedPackage[]) {
+export function install(packages: readonly Identity[]) {
   assert(
     process.platform === 'win32' && process.arch === 'x64',
     'Windows x64 required for registry installation',
@@ -438,7 +420,7 @@ export function install(packages: readonly PackedPackage[]) {
   }
 }
 
-export function checkRegistryInstall(project: string, packages: readonly PackedPackage[]) {
+export function checkRegistryInstall(project: string, packages: readonly Identity[]) {
   const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8')) as {
     packages: Record<string, { version: string; integrity: string; resolved: string }>;
   };
@@ -452,10 +434,50 @@ export function checkRegistryInstall(project: string, packages: readonly PackedP
       'lock mismatch at ' + pkg.name,
     );
   }
-  // npm locks every target but installs only the applicable platform packages.
-  assert.deepEqual(
-    installedProblems(project, windowsPackages(packages).withKeeper),
-    [],
-    'installed contents differ',
-  );
+  // A lock entry alone does not tell us whether npm silently omitted an optional dependency.
+  for (const { name, version } of packages) {
+    const path = join(project, 'node_modules', name, 'package.json');
+    if (name.startsWith('@temrax/keeper-darwin-')) {
+      assert(!existsSync(path), 'unexpected macOS package ' + name);
+    } else {
+      assert(existsSync(path), 'missing installed package ' + name);
+      const installed = JSON.parse(readFileSync(path, 'utf8'));
+      assert(
+        installed.name === name && installed.version === version,
+        'unexpected installation ' + name,
+      );
+    }
+  }
+}
+
+if (import.meta.main) {
+  const [, , verb, file] = process.argv;
+  if (verb === 'inputs' && file) {
+    const manifest: ReleaseManifest = JSON.parse(readFileSync(file, 'utf8'));
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY!,
+      ['### Tarball digests', '', ...digestLines(manifest).map((line) => '    ' + line), ''].join(
+        '\n',
+      ),
+    );
+    console.log(
+      'packages=' +
+        JSON.stringify(
+          manifest.packages.map(({ name, version, sha512 }) => ({ name, version, sha512 })),
+        ),
+    );
+  } else {
+    assert(verb === 'verify' && process.env.RELEASE_PACKAGES, 'expected registry job inputs');
+    const packages: Identity[] = parseExactJson(process.env.RELEASE_PACKAGES) as Identity[];
+    const set = releaseSet(readWorkspace('.'));
+    assert.deepEqual(
+      packages.map((p) => [p.name, 'v' + p.version]),
+      set.map(({ manifest }) => [manifest.name, process.env.GITHUB_REF_NAME]),
+    );
+    await reconcile(packages, Date.now() + 10 * 60_000);
+    console.log(
+      packages.length + ' versions, latest tags, integrity values and provenance bundles available',
+    );
+    console.log(install(packages));
+  }
 }

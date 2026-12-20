@@ -73,6 +73,7 @@ jobs:
       windows-parts: ${{ steps.plan.outputs.windows-parts }}
       windows-matrix: ${{ steps.plan.outputs.windows-matrix }}
       typecheck: ${{ steps.plan.outputs.typecheck }}
+      version-only: ${{ steps.plan.outputs.version-only }}
       linux-runner: ${{ steps.plan.outputs.linux-runner }}
     steps:
       # The whole history (a few megabytes): the change set is the diff from the base commit of the
@@ -115,10 +116,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.1
+      - name: Check release workflows
+        if: ${{ needs.plan.outputs.version-only == 'true' }}
+        run: node scripts/release.ts check-workflows
       - name: Install dependencies
+        if: ${{ needs.plan.outputs.version-only != 'true' }}
         id: install
         run: pnpm install --frozen-lockfile
       - name: Check formatting
+        if: ${{ needs.plan.outputs.version-only != 'true' }}
         run: pnpm format:check
       - name: Check types
         # Runs after a formatting failure too, so one run shows both results.

@@ -48,6 +48,7 @@ import {
   type QueueGateStage,
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
+import { versionOnly } from './version.ts';
 import { select, type RepositoryTree } from './select.ts';
 import { TIMES_FILE, isSuiteFile, readTimes, testParts, type Platform } from './test-parts.ts';
 
@@ -62,6 +63,7 @@ export class PlanRefused extends Error {
 
 /** Everything the plan reads from outside; tests replace it with invented answers. */
 export interface PlanSources {
+  versionOnly?(base: string, head: string): Promise<boolean>;
   /** The active rules that apply to `main` (`rules/branches/main`), raw. */
   rulesOfMain(): Promise<unknown>;
   /** The pull request as GitHub has it now (`pulls/{number}`), raw. */
@@ -195,9 +197,13 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       const admission = admit(await sources.pullRequest(pullRequest.number), pullRequest);
       // GitHub tests the PR merge commit. Compare that tree with the event base,
       // so an older branch does not inherit unrelated changes from main.
-      const selection = admission.admitted
-        ? select(await sources.changedPaths(pullRequest.baseSha, sha), tree)
+      const paths = admission.admitted
+        ? await sources.changedPaths(pullRequest.baseSha, sha)
         : undefined;
+      const release =
+        paths?.includes('packages/cli/package.json') &&
+        (await sources.versionOnly?.(pullRequest.baseSha, sha));
+      const selection = admission.admitted && !release ? select(paths, tree) : undefined;
       const jobs = jobsFor(WINDOWS_JOBS.filter((name) => selection?.jobs[name]));
       return {
         ...base,
@@ -208,7 +214,10 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         linuxParts: null,
         windowsParts: jobs['windows-test-part'] ? partsFor('windows', tree) : null,
         typecheck: false,
-        reasons: [admission.reason, ...(selection?.reasons ?? [])],
+        reasons: [
+          admission.reason,
+          ...(release ? ['Version metadata only'] : (selection?.reasons ?? [])),
+        ],
       };
     }
     case 'schedule':
@@ -239,9 +248,29 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       const groupBase = fullSha(textAt(group, 'base_sha'), 'the merge group base');
       const tree = sources.tree();
       const paths = await sources.changedPaths(groupBase, head);
-      const selection = select(paths, tree);
       const verified =
         paths !== undefined && queueRunsLinux(sources.baseConfiguration(groupBase), paths);
+      if (
+        verified &&
+        paths?.includes('packages/cli/package.json') &&
+        (await sources.versionOnly?.(groupBase, head))
+      ) {
+        return {
+          ...base,
+          event: 'merge_group',
+          admission: null,
+          jobs: jobsFor(minimumOf('merge_group')),
+          linuxTests: null,
+          linuxParts: null,
+          windowsParts: null,
+          typecheck: false,
+          versionOnly: true,
+          reasons: [
+            'Version metadata only. The queue verifier installs the frozen tree and checks internal references.',
+          ],
+        };
+      }
+      const selection = select(paths, tree);
       const linux = selection.jobs['test-part'] && !verified;
       return {
         ...base,
@@ -285,6 +314,7 @@ export function outputLines(contract: Contract): string[] {
     `windows-parts=${windowsPartsOutput(contract)}`,
     `windows-matrix=${windowsMatrixOutput(contract)}`,
     `typecheck=${contract.typecheck}`,
+    ...(contract.versionOnly ? ['version-only=true'] : []),
   ];
 }
 
@@ -296,6 +326,7 @@ function gitOutput(args: readonly string[]): string {
 
 function liveSources(): PlanSources {
   return {
+    versionOnly,
     rulesOfMain: () => readRepository(RULES_OF_MAIN),
     pullRequest: (number) => readRepository(`/pulls/${number}`),
     changedPaths: async (base, head) => gitChangedPaths(base, head),

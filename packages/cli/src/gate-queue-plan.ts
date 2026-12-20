@@ -426,6 +426,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     const folder = join(work, 'q');
     await writeReadOnlyTree(target, group, folder);
     const planned = await planCandidate({
+      queueRepository: repository,
       host,
       candidate: target,
       head: group,

@@ -8,7 +8,7 @@ name: Release candidate
 # - A pushed tag v<x.y.z>-rc.<n> on a commit of main runs it for that release. scripts/release.ts
 #   check-candidate accepts the tag only where the final tag v<x.y.z> on the same commit would pass
 #   check-tag; release.yml never runs on it.
-# - A ready tooling pull request uses a disposable version so a previous publication does not
+# - A version-only PR stops at scope. Other tooling uses a disposable version so a previous publication does not
 #   prevent the packed tests. A draft starts nothing, as in ci.yml.
 #
 # The jobs suite and windows-install are the same as in release.yml, line for line; the rules are
@@ -47,9 +47,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: scope
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      version-only: ${{ steps.scope.outputs.version-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Detect a version change
+        id: scope
+        run: node scripts/ci/version.ts
+
   build:
     name: build
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    needs: scope
+    if: (github.event_name == 'push' || (needs.scope.result == 'success' && needs.scope.outputs.version-only == 'false')) && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

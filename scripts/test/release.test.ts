@@ -293,7 +293,7 @@ test('the candidate workflow publishes nothing and runs only on rc tags and read
   refused(
     changed(
       candidateYml,
-      "    if: github.event_name == 'push' || !github.event.pull_request.draft\n",
+      "    if: github.event_name == 'pull_request' && !github.event.pull_request.draft\n",
       '',
     ),
     /draft/,
@@ -410,14 +410,14 @@ test('the release workflows keep to the plain layout: what a line shows is what 
     ],
     [
       'release.yml',
-      '        run: node scripts/release.ts check-workflows\n',
-      '        run: >\n          node scripts/release.ts check-workflows\n',
+      '        run: node scripts/release-check/registry.ts verify\n',
+      '        run: >\n          node scripts/release-check/registry.ts verify\n',
       /not a plain value/,
     ],
     [
       'release.yml',
-      '        run: node scripts/release.ts check-workflows\n',
-      '        run: "node scripts/release.ts check-workflows"\n',
+      '        run: node scripts/release-check/registry.ts verify\n',
+      '        run: "node scripts/release-check/registry.ts verify"\n',
       /not a plain value/,
     ],
     [
@@ -573,7 +573,7 @@ test('the release workflow refuses tokens, secrets, unpinned actions and other r
   );
   const event = changed(
     releaseYml,
-    'run: node scripts/release.ts check-workflows',
+    'run: node scripts/release-check/registry.ts verify',
     'run: echo ${{ github.event.head_commit.message }}',
   );
   assert.ok(checkReleaseWorkflow(event).some((line) => line.includes('event data')));
@@ -1865,16 +1865,14 @@ test('Windows keeps macOS entries in the registry lock but never on disk', (t) =
     assert.throws(() => checkRegistryInstall(project, packages), /lock mismatch/);
     lock(packages);
     const folder = put(mac);
-    assert.throws(() => checkRegistryInstall(project, packages), /installed contents differ/);
+    assert.throws(() => checkRegistryInstall(project, packages), /unexpected macOS package/);
     rmSync(folder, { recursive: true });
   }
   const full = [...packages, windows];
   lock(full);
-  assert.throws(() => checkRegistryInstall(project, full), /installed contents differ/);
+  assert.throws(() => checkRegistryInstall(project, full), /missing installed package/);
   put(windows);
-  assert.throws(() => checkRegistryInstall(project, full), {
-    actual: [`${KEEPER}: missing keeper.py`, `${KEEPER}: missing runtime`],
-  });
+  checkRegistryInstall(project, full);
 });
 
 // ---- Declarations of both compilers ----

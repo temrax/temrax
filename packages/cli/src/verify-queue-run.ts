@@ -344,6 +344,7 @@ export async function verifyQueueRun(
     // Count the cases in V's checkout: this runs candidate code.
     using reports = verificationReports();
     let planned = await planCandidate({
+      queueRepository: plan.repository,
       reportRoot: reports.open(places.root),
       host,
       candidate: target,
