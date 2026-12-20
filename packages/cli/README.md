@@ -38,19 +38,22 @@ never repeats an input value.
 
 A finished review that requests changes (1) is never confused with a job that could not run (2).
 
+Use `temrax <command> --help` to see a command's usage without starting it.
+
 ## Places
 
 Every place derives from the home folder of the user who runs the CLI. No option, environment
 variable or repository file moves them.
 
-| Place                                 | Content                                                                            |
-| ------------------------------------- | ---------------------------------------------------------------------------------- |
-| `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                    |
-| `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                         |
-| `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                  |
-| `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files        |
-| `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key |
-| `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log          |
+| Place                                 | Content                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                      |
+| `<home>/.temrax/state/tmp`            | Checked private root for disposable work, independent of the system temporary folder |
+| `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                           |
+| `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                    |
+| `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files          |
+| `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key   |
+| `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
 
 The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
