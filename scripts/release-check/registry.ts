@@ -307,6 +307,12 @@ async function available(read: Read, pkg: Identity) {
   const dist = entry.dist;
   const expected = registry + name + '/-/' + name.split('/').at(-1) + '-' + version + '.tgz';
   assert(dist.tarball === expected, 'unexpected tarball URL');
+  // Only the explicitly onboarded first versions lack publisher attestations.
+  // They still owe the exact identity, integrity, latest tag and download above/below.
+  if (keepers.has(name) && firstKeeperRecord(record, entry)) {
+    await responseFor(read, expected, 'HEAD');
+    return name;
+  }
   if (!dist.attestations?.provenance || !entry._npmUser?.trustedPublisher)
     throw new Delayed('provenance pending');
   assert(trusted(entry), 'unexpected publisher or predicate');
@@ -331,6 +337,7 @@ export async function reconcile(
     if (Date.now() >= until) throw new Delayed('registry deadline');
     return read(url, method);
   };
+  const manual: string[] = [];
   let pending = [...packages];
   for (let round = 0; pending.length && round < 14; round++) {
     let retryAt = 0;
@@ -341,7 +348,8 @@ export async function reconcile(
         continue;
       }
       try {
-        await available(bounded, pkg);
+        const first = await available(bounded, pkg);
+        if (first) manual.push(first);
       } catch (error) {
         if (!(error instanceof Delayed)) throw error;
         delayed.push(pkg);
@@ -357,6 +365,7 @@ export async function reconcile(
     !pending.length,
     'npm propagation incomplete for ' + pending.map((pkg) => pkg.name).join(', '),
   );
+  return manual;
 }
 
 export function older(left: string, right: string) {
@@ -478,9 +487,13 @@ if (import.meta.main) {
       packages.map((p) => [p.name, 'v' + p.version]),
       set.map(({ manifest }) => [manifest.name, process.env.GITHUB_REF_NAME]),
     );
-    await reconcile(packages, Date.now() + 10 * 60_000);
+    const manual = await reconcile(packages, Date.now() + 10 * 60_000);
+    for (const name of manual) console.log(name + ' first publication without provenance');
     console.log(
-      packages.length + ' versions, latest tags, integrity values and provenance bundles available',
+      packages.length +
+        ' versions, latest tags, integrity values and ' +
+        (packages.length - manual.length) +
+        ' provenance bundles available',
     );
     console.log(install(packages));
   }

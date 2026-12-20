@@ -131,7 +131,7 @@ function source(cut: Cut, resultOnly: boolean) {
   const read = (path: string) => readFileSync(path, 'utf8');
   const workspace = readWorkspace('.');
   const set = releaseSet(workspace);
-  if (resultOnly) return { set, notes: '' };
+  if (resultOnly && !cut.candidate) return { set, notes: '' };
   const changes = read('CHANGELOG.md');
   const names = new Set(workspace.map((p) => p.manifest.name));
   assert(names.size === workspace.length, 'duplicate workspace name');
@@ -219,10 +219,18 @@ export async function observe(
   reads.refs(cut);
   checkLanding(api, cut);
   const access = protections(api);
+  const previous = checkHistory(api, cut);
+  assert(older(previous, cut.final.slice(1)), 'release must advance the version');
+  if (!cut.candidate) {
+    assert(
+      patchAfter(previous, cut.final.slice(1)) &&
+        (await reads.version?.(cut.sha)) === cut.final.slice(1),
+      'expected a pure patch version PR on the published line',
+    );
+  }
   if (operation === 'verify' || operation === 'waiting') {
-    const deployment = deploymentResult(api, cut, stage);
+    const deployment = deploymentResult(api, cut, stage, now());
     checkDeployment(api, cut, stage, access);
-    checkHistory(api, cut);
     return {
       ...summary,
       status: stage === 'published' ? 'VERIFIED' : 'WAITING',
@@ -232,14 +240,7 @@ export async function observe(
       provenanceSignatures: 'not checked',
     };
   }
-  const previous = checkHistory(api, cut);
-  assert(older(previous, cut.final.slice(1)), 'release must advance the version');
   if (!cut.candidate) {
-    assert(
-      patchAfter(previous, cut.final.slice(1)) &&
-        (await reads.version?.(cut.sha)) === cut.final.slice(1),
-      'expected a pure patch version PR on the published line',
-    );
     const registry = await preflight(inputs.set, previous, undefined, reads.npm);
     assert(
       !registry.present && !registry.newNames.length && !registry.setup.length,

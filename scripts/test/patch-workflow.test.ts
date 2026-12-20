@@ -1,6 +1,9 @@
 // Independent job and step order oracle. No release tool reads or builds these expectations.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 const workflow = (file: string) =>
@@ -69,4 +72,96 @@ test('only the checked PR scope can suppress a disposable candidate build', () =
     /github.event_name == 'push' \|\| \(needs.scope.result == 'success' && needs.scope.outputs.version-only == 'false'\)/,
   );
   assert.match(build, /node scripts\/release.ts version "\$GITHUB_RUN_ID.0.0"/);
+});
+
+test('actual candidate scope requires a pure patch and the project queue in single-user mode', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ci-version-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = {
+    PATH: process.env.PATH ?? '',
+    ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot ?? '' } : {}),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    TEMP: root,
+    TMP: root,
+  };
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Scope',
+        '-c',
+        'user.email=scope@example.invalid',
+        '-c',
+        'core.autocrlf=false',
+        ...args,
+      ],
+      { cwd: root, env, encoding: 'utf8' },
+    ).trim();
+  git('init', '--quiet', '-b', 'main');
+  const commit = () => git('commit-tree', git('write-tree'), '-m', 'Example');
+  const write = (name: string, body: string) => writeFileSync(join(root, name), body);
+  function tree(version: string) {
+    for (let i = 0; i < 25; i++) {
+      const folder = 'packages/' + (i === 0 ? 'cli' : 'lib-' + i);
+      mkdirSync(join(root, folder), { recursive: true });
+      const m =
+        i === 0
+          ? { name: 'temrax', version, devDependencies: { 'lib-1': 'workspace:' + version } }
+          : { name: 'lib-' + i, version };
+      write(folder + '/package.json', JSON.stringify(m, null, 2) + '\n');
+    }
+    write('pnpm-lock.yaml', '        specifier: workspace:' + version + '\n');
+    write('CHANGELOG.md', (version === '1.2.4' ? '## 1.2.4\n\nFix.\n\n' : '') + '## 1.2.3\n');
+    git('add', '--', 'packages', 'pnpm-lock.yaml', 'CHANGELOG.md');
+    return commit();
+  }
+  function pair(mode: string, queue: string, verify: string) {
+    const stages = [
+      { component: 'queue-gate', stage: queue },
+      { component: 'verify', stage: verify },
+    ];
+    write(
+      'temrax.config.json',
+      JSON.stringify({ schemaVersion: 9, operation: { mode }, delivery: { stages } }),
+    );
+    git('add', '--', 'temrax.config.json');
+    return { base: tree('1.2.3'), head: tree('1.2.4') };
+  }
+  function check(
+    { base, head }: ReturnType<typeof pair>,
+    expected: boolean,
+    repo = 'temrax/temrax',
+    event = 'pull_request',
+  ) {
+    write('output', '');
+    write('event.json', JSON.stringify({ pull_request: { base: { sha: base } } }));
+    execFileSync(process.execPath, [join(import.meta.dirname, '../ci/version.ts')], {
+      cwd: root,
+      env: {
+        ...env,
+        GITHUB_EVENT_NAME: event,
+        GITHUB_REPOSITORY: repo,
+        GITHUB_SHA: head,
+        GITHUB_OUTPUT: join(root, 'output'),
+        GITHUB_EVENT_PATH: join(root, 'event.json'),
+      },
+    });
+    assert.equal(
+      readFileSync(join(root, 'output'), 'utf8'),
+      'version-only=' + expected + '\n',
+      repo + ' ' + event,
+    );
+  }
+  const pure = pair('single-user', 'required', 'required');
+  check(pure, true);
+  check(pure, false, 'other/repo');
+  check(pure, false, 'temrax/temrax', 'push');
+  write('product.ts', 'export const value=1;\n');
+  git('add', '--', 'product.ts');
+  check({ ...pure, head: commit() }, false);
+  check(pair('team', 'required', 'required'), false);
+  check(pair('single-user', 'observing', 'required'), false);
+  check(pair('single-user', 'required', 'observing'), false);
 });

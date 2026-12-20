@@ -418,8 +418,13 @@ function runJobs(read: Get, cut: Cut, stage: Stage) {
 }
 
 // The job reports what npm added. No second archive read, installation or registry polling.
-export function deploymentResult(read: Get, cut: Cut, stage: 'waiting' | 'published') {
-  const { run, jobs, publish } = runJobs(read, cut, stage);
+export function deploymentResult(read: Get, cut: Cut, stage: 'waiting' | 'published', now: number) {
+  // The two-tag path still binds both original uploads and any setup-only repeat.
+  // Check their GitHub receipts without transferring the archives again.
+  if (cut.candidate) proof(read, cut, 'candidate', now);
+  const { run, jobs, publish } = cut.candidate
+    ? proof(read, cut, stage, now)
+    : runJobs(read, cut, stage);
   if (stage === 'published') {
     const registry = one(
       jobs.filter((job) => job.name === 'registry'),
@@ -457,9 +462,9 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
       else if (!['publish', 'scope', 'registry'].includes(current.name))
         sameExecution(job(current.name), current);
     }
-    return { run, artifact, publish, recovered: lost.name };
+    return { run, artifact, jobs, publish, recovered: lost.name };
   }
-  return { run, artifact, publish };
+  return { run, artifact, jobs, publish };
 }
 
 export function checkDeployment(

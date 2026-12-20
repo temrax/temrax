@@ -638,12 +638,33 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
   records.set(history, list('workflow_runs', [final.run, preceding]));
   const read = (action: string) =>
     observe(parseCheck([action, ...direct, '14']), inputs, { ...reads, npm: no });
+  const wrongPatch = async (action: string) => {
+    const command = parseCheck([action, ...direct, '14']);
+    for (const version of [null, '1.2.4']) {
+      await assert.rejects(
+        observe(command, inputs, { ...reads, npm: no, version: async () => version }),
+        /pure patch/,
+      );
+    }
+    for (const prior of ['v1.1.2', 'v0.2.2', 'v1.2.4']) {
+      const different = (path: string) =>
+        path.startsWith(history + '&per_page=')
+          ? list('workflow_runs', [final.run, { ...preceding, head_branch: prior }])
+          : api(path);
+      await assert.rejects(
+        observe(command, inputs, { ...reads, api: different, npm: no }),
+        /pure patch|advance/,
+      );
+    }
+  };
+  await wrongPatch('waiting');
   assert.equal((await read('waiting')).status, 'WAITING');
   final.run.run_attempt = 2;
-  await assert.rejects(read('waiting'), /attempt/);
+  await assert.rejects(read('waiting'), /a patch cannot repeat/);
   final.run.run_attempt = 1;
   const registry = published(pair);
   assert.equal((await read('verify')).status, 'VERIFIED');
+  await wrongPatch('verify');
   for (const change of [
     { conclusion: 'failure' },
     { name: 'other' },
@@ -764,7 +785,12 @@ function transition() {
     );
   function completed() {
     Object.assign(final.run, success);
-    Object.assign(final.jobs.at(-1)!, success);
+    const deployment = final.jobs.at(-1)!;
+    Object.assign(deployment, success);
+    records.set(
+      'actions/runs/14/attempts/1/jobs',
+      list('jobs', [...final.jobs, { ...deployment, id: 707, name: 'registry' }]),
+    );
     records.set('actions/runs/14/pending_deployments', []);
     records.set('actions/runs/14/approvals', [
       { environments: [env], state: 'approved', user: { id: 7 } },
@@ -793,6 +819,35 @@ test('first publication requires a matched pair and both exact manual versions b
   assert.equal('present' in matched && matched.present, 2);
   final.jobs[0]!.conclusion = 'failure';
   await assert.rejects(check('compare'), /missing proof/);
+});
+
+test('only the two approved first publications can finish without provenance', async () => {
+  const { completed, check, manifest, npm, unproven } = transition();
+  completed();
+  const first = manifest.packages.filter((pkg) => darwin.includes(pkg.name));
+  const observed: string[] = [];
+  const read = (url: string, method?: 'HEAD') => {
+    if (method === 'HEAD') observed.push(url);
+    return npm(url);
+  };
+  assert.deepEqual(await reconcile(first, Infinity, read), darwin);
+  assert.equal(observed.length, 2);
+  assert.equal((await check('verify')).status, 'VERIFIED');
+  const cli = manifest.packages.find((p) => p.name === 'temrax')!;
+  unproven.add(cli.name);
+  await assert.rejects(
+    reconcile([cli], Infinity, npm, async () => {}),
+    /incomplete.*temrax/,
+  );
+  const extra = async (url: string) => {
+    const data = await (await npm(url)).json();
+    data.versions['0.9.1'] = {};
+    return Response.json(data);
+  };
+  await assert.rejects(
+    reconcile(first, Infinity, extra, async () => {}),
+    /incomplete.*keeper/,
+  );
 });
 
 test('comparison refuses an unexpected existing version, publisher, pin or archive', async () => {
@@ -1150,6 +1205,37 @@ test('the push history permits at most one second attempt in the pair', () => {
   assert.throws(() => checkHistory(api, cut), /superseded/);
 });
 
+test('completion still needs the original upload on either recovered tag run', async () => {
+  for (const stage of ['candidate', 'waiting'] as const) {
+    const pair = examples();
+    const repeatedRun = repeated(stage, 4, 2, pair);
+    if (stage === 'candidate') {
+      published(pair);
+    } else {
+      Object.assign(pair.final.run, success);
+      const publish = repeatedRun.second[5]!;
+      Object.assign(publish, success);
+      pair.records.set(
+        'actions/runs/14/attempts/2/jobs',
+        list('jobs', [...repeatedRun.second, { ...publish, id: 707, name: 'registry' }]),
+      );
+      pair.records.set('actions/runs/14/pending_deployments', []);
+      pair.records.set('actions/runs/14/approvals', [
+        { environments: [env], state: 'approved', user: { id: 7 } },
+      ]);
+    }
+    const verify = () =>
+      observe(
+        parseCheck(['verify', ...args]),
+        { set, notes: '' },
+        { api: pair.api, archive: () => assert.fail('no second download'), refs: () => {}, now },
+      );
+    assert.equal((await verify()).status, 'VERIFIED');
+    pair.records.set(repeatedRun.receipt, 'missing upload');
+    await assert.rejects(verify(), { actual: [], expected: [digest(zip)] });
+  }
+});
+
 test('the completion read also bounds attempts across both runs', async () => {
   const pair = examples();
   published(pair);
@@ -1165,8 +1251,15 @@ test('the completion read also bounds attempts across both runs', async () => {
       },
     );
   assert.equal((await verify()).status, 'VERIFIED');
+  pair.rc.jobs[0]!.conclusion = 'failure';
+  await assert.rejects(verify(), /missing proof/);
+  pair.rc.jobs[0]!.conclusion = 'success';
+  for (const sample of [pair.rc, pair.final]) {
+    sample.run.run_attempt = 2;
+    await assert.rejects(verify(), /attempts\/2/);
+    sample.run.run_attempt = 1;
+  }
   pair.rc.run.run_attempt = 2;
-  assert.equal((await verify()).status, 'VERIFIED');
   pair.final.run.run_attempt = 2;
   assert.throws(() => checkHistory(pair.api, cut), /more than one repeated release proof/);
   await assert.rejects(verify());
