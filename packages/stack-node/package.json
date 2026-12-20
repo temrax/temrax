@@ -1,6 +1,6 @@
 {
   "name": "@temrax/stack-node",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -21,8 +21,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.2",
-    "@temrax/schema": "workspace:0.10.2"
+    "@temrax/core": "workspace:0.10.3",
+    "@temrax/schema": "workspace:0.10.3"
   },
   "publishConfig": {
     "access": "public",
