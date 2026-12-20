@@ -278,11 +278,11 @@ leads to one.
 
 Only a read-only Git config query can see system and user settings. It selects the last
 value for each of `core.autocrlf` and `core.eol` in Git scope order. When raw bytes differ,
-a private index reads the commit and its attributes. Git writes the expected bytes to
-temporary files with `checkout-index --temp`. No live attributes, configured drivers,
-working-tree encodings or ident expansion participate. A diagnostic comparison treats
-CRLF and LF alike only to classify a refusal. A lone CR or missing newline counts as
-a content change.
+Git applies its built-in check-in conversion with a private index and the commit's
+attributes. Even mixed LF and CRLF pass if Git produces the committed blob. Live
+attributes, configured drivers, working-tree encodings and ident expansion stay out
+of the comparison. After a mismatch, a diagnostic comparison treats CRLF and LF
+alike only to classify the refusal. A lone CR or missing newline counts as a content change.
 
 ## Contract store (REQ-GATE-016, REQ-PROD-016)
 
@@ -334,7 +334,7 @@ decides:
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
    counts as changed), a link that is not a link to the same target, a file that is not a regular
-   file containing its blob bytes or exactly Git's built-in checkout line endings for that path.
+   file whose bytes match its blob directly or after Git's built-in check-in conversion.
    Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
    core.eol settings. A remaining difference confined to line endings has its own reason,
    `dirty_tree_line_endings`. Filter programs never run. A file also counts as changed when,
