@@ -65,7 +65,7 @@ async function fixture(t: TestContext, baseFiles: Record<string, string> = files
   process.env.XDG_CONFIG_HOME = root;
   const world = await toyWorld(t, { baseFiles });
   const repository = join(root, 'checkout');
-  const git = (...args: string[]) =>
+  const git = (args: string[], index?: string) =>
     execFileSync(gitExecutable, args, {
       cwd: root,
       encoding: 'utf8',
@@ -75,29 +75,47 @@ async function fixture(t: TestContext, baseFiles: Record<string, string> = files
         ),
         GIT_CONFIG_SYSTEM: system,
         GIT_CONFIG_GLOBAL: global,
+        ...(index ? { GIT_INDEX_FILE: index } : {}),
       },
     });
-  const run = (...args: string[]) => git('-C', repository, '-c', 'core.fsmonitor=false', ...args);
+  const run = (...args: string[]) => git(['-C', repository, '-c', 'core.fsmonitor=false', ...args]);
   const path = (name: string) => join(repository, name);
   const read = (name: string) => readFileSync(path(name), 'utf8');
   const write = (name: string, data: string) => writeFileSync(path(name), data);
   function clone(...config: string[]) {
-    git(
+    git([
       'clone',
       '--quiet',
       '--no-local',
       ...config.flatMap((value) => ['--config', value]),
       world.toy.repository,
       repository,
-    );
+    ]);
     assert.equal(run('status', '--porcelain'), '');
     assert.equal(run('rev-parse', 'HEAD').trim(), world.head);
   }
   const candidate = { repository, git: gitExecutable };
-  async function check(expected = 'admitted') {
+  // Rebuild the oracle's own index so a cached size never decides status.
+  // Leave the candidate's real index (including any staged change) alone.
+  function statusFromHead() {
+    const index = join(root, 'oracle-index');
+    git(['-C', repository, 'read-tree', 'HEAD'], index);
+    return git(['-C', repository, 'status', '--porcelain'], index);
+  }
+  // Staged/untracked changes, outside attributes, drivers and non-EOL transforms
+  // have fixed expectations. In particular never ask status to run test drivers.
+  type Oracle = 'status' | 'fixed';
+  async function check(expected = 'admitted', oracle: Oracle = 'status') {
+    const status = oracle === 'status' ? statusFromHead() : null;
     const before = snapshot();
     const result = await admitPlan(world.admission({ candidate }));
     assert.deepEqual(snapshot(), before);
+    if (status !== null)
+      assert.equal(
+        result.outcome === 'admitted',
+        status === '',
+        'Git status: ' + JSON.stringify(status),
+      );
     assert.equal(
       result.outcome === 'refused' ? result.reason : result.outcome,
       expected,
@@ -109,13 +127,18 @@ async function fixture(t: TestContext, baseFiles: Record<string, string> = files
     }
     assert.equal(run('rev-parse', 'HEAD').trim(), world.head);
   }
-  async function twin(name: string, bytes: string, reason = 'dirty_tree_line_endings') {
+  async function twin(
+    name: string,
+    bytes: string,
+    reason = 'dirty_tree_line_endings',
+    oracle: Oracle = 'status',
+  ) {
     const original = read(name);
     assert.notEqual(original, bytes);
     write(name, bytes);
-    await check(reason);
+    await check(reason, oracle);
     write(name, original);
-    await check();
+    await check('admitted', oracle);
   }
   function snapshot() {
     const contents = new Map<string, Buffer>();
@@ -195,9 +218,9 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   await f.check();
   await f.twin('zero.auto', 'y\0\n', 'dirty_tree');
   f.write('extra', 'stray');
-  await f.check('dirty_tree');
+  await f.check('dirty_tree', 'fixed');
   f.write('bytes.bin', crlf);
-  await f.check('dirty_tree');
+  await f.check('dirty_tree', 'fixed');
   f.write('bytes.bin', lf);
   rmSync(f.path('extra'));
   await f.check();
@@ -205,9 +228,9 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   f.run('add', '--', 'unmarked');
   f.write('unmarked', crlf);
   assert.equal(f.run('cat-file', 'blob', ':unmarked'), 'staged\n');
-  await f.check('dirty_tree');
+  await f.check('dirty_tree', 'fixed');
   f.write('bytes.bin', crlf);
-  await f.check('dirty_tree');
+  await f.check('dirty_tree', 'fixed');
   f.write('bytes.bin', lf);
   f.run('restore', '--staged', '--', 'unmarked');
   await f.check();
@@ -240,18 +263,19 @@ test('core.eol affects checkout only and live attributes cannot opt in', async (
   await f.twin('unmarked', crlf);
   f.write('.git/info/attributes', 'unmarked text eol=crlf\n');
   assert.match(f.run('check-attr', 'eol', '--', 'unmarked'), /eol: crlf/u);
-  await f.twin('unmarked', crlf);
+  await f.twin('unmarked', crlf, 'dirty_tree_line_endings', 'fixed');
   rmSync(f.path('.git/info/attributes'));
   const user = join(f.root, 'git', 'attributes');
   mkdirSync(join(f.root, 'git'));
   writeFileSync(user, '* text eol=crlf\n');
   assert.match(f.run('check-attr', 'eol', '--', 'unmarked'), /eol: crlf/u);
-  await f.twin('unmarked', crlf);
+  await f.twin('unmarked', crlf, 'dirty_tree_line_endings', 'fixed');
   rmSync(user);
   const external = join(f.root, 'attrs');
   writeFileSync(external, 'unmarked text eol=crlf\n');
   f.run('config', '--file', f.global, 'core.attributesFile', external);
-  await f.twin('unmarked', crlf);
+  await f.twin('unmarked', crlf, 'dirty_tree_line_endings', 'fixed');
+  f.run('config', '--file', f.global, '--unset', 'core.attributesFile');
   f.run('config', '--file', f.global, 'core.eol', 'lf');
   await f.check();
   f.run('config', '--file', f.global, 'core.eol', 'crlf');
@@ -315,10 +339,10 @@ test('committed ident expansion and encoding are not line-ending conversions', a
   assert.equal(f.run('cat-file', 'blob', ':wide'), 'a\n');
   assert.equal(f.run('cat-file', 'blob', ':id.md'), '$Id$\n');
   f.write('wide', 'a\n');
-  await f.check('dirty_tree');
+  await f.check('dirty_tree', 'fixed');
   f.write('id.md', '$Id$\n');
-  await f.check();
-  await f.twin('wide', wide, 'dirty_tree');
+  await f.check('admitted', 'fixed');
+  await f.twin('wide', wide, 'dirty_tree', 'fixed');
 });
 
 test('a named driver and checkout hook run only in the positive control', async (t) => {
@@ -364,14 +388,14 @@ test('a named driver and checkout hook run only in the positive control', async 
       assert.equal(existsSync(marker(name)), false, name);
   };
   quiet();
-  await f.check();
+  await f.check('admitted', 'fixed');
   assert.equal(await isTreeIntact(f.candidate, f.head), true);
   quiet();
-  await f.twin('filtered.trip', 'first\nsecond\r\n', 'admitted');
+  await f.twin('filtered.trip', 'first\nsecond\r\n', 'admitted', 'fixed');
   quiet();
   f.run('config', 'filter.trip.smudge', script('local') + '; cat');
   assert.equal(await isWorkingTreeClean(f.candidate, f.head), true);
-  await f.check('unsafe_git_configuration');
+  await f.check('unsafe_git_configuration', 'fixed');
   quiet();
   // Positive control with the test's own clean and smudge filters and hook.
   for (const scope of [f.system, f.global])
@@ -419,29 +443,25 @@ for (const mode of ['true', 'input', 'false']) {
     assert.equal(f.run('cat-file', 'blob', ':existing'), crlf);
     assert.equal(f.read('plain'), mode === 'true' ? crlf : lf);
     const mixed = 'first\r\nsecond\n';
+    const endings = 'dirty_tree_line_endings';
+    const plain = mode === 'false' ? endings : 'admitted';
     const rows = [
-      ['plain', lf],
-      ['plain', crlf],
-      ['plain', mixed],
+      ['plain', lf, 'admitted'],
+      ['plain', crlf, plain],
+      ['plain', mixed, plain],
       ['plain', 'first\rsecond\n', 'dirty_tree'],
       ['plain', 'first\r\nSECOND\n', 'dirty_tree'],
-      ['raw', mixed],
-      ['win', mixed],
-      ['binary', 'a\0\r\nb\n'],
-      ['existing', crlf],
-      ['existing', mixed],
-      ['existing', lf],
+      ['raw', mixed, endings],
+      ['win', mixed, 'admitted'],
+      ['binary', 'a\0\r\nb\n', endings],
+      ['existing', crlf, 'admitted'],
+      ['existing', mixed, endings],
+      ['existing', lf, endings],
     ] as const;
-    for (const [name, bytes, reason] of rows) {
+    for (const [name, bytes, expected] of rows) {
       const before = f.read(name);
       f.write(name, bytes);
-      // Drop cached sizes so status compares bytes even when a CR was removed.
-      // read-tree without -u leaves the working files alone.
-      f.run('read-tree', 'HEAD');
-      const status = f.run('status', '--porcelain');
-      if (reason === 'dirty_tree') assert.notEqual(status, '');
-      if (name === 'plain' && mode === 'true' && bytes === mixed) assert.equal(status, '');
-      await f.check(status === '' ? 'admitted' : (reason ?? 'dirty_tree_line_endings'));
+      await f.check(expected);
       f.write(name, before);
     }
   });
@@ -455,9 +475,9 @@ test('ignored worktree attributes cannot authorize an otherwise dirty rewrite', 
   f.write('sub/a.txt', crlf);
   f.run('read-tree', 'HEAD');
   assert.equal(f.run('status', '--porcelain'), '');
-  await f.check('dirty_tree_line_endings');
+  await f.check('dirty_tree_line_endings', 'fixed');
   f.write('sub/a.txt', lf);
-  await f.check();
+  await f.check('admitted', 'fixed');
 });
 
 test('the committed blob must still hash to its recorded name', async (t) => {
