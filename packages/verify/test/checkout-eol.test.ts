@@ -2,6 +2,7 @@
 // come from the verifier. Both Git config files, hook and filter belong to this test.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -128,7 +129,12 @@ async function fixture(t: TestContext, baseFiles: Record<string, string> = files
     collect('.git/info');
     for (const file of ['.git/config', '.git/index', '.git/HEAD'])
       contents.set(file, readFileSync(path(file)));
-    return contents;
+    const metadata = ['.git/config', '.git/index'].map((name) =>
+      createHash('sha256')
+        .update(readFileSync(path(name)))
+        .digest('hex'),
+    );
+    return { contents, metadata, listing: readdirSync(path('.git'), { recursive: true }).sort() };
   }
   return {
     root,
@@ -176,6 +182,15 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   await f.twin('zero.auto', 'x\0\r\n');
   await f.twin('unmarked', 'first\r\nSECOND\r\n', 'dirty_tree');
   await f.twin('unmarked', 'first \r\nsecond\r\n', 'dirty_tree');
+  await f.twin('unmarked', 'first\rsecond\r\n', 'dirty_tree');
+  await f.twin('unmarked', 'first\r\nsecond', 'dirty_tree');
+  f.write('bytes.bin', crlf);
+  f.write('unmarked', crlf + 'edit');
+  await f.check('dirty_tree');
+  f.write('unmarked', crlf);
+  await f.check('dirty_tree_line_endings');
+  f.write('bytes.bin', lf);
+  await f.check();
   await f.twin('zero.auto', 'y\0\n', 'dirty_tree');
   f.write('extra', 'stray');
   await f.check('dirty_tree');
@@ -210,6 +225,7 @@ test('text follows core.eol while unmarked files, input and live attributes cann
   writeFileSync(f.global, '[core]\n autocrlf = false\n eol = crlf\n');
   f.clone('core.autocrlf=false');
   assert.equal(f.read('file.plain'), crlf);
+  assert.equal(f.read('alpha.auto'), crlf);
   assert.equal(f.read('unmarked'), lf);
   await f.check();
   await f.twin('unmarked', crlf);
@@ -241,6 +257,10 @@ test('repository true overrides global false in a real clone', async (t) => {
   writeFileSync(f.global, '[core]\n autocrlf = false\n');
   f.clone('core.autocrlf=true');
   assert.equal(f.read('unmarked'), crlf);
+  await f.check();
+  f.run('config', 'core.autocrlf', 'false');
+  await f.check('dirty_tree_line_endings');
+  f.run('config', 'core.autocrlf', 'true');
   await f.check();
 });
 

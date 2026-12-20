@@ -221,6 +221,11 @@ test('a step that renames an ignored variant of a tracked file invalidates the t
 
 test('a step that changes only a forbidden line ending invalidates its tree', async (t) => {
   const world = await executionWorld(t);
+  const { toy } = world.world;
+  toy.run('config', 'core.autocrlf', 'true');
+  unlinkSync(join(toy.repository, 'docs/toy.md'));
+  toy.run('checkout', '--', 'docs/toy.md');
+  assert.match(toy.run('ls-files', '--eol', '--', 'docs/toy.md'), /^i\/lf\s+w\/crlf/u);
   const run = executed(
     await executePlan(
       world.input({
@@ -228,8 +233,8 @@ test('a step that changes only a forbidden line ending invalidates its tree', as
         build: ends(0, undefined, (checkout) => {
           const path = join(checkout, 'docs/toy.md');
           const bytes = readFileSync(path, 'utf8');
-          assert.ok(bytes.startsWith('# Toy\n'));
-          writeFileSync(path, bytes.replace('\n', '\r\n'));
+          assert.ok(bytes.startsWith('# Toy\r\n'));
+          writeFileSync(path, bytes.replace('\r\n', '\n'));
         }),
       }),
     ),

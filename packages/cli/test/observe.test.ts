@@ -799,6 +799,15 @@ test('verify results are read, bound to their delivery, and a foreign or partial
     [event.context.delivery, event.payload.candidate, event.payload.complete, event.payload.status],
     ['TOY.1', project.merged, false, 'blocked'],
   );
+  const timing = journal.entries
+    .map(({ event }) => event)
+    .filter(
+      (event) => event.source.adapter === 'verify-timing' && event.source.formatVersion === '2',
+    );
+  assert.deepEqual(timing.map((event) => event.kind === 'time_span' && event.payload.edge).sort(), [
+    'end',
+    'start',
+  ]);
   // The passed result of its merged head is journaled with TOY.1.
   assert.equal((toy!.coverage.sources as Record<string, boolean>)['verify-result'], true);
   const verifyGaps = report.gaps.filter((gap) => gap.adapter === 'verify-result');

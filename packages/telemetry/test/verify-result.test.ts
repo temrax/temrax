@@ -360,9 +360,33 @@ test('version 2 preserves a blocked checkout and its timing without exporting th
     JSON.stringify(event),
   );
   assert.equal(event.source.formatVersion, '2');
+  assert.equal(event.source.adapterVersion, 3);
+  assert.equal(event.payload.candidate, blocked.candidate);
+  assert.equal(event.occurredAt, blocked.timing.endedAt);
+  assert.equal(event.payload.run, sha256('verify-run\n' + blocked.run));
+  for (const data of [
+    blocked,
+    { ...blocked, base: 'b'.repeat(40) },
+    { ...blocked, tree: 'c'.repeat(40) },
+  ]) {
+    const raw = JSON.stringify(data);
+    const [observed] = eventsOf(read(raw));
+    assert.equal(
+      observed?.eventId,
+      sha256('verify-result\n' + sha256(raw) + '\nverification_outcome\noutcome'),
+    );
+  }
   assert.equal(event.payload.status, 'blocked');
   assert.equal(event.payload.complete, false);
   assert.equal(event.payload.gateValid, false);
   assert.ok(!JSON.stringify(events).includes('dirty_tree'));
-  assert.equal(eventsOf(timing(blocked)).length, 2);
+  assert.deepEqual(
+    eventsOf(timing(blocked)).map(
+      (entry) => entry.kind === 'time_span' && [entry.payload.edge, entry.occurredAt],
+    ),
+    [
+      ['start', blocked.timing.startedAt],
+      ['end', blocked.timing.endedAt],
+    ],
+  );
 });

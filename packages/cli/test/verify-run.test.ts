@@ -129,7 +129,10 @@ test('a run under an approval the store does not hold is blocked and recorded; r
   );
   assert.equal(ran.counts.obligations, 0);
   const result = parseVerifyResult(readFileSync(ran.resultFile, 'utf8'));
-  assert.deepEqual([result.plan.bound, result.gateValid], [false, false]);
+  assert.deepEqual(
+    [result.plan.bound, result.gateValid, result.schemaVersion, result.reason],
+    [false, false, 1, 'unbound_plan'],
+  );
   // Nothing ran: the repository's journal folder holds no run.
   const [folder, ...others] = readdirSync(join(world.state, 'journal'));
   assert.deepEqual(others, []);
@@ -174,16 +177,27 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     evidence: { verify: { effectLevel: 'required' } },
   });
   const clone = join(world.root, 'converted');
+  const system = join(world.root, 'system.gitconfig');
+  writeFileSync(system, '[core]\n autocrlf = true\n');
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_SYSTEM = system;
+  process.env.GIT_CONFIG_GLOBAL = join(world.root, 'no-global');
   const git = (...args: string[]) =>
     execFileSync(gitPath(), args, {
       encoding: 'utf8',
-      env: {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-      },
     }).trim();
-  git('clone', '--quiet', '--no-local', '--config', 'core.autocrlf=true', world.repository, clone);
+  git('clone', '--quiet', '--no-local', world.repository, clone);
+  assert.match(
+    git('-C', clone, 'config', '--show-scope', '--get', 'core.autocrlf'),
+    /^system\s+true$/u,
+  );
   assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), world.candidate);
   assert.equal(git('-C', clone, 'status', '--porcelain'), '');
   assert.match(git('-C', clone, 'ls-files', '--eol', '--', 'test/a.test.mjs'), /^i\/lf\s+w\/crlf/u);
@@ -217,11 +231,14 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
   assert.equal(parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).verdict, 'passed');
   assert.equal(git('-C', clone, 'status', '--porcelain'), '');
   for (const [changed, reason] of [
+    [checkedOut, 'dirty_tree_line_endings'],
     [checkedOut.replace('\r\n', '\n'), 'dirty_tree_line_endings'],
     ['// changed\r\n' + checkedOut, 'dirty_tree'],
   ] as const) {
-    writeFileSync(file, changed);
+    if (changed === checkedOut) git('-C', clone, 'config', 'core.autocrlf', 'false');
+    else writeFileSync(file, changed);
     assert.equal(await verify(), EXIT.domainBlocked);
+    if (changed === checkedOut) git('-C', clone, 'config', '--unset', 'core.autocrlf');
     const refused = world.line();
     const saved = parseVerifyResult(readFileSync(refused.resultFile, 'utf8'));
     assert.deepEqual(
@@ -293,13 +310,14 @@ test('two first runs keep a new Node project clean and foreign files still block
     const answer = w.line();
     assert.deepEqual(answer.admission, { outcome: 'refused', reason: 'dirty_tree' });
     assert.equal(answer.reason, 'dirty_tree');
+    assert.doesNotMatch(JSON.stringify(answer), /git clone -c core\.autocrlf=false/u);
     assert.equal(answer.stopped, 'admission');
     assert.deepEqual(answer.obligations, []);
     assert.equal(answer.green, null);
     const saved = parseVerifyResult(readFileSync(answer.resultFile, 'utf8'));
     assert.deepEqual(
-      [saved.verdict, saved.reason, saved.plan.bound, saved.gateValid],
-      ['blocked', 'dirty_tree', false, false],
+      [saved.verdict, saved.reason, saved.plan.bound, saved.gateValid, saved.schemaVersion],
+      ['blocked', 'dirty_tree', false, false, 2],
     );
     assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
     assert.equal(status(), '?? ' + path);

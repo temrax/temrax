@@ -110,7 +110,12 @@ test('only the built-in conversion under committed attributes can differ from th
       'admitted',
       (world) => {
         world.toy.run('config', 'core.autocrlf', 'true');
-        world.toy.write({ 'toy/src/beta.ts': crlf('export const beta = 3;\n') });
+        rmSync(join(world.toy.repository, 'toy/src/beta.ts'));
+        world.toy.run('checkout', '--', 'toy/src/beta.ts');
+        assert.match(
+          world.toy.run('ls-files', '--eol', '--', 'toy/src/beta.ts'),
+          /^i\/lf\s+w\/crlf/u,
+        );
       },
     ],
     [
