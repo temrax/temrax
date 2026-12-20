@@ -103,7 +103,7 @@ never read as zero, and nothing else of the result is carried.
 
 ## `verifyResultSource`
 
-Adapter `verify-result`, version 2, format versions `1` and `recorded-1`.
+Adapter `verify-result`, version 3, reads formats `1`, `2` and `recorded-1`.
 
 **Format version `1`** is Temrax's own verify result format (`@temrax/schema/verify-result`), the
 file `temrax verify run` writes. A record with `schemaVersion` 1 is read with `parseVerifyResult`,
@@ -113,7 +113,12 @@ gap `source`/`invalid_record`, and another `schemaVersion` an unknown format ver
 gives one `verification_outcome` at the time the run ended (`timing.endedAt`): the run as
 `SHA-256("verify-run\n" + run)` (the result's run is already a pseudonym), `status` the verdict,
 `complete` whether the run was bound to its approved plan (`plan.bound`), `gateValid` and the
-candidate. Nothing else of the result leaves it: no plan digest, count, tree, base or mode.
+candidate. Journal version 2 also carries the base, tree and mode.
+
+**Format version `2`** holds only a blocked checkout. Its outcome uses journal version 1,
+which accepts the source version `2` and carries the run, status, completion flag, gate
+value, candidate and end time. The frozen journal version 2 permits only sources `1` and
+`recorded-1` for this event. The timing adapter keeps both time edges.
 
 **Format version `recorded-1`** is the recorded verify-result format, the verifier-neutral core of
 the record a verify wrote before Temrax's own verification existed. It has no version field and is

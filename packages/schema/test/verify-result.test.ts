@@ -23,13 +23,18 @@ const variant = (name: string, change: (result: Json) => void) => {
   change(result);
   return json(result);
 };
+const checkout = (reason = 'dirty_tree'): Json => ({
+  ...example('blocked'),
+  schemaVersion: 2,
+  reason,
+});
 const names = ['passed', 'failed', 'blocked'];
 
 test('claim 8: each example reads and an unknown version or another kind is refused', () => {
   for (const name of names) {
     const text = json(example(name));
     assert.deepEqual(parseVerifyResult(text), JSON.parse(text));
-    refused(text.replace('"schemaVersion":1', '"schemaVersion":2'), 'unsupported_version');
+    refused(text.replace('"schemaVersion":1', '"schemaVersion":3'), 'unsupported_version');
     for (const token of ['1.5', '0', '"1"', 'null'])
       refused(text.replace('"schemaVersion":1', '"schemaVersion":' + token), 'invalid_document');
     assert.equal(
@@ -75,6 +80,9 @@ test('T6: the result carries no free text, path or raw identifier', () => {
   ];
   for (const [change, valid] of twins) {
     const text = variant('passed', change);
+    const refusal = checkout();
+    change(refusal);
+    refused(json(refusal), 'invalid_document', String(change));
     if (valid) assert.doesNotThrow(() => parseVerifyResult(text));
     else refused(text, 'invalid_document', String(change));
   }
@@ -168,8 +176,47 @@ test('timing is ordered by instant and object IDs share one format', () => {
     [(r) => (r.counts.obligations = 9007199254740992), false],
   ];
   for (const [change, valid] of twins) {
-    const text = variant('passed', change);
-    if (valid) assert.doesNotThrow(() => parseVerifyResult(text), String(change));
-    else refused(text, 'invalid_document', String(change));
+    const refusal = checkout();
+    change(refusal);
+    for (const text of [variant('passed', change), json(refusal)]) {
+      if (valid) assert.doesNotThrow(() => parseVerifyResult(text), String(change));
+      else refused(text, 'invalid_document', String(change));
+    }
   }
+});
+
+test('only the two unbound checkout refusals have version 2', () => {
+  for (const reason of ['dirty_tree', 'dirty_tree_line_endings']) {
+    const base = checkout(reason);
+    const token = ['sk', 'invented'.repeat(5)].join('-');
+    refused(json({ ...base, note: token }), 'secret_value');
+    refused(json({ ...base, kind: 'other' }), 'invalid_document');
+    for (const field of Object.keys(base)) {
+      const copy: Json = { ...base };
+      delete copy[field];
+      refused(json(copy), 'invalid_document', field);
+    }
+    assert.deepEqual(parseVerifyResult(json(base)), base);
+    assert.equal(
+      parseVerifyResult(json({ ...base, mode: 'required', gateValid: false })).reason,
+      reason,
+    );
+    for (const update of [
+      { schemaVersion: 1 },
+      { verdict: 'failed' },
+      { plan: { ...base.plan, approval: 'c'.repeat(64) } },
+      { plan: { ...base.plan, scaffold: 'e'.repeat(64) } },
+      { reason: 'stale_plan' },
+      { reason: 'other' },
+      { verdict: 'passed' },
+      { gateValid: true },
+      { mode: 'required', gateValid: null },
+      { extra: 0 },
+      { plan: { ...example('blocked').plan, bound: true } },
+      { counts: { ...example('blocked').counts, cases: 1 } },
+      { counts: { ...example('blocked').counts, obligations: 1, blocked: 1 } },
+    ])
+      refused(json({ ...base, ...update }), 'invalid_document');
+  }
+  refused(json({ ...example('passed'), schemaVersion: 2 }), 'invalid_document');
 });

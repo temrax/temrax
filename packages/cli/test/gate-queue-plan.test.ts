@@ -34,9 +34,8 @@ const REPOSITORY = 'toy-owner/toy-repo';
 const WORKFLOW_REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
 
 /**
- * Git without system or global configuration, for V's clones. With the user's configuration Git for
- * Windows converts line ends on checkout (`core.autocrlf`), and verify, which takes the working
- * tree byte for byte, refuses the clone as dirty (`dirty_tree`, run reason `stale_plan`).
+ * Use a fixed checkout for the queue fixture. Real Git line-ending conversions and
+ * conflicting settings are exercised separately by the verification run tests.
  */
 const plainGit = {
   ...Object.fromEntries(

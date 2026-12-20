@@ -539,15 +539,15 @@ function runView(verification: Verification, planned: PlannedChange) {
       verification.admission === null || verification.admission.outcome === 'admitted'
         ? null
         : verification.admission,
-    ...(verification.admission?.outcome === 'refused' &&
-    verification.admission.reason === 'dirty_tree'
+    ...(verification.result.reason === 'dirty_tree_line_endings'
       ? {
-          hint:
-            'Verification needs the committed bytes. If git status is clean, check git ls-files --eol. ' +
-            'For example, i/lf w/crlf means LF in the index and CRLF on disk. ' +
-            'If core.autocrlf caused this, try a fresh git clone -c core.autocrlf=false into another directory.',
+          hint: 'Line endings differ from the committed bytes and the Git checkout rules. Check git ls-files --eol, the committed text and eol attributes, core.autocrlf and core.eol.',
         }
-      : {}),
+      : verification.result.reason === 'dirty_tree'
+        ? {
+            hint: 'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+          }
+        : {}),
     counts: verification.result.counts,
     reuse: run?.outcome === 'executed' ? run.reuse.state : null,
     obligations:

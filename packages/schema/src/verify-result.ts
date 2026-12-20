@@ -1,10 +1,13 @@
 import schemaV1 from '../verify-result-v1.schema.json' with { type: 'json' };
+import schemaV2 from '../verify-result-v2.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
 
 export type VerifyVerdict = 'passed' | 'failed' | 'blocked';
 /** Why a verification run is blocked (REQ-CORE-012); a failed run is always `red_evidence`. */
-export type BlockedReason =
+type TreeReason = 'dirty_tree' | 'dirty_tree_line_endings';
+export type BlockedReason = TreeReason | PreviousReason;
+type PreviousReason =
   | 'unbound_plan'
   | 'stale_plan'
   | 'uncovered'
@@ -34,7 +37,6 @@ export interface PlanReference {
   readonly bound: boolean;
 }
 interface VerifyResultBase {
-  readonly schemaVersion: 1;
   readonly kind: 'verify-result';
   /** SHA-256 pseudonym of the run ID; the run ID itself never leaves verify. */
   readonly run: string;
@@ -47,11 +49,20 @@ interface VerifyResultBase {
   readonly counts: VerifyCounts;
   readonly plan: PlanReference;
 }
-/** The verify result format, version 1: what telemetry reads of a verification outcome. */
-export type VerifyResult =
+type PreviousResult =
   | (VerifyResultBase & { readonly verdict: 'passed'; readonly reason: null })
   | (VerifyResultBase & { readonly verdict: 'failed'; readonly reason: 'red_evidence' })
-  | (VerifyResultBase & { readonly verdict: 'blocked'; readonly reason: BlockedReason });
+  | (VerifyResultBase & { readonly verdict: 'blocked'; readonly reason: PreviousReason });
+
+/** Version 2 is reserved for a working tree that blocked admission. */
+export type VerifyResult =
+  | (PreviousResult & { readonly schemaVersion: 1 })
+  | (VerifyResultBase & {
+      readonly schemaVersion: 2;
+      readonly verdict: 'blocked';
+      readonly reason: TreeReason;
+      readonly gateValid: false | null;
+    });
 export type VerifyResultRefusalCode =
   'invalid_json' | 'invalid_document' | 'unsupported_version' | 'secret_value';
 
@@ -66,6 +77,7 @@ export class VerifyResultRefusal extends Error {
 }
 
 const matchesV1 = compileResultSchema(schemaV1);
+const matchesV2 = compileResultSchema(schemaV2);
 /** At most 64 KiB of UTF-8, checked on the encoded bytes before decoding. */
 const maximumResultBytes = 64 * 1024;
 const refuse = (code: VerifyResultRefusalCode) => new VerifyResultRefusal(code);
@@ -83,6 +95,8 @@ const sum = (values: readonly number[]) =>
 
 function checkSemantics(result: VerifyResult): void {
   const { counts, plan, timing } = result;
+  if (result.schemaVersion === 2)
+    invalidUnless(result.gateValid === (result.mode === 'required' ? false : null));
   invalidUnless(isUtcTimestamp(timing.startedAt) && isUtcTimestamp(timing.endedAt));
   invalidUnless(instant(timing.startedAt) <= instant(timing.endedAt));
   invalidUnless(
@@ -119,8 +133,9 @@ export function parseVerifyResult(text: string): VerifyResult {
   if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumResultBytes)
     throw new VerifyResultRefusal('invalid_document');
   const document = decodeJsonText(text, maximumResultBytes, refuse);
-  readSchemaVersion(document, [1], refuse);
-  invalidUnless(isRecord(document) && document.kind === 'verify-result' && matchesV1(document));
+  const version = readSchemaVersion(document, [1, 2], refuse);
+  const matches = version === 1 ? matchesV1 : matchesV2;
+  invalidUnless(isRecord(document) && document.kind === 'verify-result' && matches(document));
   const result: VerifyResult = JSON.parse(text);
   checkSemantics(result);
   return result;

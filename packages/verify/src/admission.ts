@@ -20,7 +20,7 @@ import {
   hasGitlink,
   hasLine,
   isAncestor,
-  isWorkingTreeClean,
+  workingTreeDifference,
   resolveCommit,
   treeOf,
   untrustedConfigurationKeys,
@@ -80,6 +80,7 @@ export type Admission =
       | 'unresolvable_source'
       | 'unsupported_submodule'
       | 'dirty_tree'
+      | 'dirty_tree_line_endings'
       | 'base_not_ancestor'
       | 'untrusted_configuration'
       | 'selection_unknown'
@@ -125,8 +126,8 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
   if (await hasGitlink(candidate, head))
     return { outcome: 'refused', reason: 'unsupported_submodule' };
-  if (!(await isWorkingTreeClean(candidate, head)))
-    return { outcome: 'refused', reason: 'dirty_tree' };
+  const difference = await workingTreeDifference(candidate, head);
+  if (difference !== null) return { outcome: 'refused', reason: difference };
   if (!(await isAncestor(candidate, base, head)))
     return { outcome: 'refused', reason: 'base_not_ancestor' };
   // The plan and the approval ref must come from the base's configuration, not the candidate's.

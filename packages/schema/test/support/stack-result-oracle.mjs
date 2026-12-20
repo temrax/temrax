@@ -4466,7 +4466,26 @@ for (const t of [
   '1.00000000000000000001',
 ])
   V(`version: token ${t} is invalid`, vRes(t), INV);
-for (const t of ['2', '2.0', '20e-1', '1e400', '99999999999999999999'])
+// Format 2 can only describe an unbound checkout refusal.
+for (const token of ['2', '2.0', '20e-1']) {
+  V('version: ' + token + ' with a passing result', vRes(token), INV);
+  for (const reason of ['dirty_tree', 'dirty_tree_line_endings']) {
+    const refusal = {
+      ...RES(),
+      verdict: 'blocked',
+      reason,
+      gateValid: null,
+      counts: ZERO(),
+      plan: UNBOUND(),
+    };
+    V(
+      'version: ' + token + ' permits ' + reason,
+      jtext({ ...refusal, schemaVersion: raw(token) }),
+      ACC,
+    );
+  }
+}
+for (const t of ['3', '3.0', '30e-1', '1e400', '99999999999999999999'])
   V(`version: token ${t} is unsupported`, vRes(t), UNS);
 V('version: absent', jtext(omit(RES(), 'schemaVersion')), INV);
 V(
@@ -4475,18 +4494,18 @@ V(
   INV,
 );
 V(
-  'version: 2 before a wrong kind',
+  'version: 3 before a wrong kind',
   res((o) => {
-    o.schemaVersion = 2;
+    o.schemaVersion = 3;
     o.kind = 'verify-record';
   }),
   UNS,
 );
-V('version: 2 before missing fields', jtext({ schemaVersion: 2, kind: 'verify-result' }), UNS);
+V('version: 3 before missing fields', jtext({ schemaVersion: 3, kind: 'verify-result' }), UNS);
 V(
-  'version: 2 before a broken rule',
+  'version: 3 before a broken rule',
   res((o) => {
-    o.schemaVersion = 2;
+    o.schemaVersion = 3;
     o.counts.passed = 9;
   }),
   UNS,

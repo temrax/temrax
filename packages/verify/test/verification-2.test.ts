@@ -161,3 +161,49 @@ test('a store that refuses the green record or the result leaves no green eviden
     assert.equal((await recorded(world, verification)).verdict, 'blocked', kind);
   }
 });
+
+test('a stale plan and an unrelated base still record stale_plan before dispatch', async (t) => {
+  const world = await verificationWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const approval = await world.approveCounted(answer);
+  const { toy, ancestor } = world.world;
+  toy.commit({ 'new.txt': 'new path\n' });
+  for (const reason of ['stale_plan', 'base_not_ancestor']) {
+    if (reason === 'base_not_ancestor') toy.run('checkout', '--quiet', '--detach', ancestor);
+    const result = await world.verify(answer, approval.digest, passing());
+    assert.ok(result.admission?.outcome === 'refused' && result.admission.reason === reason);
+    assert.equal(result.result.reason, 'stale_plan');
+    assert.equal(result.result.schemaVersion, 1);
+    assert.equal(result.green, null);
+    assert.equal(result.execution, null);
+  }
+});
+
+test('an unknown approval and a tree dirtied after admission keep their original result kinds', async (t) => {
+  const world = await verificationWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const approval = await world.approveCounted(answer);
+  const unknown = await world.verify(answer, 'e'.repeat(64), passing());
+  assert.deepEqual([unknown.result.schemaVersion, unknown.result.reason], [1, 'unbound_plan']);
+  const { admission: _a, ...input } = world.input(passing(), { run: newRun() });
+  const { inventory: _i, ...admission } = world.world.admission({ approval: approval.digest });
+  const result = await runVerification({
+    admission,
+    inventory: answer,
+    execution: {
+      ...input,
+      // Obligations are handed to execution only once the approval has been checked.
+      get obligations() {
+        world.world.toy.write({ 'toy/src/alpha.ts': 'changed\n' });
+        return world.obligations();
+      },
+    },
+  });
+  assert.equal(result.admission?.outcome, 'admitted');
+  assert.deepEqual(result.execution, { outcome: 'refused', reason: 'tree_changed' });
+  assert.deepEqual(
+    [result.result.schemaVersion, result.result.reason, result.green],
+    [1, 'stale_plan', null],
+  );
+  assert.equal(world.witnessed.length, 0);
+});

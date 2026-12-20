@@ -2,7 +2,16 @@
 // crashes, a changed tree, stale outputs of an earlier attempt, the start journalled whole and the
 // jobs the slot API stopped. Fixtures: support/execution-cases.ts.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { temporaryFolder } from './support/world.ts';
+import {
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan, loadJournal, readExecutionRecord } from '../src/index.ts';
@@ -210,4 +219,77 @@ test('a step that renames an ignored variant of a tracked file invalidates the t
   const build = result(run, world, 'build');
   assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
   assert.equal(run.reason, 'stale_plan');
+});
+
+test('a step that changes only a forbidden line ending invalidates its tree', async (t) => {
+  const world = await executionWorld(t);
+  const { toy } = world.world;
+  toy.run('config', 'core.autocrlf', 'true');
+  unlinkSync(join(toy.repository, 'docs/toy.md'));
+  toy.run('checkout', '--', 'docs/toy.md');
+  assert.match(toy.run('ls-files', '--eol', '--', 'docs/toy.md'), /^i\/lf\s+w\/crlf/u);
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (checkout) => {
+          const path = join(checkout, 'docs/toy.md');
+          const bytes = readFileSync(path, 'utf8');
+          assert.ok(bytes.startsWith('# Toy\r\n'));
+          writeFileSync(path, bytes.replace('\r\n', '\n'));
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+  assert.equal(run.verdict, 'blocked');
+  assert.equal(run.reason, 'stale_plan');
+  assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+});
+
+test('a step in an autocrlf clone may restore blob bytes but cannot change the content or mix endings', async (t) => {
+  const root = temporaryFolder(t, 'execution-crlf');
+  const system = join(root, 'system');
+  writeFileSync(system, '[core]\n autocrlf = true\n');
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_SYSTEM = system;
+  process.env.GIT_CONFIG_GLOBAL = join(root, 'global');
+  for (const edit of ['none', 'restore', 'content', 'mixed']) {
+    const world = await executionWorld(t, { externalReports: true });
+    const { toy } = world.world;
+    const repository = join(root, edit);
+    execFileSync(toy.git, ['clone', '--quiet', '--no-local', toy.repository, repository]);
+    const path = join(repository, 'docs/toy.md');
+    const before = readFileSync(path, 'utf8');
+    assert.ok(before.startsWith('# Toy\r\n'));
+    const input = world.input(
+      {
+        ...allGreen,
+        build: ends(0, undefined, () => {
+          if (edit === 'restore') writeFileSync(path, before.replaceAll('\r\n', '\n'));
+          if (edit === 'content') writeFileSync(path, before.replace('Toy', 'New'));
+          if (edit === 'mixed') writeFileSync(path, before.replace('\r\n', '\n'));
+        }),
+      },
+      { checkout: { git: toy.git, repository } },
+    );
+    const run = executed(await executePlan(input));
+    if (edit === 'none' || edit === 'restore') {
+      assert.equal(run.verdict, 'passed', edit);
+      continue;
+    }
+    const build = result(run, world, 'build');
+    assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+    assert.equal(run.verdict, 'blocked');
+    assert.equal(run.reason, 'stale_plan');
+    assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+  }
 });

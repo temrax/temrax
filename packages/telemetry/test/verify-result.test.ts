@@ -1,6 +1,7 @@
 // The verify-result source against its recorded examples (Temrax's verify result format version 1
 // and the earlier recorded format): claim 8 at the telemetry boundary and the closed reading of each.
 import assert from 'node:assert/strict';
+import { readObserverEvent, ObserverEventRefusal } from '@temrax/schema/observer-event';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource, verifyTimingSource } from '../src/index.ts';
@@ -166,8 +167,8 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
   assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 1 })), [
     gap('source', 'invalid_record', '1'),
   ]);
-  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 2 })), [
-    gap('source', 'unknown_format_version', '2'),
+  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 3 })), [
+    gap('source', 'unknown_format_version', '3'),
   ]);
 });
 
@@ -321,8 +322,8 @@ test('claim 8 for version 1: foreign, partial and invalid files are gaps, never 
   // Partial files: cut anywhere, the text is no JSON object, so not even its version is known.
   for (const partial of [text.slice(0, text.length - 2), text.slice(0, text.indexOf('"counts"'))])
     assert.deepEqual(gapsOf(read(partial)), [gap('source', 'invalid_record', null)]);
-  assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 2)))), [
-    gap('source', 'unknown_format_version', '2'),
+  assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 3)))), [
+    gap('source', 'unknown_format_version', '3'),
   ]);
 });
 
@@ -332,4 +333,85 @@ test('an unbound delivery cannot become an invented verification attribution', (
     context: {},
   });
   assert.deepEqual(gapsOf(lines), [gap('attribution', 'missing_source', '1')]);
+});
+
+test('version 2 preserves a blocked checkout and its timing without exporting the reason', () => {
+  const blocked = liveTwin((record) => {
+    record.schemaVersion = 2;
+    record.reason = 'dirty_tree';
+    record.verdict = 'blocked';
+    record.mode = 'required';
+    record.gateValid = false;
+    record.plan = { ...record.plan, scaffold: null, approval: null, bound: false };
+    record.counts = {
+      obligations: 0,
+      fresh: 0,
+      reused: 0,
+      passed: 0,
+      failed: 0,
+      blocked: 0,
+      cases: null,
+    };
+  });
+  assert.deepEqual(gapsOf(read({ ...blocked, reason: 'other' })), [
+    gap('source', 'invalid_record', '2'),
+  ]);
+  assert.deepEqual(
+    gapsOf(
+      readTelemetryRecord(verifyResultSource, recordOf(blocked), { ...telemetry, context: {} }),
+    ),
+    [gap('attribution', 'missing_source', '2')],
+  );
+  const events = eventsOf(read(blocked));
+  assert.equal(events.length, 1);
+  const event = events[0]!;
+  assert.ok(
+    event.schemaVersion === 1 && event.kind === 'verification_outcome',
+    JSON.stringify(event),
+  );
+  assert.equal(event.source.formatVersion, '2');
+  assert.equal(event.context.delivery, bound.context.delivery);
+  const [previous] = eventsOf(read(fixtureObject(live)));
+  assert.ok(previous?.kind === 'verification_outcome' && previous.schemaVersion === 2);
+  assert.throws(
+    () =>
+      readObserverEvent(
+        JSON.stringify({ ...previous, source: { ...previous.source, formatVersion: '2' } }),
+      ),
+    (error) => error instanceof ObserverEventRefusal && error.code === 'invalid_document',
+  );
+  assert.equal(event.source.adapterVersion, 3);
+  assert.equal(event.payload.candidate, blocked.candidate);
+  assert.equal(event.occurredAt, blocked.timing.endedAt);
+  assert.equal(event.payload.run, sha256('verify-run\n' + blocked.run));
+  for (const data of [
+    blocked,
+    { ...blocked, base: 'b'.repeat(40) },
+    { ...blocked, tree: 'c'.repeat(40) },
+  ]) {
+    const raw = JSON.stringify(data);
+    const [observed] = eventsOf(read(raw));
+    assert.equal(
+      observed?.eventId,
+      sha256('verify-result\n' + sha256(raw) + '\nverification_outcome\noutcome'),
+    );
+  }
+  for (const entry of eventsOf(timing(blocked))) {
+    assert.ok(entry.kind === 'time_span');
+    assert.equal(entry.payload.span, event.payload.run);
+    assert.equal(entry.context.delivery, bound.context.delivery);
+  }
+  assert.equal(event.payload.status, 'blocked');
+  assert.equal(event.payload.complete, false);
+  assert.equal(event.payload.gateValid, false);
+  assert.ok(!JSON.stringify(events).includes('dirty_tree'));
+  assert.deepEqual(
+    eventsOf(timing(blocked)).map(
+      (entry) => entry.kind === 'time_span' && [entry.payload.edge, entry.occurredAt],
+    ),
+    [
+      ['start', blocked.timing.startedAt],
+      ['end', blocked.timing.endedAt],
+    ],
+  );
 });

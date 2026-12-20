@@ -68,18 +68,19 @@ export interface Verification {
   readonly stopped: VerificationStage | null;
 }
 
-const staleReasons: ReadonlySet<string> = new Set([
-  'stale_plan',
-  'dirty_tree',
-  'base_not_ancestor',
-]);
+const staleReasons: ReadonlySet<string> = new Set(['stale_plan', 'base_not_ancestor']);
 const refusals = [VerifyRefusal, ConfigRefusal, JournalRefusal, EvidenceRefusal];
 type Refusal = InstanceType<(typeof refusals)[number]>;
 const isRefusal = (error: unknown): error is Refusal =>
   refusals.some((kind) => error instanceof kind);
 
 function admissionReason(admission: Exclude<Admission, { outcome: 'admitted' }>): BlockedReason {
-  if (admission.reason === 'selection_unknown') return 'selection_unknown';
+  if (
+    admission.reason === 'dirty_tree' ||
+    admission.reason === 'dirty_tree_line_endings' ||
+    admission.reason === 'selection_unknown'
+  )
+    return admission.reason;
   return staleReasons.has(admission.reason) ? 'stale_plan' : 'unbound_plan';
 }
 function executionReason(run: Extract<ExecutionRun, { outcome: 'refused' }>): BlockedReason {
@@ -248,7 +249,8 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     const passed = counted.filter((result) => result.outcome === 'passed').length;
     const failed = counted.filter((result) => result.outcome === 'failed').length;
     const result = checkedResult({
-      schemaVersion: 1,
+      schemaVersion:
+        outcome.reason === 'dirty_tree' || outcome.reason === 'dirty_tree_line_endings' ? 2 : 1,
       kind: 'verify-result',
       run: sha256(execution.run),
       verdict: outcome.verdict,

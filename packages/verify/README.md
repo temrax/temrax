@@ -269,12 +269,20 @@ twice, an entry whose object is not itself a blob (Git's listing names the type 
 forged tree can point a file entry at a tag), or a ref name Git refuses is `approval_store_broken`.
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
-of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
+of plumbing subcommands, without hooks, a file-system monitor,
 replace objects, grafts, commit-graph files, lazy fetch or any transport, with literal pathspecs,
 and with `core.ignorecase` false on every platform; the hooks folder and the graft file it names
 lie below this module's own file, so they can never exist. The approval commits name an invented
 identity and are not signed. A file read at a commit must be a blob object itself, never a tag that
 leads to one.
+
+Only a read-only Git config query can see system and user settings. It selects the last
+value for each of `core.autocrlf` and `core.eol` in Git scope order. When raw bytes differ,
+a private index reads the commit and its attributes. Git writes the expected bytes to
+temporary files with `checkout-index --temp`. No live attributes, configured drivers,
+working-tree encodings or ident expansion participate. A diagnostic comparison treats
+CRLF and LF alike only to classify a refusal. A lone CR or missing newline counts as
+a content change.
 
 ## Contract store (REQ-GATE-016, REQ-PROD-016)
 
@@ -326,9 +334,11 @@ decides:
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
    counts as changed), a link that is not a link to the same target, a file that is not a regular
-   file with exactly the bytes of its blob (Git hashes it without any conversion: no attribute,
-   line-end, encoding or filter applies, so a checkout that converts line ends is not the bound
-   tree) or, except on Windows, which records none, whose owner executable bit differs from its mode
+   file containing its blob bytes or exactly Git's built-in checkout line endings for that path.
+   Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
+   core.eol settings. A remaining difference confined to line endings has its own reason,
+   `dirty_tree_line_endings`. Filter programs never run. A file also counts as changed when,
+   except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
@@ -626,13 +636,14 @@ Missing current inventory, failed tests and incomplete receipts still prevent a 
 cases, admits the plan with the current inventory and executes its obligations. A passed
 run yields a green record and the verify
 result. A configuration that cannot be read blocks as `required` (`unbound_plan`); a missing
-inventory blocks `inventory_missing`; admission refusals block `stale_plan` (a stale plan, a dirty
-tree, a base that is no ancestor), `selection_unknown` or `unbound_plan` (anything else, and a
+inventory blocks `inventory_missing`. Admission preserves `dirty_tree`, `dirty_tree_line_endings`
+and `selection_unknown`. It records `stale_plan` for a stale plan or a base that is no
+ancestor. Other admission failures give `unbound_plan` (including a
 refusal thrown while admitting); an execution that refuses blocks `stale_plan` or `unbound_plan`,
 and a refusal thrown while executing `interrupted`. Anything else thrown is a fault of the caller
 and propagates.
 
-The verify result (format version 1, `@temrax/schema/verify-result`) is read back through its
+The verify result (version 2 for either dirty tree reason, otherwise version 1, `@temrax/schema/verify-result`) is read back through its
 reader and put into the evidence store in every case (`recorded`). Its counts leave known-failing
 obligations out; `not_run` counts as blocked. Observing and required are the same run with the
 same verdict, reason, counts and dispatches: `observing` records `gateValid` `null` and never

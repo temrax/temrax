@@ -103,6 +103,7 @@ export interface PlanOptions {
 }
 
 export interface WorldOptions {
+  readonly baseFiles?: Readonly<Record<string, string>>;
   readonly unknownPolicy?: 'broad' | 'block';
   readonly unknown?: readonly string[];
   readonly contract?: ContractHead;
@@ -136,10 +137,10 @@ export async function toyWorld(
   context: TestContext,
   options: WorldOptions = {},
 ): Promise<ToyWorld> {
-  const toy = toyRepository(
-    context,
-    toyFiles(options.unknownPolicy ?? 'broad', options.verify, options.configuration),
-  );
+  const toy = toyRepository(context, {
+    ...toyFiles(options.unknownPolicy ?? 'broad', options.verify, options.configuration),
+    ...options.baseFiles,
+  });
   const ancestor = toy.run('rev-parse', 'HEAD');
   const base = toy.commit({ 'toy/src/beta.ts': 'export const beta = 3;\n' }, 'Toy base');
   const head = toy.commit(

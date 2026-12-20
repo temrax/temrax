@@ -121,6 +121,7 @@ for (const client of clients) {
     assert.equal(changed.green, null);
     assert.equal(changed.admission?.outcome, 'refused');
     assert.equal(changed.admission.reason, 'stale_plan');
+    assert.equal(changed.result.schemaVersion, 1);
     assert.ok(changed.admission.fields.includes('contract'));
     assert.deepEqual(
       {
