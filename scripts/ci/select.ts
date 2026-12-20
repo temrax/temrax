@@ -133,6 +133,7 @@ const KEEPER = 'scripts/keeper-runtime.ts';
 
 /** Files outside the packages that a job of ci.yml runs directly. */
 export const JOB_INPUTS: readonly { readonly paths: string; readonly jobs: Obligation[] }[] = [
+  { paths: 'scripts/release.ts', jobs: ['static'] },
   { paths: '.github/python/requirements.txt', jobs: ['synthetic-suite'] },
   { paths: KEEPER, jobs: ['windows-test-part', 'windows-proof'] },
   { paths: 'scripts/windows-proof/', jobs: ['windows-proof'] },
