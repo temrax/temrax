@@ -9,6 +9,60 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.4
+
+Use `temrax --version` to check which version you are running. If you mistype
+a command, the CLI points you to `temrax --help`. On Windows, a file with both
+LF and CRLF can now pass verification when Git would commit the same content.
+[PR 453](https://github.com/temrax/temrax/pull/453) and
+[PR 454](https://github.com/temrax/temrax/pull/454) are the only product
+changes since [0.10.3](#0103).
+
+### Packages
+
+The same 25 packages move to 0.10.4 together. No external dependency changes.
+
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| `temrax --version` and `temrax -v` print the installed package version on one line and exit 0. | Mechanics | [CLI tests](packages/cli/test/commands.test.ts) and [packed installation](test/packed-install.test.mjs) |
+| A tracked file passes the content check if its bytes match the committed blob directly or after Git's built-in check-in conversion. For mixed LF and CRLF, the result depends on the commit's `text` and `eol` attributes and the effective `core.autocrlf` and `core.eol` settings. | Mechanics | [Checkout tests](packages/verify/test/checkout-eol.test.ts) and [delivery results](packages/cli/test/verify-run.test.ts) |
+| Stop on a refusal. Inspect the differences before retrying and keep the project's protections in place. | Text rule | [First pull request](README.md#first-pull-request) |
+
+### Non-promises
+
+Mixed endings can still fail. A remaining LF versus CRLF difference gives
+`dirty_tree_line_endings`. An edit, a lone CR, a missing final newline, a
+staged change or an untracked file gives `dirty_tree`. Live attributes,
+external filters, encoding changes and ident expansion cannot authorize a
+different file.
+
+### Qualified environments
+
+- Node.js 24.x from 24.12.0 and 26.x remain supported. The
+  [PR workflow](.github/workflows/release-candidate.yml) builds a
+  disposable version (`<run ID>.0.0`). Only the candidate and final tag
+  runs provide release evidence for 0.10.4. Both require the packed suite
+  and the [Windows install check](docs/delivery/releasing.md#windows-install-proof)
+  on each Node line.
+- Process evidence covers Windows 11 and Server 2025 x64, Linux x64 in CI
+  and WSL2 x64 with Windows interop disabled. The [hosted macOS checks](https://github.com/temrax/temrax/actions/runs/50499293024)
+  used 0.10.0 with administrator rights, system integrity protection disabled
+  and no quarantine attribute on the keeper.
+
+### Gaps
+
+- Client trials on 0.10.4 are pending. The checkout tests cover verification
+  only. A first delivery with a desktop client still needs a trial.
+- Neither macOS architecture is qualified. Apple Silicon is the target.
+  Intel remains best effort. Quarantine handling and the visible background
+  notice on a protected desktop remain untested.
+- The [other platform, team and review gaps](docs/delivery/gaps.md) still
+  apply. The two hand-published macOS packages at 0.10.0 lack provenance.
+  Both have trusted publisher records from 0.10.1 through 0.10.3.
+
 ## 0.10.3
 
 On Windows, `temrax deliver` could report `dirty_tree` in a clean checkout

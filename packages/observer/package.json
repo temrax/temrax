@@ -1,6 +1,6 @@
 {
   "name": "@temrax/observer",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -21,9 +21,9 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.3",
-    "@temrax/pricing": "workspace:0.10.3",
-    "@temrax/schema": "workspace:0.10.3"
+    "@temrax/core": "workspace:0.10.4",
+    "@temrax/pricing": "workspace:0.10.4",
+    "@temrax/schema": "workspace:0.10.4"
   },
   "publishConfig": {
     "access": "public",
