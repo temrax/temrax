@@ -20,6 +20,7 @@ import { EXIT } from '../src/outcome.ts';
 import { configOf } from '../../gate/test/support/world.ts';
 import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
 import type { GateWorld } from './support/gate-world.ts';
+import { workPair } from '../../supervisor/test/support/work-root.ts';
 import { gitPath } from './support/world.ts';
 
 const config = configOf({ gateEffect: 'required' });
@@ -81,6 +82,25 @@ test('a run fetches exactly the published refs and the projection reads them as 
   assert.deepEqual(checked.status === 'checked' && checked.tips, fetched);
   // Right before a report, the remote tips are listed again: unchanged.
   assert.deepEqual(await listRemoteTips(run, world.bare, refs), fetched);
+});
+
+test('a records fetch needs a checked home even when system temp is usable', async (t) => {
+  const world = await remoteWorld(t);
+  const accepted = runRepository(world);
+  const refused = runRepository(world);
+  await workPair(
+    t,
+    async () => {
+      assert.deepEqual(
+        await fetchPublishedRecords(accepted, world.bare, refs),
+        refs.map((ref) => ({ ref, commit: world.tip(ref) })),
+      );
+    },
+    async () => {
+      await assert.rejects(fetchPublishedRecords(refused, world.bare, refs));
+      assert.equal(git(refused.repository, ['for-each-ref']), '');
+    },
+  );
 });
 
 test('a ref outside the list is never fetched, also one whose name ends like a listed ref', async (t) => {

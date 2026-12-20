@@ -4,7 +4,9 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Result } from '@temrax/schema';
-import { run } from '../src/cli.ts';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { run, USAGE } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
@@ -15,8 +17,116 @@ function lastLine(lines: string[]): Record<string, unknown> {
 
 test('no command prints the usage and exits 0', async (t) => {
   const world = makeWorld(t);
-  assert.equal(await run([], world.host), EXIT.passed);
+  for (const line of [[], ['help'], ['--help']]) {
+    assert.equal(await run(line, world.host), EXIT.passed);
+    assert.equal(world.lines.at(-1), USAGE);
+  }
   assert.match(world.lines[0]!, /^temrax <command>/u);
+});
+
+test('each command describes its own syntax without touching the host', async (t) => {
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  const world = makeWorld(t);
+  const before = world.listing(world.root);
+  process.chdir(world.repository);
+  const examples = {
+    init: '--repository',
+    deliver: 'ready',
+    qa: 'open',
+    route: '--role',
+    doctor: '--git',
+    observe: 'hook',
+    slot: 'run',
+    verify: 'plan',
+    review: 'status',
+    gate: '--pull-request',
+    host: 'mark-personal',
+  };
+  const lines: string[] = [];
+  const names = Array.from(USAGE.matchAll(/^  ([a-z]+) +/gmu), (row) => row[1]);
+  assert.deepEqual(names.sort(), Object.keys(examples).sort());
+  const host = new Proxy(world.host, {
+    get(_target, key) {
+      assert.equal(key, 'write');
+      return (line: string) => lines.push(line);
+    },
+  });
+  for (const [name, example] of Object.entries(examples)) {
+    assert.equal(await run([name, '--help'], host), EXIT.passed);
+    const usage = lines.pop()!;
+    assert.ok(usage.startsWith('temrax ' + name));
+    assert.ok(usage.includes(example));
+    assert.equal(lines.length, 0);
+  }
+  for (const line of [
+    ['init', '--repository', '--help'],
+    ['doctor', '--help', '--typo'],
+    ['init', '--', '--help'],
+    ['init', '--hepl'],
+    ['route', '--help', 'extra'],
+    ['route', '-h'],
+    ['doctor', '--help', '--help'],
+    ['doctor', '--git', '--help'],
+  ]) {
+    assert.equal(await run(line, host), EXIT.refused);
+    assert.equal(lastLine(lines).refusal, 'invalid_option');
+  }
+  assert.deepEqual(world.listing(world.root), before);
+  assert.equal(await run(['render', '--help'], host), EXIT.refused);
+  assert.equal(lastLine(lines).refusal, 'unknown_command');
+});
+
+test('help starts with no usable system temp folder', (t) => {
+  const world = makeWorld(t);
+  const before = world.listing(world.root);
+  const missing = join(world.root, 'missing');
+  for (const args of [['--help'], ['doctor', '--help']]) {
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../src/main.ts', import.meta.url)), ...args],
+      {
+        cwd: world.repository,
+        encoding: 'utf8',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          HOME: world.home,
+          USERPROFILE: world.home,
+          TMP: missing,
+          TEMP: missing,
+          TMPDIR: missing,
+        },
+      },
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.ok(result.stdout.startsWith(args.length === 1 ? USAGE : 'temrax doctor '));
+    assert.deepEqual(world.listing(world.root), before);
+  }
+});
+
+test('help after the slot separator reaches the child unchanged', async (t) => {
+  const world = makeWorld(t);
+  assert.equal(
+    await run(
+      [
+        'slot',
+        'run',
+        '--cwd',
+        world.root,
+        '--',
+        process.execPath,
+        '-e',
+        'process.stdout.write(process.argv[1])',
+        '--',
+        '--help',
+      ],
+      world.host,
+    ),
+    EXIT.passed,
+  );
+  assert.equal(world.output.stdout, '--help');
 });
 
 test('the command table lists no placeholder and refuses unknown commands', async (t) => {

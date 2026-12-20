@@ -5,11 +5,12 @@ import fs, {
   linkSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -166,6 +167,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
       },
     }),
     execution: (slot) => {
+      assert.equal(dirname(dirname(dirname(slot))), join(host.home, '.temrax', 'state', 'tmp'));
       if (!launch) throw new Error('launcher refused');
       return host.execution(slot);
     },
@@ -216,6 +218,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
     assert.equal(answer.hostChecked, true);
+    assert.deepEqual(readdirSync(join(host.home, '.temrax', 'state', 'tmp')), []);
     assert.equal(answer.stack, 'node');
     assert.deepEqual(answer.changed, files);
     assert.equal(shown.length, 1);

@@ -6,6 +6,7 @@ import { connect } from 'node:net';
 import type { Socket } from 'node:net';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
+import { syntheticHome, workPair } from './support/work-root.ts';
 import { openChannel } from '../src/darwin/channel.ts';
 
 async function collect(socket: Socket) {
@@ -14,11 +15,47 @@ async function collect(socket: Socket) {
   return Buffer.concat(bytes);
 }
 
+const listen = () =>
+  openChannel(randomUUID(), { executable: '/tool', cwd: '/folder', args: [] }, {});
 const options = { skip: process.platform === 'win32', timeout: 10000 };
+test('a socket only listens below a checked private root', options, async (t) => {
+  await workPair(
+    t,
+    async (root) => {
+      const channel = await listen();
+      try {
+        assert.equal(dirname(dirname(channel.path)), root);
+      } finally {
+        channel.abort();
+      }
+    },
+    async () => {
+      await assert.rejects(listen());
+    },
+  );
+});
+
+for (const size of [103, 104])
+  test('socket path with ' + size + ' bytes', options, async (t) => {
+    const suffix = '/.temrax/state/tmp/io-XXXXXX/io';
+    const { root } = syntheticHome(t, size - Buffer.byteLength(suffix));
+    if (size === 104) await assert.rejects(listen(), /private-channel-unavailable/u);
+    else {
+      const channel = await listen();
+      try {
+        assert.equal(Buffer.byteLength(channel.path), 103);
+      } finally {
+        channel.abort();
+      }
+    }
+    assert.deepEqual(readdirSync(root), []);
+  });
+
 test(
   'one local connection per descriptor, split greeting, exact input and no job files',
   options,
   async (t) => {
+    syntheticHome(t);
     const token = randomUUID();
     let closed = 0;
     const received = { stdout: '', stderr: '' };
@@ -77,6 +114,7 @@ test(
   options,
   async (t) => {
     let closed = 0;
+    syntheticHome(t);
     const token = randomUUID();
     const channel = await openChannel(
       token,

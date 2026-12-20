@@ -29,7 +29,7 @@ async function withTemporaryFolder<T>(folder: string, work: () => Promise<T>): P
 
 test("a temporary folder in an ignored folder of the checkout leaves a command's inputs unchanged", async (t) => {
   const world = await executionWorld(t);
-  // `toy-build-output/` is ignored by the toy tree: the checks' temporary indexes are made in it.
+  // `toy-build-output/` is ignored by the toy tree: checks must keep their indexes outside it.
   const temporary = join(world.world.toy.repository, 'toy-build-output', 'tmp');
   mkdirSync(temporary, { recursive: true });
   const run = executed(

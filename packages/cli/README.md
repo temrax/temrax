@@ -21,7 +21,7 @@
 
 `temrax` without a command prints the usage and exits 0.
 
-Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
+Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
 never repeats an input value.
@@ -508,8 +508,8 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
 
 `doctor` creates a disposable folder under `~/.temrax/state/tmp` on the host and, for WSL,
 under that path in the distribution user's home. Temrax checks ownership and
-write access on each use. On Windows, check for explicit write grants to other accounts even
-when inheritance is disabled. Temrax removes both disposable folders at the end. Each check
+write access on each use. On Windows, check write access by other accounts.
+Explicit write grants can remain after inheritance is disabled. Temrax removes both disposable folders at the end. Each check
 runs in a job directory of its own there, so one unconfirmed end blocks no other check.
 Only when a check's process end stays unconfirmed are the run's disposable
 folders kept and named in the operator steps, since removing them could race the workload.

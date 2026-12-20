@@ -8,6 +8,10 @@
 // packages/cli/README.md. No expectation was taken from the implementation. For merges, Git's own
 // `merge-tree --write-tree` and its object listing are the independent second oracle.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { untrackedEntries } from '../src/git.ts';
+import { workPair } from '../../supervisor/test/support/work-root.ts';
 import test, { type TestContext } from 'node:test';
 import {
   parseVerifyRecord,
@@ -479,6 +483,46 @@ function assertMergeAsGitForms(
   assert.notEqual(merge.commit, base);
   assert.notEqual(merge.commit, head);
 }
+
+test('a predicted merge needs private scratch space and never writes to the target', async (t) => {
+  const toy = toyRepository(t);
+  const target = targetOf(toy);
+  const root = toy.run('rev-parse', 'HEAD');
+  const base = commitOn(toy, root, { a: 'base' }, 'Base');
+  const head = commitOn(toy, root, { b: 'head' }, 'Head');
+  const tree = gitMergeTree(toy, base, head);
+  assert.ok(tree);
+  const before = toy.run('count-objects');
+  await workPair(
+    t,
+    async () => {
+      assert.equal(await mergeTree(target, base, head), tree);
+    },
+    async () => {
+      await assert.rejects(mergeTree(target, base, head));
+    },
+  );
+  assert.equal(toy.run('count-objects'), before);
+});
+
+test('an untracked listing uses a private index and leaves the repository index untouched', async (t) => {
+  const toy = toyRepository(t);
+  const head = toy.run('rev-parse', 'HEAD');
+  writeFileSync(join(toy.repository, 'extra.txt'), 'not tracked');
+  const index = join(toy.repository, '.git', 'index');
+  const before = readFileSync(index);
+  const list = () => untrackedEntries(targetOf(toy), head);
+  await workPair(
+    t,
+    async () => {
+      assert.deepEqual(await list(), ['extra.txt']);
+    },
+    async () => {
+      await assert.rejects(list());
+    },
+  );
+  assert.deepEqual(readFileSync(index), before);
+});
 
 test('claim 2: a diverged pull request merges as Git merges it, base and head the parents', async (t) => {
   const toy = toyRepository(t);

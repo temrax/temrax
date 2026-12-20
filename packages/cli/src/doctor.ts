@@ -615,11 +615,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   } catch (error) {
     checks.push(failedCheck('native.helper', error, 'work_folder_unavailable'));
     checks.push(check('native.launcher', 'not_run', 'work_folder_unavailable'));
-    steps.push(
-      error instanceof HelperFailure
-        ? helperStep(error.record)
-        : 'Check the private work folder under ~/.temrax/state for links and write access by other accounts.',
-    );
+    const root = join(places.state, 'tmp');
+    if (error instanceof HelperFailure) steps.push(helperStep(error.record));
+    else if (
+      error instanceof Error &&
+      ['redirected-work-folder', 'redirected-slot'].includes(error.message)
+    )
+      steps.push(`Check ${root} for a redirected folder or parent.`);
+    else
+      steps.push(`Check ownership and write access by other accounts on ${root} and its parent.`);
     return finish(
       await doctorOutcome(checks, configurations),
       { launchers: [], clients: [] },

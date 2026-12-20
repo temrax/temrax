@@ -1,5 +1,7 @@
 // `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
+import { share } from '../../supervisor/test/support/work-root.ts';
+import { ownFolder } from '../../supervisor/src/windows/folders.ts';
 import { freshHelperStore } from '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -715,15 +717,11 @@ test('a helper store others may write is refused and named, never an unconfirmed
   const world = makeWorld(t);
   const open = join(freshHelperStore(t), 'open');
   mkdirSync(open);
-  if (process.platform === 'win32')
-    childProcess.execFileSync(
-      join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
-      [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
-      { stdio: 'ignore', windowsHide: true },
-    );
-  else chmodSync(open, 0o777);
+  if (process.platform === 'win32') ownFolder(open);
+  const intact = share(open);
   process.env.TEMRAX_HELPER_STORE = open;
   await run(['doctor'], world.host);
+  intact();
   const result = report(world);
   const helper = find(result, 'native.helper');
   assert.equal(helper?.status, 'blocked');
@@ -818,6 +816,7 @@ test('a helper whose process creation is refused is named by its class; nothing 
   const [disposable] = helper!.detail.artifacts as {
     failure: { cause: { code: string; call: string } };
   }[];
+  assert.doesNotMatch(result.operatorSteps.join(' '), /write access by other accounts/u);
   assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
   assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'verify');
   // The launcher's job was proven never started: its class, not an unconfirmed end, and the
