@@ -1,5 +1,5 @@
 // Compare only files whose bytes differ from the blob. Git, in a private repository,
-// applies its own checkout rules (including text=auto and mixed/binary detection).
+// applies its check-in rules, including text=auto and binary detection.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,8 +22,7 @@ function objectName(bytes: Buffer, length: number) {
     .digest('hex');
 }
 
-// This comparison is for the refusal reason only. In particular, a mixture of LF and
-// CRLF that normalizes to the same text is never itself evidence of a clean tree.
+// Classify a refusal only after Git has found a different blob.
 function sameLines(a: Buffer, b: Buffer) {
   let i = 0,
     j = 0;
@@ -35,9 +34,8 @@ function sameLines(a: Buffer, b: Buffer) {
   return i === a.length && j === b.length;
 }
 
-// No init template, user attributes, repository configuration or drivers. In the empty
-// worktree Git takes .gitattributes from the commit's private index. Mask unrelated
-// transformations even if committed attributes request them.
+// No init template, user attributes, repository configuration or drivers. Mask
+// unrelated transformations even if committed attributes request them.
 async function prepare(root: string, objects: string, commit: string) {
   const dir = join(root, '.git');
   await mkdir(join(dir, 'objects', 'info'), { recursive: true });
@@ -54,6 +52,33 @@ async function prepare(root: string, objects: string, commit: string) {
   await writeFile(join(dir, 'info', 'attributes'), '* !filter !ident !working-tree-encoding\n');
 }
 
+// Read the whole batch from the candidate, but write only in the private repository.
+// Unlike hash-object, update-index consults the previous blob for text=auto. Name
+// the attribute source explicitly so even ignored .gitattributes files stay out.
+async function checkIn(
+  scratch: GitRepository,
+  workTree: string,
+  commit: string,
+  files: readonly TreeEntry[],
+  git: Plumbing,
+) {
+  await git(scratch, ['read-tree', commit]);
+  await git(
+    scratch,
+    ['--attr-source=' + commit, '--work-tree=' + workTree, 'update-index', '-z', '--stdin'],
+    Buffer.from(files.map((file) => file.path + '\0').join('')),
+  );
+  const listing = await git(scratch, ['ls-files', '--stage', '-z']);
+  const objects = new Map<string, string>();
+  for (const row of listing.split('\0')) {
+    if (!row) continue;
+    const entry = /^\d{6} ([0-9a-f]{40}|[0-9a-f]{64}) 0\t(.+)$/su.exec(row);
+    if (!entry) throw new VerifyRefusal('git_failed');
+    objects.set(entry[2]!, entry[1]!);
+  }
+  return objects;
+}
+
 export async function checkoutDifference(
   target: GitRepository,
   commit: string,
@@ -66,30 +91,18 @@ export async function checkoutDifference(
   try {
     await prepare(root, objects, commit);
     const scratch = { git: target.git, repository: root };
-    await git(scratch, ['read-tree', commit]);
-    // --temp materializes only random names directly in the private repository. No
-    // tracked path is written to disk, including attribute files, symlinks or hooks.
-    const listing = await git(
-      scratch,
-      ['checkout-index', '--temp', '-z', '--stdin'],
-      Buffer.from(files.map((file) => file.path + '\0').join('')),
-    );
-    const names = listing.split('\0');
-    if (names.pop() !== '' || names.length !== files.length) throw new VerifyRefusal('git_failed');
+    const checkedIn = await checkIn(scratch, target.repository, commit, files, git);
     let difference: TreeDifference = null;
-    for (const [index, file] of files.entries()) {
-      const name = names[index]!;
-      const tab = name.indexOf('\t');
-      const temp = name.slice(0, tab);
-      if (!/^\.merge_file_[a-zA-Z0-9]+$/u.test(temp) || name.slice(tab + 1) !== file.path)
-        throw new VerifyRefusal('git_failed');
+    for (const file of files) {
       const blob = blobs.get(file.object)!;
       // The object store is not trusted to return bytes matching the requested ID.
       if (objectName(blob, file.object.length) !== file.object) return 'dirty_tree';
+      const object = checkedIn.get(file.path);
+      if (!object) throw new VerifyRefusal('git_failed');
+      if (object === file.object) continue;
       const bytes = await readFile(join(target.repository, file.path));
       if (!sameLines(blob, bytes)) return 'dirty_tree';
-      const expected = await readFile(join(root, temp));
-      if (!expected.equals(bytes)) difference = 'dirty_tree_line_endings';
+      difference = 'dirty_tree_line_endings';
     }
     return difference;
   } finally {
