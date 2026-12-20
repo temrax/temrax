@@ -327,6 +327,10 @@ export async function reconcile(
   read: Read = request,
   wait: (ms: number) => Promise<unknown> = sleep,
 ) {
+  const bounded: Read = (url, method) => {
+    if (Date.now() >= until) throw new Delayed('registry deadline');
+    return read(url, method);
+  };
   let pending = [...packages];
   for (let round = 0; pending.length && round < 14; round++) {
     let retryAt = 0;
@@ -337,7 +341,7 @@ export async function reconcile(
         continue;
       }
       try {
-        await available(read, pkg);
+        await available(bounded, pkg);
       } catch (error) {
         if (!(error instanceof Delayed)) throw error;
         delayed.push(pkg);

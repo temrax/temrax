@@ -456,7 +456,7 @@ test('only reads repeat after delayed tarballs, failed connections or rate limit
 });
 
 test('registry checks metadata and proof availability without downloading tarballs', async () => {
-  await reconcile(artifact.packages, 0, async (url, method) => {
+  await reconcile(artifact.packages, Infinity, async (url, method) => {
     if (url.endsWith('.tgz')) assert.equal(method, 'HEAD');
     return npm(url);
   });
@@ -471,7 +471,28 @@ test('registry checks metadata and proof availability without downloading tarbal
       return Response.json(r);
     },
   ])
-    await assert.rejects(reconcile(artifact.packages, 0, bad));
+    await assert.rejects(reconcile(artifact.packages, Date.now() + 1000, bad));
+  let late = 0;
+  const expired = () => {
+    late++;
+    return Promise.reject(new Error('expired'));
+  };
+  await assert.rejects(
+    reconcile(artifact.packages, Date.now(), expired, expired),
+    /propagation incomplete.*temrax/,
+  );
+  assert.equal(late, 0);
+  let pending = 0;
+  await reconcile(
+    artifact.packages,
+    Infinity,
+    async (url) => {
+      if (url.endsWith('/temrax') && pending++ === 0) return Response.json(npmRecord(1, false));
+      return npm(url);
+    },
+    async () => {},
+  );
+  assert.equal(pending, 2);
   let reads = 0;
   await assert.rejects(
     reconcile(
