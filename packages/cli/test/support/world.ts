@@ -2,6 +2,7 @@
 // with two commits, all below one folder of the test's own. Every name, model and key is invented.
 import '../../../supervisor/test/support/work-home.ts';
 import '../../../supervisor/test/support/helper-store.ts';
+import { createOwnedFolder } from '../../../supervisor/src/windows/folders.ts';
 import { realGitBehind } from '../../../supervisor/test/support/real-git.ts';
 import { execFileSync } from 'node:child_process';
 import {
@@ -219,10 +220,15 @@ export function makeWorld(t: TestContext, options: WorldOptions = {}): World {
   };
 }
 
-// Pre-existing work root so before/after snapshots detect any disposable directory left behind.
-export function makeDoctorWorld(t: TestContext): World {
-  const world = makeWorld(t);
+// A first run starts without state. Other probes compare a pre-existing private work root.
+export function makeDoctorWorld(t: TestContext, start: 'fresh' | 'existing' = 'existing'): World {
+  const world = makeWorld(t, start === 'fresh' ? { personal: null } : {});
   const temporary = join(world.home, '.temrax', 'state', 'tmp');
-  mkdirSync(temporary, { recursive: true, mode: 0o700 });
+  if (start === 'existing') {
+    if (process.platform === 'win32') {
+      createOwnedFolder(dirname(temporary));
+      createOwnedFolder(temporary);
+    } else mkdirSync(temporary, { recursive: true, mode: 0o700 });
+  }
   return { ...world, temporary };
 }

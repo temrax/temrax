@@ -3,7 +3,11 @@ import { mkdirSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import test from 'node:test';
-import { checkOwnedFolder, ownFolder } from '../../supervisor/src/windows/folders.ts';
+import {
+  checkOwnedFolder,
+  createOwnedFolder,
+  ownFolder,
+} from '../../supervisor/src/windows/folders.ts';
 import { checkPrivateFolder } from '../../supervisor/src/posix/compiler.ts';
 import { inspect, share, useTemp } from '../../supervisor/test/support/work-root.ts';
 import { run } from '../src/cli.ts';
@@ -84,11 +88,18 @@ for (const link of ['state', 'tmp'])
   test('a redirected ' + link + ' is refused before creating anything through it', async (t) => {
     const { root, temporary, blocked } = fixture(t);
     const path = link === 'state' ? dirname(root) : root;
-    if (link === 'tmp') mkdirSync(dirname(root));
-    symlinkSync(temporary, path, windows ? 'junction' : 'dir');
+    const target = join(dirname(temporary), 'private-target');
+    for (const folder of link === 'tmp' ? [target, dirname(root)] : [target]) {
+      if (windows) createOwnedFolder(folder);
+      else mkdirSync(folder, { mode: 0o700 });
+      const entry = inspect(folder);
+      assert.ok(entry.owned && !entry.shared);
+    }
+    symlinkSync(target, path, windows ? 'junction' : 'dir');
     const step = await blocked();
     assert.doesNotMatch(step, /write access by other accounts/u);
     assert.match(step, /redirected/u);
+    assert.deepEqual(readdirSync(target), []);
   });
 
 test('an existing foreign owner is never changed', { skip: !windows }, async (t) => {

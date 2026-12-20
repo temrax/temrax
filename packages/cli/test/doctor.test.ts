@@ -27,7 +27,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
 import type { ProviderAdapter, ToolCall } from '@temrax/router';
 import { run } from '../src/cli.ts';
-import { qualifyWsl, slotStateChecks } from '../src/doctor.ts';
+import { helperDiagnosis, qualifyWsl, slotStateChecks } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -71,21 +71,60 @@ test('doctor refuses a client it cannot probe before reporting a healthy host', 
   assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'invalid_option');
 });
 
-test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
-  const world = makeWorld(t);
+test('owner-check names explicit write grants at both elevations without assuming a wrong owner', () => {
+  for (const elevation of ['not_elevated', 'elevated'] as const) {
+    const diagnosis = helperDiagnosis(
+      [
+        {
+          outcome: 'helper_start_failed',
+          cause: {
+            call: 'owner-check',
+            executable: 'fixture',
+            code: null,
+            errno: null,
+            status: 1,
+            signal: null,
+            detail: 'work-folder',
+          },
+          evidence: 'not_queried',
+          policy: null,
+        },
+      ],
+      elevation,
+    );
+    assert.equal(diagnosis.elevation, elevation);
+    assert.equal(diagnosis.steps.length, 1);
+    const step = diagnosis.steps[0]!;
+    assert.match(step, /work-folder/u);
+    assert.match(step, /write access by other accounts/u);
+    assert.match(step, /Explicit write grants can remain after inheritance is disabled/u);
+    assert.doesNotMatch(step, /belongs to the Administrators group|make yourself the owner/u);
+  }
+});
+
+function firstRun(t: test.TestContext) {
+  const world = makeWorld(t, 'fresh');
+  const state = join('home', '.temrax', 'state');
   const before = world.listing(world.root);
+  assert.ok(!before.includes(state));
+  const expected = [...before, state, join(state, 'tmp')].sort();
+  return { world, expected };
+}
+
+test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
+  const { world, expected } = firstRun(t);
   const exit = await run(['doctor'], world.host);
   assert.equal(exit, EXIT.passed);
   const result = report(world);
   assert.equal(find(result, 'native.launcher')?.status, 'passed');
   assert.deepEqual(result.supportMatrix.launchers, ['native']);
-  assert.deepEqual(world.listing(world.root), before);
+  assert.deepEqual(world.listing(world.root), expected);
   // The remembered qualifications are listed, here none; listing them writes nothing.
   assert.deepEqual(find(result, 'qualifications.codex')?.detail, { maxAgeDays: 7, entries: [] });
 });
 
 test('a launcher whose probe fails is not qualified, and doctor exits 1', async (t) => {
-  const world = makeWorld(t);
+  const { world, expected } = firstRun(t);
   const failing: Execution = async () => ({
     started: true,
     code: 0,
@@ -95,7 +134,6 @@ test('a launcher whose probe fails is not qualified, and doctor exits 1', async 
     expired: false,
     confirmedEnd: false,
   });
-  const before = world.listing(world.root);
   const exit = await run(['doctor'], { ...world.host, execution: () => failing });
   assert.equal(exit, EXIT.domainBlocked);
   const result = report(world);
@@ -106,7 +144,7 @@ test('a launcher whose probe fails is not qualified, and doctor exits 1', async 
     detail: {},
   });
   assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.deepEqual(world.listing(world.root), before);
+  assert.deepEqual(world.listing(world.root), expected);
 });
 
 test('a probe without a confirmed end keeps only its own disposable folder and names it', async (t) => {

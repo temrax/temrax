@@ -266,6 +266,14 @@ function helperStep(failure: HelperFailureRecord): string {
     : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
 }
 
+// Keep elevation as report context. An ownership refusal alone cannot establish its cause.
+export function helperDiagnosis(
+  failures: readonly HelperFailureRecord[],
+  elevation: ReturnType<typeof processElevation>,
+) {
+  return { elevation, steps: failures.map(helperStep) };
+}
+
 // The build steps of the helper whose failure the helper store records.
 const provisioningSteps = new Set(['compile', 'verify']);
 const storeName = () => {
@@ -346,7 +354,11 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  for (const failure of failures) steps.push(helperStep(failure));
+  const diagnosis = helperDiagnosis(
+    failures,
+    host.platform === 'win32' ? processElevation() : 'unknown',
+  );
+  steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
     steps.push(
@@ -366,7 +378,7 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
     artifacts: runs,
     ...(host.platform === 'win32'
-      ? { context: { ...policyContext(), elevation: processElevation() } }
+      ? { context: { ...policyContext(), elevation: diagnosis.elevation } }
       : {}),
   });
 }
