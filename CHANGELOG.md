@@ -9,6 +9,63 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.2
+
+[PR 448](https://github.com/temrax/temrax/pull/448) is the only product change
+since [0.10.1](#0101). On Windows, another application can give additional
+accounts write access to new folders under `%TEMP%`. That could stop
+`temrax init` before it wrote any project files. Setup now checks the launcher
+in a private work folder under `~/.temrax/state/tmp`, independent of the system
+temporary folder. The ownership check still applies.
+
+Run `temrax <command> --help` for usage. For example, `temrax deliver --help`
+explains the command without verifying or merging a change.
+
+### Packages
+
+The same 25 packages move to 0.10.2 together. No external dependency changes.
+
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| The launcher check uses a private work folder. A redirected work root or unsafe write access stops the check. Temrax checks the root again on the next use. | Mechanics | [Folder tests](packages/cli/test/disposable.test.ts) and [diagnostics](packages/cli/test/doctor.test.ts) |
+| A known command with only `--help` prints usage without running the command. Unknown commands remain refusals. | Mechanics | [Command tests](packages/cli/test/commands.test.ts) |
+| Review the setup files before committing them. Stop on a refusal and keep the project's protections in place. | Text rule | [First delivery](README.md#first-pull-request) |
+
+### Non-promises
+
+A private work folder does not isolate the entire client. The change also
+moves scratch work for record fetching, merge preparation, Git index checks
+and the macOS supervisor channel. Other tools can still use the system
+temporary folder. A green local gate cannot prevent a separate push to
+an unprotected branch.
+
+### Qualified environments
+
+- The supported Node.js lines remain 24.x from 24.12.0 and 26.x.
+  The [PR workflow](.github/workflows/release-candidate.yml) builds a
+  disposable version (`<run ID>.0.0`). Only the candidate and final tag
+  runs provide release evidence for 0.10.2. Both require the packed suite
+  and the [Windows install check](docs/delivery/releasing.md#windows-install-proof)
+  on each Node line.
+- Process evidence covers Windows 11 and Server 2025 x64, Linux x64 in CI
+  and WSL2 x64 with Windows interop disabled. The [hosted macOS checks](https://github.com/temrax/temrax/actions/runs/50499293024)
+  used 0.10.0 on administrator accounts with system integrity protection
+  disabled and no quarantine attribute on the keeper.
+
+### Gaps
+
+- Client trials on 0.10.2 are pending. A Windows smoke test does not establish
+  that setup and delivery work with a desktop sandbox on a user's machine.
+- Neither macOS architecture is qualified. Apple Silicon is the target.
+  Intel remains best effort. Quarantine handling and the visible background
+  notice on a protected desktop remain untested.
+- The [other platform, team and review gaps](docs/delivery/gaps.md) still
+  apply. The two hand-published macOS packages at 0.10.0 lack provenance.
+  Both have trusted publisher records at 0.10.1.
+
 ## 0.10.1
 
 This patch fixes two failures during the first delivery in an existing project.
