@@ -112,12 +112,16 @@ export async function workPair(
   await valid(root);
   unchanged();
   assert.equal(existsSync(temp), false);
-  assert.deepEqual(readdirSync(root), []);
+  assertEmptyWorkRoot(root);
   mkdirSync(temp, { mode: 0o700 });
   const intact = share(root);
   await refused();
   intact();
   unchanged();
-  assert.deepEqual(readdirSync(root), []);
+  assertEmptyWorkRoot(root);
   assert.deepEqual(readdirSync(temp), []);
+}
+
+export function assertEmptyWorkRoot(root: string) {
+  assert.deepEqual(readdirSync(root), []);
 }

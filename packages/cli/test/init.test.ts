@@ -5,7 +5,6 @@ import fs, {
   linkSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,7 +17,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
-import { share } from '../../supervisor/test/support/work-root.ts';
+import { assertEmptyWorkRoot, share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext) {
@@ -224,13 +223,13 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     await refuse('launcher_failed');
     assert.equal(launches, 1);
     intact();
-    assert.deepEqual(readdirSync(workRoot), []);
+    assertEmptyWorkRoot(workRoot);
     fs.renameSync(workRoot, join(root, 'shared'));
     assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
     assert.equal(answer.hostChecked, true);
     assert.equal(launches, 2);
-    assert.deepEqual(readdirSync(workRoot), []);
+    assertEmptyWorkRoot(workRoot);
     assert.equal(answer.stack, 'node');
     assert.deepEqual(answer.changed, files);
     assert.equal(shown.length, 1);
