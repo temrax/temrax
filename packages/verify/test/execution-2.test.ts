@@ -4,14 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { temporaryFolder } from './support/world.ts';
-import {
-  unlinkSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan, loadJournal, readExecutionRecord } from '../src/index.ts';
@@ -224,10 +217,7 @@ test('a step that renames an ignored variant of a tracked file invalidates the t
 test('a step that changes only a forbidden line ending invalidates its tree', async (t) => {
   const world = await executionWorld(t);
   const { toy } = world.world;
-  toy.run('config', 'core.autocrlf', 'true');
-  unlinkSync(join(toy.repository, 'docs/toy.md'));
-  toy.run('checkout', '--', 'docs/toy.md');
-  assert.match(toy.run('ls-files', '--eol', '--', 'docs/toy.md'), /^i\/lf\s+w\/crlf/u);
+  toy.run('config', 'core.autocrlf', 'false');
   const run = executed(
     await executePlan(
       world.input({
@@ -235,8 +225,8 @@ test('a step that changes only a forbidden line ending invalidates its tree', as
         build: ends(0, undefined, (checkout) => {
           const path = join(checkout, 'docs/toy.md');
           const bytes = readFileSync(path, 'utf8');
-          assert.ok(bytes.startsWith('# Toy\r\n'));
-          writeFileSync(path, bytes.replace('\r\n', '\n'));
+          assert.ok(bytes.startsWith('# Toy\n'));
+          writeFileSync(path, bytes.replace('\n', '\r\n'));
         }),
       }),
     ),
@@ -248,7 +238,7 @@ test('a step that changes only a forbidden line ending invalidates its tree', as
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
 
-test('a step in an autocrlf clone may restore blob bytes but cannot change the content or mix endings', async (t) => {
+test('a step in an autocrlf clone may mix endings or restore blob bytes but cannot change content', async (t) => {
   const root = temporaryFolder(t, 'execution-crlf');
   const system = join(root, 'system');
   writeFileSync(system, '[core]\n autocrlf = true\n');
@@ -282,7 +272,7 @@ test('a step in an autocrlf clone may restore blob bytes but cannot change the c
       { checkout: { git: toy.git, repository } },
     );
     const run = executed(await executePlan(input));
-    if (edit === 'none' || edit === 'restore') {
+    if (edit === 'none' || edit === 'restore' || edit === 'mixed') {
       assert.equal(run.verdict, 'passed', edit);
       continue;
     }
