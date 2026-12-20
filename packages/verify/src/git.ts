@@ -123,8 +123,8 @@ export function runGit(
   return executeGit(target, args, env, input);
 }
 
-// The general entry point above remains allow-listed. The only additional operation is
-// checkout-index with fixed options inside a freshly constructed private repository.
+// The general entry point above remains allow-listed. Only the private repository
+// used for check-in can run update-index with the fixed options in checkout.ts.
 function executeGit(
   target: GitRepository,
   args: readonly string[],
@@ -307,7 +307,7 @@ async function convertedFiles(target: GitRepository, commit: string, files: read
 }
 
 // Check raw bytes first. Only regular files with a mismatch are candidates for Git's
-// built-in checkout conversion. Links, modes and names always have to match exactly.
+// built-in check-in conversion. Links, modes and names always have to match exactly.
 async function treeDifference(
   target: GitRepository,
   commit: string,

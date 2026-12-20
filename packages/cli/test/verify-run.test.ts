@@ -232,15 +232,21 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
   assert.deepEqual(snapshot(), before);
 
   assert.equal(git('-C', clone, 'status', '--porcelain'), '');
+  const mixed = checkedOut.replace('\r\n', '\n');
+  assert.match(mixed, /\r\n/u);
+  writeFileSync(file, mixed);
+  git('-C', clone, 'add', '--', 'test/a.test.mjs');
+  assert.equal(git('-C', clone, 'status', '--porcelain'), '');
+  assert.equal(await verify(), EXIT.passed, JSON.stringify(world.line().admission));
+  assert.equal(readFileSync(file, 'utf8'), mixed);
   for (const [changed, reason] of [
-    [checkedOut, 'dirty_tree_line_endings'],
-    [checkedOut.replace('\r\n', '\n'), 'dirty_tree_line_endings'],
+    [mixed, 'dirty_tree_line_endings'],
     ['// changed\r\n' + checkedOut, 'dirty_tree'],
   ] as const) {
-    if (changed === checkedOut) git('-C', clone, 'config', 'core.autocrlf', 'false');
+    if (changed === mixed) git('-C', clone, 'config', 'core.autocrlf', 'false');
     else writeFileSync(file, changed);
     assert.equal(await verify(), EXIT.domainBlocked);
-    if (changed === checkedOut) git('-C', clone, 'config', '--unset', 'core.autocrlf');
+    if (changed === mixed) git('-C', clone, 'config', '--unset', 'core.autocrlf');
     const refused = world.line();
     const bytes = readFileSync(refused.resultFile);
     const saved = parseVerifyResult(bytes.toString('utf8'));
