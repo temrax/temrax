@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { admitPlan } from '../src/index.ts';
-import { isWorkingTreeClean } from '../src/git.ts';
+import { isTreeIntact, isWorkingTreeClean } from '../src/git.ts';
 import { toyWorld } from './support/approved.ts';
 import { gitExecutable, temporaryFolder } from './support/world.ts';
 
@@ -21,6 +21,7 @@ const attributes = [
   '*.raw -text',
   '*.auto text=auto',
   '*.trip text eol=crlf filter=trip',
+  'exact text eol=lf filter=trip',
   '',
 ].join('\n');
 const files = {
@@ -39,6 +40,7 @@ const files = {
   'alpha.auto': lf,
   unmarked: lf,
   'filtered.trip': lf,
+  exact: lf,
 };
 
 async function fixture(t: TestContext, baseFiles: Record<string, string> = files) {
@@ -194,6 +196,9 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   await f.twin('zero.auto', 'y\0\n', 'dirty_tree');
   f.write('extra', 'stray');
   await f.check('dirty_tree');
+  f.write('bytes.bin', crlf);
+  await f.check('dirty_tree');
+  f.write('bytes.bin', lf);
   rmSync(f.path('extra'));
   await f.check();
   f.write('unmarked', 'staged\r\n');
@@ -201,6 +206,9 @@ test('a real autocrlf clone keeps the exact checkout of each committed path', as
   f.write('unmarked', crlf);
   assert.equal(f.run('cat-file', 'blob', ':unmarked'), 'staged\n');
   await f.check('dirty_tree');
+  f.write('bytes.bin', crlf);
+  await f.check('dirty_tree');
+  f.write('bytes.bin', lf);
   f.run('restore', '--staged', '--', 'unmarked');
   await f.check();
 });
@@ -213,6 +221,7 @@ test('system, global and local settings have Git precedence and external attribu
   await f.check();
   writeFileSync(f.global, '[core]\n autocrlf = false\n eol = crlf\n');
   await f.check('dirty_tree_line_endings');
+  writeFileSync(f.system, '[core]\n autocrlf = false\n');
   writeFileSync(f.global, '[core]\n autocrlf = true\n');
   await f.check();
   f.run('config', 'core.autocrlf', 'false');
@@ -320,6 +329,9 @@ test('a named driver and checkout hook run only in the positive control', async 
   const program = (path: string, name: string) =>
     writeFileSync(path, '#!/bin/sh\n' + script(name) + '\n', { mode: 0o755 });
   program(join(hooks, 'post-checkout'), 'hook');
+  mkdirSync(f.path('.git/hooks'), { recursive: true });
+  program(f.path('.git/hooks/post-checkout'), 'project-hook');
+  program(f.path('.git/hooks/post-index-change'), 'index-hook');
   program(join(templates, 'hooks', 'post-checkout'), 'template');
   program(join(f.root, 'monitor.sh'), 'monitor');
   for (const scope of [f.system, f.global]) {
@@ -332,13 +344,29 @@ test('a named driver and checkout hook run only in the positive control', async 
     config('filter.trip.process', script('process') + '; exit 1');
     config('filter.trip.required', 'true');
   }
+  const quiet = () => {
+    for (const name of [
+      'project-hook',
+      'index-hook',
+      'hook',
+      'template',
+      'monitor',
+      'clean',
+      'smudge',
+      'local',
+      'process',
+    ])
+      assert.equal(existsSync(marker(name)), false, name);
+  };
+  quiet();
   await f.check();
+  assert.equal(await isTreeIntact(f.candidate, f.head), true);
+  quiet();
   await f.twin('filtered.trip', 'first\nsecond\r\n');
   f.run('config', 'filter.trip.smudge', script('local') + '; cat');
   assert.equal(await isWorkingTreeClean(f.candidate, f.head), true);
   await f.check('unsafe_git_configuration');
-  for (const name of ['hook', 'template', 'monitor', 'clean', 'smudge', 'local', 'process'])
-    assert.equal(existsSync(marker(name)), false, name);
+  quiet();
   // Positive control with the test's ordinary smudge filter and hook.
   for (const scope of [f.system, f.global])
     f.run('config', '--file', scope, '--unset', 'filter.trip.process');

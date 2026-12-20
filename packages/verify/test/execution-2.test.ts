@@ -2,6 +2,8 @@
 // crashes, a changed tree, stale outputs of an earlier attempt, the start journalled whole and the
 // jobs the slot API stopped. Fixtures: support/execution-cases.ts.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { temporaryFolder } from './support/world.ts';
 import {
   unlinkSync,
   existsSync,
@@ -246,27 +248,42 @@ test('a step that changes only a forbidden line ending invalidates its tree', as
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
 
-test('converted content is checked again immediately after a command', async (t) => {
-  for (const edit of [false, true]) {
-    const world = await executionWorld(t);
+test('a step in an autocrlf clone may restore blob bytes but cannot change the content or mix endings', async (t) => {
+  const root = temporaryFolder(t, 'execution-crlf');
+  const system = join(root, 'system');
+  writeFileSync(system, '[core]\n autocrlf = true\n');
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_SYSTEM = system;
+  process.env.GIT_CONFIG_GLOBAL = join(root, 'global');
+  for (const edit of ['none', 'restore', 'content', 'mixed']) {
+    const world = await executionWorld(t, { externalReports: true });
     const { toy } = world.world;
-    toy.run('config', 'core.autocrlf', 'true');
-    const path = join(toy.repository, 'toy/src/alpha.ts');
-    unlinkSync(path);
-    toy.run('checkout', '--', 'toy/src/alpha.ts');
-    assert.equal(readFileSync(path, 'utf8'), 'export const alpha = 4;\r\n');
-    const run = executed(
-      await executePlan(
-        world.input({
-          ...allGreen,
-          build: ends(0, undefined, () => {
-            if (edit) writeFileSync(path, 'export const alpha = 5;\r\n');
-          }),
+    const repository = join(root, edit);
+    execFileSync(toy.git, ['clone', '--quiet', '--no-local', toy.repository, repository]);
+    const path = join(repository, 'docs/toy.md');
+    const before = readFileSync(path, 'utf8');
+    assert.ok(before.startsWith('# Toy\r\n'));
+    const input = world.input(
+      {
+        ...allGreen,
+        build: ends(0, undefined, () => {
+          if (edit === 'restore') writeFileSync(path, before.replaceAll('\r\n', '\n'));
+          if (edit === 'content') writeFileSync(path, before.replace('Toy', 'New'));
+          if (edit === 'mixed') writeFileSync(path, before.replace('\r\n', '\n'));
         }),
-      ),
+      },
+      { checkout: { git: toy.git, repository } },
     );
-    if (!edit) {
-      assert.equal(run.verdict, 'passed');
+    const run = executed(await executePlan(input));
+    if (edit === 'none' || edit === 'restore') {
+      assert.equal(run.verdict, 'passed', edit);
       continue;
     }
     const build = result(run, world, 'build');

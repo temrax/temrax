@@ -188,6 +188,9 @@ test('timing is ordered by instant and object IDs share one format', () => {
 test('only the two unbound checkout refusals have version 2', () => {
   for (const reason of ['dirty_tree', 'dirty_tree_line_endings']) {
     const base = checkout(reason);
+    const token = ['sk', 'invented'.repeat(5)].join('-');
+    refused(json({ ...base, note: token }), 'secret_value');
+    refused(json({ ...base, kind: 'other' }), 'invalid_document');
     for (const field of Object.keys(base)) {
       const copy: Json = { ...base };
       delete copy[field];

@@ -794,6 +794,7 @@ test('verify results are read, bound to their delivery, and a foreign or partial
     );
   assert.equal(checkout.length, 1);
   const event = checkout[0]!;
+  assert.equal(event.schemaVersion, 1);
   assert.ok(event.kind === 'verification_outcome');
   assert.deepEqual(
     [event.context.delivery, event.payload.candidate, event.payload.complete, event.payload.status],
@@ -808,6 +809,16 @@ test('verify results are read, bound to their delivery, and a foreign or partial
     'end',
     'start',
   ]);
+  assert.ok(timing.every((edge) => edge.context.delivery === 'TOY.1'));
+  assert.ok(
+    journal.entries.some(
+      ({ event }) =>
+        event.kind === 'verification_outcome' &&
+        event.source.formatVersion === '1' &&
+        event.payload.status === 'passed' &&
+        event.context.delivery === 'TOY.1',
+    ),
+  );
   // The passed result of its merged head is journaled with TOY.1.
   assert.equal((toy!.coverage.sources as Record<string, boolean>)['verify-result'], true);
   const verifyGaps = report.gaps.filter((gap) => gap.adapter === 'verify-result');

@@ -223,12 +223,14 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
   assert.equal(clean.hint, undefined);
   assert.equal(clean.admission, null);
   assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), world.candidate);
-  assert.equal(
-    parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).candidate,
-    world.candidate,
+  const tree = git('-C', world.repository, 'rev-parse', 'HEAD^{tree}');
+  const stored = parseVerifyResult(readFileSync(clean.resultFile, 'utf8'));
+  assert.deepEqual(
+    [stored.schemaVersion, stored.verdict, stored.candidate, stored.tree],
+    [1, 'passed', world.candidate, tree],
   );
   assert.deepEqual(snapshot(), before);
-  assert.equal(parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).verdict, 'passed');
+
   assert.equal(git('-C', clone, 'status', '--porcelain'), '');
   for (const [changed, reason] of [
     [checkedOut, 'dirty_tree_line_endings'],
@@ -240,7 +242,27 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     assert.equal(await verify(), EXIT.domainBlocked);
     if (changed === checkedOut) git('-C', clone, 'config', '--unset', 'core.autocrlf');
     const refused = world.line();
-    const saved = parseVerifyResult(readFileSync(refused.resultFile, 'utf8'));
+    const bytes = readFileSync(refused.resultFile);
+    const saved = parseVerifyResult(bytes.toString('utf8'));
+    assert.deepEqual(
+      [saved.candidate, saved.base, saved.tree],
+      [world.candidate, world.base, tree],
+    );
+    assert.deepEqual(
+      readFileSync(join(world.state, 'evidence', refused.recorded.slice(0, 2), refused.recorded)),
+      bytes,
+    );
+    const outcomes = readTelemetryRecord(
+      verifyResultSource,
+      { bytes },
+      { stream: 'operational', observedAt: '2030-01-01T00:00:00Z', context: { delivery: 'TOY.1' } },
+    );
+    assert.equal(outcomes.length, 1);
+    const observed = JSON.parse(outcomes[0]!);
+    assert.deepEqual(
+      [observed.kind, observed.source.formatVersion, observed.payload.status],
+      ['verification_outcome', '2', 'blocked'],
+    );
     assert.deepEqual(
       [refused.admission.reason, refused.reason, saved.reason],
       [reason, reason, reason],

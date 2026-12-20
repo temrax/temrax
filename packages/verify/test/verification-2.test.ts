@@ -178,3 +178,32 @@ test('a stale plan and an unrelated base still record stale_plan before dispatch
     assert.equal(result.execution, null);
   }
 });
+
+test('an unknown approval and a tree dirtied after admission keep their original result kinds', async (t) => {
+  const world = await verificationWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const approval = await world.approveCounted(answer);
+  const unknown = await world.verify(answer, 'e'.repeat(64), passing());
+  assert.deepEqual([unknown.result.schemaVersion, unknown.result.reason], [1, 'unbound_plan']);
+  const { admission: _a, ...input } = world.input(passing(), { run: newRun() });
+  const { inventory: _i, ...admission } = world.world.admission({ approval: approval.digest });
+  const result = await runVerification({
+    admission,
+    inventory: answer,
+    execution: {
+      ...input,
+      // Obligations are handed to execution only once the approval has been checked.
+      get obligations() {
+        world.world.toy.write({ 'toy/src/alpha.ts': 'changed\n' });
+        return world.obligations();
+      },
+    },
+  });
+  assert.equal(result.admission?.outcome, 'admitted');
+  assert.deepEqual(result.execution, { outcome: 'refused', reason: 'tree_changed' });
+  assert.deepEqual(
+    [result.result.schemaVersion, result.result.reason, result.green],
+    [1, 'stale_plan', null],
+  );
+  assert.equal(world.witnessed.length, 0);
+});

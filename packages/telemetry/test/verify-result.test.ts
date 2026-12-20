@@ -1,6 +1,7 @@
 // The verify-result source against its recorded examples (Temrax's verify result format version 1
 // and the earlier recorded format): claim 8 at the telemetry boundary and the closed reading of each.
 import assert from 'node:assert/strict';
+import { readObserverEvent, ObserverEventRefusal } from '@temrax/schema/observer-event';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource, verifyTimingSource } from '../src/index.ts';
@@ -352,6 +353,15 @@ test('version 2 preserves a blocked checkout and its timing without exporting th
       cases: null,
     };
   });
+  assert.deepEqual(gapsOf(read({ ...blocked, reason: 'other' })), [
+    gap('source', 'invalid_record', '2'),
+  ]);
+  assert.deepEqual(
+    gapsOf(
+      readTelemetryRecord(verifyResultSource, recordOf(blocked), { ...telemetry, context: {} }),
+    ),
+    [gap('attribution', 'missing_source', '2')],
+  );
   const events = eventsOf(read(blocked));
   assert.equal(events.length, 1);
   const event = events[0]!;
@@ -360,6 +370,16 @@ test('version 2 preserves a blocked checkout and its timing without exporting th
     JSON.stringify(event),
   );
   assert.equal(event.source.formatVersion, '2');
+  assert.equal(event.context.delivery, bound.context.delivery);
+  const [previous] = eventsOf(read(fixtureObject(live)));
+  assert.ok(previous?.kind === 'verification_outcome' && previous.schemaVersion === 2);
+  assert.throws(
+    () =>
+      readObserverEvent(
+        JSON.stringify({ ...previous, source: { ...previous.source, formatVersion: '2' } }),
+      ),
+    (error) => error instanceof ObserverEventRefusal && error.code === 'invalid_document',
+  );
   assert.equal(event.source.adapterVersion, 3);
   assert.equal(event.payload.candidate, blocked.candidate);
   assert.equal(event.occurredAt, blocked.timing.endedAt);
@@ -375,6 +395,11 @@ test('version 2 preserves a blocked checkout and its timing without exporting th
       observed?.eventId,
       sha256('verify-result\n' + sha256(raw) + '\nverification_outcome\noutcome'),
     );
+  }
+  for (const entry of eventsOf(timing(blocked))) {
+    assert.ok(entry.kind === 'time_span');
+    assert.equal(entry.payload.span, event.payload.run);
+    assert.equal(entry.context.delivery, bound.context.delivery);
   }
   assert.equal(event.payload.status, 'blocked');
   assert.equal(event.payload.complete, false);
