@@ -26,15 +26,25 @@ test('no command prints the usage and exits 0', async (t) => {
 
 test('both version flags print the CLI package version even inside another package', (t) => {
   const world = makeWorld(t);
+  const decoy = '0.0.0-example';
   writeFileSync(
     join(world.repository, 'package.json'),
-    JSON.stringify({ name: 'example-project', version: '0.0.0-example' }),
+    JSON.stringify({ name: 'temrax', version: decoy }),
   );
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const entry = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+  // The packed suite redirects both resolutions to the installed package.
+  const manifest = fileURLToPath(import.meta.resolve('../package.json'));
+  const { version } = JSON.parse(readFileSync(manifest, 'utf8'));
+  assert.notEqual(version, decoy);
+  const entry = fileURLToPath(import.meta.resolve('../src/main.ts'));
   for (const flag of ['--version', '-v']) {
     const result = spawnSync(process.execPath, [entry, flag], {
       cwd: world.repository,
+      env: {
+        ...process.env,
+        HOME: world.home,
+        USERPROFILE: world.home,
+        npm_package_version: decoy,
+      },
       encoding: 'utf8',
       windowsHide: true,
     });
@@ -88,6 +98,7 @@ test('each command describes its own syntax without touching the host', async (t
     ['init', '--hepl'],
     ['route', '--help', 'extra'],
     ['route', '-h', 'extra'],
+    ['doctor', '--version'],
     ['route', '--version'],
     ['route', '-v'],
     ['doctor', '--help', '--help'],
@@ -130,8 +141,9 @@ test('help starts with no usable system temp folder', (t) => {
   }
 });
 
-test('help after the slot separator reaches the child unchanged', async (t) => {
+test('help and version flags after the slot separator reach the child unchanged', async (t) => {
   const world = makeWorld(t);
+  const flags = ['--help', '-h', '--version', '-v'];
   assert.equal(
     await run(
       [
@@ -142,15 +154,15 @@ test('help after the slot separator reaches the child unchanged', async (t) => {
         '--',
         process.execPath,
         '-e',
-        'process.stdout.write(process.argv[1])',
+        'process.stdout.write(JSON.stringify(process.argv.slice(1)))',
         '--',
-        '--help',
+        ...flags,
       ],
       world.host,
     ),
     EXIT.passed,
   );
-  assert.equal(world.output.stdout, '--help');
+  assert.deepEqual(JSON.parse(world.output.stdout), flags);
 });
 
 test('the command table lists no placeholder and refuses unknown commands', async (t) => {
