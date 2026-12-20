@@ -168,8 +168,11 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
   assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
 });
 
-test('dirty_tree explains a clean CRLF clone and the same LF commit still passes', async (t) => {
-  const world = verifyWorld(t);
+test('verify accepts a real CRLF clone and records the precise reason for a later refusal', async (t) => {
+  const world = verifyWorld(t, {
+    schemaVersion: 4,
+    evidence: { verify: { effectLevel: 'required' } },
+  });
   const clone = join(world.root, 'converted');
   const git = (...args: string[]) =>
     execFileSync(gitPath(), args, {
@@ -184,19 +187,53 @@ test('dirty_tree explains a clean CRLF clone and the same LF commit still passes
   assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), world.candidate);
   assert.equal(git('-C', clone, 'status', '--porcelain'), '');
   assert.match(git('-C', clone, 'ls-files', '--eol', '--', 'test/a.test.mjs'), /^i\/lf\s+w\/crlf/u);
+  const snapshot = () =>
+    [
+      ...git('-C', clone, 'ls-files', '-z').split('\0').filter(Boolean),
+      '.git/config',
+      '.git/index',
+    ].map((path) => readFileSync(join(clone, path)));
+  const before = snapshot();
   const args = world.shared();
   args[args.indexOf('--repository') + 1] = clone;
   assert.equal(await run(['verify', 'approve', ...args, ...APPROVE], world.host), EXIT.passed);
   const approval = world.line().approval;
-  await run(['verify', 'run', ...args, '--approval', approval], world.host);
-  const refused = world.line();
-  assert.equal(refused.admission.reason, 'dirty_tree');
-  assert.equal(refused.green, null);
-  assert.deepEqual(refused.obligations, []);
-  assert.match(refused.hint, /core\.autocrlf/u);
-  assert.match(refused.hint, /git ls-files --eol/u);
-  assert.match(refused.hint, /i\/lf\s+w\/crlf/u);
-  assert.match(readFileSync(join(clone, 'test/a.test.mjs'), 'utf8'), /\r\n/u);
+  const verify = () => run(['verify', 'run', ...args, '--approval', approval], world.host);
+  const file = join(clone, 'test/a.test.mjs');
+  const checkedOut = readFileSync(file, 'utf8');
+  assert.match(checkedOut, /\r\n/u);
+  assert.equal(await verify(), EXIT.passed, JSON.stringify(world.line().admission));
+  const clean = world.line();
+  assert.equal(clean.outcome, 'passed');
+  assert.ok(clean.green);
+  assert.equal(clean.hint, undefined);
+  assert.equal(
+    parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).candidate,
+    world.candidate,
+  );
+  assert.deepEqual(snapshot(), before);
+  assert.equal(parseVerifyResult(readFileSync(clean.resultFile, 'utf8')).verdict, 'passed');
+  for (const [changed, reason] of [
+    [checkedOut.replace('\r\n', '\n'), 'dirty_tree_line_endings'],
+    ['// changed\r\n' + checkedOut, 'dirty_tree'],
+  ] as const) {
+    writeFileSync(file, changed);
+    assert.equal(await verify(), EXIT.domainBlocked);
+    const refused = world.line();
+    const saved = parseVerifyResult(readFileSync(refused.resultFile, 'utf8'));
+    assert.deepEqual(
+      [refused.admission.reason, refused.reason, saved.reason],
+      [reason, reason, reason],
+    );
+    assert.deepEqual(
+      [saved.schemaVersion, saved.verdict, saved.plan.bound, refused.green],
+      [2, 'blocked', false, null],
+    );
+    assert.deepEqual(refused.obligations, []);
+    if (reason === 'dirty_tree_line_endings')
+      assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
+    else assert.match(refused.hint, /staged, modified and untracked/u);
+  }
   assert.equal(
     await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
     EXIT.passed,
@@ -255,7 +292,7 @@ test('two first runs keep a new Node project clean and foreign files still block
     const saved = parseVerifyResult(readFileSync(answer.resultFile, 'utf8'));
     assert.deepEqual(
       [saved.verdict, saved.reason, saved.plan.bound, saved.gateValid],
-      ['blocked', 'stale_plan', false, false],
+      ['blocked', 'dirty_tree', false, false],
     );
     assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
     assert.equal(status(), '?? ' + path);

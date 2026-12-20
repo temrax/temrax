@@ -1,8 +1,9 @@
 // Git is the authority for commits, trees, refs and objects. Verification runs an allow-listed set
 // of plumbing subcommands with an argument vector built here, from a Git executable named by its
-// full path, without user or system configuration, hooks, a file-system monitor, replace objects,
-// lazy fetch or any transport, and with literal pathspecs. The repository's own configuration is
-// read before anything else and must hold only keys that start no program and move no path.
+// full path, with literal pathspecs and no hooks, file-system monitor, replace objects, lazy fetch
+// or transport. Only the read of the two checkout settings sees user and system configuration.
+// Admission checks repository configuration before anything else. Only keys that
+// start no program and move no path are allowed.
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
@@ -10,6 +11,7 @@ import { lstat, readdir, readlink, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
+import { checkoutDifference, type TreeDifference } from './checkout.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** A repository and the Git executable (a full path, never searched for) that reads it. */
@@ -54,7 +56,7 @@ const identity = {
 };
 
 /**
- * The environment every Git of verification runs in: no inherited `GIT_` variable, no user or system
+ * The default environment for Git plumbing: no inherited `GIT_` variable, no user or system
  * configuration, no replace objects, grafts, lazy fetch or transport, literal pathspecs, the fixed
  * identity. The CLI's worktree commands run in it too.
  */
@@ -115,14 +117,26 @@ export function runGit(
     return Promise.reject(new VerifyRefusal('unresolvable_source'));
   if (!subcommands.has(args[0] ?? ''))
     return Promise.reject(new TypeError('Git subcommand not allowed'));
+  const env = gitEnvironment();
+  if (index !== undefined) env.GIT_INDEX_FILE = index;
+  return executeGit(target, args, env, input);
+}
+
+// The general entry point above remains allow-listed. The only additional operation is
+// checkout-index with fixed options inside a freshly constructed private repository.
+function executeGit(
+  target: GitRepository,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  input?: Uint8Array,
+): Promise<GitAnswer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       target.git,
       [...gitSettings, ...args],
       {
         cwd: target.repository,
-        env:
-          index === undefined ? gitEnvironment() : { ...gitEnvironment(), GIT_INDEX_FILE: index },
+        env,
         windowsHide: true,
         encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
@@ -239,39 +253,87 @@ async function treeEntries(target: GitRepository, commit: string): Promise<TreeE
 // Windows records no executable bit; elsewhere the bit must say what the mode says.
 const recordsExecutableBit = process.platform !== 'win32';
 
-/**
- * Whether every entry of the tree is on disk exactly: a folder as a real folder, a link as a link
- * to the same target, a file as a regular file with the executable bit of its mode and exactly the
- * bytes of its blob. Bytes are hashed by Git without any conversion (no attribute, line-end,
- * encoding or filter), so nothing on disk can be normalized into the bound content.
- */
-async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]) {
+// Only this read-only query sees the host configuration. Never carry it over to a
+// conversion, even when a named filter is present in the commit.
+async function lineSettings(target: GitRepository) {
+  const env = gitEnvironment();
+  for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    if (process.env[key] === undefined) delete env[key];
+    else env[key] = process.env[key];
+  }
+  const answer = await executeGit(
+    target,
+    ['config', '-z', '--get-regexp', '^core\\.(autocrlf|eol)$'],
+    env,
+  );
+  if (answer.code === 1 && answer.stdout.length === 0) return [];
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const settings = new Map<string, string>();
+  for (const row of decodeText(answer.stdout).split('\0')) {
+    if (!row) continue;
+    const [key, value = 'true', ...extra] = row.split('\n');
+    if ((key !== 'core.autocrlf' && key !== 'core.eol') || extra.length)
+      throw new VerifyRefusal('git_failed');
+    settings.set(key, value);
+  }
+  // Repeated keys follow Git's own order, including per-worktree configuration.
+  return Array.from(settings, ([key, value]) => ['-c', key + '=' + value]).flat();
+}
+
+async function convertedFiles(target: GitRepository, commit: string, files: readonly TreeEntry[]) {
+  const settings = await lineSettings(target);
+  const blobs = await blobContents(
+    target,
+    files.map((file) => file.object),
+  );
+  const objects = join(await commonDirectory(target), 'objects');
+  return checkoutDifference(target, commit, objects, files, blobs, async (scratch, args, input) => {
+    const env = { ...gitEnvironment(), GIT_ATTR_NOSYSTEM: '1' };
+    const options = [
+      '-c',
+      'core.attributesFile=' + join(scratch.repository, '.git', 'info', 'no-attributes'),
+      ...settings,
+    ];
+    const answer = await executeGit(scratch, [...options, ...args], env, input);
+    if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+    return decodeText(answer.stdout);
+  });
+}
+
+// Check raw bytes first. Only regular files with a mismatch are candidates for Git's
+// built-in checkout conversion. Links, modes and names always have to match exactly.
+async function treeDifference(
+  target: GitRepository,
+  commit: string,
+  entries: readonly TreeEntry[],
+): Promise<TreeDifference> {
+  let difference: TreeDifference = null;
   const files: TreeEntry[] = [];
   const links: { readonly object: string; readonly bytes: Buffer }[] = [];
   for (const entry of entries) {
     // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
     // dropped: a path with a line feed or carriage return cannot be named exactly.
-    if (/[\n\r]/u.test(entry.path)) return false;
+    if (/[\n\r]/u.test(entry.path)) return 'dirty_tree';
     const path = join(target.repository, ...entry.path.split('/'));
     let status: Stats;
     try {
       status = await lstat(path);
     } catch {
-      return false;
+      return 'dirty_tree';
     }
     if (entry.mode === '040000') {
-      if (!status.isDirectory()) return false;
+      if (!status.isDirectory()) return 'dirty_tree';
     } else if (entry.mode === '120000') {
-      if (!status.isSymbolicLink()) return false;
+      if (!status.isSymbolicLink()) return 'dirty_tree';
       links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
     } else if (entry.mode === '100644' || entry.mode === '100755') {
-      if (!status.isFile()) return false;
+      if (!status.isFile()) return 'dirty_tree';
       // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
       const matchesMode =
         entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
-      if (recordsExecutableBit && !matchesMode) return false;
+      if (recordsExecutableBit && !matchesMode) return 'dirty_tree';
       files.push(entry);
-    } else return false;
+    } else return 'dirty_tree';
   }
   if (files.length > 0) {
     const hashed = (
@@ -284,40 +346,38 @@ async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]
     )
       .split('\n')
       .filter((line) => line.length > 0);
-    if (hashed.length !== files.length) return false;
-    if (hashed.some((object, index) => object !== files[index]!.object)) return false;
+    if (hashed.length !== files.length) return 'dirty_tree';
+    const changed = files.filter((file, index) => file.object !== hashed[index]);
+    if (changed.length) difference = await convertedFiles(target, commit, changed);
   }
   for (const link of links) {
     const object = (
       await gitText(target, ['hash-object', '--no-filters', '--stdin'], link.bytes)
     ).trim();
-    if (object !== link.object) return false;
+    if (object !== link.object) return 'dirty_tree';
   }
-  return checkDirectoryEntries(target, entries);
+  return (await checkDirectoryEntries(target, entries)) ? difference : 'dirty_tree';
 }
 
-/**
- * Whether the working tree holds the commit's tree exactly and nothing else that counts: no staged
- * change in the repository's index, every entry on disk byte for byte (`isTreeOnDisk`), and no
- * untracked file that the `.gitignore` files in the working tree do not ignore. The repository's own
- * index is not trusted for the working tree (its assume-unchanged and skip-worktree bits, its stat
- * data); its exclude file and configured exclude files are not read.
- */
-export async function isWorkingTreeClean(target: GitRepository, commit: string) {
-  // A staged change is a change too; this compares index entries with the tree only.
-  const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
-  if (staged.code === 1) return false;
-  if (staged.code !== 0) throw new VerifyRefusal('git_failed');
-  const entries = await treeEntries(target, commit);
-  if (!(await isTreeOnDisk(target, entries))) return false;
-  // Untracked files and folders (empty ones too) are named against a fresh index read from the
-  // commit's tree.
+/** Inspect the index, the tracked entries on disk and untracked names. A staged
+ * change or untracked addition takes precedence over a line-ending diagnosis. */
+export async function workingTreeDifference(
+  target: GitRepository,
+  commit: string,
+): Promise<TreeDifference> {
+  const difference = await trackedDifference(target, commit);
+  if (difference === 'dirty_tree') return difference;
   const index = commitIndex(target, commit);
   try {
-    return (await index.untrackedFiles(true)).length === 0;
+    return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
   } finally {
     await index.close();
   }
+}
+
+/** Never trust the index's stat data, assume-unchanged or skip-worktree bits. */
+export async function isWorkingTreeClean(target: GitRepository, commit: string) {
+  return (await workingTreeDifference(target, commit)) === null;
 }
 
 /**
@@ -354,11 +414,15 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
  * name, so a list read earlier can differ from what the object files name now.
  */
 export async function isTreeIntact(target: GitRepository, commit: string) {
+  return (await trackedDifference(target, commit)) === null;
+}
+
+async function trackedDifference(target: GitRepository, commit: string): Promise<TreeDifference> {
   const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
-  if (staged.code === 1) return false;
+  if (staged.code === 1) return 'dirty_tree';
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
   const entries = await treeEntries(target, commit);
-  return isTreeOnDisk(target, entries);
+  return treeDifference(target, commit, entries);
 }
 
 /**

@@ -64,6 +64,7 @@
     "./stack-response-v2.schema.json": "./stack-response-v2.schema.json",
     "./verify-result": "./src/verify-result.ts",
     "./verify-result-v1.schema.json": "./verify-result-v1.schema.json",
+    "./verify-result-v2.schema.json": "./verify-result-v2.schema.json",
     "./junit": "./src/junit.ts",
     "./ci": "./src/ci.ts",
     "./ci-dispatch-v1.schema.json": "./ci-dispatch-v1.schema.json",
@@ -177,6 +178,7 @@
         "default": "./dist/src/verify-result.js"
       },
       "./verify-result-v1.schema.json": "./dist/verify-result-v1.schema.json",
+      "./verify-result-v2.schema.json": "./dist/verify-result-v2.schema.json",
       "./junit": {
         "types": "./dist/src/junit.d.ts",
         "default": "./dist/src/junit.js"

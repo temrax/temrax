@@ -102,11 +102,12 @@ test('only the .gitignore files of the tree ignore; the exclude file hides nothi
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
 });
 
-test('nothing on disk is normalized into the bound bytes', async (t) => {
+test('only the built-in conversion under committed attributes can differ from the blob', async (t) => {
   const crlf = (text: string) => text.split('\n').join('\r\n');
-  const cases: [string, (world: Awaited<ReturnType<typeof toyWorld>>) => void][] = [
+  const cases: [string, string, (world: Awaited<ReturnType<typeof toyWorld>>) => void][] = [
     [
       'line ends under core.autocrlf',
+      'admitted',
       (world) => {
         world.toy.run('config', 'core.autocrlf', 'true');
         world.toy.write({ 'toy/src/beta.ts': crlf('export const beta = 3;\n') });
@@ -114,13 +115,15 @@ test('nothing on disk is normalized into the bound bytes', async (t) => {
     ],
     [
       'an ident attribute from the info folder',
+      'dirty_tree',
       (world) => {
         writeFileSync(join(world.toy.repository, '.git', 'info', 'attributes'), '*.md ident\n');
         world.toy.write({ 'docs/toy.md': '$Id: x $\nchanged\n' });
       },
     ],
     [
-      'line ends by the text attribute',
+      'line ends by a live text attribute',
+      'dirty_tree_line_endings',
       (world) => {
         writeFileSync(
           join(world.toy.repository, '.git', 'info', 'attributes'),
@@ -131,6 +134,7 @@ test('nothing on disk is normalized into the bound bytes', async (t) => {
     ],
     [
       'a working-tree encoding',
+      'dirty_tree',
       (world) => {
         writeFileSync(
           join(world.toy.repository, '.git', 'info', 'attributes'),
@@ -143,10 +147,10 @@ test('nothing on disk is normalized into the bound bytes', async (t) => {
       },
     ],
   ];
-  for (const [name, change] of cases) {
+  for (const [name, expected, change] of cases) {
     const world = await toyWorld(t);
     change(world);
-    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', name);
+    assert.equal(reasonOf(await admitPlan(world.admission())), expected, name);
   }
 });
 

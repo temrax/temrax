@@ -15,13 +15,12 @@ import {
 } from './record.ts';
 
 const adapter = 'verify-result';
-// Version 3 projects both verification formats into version 2 of the journal.
+// The journal version depends on the source format accepted by its frozen reader.
 const adapterVersion = 3;
 // The recorded verify-result format carries no version of its own; it is known by its exact key
-// set. A record with a `schemaVersion` names its format by that version: `1` is the verify result
-// format of `@temrax/schema/verify-result`, any other is a format this adapter version does not read.
+// set. Versioned results go through the corresponding closed schema reader.
 const recordedFormat = 'recorded-1';
-const resultFormat = '1';
+const resultFormats = ['1', '2'];
 const maximumRecordBytes = 1024 * 1024;
 
 const verificationRun = (run: string) => pseudonym('verify-run', run);
@@ -100,7 +99,7 @@ function readRecorded(record: TelemetryRecord): RecordedVerification {
   return document as unknown as RecordedVerification;
 }
 
-/** A verify result of format version 1, read by the format's own exact reader; anything else refuses. */
+/** A verify result of format versions 1 and 2, read by the format's own exact reader; anything else refuses. */
 function readResult(record: TelemetryRecord) {
   try {
     return parseVerifyResult(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
@@ -116,7 +115,7 @@ function decodeVerification(
   formatVersion: string,
   telemetry: TelemetryContext,
 ): string[] {
-  if (formatVersion !== recordedFormat && formatVersion !== resultFormat)
+  if (formatVersion !== recordedFormat && !resultFormats.includes(formatVersion))
     throw new TelemetryRecordRefusal();
   const frame: RecordFrame = {
     schemaVersion: 2,
@@ -131,9 +130,29 @@ function decodeVerification(
     gapLine(frame, 'delivery', { dimension: 'attribution', reason: 'missing_source', records: 1 }),
   ];
 
-  if (formatVersion === resultFormat) {
+  if (formatVersion !== recordedFormat) {
     const result = readResult(record);
     if (telemetry.context.delivery === undefined) return missingDelivery();
+    // Journal v2 binds this event to source format 1 or recorded-1. Journal v1
+    // carries all the common facts of a checkout refusal with its true source version.
+    if (result.schemaVersion === 2) {
+      const { schemaVersion: _version, ...common } = frame;
+      return [
+        eventLine(
+          common,
+          'verification_outcome',
+          'outcome',
+          {
+            run: verificationRun(result.run),
+            status: result.verdict,
+            complete: result.plan.bound,
+            gateValid: result.gateValid,
+            candidate: result.candidate,
+          },
+          result.timing.endedAt,
+        ),
+      ];
+    }
     return [
       eventLine(
         frame,
@@ -185,7 +204,7 @@ function decodeVerification(
 }
 
 /**
- * A verify result as one `verification_outcome`: Temrax's own verify result format version 1
+ * A verify result as one `verification_outcome`: Temrax's own verify result format versions 1 and 2
  * (read exactly by its reader: the verdict, the gate state, whether the run was bound, the
  * candidate; the run only as a pseudonym), or the recorded format `recorded-1` (the
  * verifier-neutral core of the record an earlier verify wrote: nine scalar keys, all checked; the
@@ -196,7 +215,7 @@ export const verifyResultSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
   reading: 'versioned',
-  formatVersions: Object.freeze([recordedFormat, resultFormat]),
+  formatVersions: Object.freeze([recordedFormat, ...resultFormats]),
   observeVersion,
   decode: decodeVerification,
 });
@@ -210,9 +229,9 @@ export const verifyTimingSource = Object.freeze<VersionedTelemetrySource>({
   formatVersions: verifyResultSource.formatVersions,
   observeVersion,
   decode(record, formatVersion, telemetry) {
-    if (formatVersion !== recordedFormat && formatVersion !== resultFormat)
+    if (formatVersion !== recordedFormat && !resultFormats.includes(formatVersion))
       throw new TelemetryRecordRefusal();
-    const result = formatVersion === resultFormat ? readResult(record) : readRecorded(record);
+    const result = formatVersion !== recordedFormat ? readResult(record) : readRecorded(record);
     const span = verificationRun(result.run);
     const frame: RecordFrame = {
       schemaVersion: 2,

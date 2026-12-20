@@ -211,3 +211,25 @@ test('a step that renames an ignored variant of a tracked file invalidates the t
   assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
   assert.equal(run.reason, 'stale_plan');
 });
+
+test('a step that changes only a forbidden line ending invalidates its tree', async (t) => {
+  const world = await executionWorld(t);
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (checkout) => {
+          const path = join(checkout, 'docs/toy.md');
+          const bytes = readFileSync(path, 'utf8');
+          assert.ok(bytes.startsWith('# Toy\n'));
+          writeFileSync(path, bytes.replace('\n', '\r\n'));
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+  assert.equal(run.verdict, 'blocked');
+  assert.equal(run.reason, 'stale_plan');
+  assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+});

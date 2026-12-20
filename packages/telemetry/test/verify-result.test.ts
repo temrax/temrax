@@ -166,8 +166,8 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
   assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 1 })), [
     gap('source', 'invalid_record', '1'),
   ]);
-  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 2 })), [
-    gap('source', 'unknown_format_version', '2'),
+  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 3 })), [
+    gap('source', 'unknown_format_version', '3'),
   ]);
 });
 
@@ -321,8 +321,8 @@ test('claim 8 for version 1: foreign, partial and invalid files are gaps, never 
   // Partial files: cut anywhere, the text is no JSON object, so not even its version is known.
   for (const partial of [text.slice(0, text.length - 2), text.slice(0, text.indexOf('"counts"'))])
     assert.deepEqual(gapsOf(read(partial)), [gap('source', 'invalid_record', null)]);
-  assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 2)))), [
-    gap('source', 'unknown_format_version', '2'),
+  assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 3)))), [
+    gap('source', 'unknown_format_version', '3'),
   ]);
 });
 
@@ -332,4 +332,37 @@ test('an unbound delivery cannot become an invented verification attribution', (
     context: {},
   });
   assert.deepEqual(gapsOf(lines), [gap('attribution', 'missing_source', '1')]);
+});
+
+test('version 2 preserves a blocked checkout and its timing without exporting the reason', () => {
+  const blocked = liveTwin((record) => {
+    record.schemaVersion = 2;
+    record.reason = 'dirty_tree_line_endings';
+    record.verdict = 'blocked';
+    record.mode = 'required';
+    record.gateValid = false;
+    record.plan = { ...record.plan, scaffold: null, approval: null, bound: false };
+    record.counts = {
+      obligations: 0,
+      fresh: 0,
+      reused: 0,
+      passed: 0,
+      failed: 0,
+      blocked: 0,
+      cases: null,
+    };
+  });
+  const events = eventsOf(read(blocked));
+  assert.equal(events.length, 1);
+  const event = events[0]!;
+  assert.ok(
+    event.schemaVersion === 1 && event.kind === 'verification_outcome',
+    JSON.stringify(event),
+  );
+  assert.equal(event.source.formatVersion, '2');
+  assert.equal(event.payload.status, 'blocked');
+  assert.equal(event.payload.complete, false);
+  assert.equal(event.payload.gateValid, false);
+  assert.ok(!JSON.stringify(events).includes('dirty_tree'));
+  assert.equal(eventsOf(timing(blocked)).length, 2);
 });
