@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import '../../../supervisor/test/support/work-home.ts';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import type {
   BasePlan,
