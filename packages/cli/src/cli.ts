@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { qa } from './qa.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
@@ -51,6 +53,8 @@ const HELP = {
 
 export const USAGE = [
   'temrax <command> [options]',
+  'temrax --version | -v',
+  'temrax --help | -h',
   '',
   'Commands:',
   '  init     set up one project without replacing its files',
@@ -78,23 +82,40 @@ function refusal(host: Host, error: CliRefusal, command: string | null): ExitCod
   return EXIT.refused;
 }
 
+const isHelpFlag = (argument: string | undefined) => argument === '--help' || argument === '-h';
+
 // Runs one command line and returns its exit code. A refusal and an unexpected failure are one
 // JSON line each; neither repeats an input value.
 export async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const [name, ...rest] = argv;
-  if (name === undefined || name === '--help' || name === 'help') {
+  if (name === undefined || isHelpFlag(name) || name === 'help') {
     host.write(USAGE);
     return EXIT.passed;
   }
-  if (!Object.hasOwn(COMMANDS, name))
-    return refusal(host, new CliRefusal('unknown_command', 'this command does not exist'), null);
-  if (rest.length === 1 && rest[0] === '--help') {
+  const showVersion = rest.length === 0 && (name === '--version' || name === '-v');
+  if (!showVersion && !Object.hasOwn(COMMANDS, name))
+    return refusal(
+      host,
+      new CliRefusal(
+        'unknown_command',
+        'Temrax is installed. This command is unknown. Run temrax --help to list available commands.',
+      ),
+      null,
+    );
+  if (rest.length === 1 && isHelpFlag(rest[0])) {
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
-  const command = COMMANDS[name as CommandName];
   try {
-    return await command(rest, host);
+    if (showVersion) {
+      // Locate the same package from src in a checkout and dist/src in an installation.
+      const manifest = findPackageJSON(import.meta.url);
+      if (!manifest) throw new Error('CLI package manifest missing');
+      const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
+      host.write(version);
+      return EXIT.passed;
+    }
+    return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     host.write(
