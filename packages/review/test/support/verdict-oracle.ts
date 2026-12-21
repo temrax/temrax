@@ -161,8 +161,11 @@ export function expectedRecord(
         .update(JSON.stringify([used.id, used.provider, used.family, used.model, used.effort]))
         .digest('hex'),
     },
-    toolRevision: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
-      .version,
+    // Resolved, not read by path: the packed suite redirects it to the manifest of the package
+    // under test, whose version the writer records.
+    toolRevision: JSON.parse(
+      readFileSync(new URL(import.meta.resolve('../../package.json')), 'utf8'),
+    ).version,
     kind: 'verdict',
     binding: {
       repository: input.repository,
