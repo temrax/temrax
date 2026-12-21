@@ -141,8 +141,8 @@ export const QUEUE_RUN = 'queue-run';
 
 /** The operations of `temrax verify` and the options each takes. */
 export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
-  plan: { ...SHARED },
-  approve: APPROVING,
+  plan: { ...SHARED, '--enforcing': 'list' },
+  approve: { ...APPROVING, '--enforcing': 'list' },
   // The architect's confirmation of the merge predicted for a pull request's head (stage 1b).
   confirm: { ...APPROVING, '--head': 'value', '--enforcing': 'list' },
   // Whether such a confirmation is stored: the question for the gate launcher before the enqueue.
@@ -587,7 +587,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
-  const enforcing = name === 'plan' || name === 'approve' ? [] : await verifyEnforcing(options);
+  const enforcing = await verifyEnforcing(options);
   if (name === 'aggregate-ci') return aggregateCi(host, options, enforcing);
   if (name === QUEUE_RUN) {
     const node = toolPath(host, options, '--node') ?? host.node;
@@ -1013,9 +1013,9 @@ async function verifyOperation(
       profileDigest,
       places,
     });
-    // Confirmation stores an approval without running admitPlan. Check the predicted merge
-    // before a listing can run candidate code or the approval can reach the store.
-    if (operation === 'confirm') {
+    // These operations do not run admitPlan. Refuse before a listing loads candidate code
+    // or an approval reaches the store, including for the predicted merge.
+    if (operation === 'plan' || operation === 'approve' || operation === 'confirm') {
       const guard = mixedChangeGuard(
         planned.basePlan.changed,
         await layoutOf(planned),

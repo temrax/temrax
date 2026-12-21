@@ -64,6 +64,8 @@ import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
+import { verifyEnforcing } from './enforcing.ts';
+import { factsBlock, reviewFacts } from './review-input.ts';
 import { recordValidity, deriveRequired, qaResults } from '@temrax/gate';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
@@ -949,7 +951,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
   const profiles = jobProfiles(assigned.eligible, target.profile);
-  let brief = request.prompt;
+  const facts = reviewFacts(jobRead.view, config, await verifyEnforcing());
+  let brief = request.prompt + '\n\n' + factsBlock(facts);
   if (planned.authored !== null) {
     const visible = new Set(releasedPaths(jobRead.view));
     brief +=
