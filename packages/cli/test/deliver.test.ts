@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -134,8 +134,18 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const { world, hostFor, row, service, onRead } = await setup(t, 'counted');
   const { work } = world;
   const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8');
+  const evidenceRoot = join(world.world.home, '.temrax', 'state', 'verify', 'evidence');
+  const evidence = (key: string) => join(evidenceRoot, key.slice(0, 2), key);
+  const greens = () =>
+    readdirSync(evidenceRoot, { recursive: true, withFileTypes: true })
+      .filter(
+        (file) =>
+          file.isFile() &&
+          readFileSync(join(file.parentPath, file.name)).includes('"kind":"green-record"'),
+      )
+      .map((file) => file.name);
   let listings = 0;
-  const deliver = async () => {
+  const deliver = async (blockedAt?: number) => {
     const host = hostFor([row]);
     const target = await project(host, work, gitPath());
     const exit = await deliverProject(
@@ -152,10 +162,17 @@ test('delivery keeps the original result for identical trees and a test-neutral 
       target,
     );
     const line = JSON.parse(world.world.lines.at(-1)!);
-    assert.equal(exit, 0, JSON.stringify(line));
-    assert.equal(line.outcome, 'merged');
+    if (blockedAt !== undefined) {
+      assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+      assert.ok(line.decision.reasons.some((r: { code: string }) => r.code === 'verify_stale'));
+      assert.equal(service.advances().length, blockedAt);
+    } else {
+      assert.equal(exit, EXIT.passed, JSON.stringify(line));
+      assert.equal(line.outcome, 'merged');
+    }
     assert.equal(line.head, row.head);
     assert.equal(line.base, row.base);
+    assert.equal(line.tree, git(work, ['merge-tree', '--write-tree', row.base, row.head]));
     assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
     assert.equal(git(work, ['status', '--porcelain']), '');
     assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
@@ -237,8 +254,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   rmSync(late);
 
   // A supporting record can disappear after discovery, before the fresh platform read.
-  const evidence = (key: string) =>
-    join(world.world.home, '.temrax', 'state', 'verify', 'evidence', key.slice(0, 2), key);
+  assert.deepEqual(greens(), [digest]);
   const green = JSON.parse(readFileSync(evidence(digest), 'utf8'));
   assert.equal(green.binding.head, world.head);
   assert.notEqual(green.binding.head, row.head);
@@ -263,6 +279,17 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   );
   assert.equal(service.advances().length, before);
   assert.equal(starts(), initial);
+  assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+  assert.equal(git(work, ['status', '--porcelain']), '');
+  assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
+
+  // A missing receipt before discovery requires fresh work, even for the same tree.
+  // A fresh result alone cannot repair an unreadable older journal entry.
+  const fresh = await deliver(before);
+  assert.notEqual(fresh, digest);
+  assert.deepEqual(greens().sort(), [digest, fresh].sort());
+  assert.equal(starts(), initial + initial);
+  assert.equal(listings, listed * 2);
 });
 
 test('a second clone cannot use the first journal even with the same approvals and evidence', async (t) => {
