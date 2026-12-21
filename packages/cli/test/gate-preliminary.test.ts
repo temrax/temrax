@@ -172,7 +172,11 @@ test('a contract that is unknown or unauthorized stops; the stored, authorized o
   };
   let exit = await g.run(args(unknown));
   assert.equal(exit, EXIT.domainBlocked);
-  assert.deepEqual(codes(g.last()), [['contract_unknown', null]]);
+  // Without a contract there is no review order to compare.
+  assert.deepEqual(codes(g.last()), [
+    ['contract_unknown', null],
+    ['validity_unknown', 'review'],
+  ]);
   // Unauthorized: a second revision of the package, stored, makes the first one stale.
   const newer = parseVerifyRecord(
     JSON.stringify({ ...head(), revision: 2, previous: g.contract }),

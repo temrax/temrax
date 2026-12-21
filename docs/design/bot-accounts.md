@@ -36,12 +36,13 @@ rules and extends only the account form besides the version change.
 
 | Record            | Frozen predecessor                  | New team write                      |
 | ----------------- | ----------------------------------- | ----------------------------------- |
-| Review verdict    | `review-verdict-v2.schema.json`     | `review-verdict-v3.schema.json`     |
+| Review verdict    | `review-verdict-v3.schema.json`     | `review-verdict-v4.schema.json`     |
 | QA or role result | `review-role-result-v2.schema.json` | `review-role-result-v3.schema.json` |
 
-For both kinds, single-user writers keep v1 with `team: null` and no account lookup.
-Every new team write uses v3 with exactly `team: { account }`, including for a person.
-The shared reader and both published schemas must agree on each form.
+Review verdicts now use [v4](verdict-record.md#validity), with the same team account
+rules as v3 and a content key. QA and role results use v3 for teams and v1 for a
+single user. Both kinds keep `team: null` without an account lookup for a single user.
+Every team write requires exactly `team: { account }`, including for a person.
 
 The other records keep their versions.
 

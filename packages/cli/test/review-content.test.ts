@@ -18,7 +18,11 @@ const unrelated = 'packages/a/src/other.ts';
 const patch = { [source]: "import { y } from '../../b/src/y.ts';\nexport const x = y;\n" };
 const author = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
 
-async function review(t: TestContext, paths: string[] = [source]) {
+async function review(
+  t: TestContext,
+  paths: string[] = [source],
+  extra: Record<string, string> = {},
+) {
   const p = onPlatform(t, {
     ...CONFIG,
     review: { ...CONFIG.review, required: [{ role: 'code-review', paths }] },
@@ -28,7 +32,7 @@ async function review(t: TestContext, paths: string[] = [source]) {
     [dependency]: 'export const y = 1;\n',
     [unrelated]: 'export const a = 1;\n',
   });
-  p.head = p.commitOn(p.tip, patch);
+  p.head = p.commitOn(p.tip, { ...patch, ...extra });
   assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
   assert.equal(p.last().status, 'written');
   assert.equal(p.api.requests, 1);
@@ -300,5 +304,61 @@ test('a legacy verdict needs its original pair as well as matching current conte
   assert.deepEqual(unavailable.inputs.verdicts, []);
   assert.ok(
     unavailable.reasons.some((r) => r.record === missing.digest && r.code === 'validity_unknown'),
+  );
+});
+
+test('a broader required list on the base brings a previously incidental doc into scope', async (t) => {
+  const doc = 'docs/design.md';
+  const { p, digest } = await review(t, [source], { [doc]: 'description' });
+  const config = {
+    ...CONFIG,
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: ['docs/', source] }] },
+  };
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+  const current = await decide(p);
+  assert.deepEqual(current.inputs.verdicts, []);
+  assert.ok(
+    current.reasons.some((r) => r.code === 'record_stale' && r.record === digest),
+    JSON.stringify(current.reasons),
+  );
+});
+
+test('the gate retains an earlier author conflict only for matching work', async (t) => {
+  const { p, digest } = await review(t);
+  const original = p.verdicts()[0]!;
+  assert.equal(original.schemaVersion, 4);
+  const store = gitGovernanceStore({ repository: p.world.repository, git: gitPath() }, 'verdict');
+  const { family, model } = original.profile.used;
+  const conflict = {
+    ...original,
+    binding: {
+      ...original.binding,
+      authors: [...original.binding.authors, { kind: 'co-author' as const, family, model }],
+      assignment: { round: 2, role: 'review-sibling' },
+    },
+  };
+  const key = original.contentKey;
+  await store.add({
+    ...conflict,
+    contentKey: {
+      ...key,
+      judged: key.judged.map((unit) => ({ ...unit, candidate: 'b'.repeat(64) })),
+    },
+  });
+  assert.deepEqual((await decide(p)).inputs.verdicts, [digest]);
+  const addRound = (round: number, withConflict: boolean) =>
+    store.add({
+      ...original,
+      binding: {
+        ...(withConflict ? conflict : original).binding,
+        assignment: { ...original.binding.assignment, round },
+      },
+    });
+  await addRound(2, true);
+  const latest = await addRound(3, false);
+  const blocked = await decide(p);
+  assert.deepEqual(blocked.inputs.verdicts, []);
+  assert.ok(
+    blocked.reasons.some((r) => r.code === 'family_ineligible' && r.record === latest.digest),
   );
 });

@@ -47,9 +47,12 @@ test('identical inputs give the local and the run decision the same record and d
   assert.equal(runAgain.decision!.digest, localAgain.digest);
 });
 
-test('a base move inside a verdict view blocks it as stale; a move outside the view keeps it effective', async (t) => {
+test('a changed direct dependency blocks a queued verdict while an unrelated move preserves it', async (t) => {
   // The reviews were made on the base before another delivery moved main.
-  const inside = await queueWorld(t, { mainMove: { 'src/b.ts': 'export const b = 2;\n' } });
+  const inside = await queueWorld(t, {
+    delivery: { 'src/a.ts': "import {b} from './b.ts';\nexport const a=b;\n" },
+    mainMove: { 'src/b.ts': 'export const b = 2;\n' },
+  });
   await bothReviews(inside, { base: inside.before });
   assert.deepEqual(decisionCodes(await inside.run()), [
     ['first_review_missing', 'second-review'],
@@ -57,7 +60,7 @@ test('a base move inside a verdict view blocks it as stale; a move outside the v
     ['record_stale', 'second-review'],
     ['verify_missing', null],
   ]);
-  const outside = await queueWorld(t, { mainMove: { 'docs/other.md': 'another delivery\n' } });
+  const outside = await queueWorld(t, { mainMove: { 'src/b.ts': 'export const b = 2;\n' } });
   await bothReviews(outside, { base: outside.before });
   assert.deepEqual(decisionCodes(await outside.run()), [['verify_missing', null]]);
 });

@@ -204,7 +204,12 @@ repository of `vcs-local`), `--pull-request`, `--repository-name` (`owner/name`)
 For verdicts, supply the verification contract with `--contract <file>` on both subcommands.
 The default is the repository-wide single-user order. A current verdict reuses the original
 digest. Combine its authors, stored declarations for the same work and any supplied authors
-before checking family policy. Selecting a different reviewer profile still refuses.
+before checking family policy. Matching declarations share the repository, pull request,
+order and judged path entries across roles. Each new verdict stores its declaration. A
+current answer checks a new declaration in memory and writes no record. Pass it to the
+gate as well. A selected profile ineligible after the union gives `profile_not_eligible`.
+A different selected profile gives `record_mismatch`. Without a required path list the
+role judges the whole change.
 
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,

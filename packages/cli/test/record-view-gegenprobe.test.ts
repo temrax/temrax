@@ -4,7 +4,7 @@ import { recordValidity } from '@temrax/gate';
 import { releasedPaths } from '@temrax/review';
 import { buildView, type ReviewView } from '@temrax/router';
 import { recordViews } from '../src/gate-views.ts';
-import { configOf, roleResult, verdict } from '../../gate/test/support/world.ts';
+import { contractHead, configOf, roleResult, verdict } from '../../gate/test/support/world.ts';
 import { memoryObjects } from '../../router/test/support/objects.ts';
 import { cases } from './support/record-view-oracle.ts';
 
@@ -37,18 +37,28 @@ for (const [rules, candidate, movement, expected] of cases) {
     const viewOf = recordViews(({ base, head }, security) =>
       buildView({ objects, base, candidate: head, security }),
     );
+    const moved =
+      movement === 'none'
+        ? base
+        : objects.commit({ kept: 'a', removed: 'b', [movement]: 'different base' });
+    const patch = { kept: 'a', added: candidate === 'new' ? 'edit' : 'c' };
+    const next =
+      candidate === 'same'
+        ? head
+        : candidate === 'new'
+          ? objects.commit(patch)
+          : objects.put(
+              'commit',
+              Buffer.concat([objects.store.get(head)!.bytes, Buffer.from('empty commit')]),
+            );
+    const merge = movement === 'kept' ? objects.commit({ ...patch, kept: 'different base' }) : next;
     const answer = await recordValidity(
       record,
+      { base: moved, head: next },
       {
-        base: movement === 'none' ? base : 'a'.repeat(40),
-        head: candidate === 'same' ? head : 'b'.repeat(40),
-      },
-      {
+        content: { config: current, contract: contractHead(), merge },
         viewOf: (pair) => viewOf(pair, current),
-        changes: async (from, to) =>
-          from === to || (from === head && candidate === 'empty')
-            ? []
-            : [from === base ? movement : 'added'],
+        changes: async () => assert.fail('content comparison needs the real pair'),
       },
     );
     const actual =
