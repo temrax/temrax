@@ -8,7 +8,7 @@ import {
   type GovernanceStore,
   type StoredGovernanceRecord,
 } from '@temrax/core/governance-store';
-import { bindRequest } from '@temrax/router';
+import { viewUnits, bindRequest } from '@temrax/router';
 import type { JobResult, ReviewView, Switch, ViewBinding } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import {
@@ -147,6 +147,15 @@ export function verdictInput(fields: InputFields = {}): VerdictInput {
   const request = fields.request ?? requestOver(view, assigned);
   const job = finishedJob(request, fields.job);
   return {
+    content: {
+      ...viewUnits(
+        view,
+        view.changes.map((c) => c.path),
+        view.changes.map((c) => c.path),
+      ),
+      rules: view.rules,
+      order: sha256('order'),
+    },
     assigned,
     request,
     job,

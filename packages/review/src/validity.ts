@@ -25,12 +25,15 @@ function viewDelta(recorded: readonly string[], current: readonly string[]): str
  * delta; only the record's binding is read.
  */
 export function verdictValidity(
-  verdict: Pick<Verdict | RoleResult, 'binding'>,
+  verdict: Pick<Verdict | RoleResult, 'binding'> & { readonly kind?: 'verdict' | 'role-result' },
   current: CurrentReview,
 ): Validity {
   const { binding } = verdict;
   const reasons: StaleCause[] = [];
-  if (current.head !== binding.head)
+  if (
+    current.head !== binding.head &&
+    (verdict.kind !== 'verdict' || current.headChanges.length > 0)
+  )
     reasons.push({ code: 'head_changed', paths: sortedUnique(current.headChanges) });
   if (
     current.view.sha256 !== binding.view.sha256 ||

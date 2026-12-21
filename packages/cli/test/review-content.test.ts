@@ -1,0 +1,245 @@
+// The oracle is Git's topology and the original store entry, never a second implementation
+// of the review key. A provider call or a new verdict ref is observable even on a passing exit.
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { judgeGate } from '@temrax/gate';
+import { mergeCommit } from '@temrax/vcs-github';
+import { gitGovernanceStore, recordDigest, repositoryHead, storeContract } from '@temrax/verify';
+import { run } from '../src/cli.ts';
+import { pairViews } from '../src/gate-views.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { CONFIG, git, NAME, onPlatform, PULL, type Platform } from './support/review-platform.ts';
+import { gitPath, RELEASE } from './support/world.ts';
+
+const source = 'packages/a/src/x.ts';
+const dependency = 'packages/b/src/y.ts';
+const unrelated = 'packages/a/src/other.ts';
+const patch = { [source]: "import { y } from '../../b/src/y.ts';\nexport const x = y;\n" };
+const author = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+
+async function review(t: TestContext, paths: string[] = [source]) {
+  const p = onPlatform(t, {
+    ...CONFIG,
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths }] },
+  });
+  p.tip = p.commitOn(p.world.base, {
+    [source]: 'export const x = 0;\n',
+    [dependency]: 'export const y = 1;\n',
+    [unrelated]: 'export const a = 1;\n',
+  });
+  p.head = p.commitOn(p.tip, patch);
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().status, 'written');
+  assert.equal(p.api.requests, 1);
+  const read = (...args: string[]) => git(p.world.repository, args);
+  const tip = () => read('rev-parse', 'refs/temrax/verdicts');
+  const original = tip();
+  const digest = read('ls-tree', '--name-only', original);
+  assert.match(digest, /^[a-f0-9]{64}$/u);
+  assert.deepEqual((await decide(p)).inputs.verdicts, [digest]);
+  const current = async () => {
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.equal(p.last().plan.status, 'current');
+    assert.equal(p.last().plan.digest, digest);
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.last().status, 'current');
+    assert.equal(p.last().record.digest, digest);
+    assert.equal(p.last().report.status, 'repeated');
+    assert.equal(p.api.requests, 1);
+    assert.equal(tip(), original);
+    assert.equal(p.verdicts()[0]?.schemaVersion, 4);
+    assert.equal(p.verdicts().length, 1);
+    const decision = await decide(p);
+    assert.deepEqual(decision.inputs.verdicts, [digest], JSON.stringify(decision.reasons));
+    assert.deepEqual(decision.subject, {
+      repository: NAME,
+      pullRequest: PULL,
+      base: p.tip,
+      head: p.head,
+      tree: read('rev-parse', p.head + '^{tree}'),
+    });
+  };
+  return { p, read, digest, current };
+}
+
+async function decide(p: Platform, fields: Partial<Parameters<typeof judgeGate>[0]> = {}) {
+  const git = { repository: p.world.repository, git: gitPath() };
+  const merged = await mergeCommit(git, p.tip, p.head);
+  assert.ok('commit' in merged);
+  const answer = await judgeGate({
+    git,
+    subject: {
+      repository: NAME,
+      pullRequest: PULL,
+      base: p.tip,
+      head: p.head,
+      merge: merged.commit,
+    },
+    contract: recordDigest(repositoryHead()),
+    green: null,
+    verification: null,
+    viewOf: pairViews(p.host, placesOf(p.world.home), git),
+    ...fields,
+  });
+  assert.equal(answer.status, 'decided', JSON.stringify(answer));
+  return answer.decision;
+}
+
+for (const operation of ['empty commit', 'rebase', 'merge of main'] as const) {
+  test('review keeps its original digest and starts no job after ' + operation, async (t) => {
+    const { p, read, current } = await review(t);
+    const head = p.head;
+    if (operation === 'empty commit') {
+      p.head = read(...author, 'commit-tree', head + '^{tree}', '-p', head, '-m', 'same tree');
+    } else {
+      p.tip = p.commitOn(p.tip, {
+        'package.json': '{}\n',
+        'packages/c/src/other.ts': 'export {};\n',
+        [unrelated]: 'export const a = 2;\n',
+      });
+      if (operation === 'rebase') {
+        read('checkout', '--quiet', '--detach', p.tip);
+        read(...author, 'cherry-pick', head);
+        p.head = read('rev-parse', 'HEAD');
+      } else {
+        const merged = await mergeCommit(
+          { repository: p.world.repository, git: gitPath() },
+          p.tip,
+          head,
+        );
+        assert.ok('commit' in merged);
+        p.head = merged.commit;
+      }
+    }
+    assert.notEqual(p.head, head);
+    assert.equal(read('diff', '--name-only', p.tip, p.head), source);
+    assert.equal(read('rev-parse', head + ':' + source), read('rev-parse', p.head + ':' + source));
+    await current();
+    if (operation === 'rebase') {
+      // The test repository owns only this disposable branch pointing to the original head.
+      read('update-ref', '-d', 'refs/heads/moved-2', head);
+      read('reflog', 'expire', '--expire=now', '--all');
+      read('prune', '--expire=now');
+      assert.equal(
+        read('cat-file', '--batch-check', '--batch-all-objects').includes(head + ' commit '),
+        false,
+      );
+      await current();
+    }
+  });
+}
+
+for (const redRound of [true, false])
+  test('the latest round wins after a revert, changes requested: ' + redRound, async (t) => {
+    const { p, read } = await review(t);
+    const approved = p.head;
+    p.head = p.commitOn(p.head, { [source]: 'export const x = -1;\n' });
+    if (redRound) p.api.answer = 'VERDICT: REQUEST_CHANGES';
+    assert.equal(
+      await run(p.args('run'), p.host),
+      redRound ? EXIT.domainBlocked : EXIT.passed,
+      JSON.stringify(p.last()),
+    );
+    const red = p.last().record.digest;
+    p.head = read(...author, 'commit-tree', approved + '^{tree}', '-p', p.head, '-m', 'restore');
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.notEqual(p.last().plan.status, 'current');
+    const decision = await decide(p);
+    assert.deepEqual(decision.inputs.verdicts, []);
+    assert.ok(decision.reasons.some((r) => r.record === red && r.code === 'record_stale'));
+    if (redRound)
+      assert.ok(decision.reasons.some((r) => r.record === red && r.code === 'changes_requested'));
+    assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
+    assert.equal(p.last().reason.code, 'rounds_exhausted');
+    assert.equal(p.api.requests, 2);
+  });
+
+test('a change to a direct import survives neither a merge nor a new head', async (t) => {
+  const { p, digest } = await review(t);
+  p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 4;\n' });
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  const decision = await decide(p);
+  assert.deepEqual(decision.inputs.verdicts, []);
+  assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+});
+
+test('a changed reviewed path gets a fresh round', async (t) => {
+  const { p, digest } = await review(t);
+  p.head = p.commitOn(p.head, { [source]: 'export const x = 9;\n' });
+  const decision = await decide(p);
+  assert.deepEqual(decision.inputs.verdicts, []);
+  assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().record.round, 2);
+  assert.equal(p.api.requests, 2);
+});
+
+test('adding a withheld required path invalidates a released approval', async (t) => {
+  const hidden = 'hidden.ts';
+  const p = onPlatform(t, {
+    ...CONFIG,
+    security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [hidden] })) },
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: 'repository' }] },
+  });
+
+  const args = p.args('run');
+  assert.equal(await run(args, p.host), EXIT.passed, JSON.stringify(p.last()));
+  const digest = p.last().record.digest;
+  assert.ok(!p.verdicts()[0]!.binding.view.paths.includes(hidden));
+  p.head = p.commitOn(p.head, { [hidden]: 'two' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'review');
+  assert.equal(p.last().plan.round, 2);
+  assert.ok(
+    (await decide(p)).reasons.some((r) => r.code === 'record_stale' && r.record === digest),
+  );
+});
+
+test('the gate rebuilds the order and checks declarations and unreadable inputs', async (t) => {
+  const { p, digest } = await review(t);
+  const git = { repository: p.world.repository, git: gitPath() };
+  for (const [label, criteria] of [
+    ['label', []],
+    ['criterion', [{ id: 'works', tests: ['test/one.ts'] }]],
+  ] as const) {
+    const contract = await storeContract(
+      { ...git, ref: 'refs/temrax/contracts' },
+      { ...repositoryHead(), package: label, criteria },
+      [],
+    );
+    const decision = await decide(p, { contract });
+    if (label === 'label') assert.deepEqual(decision.inputs.verdicts, [digest]);
+    else assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+  }
+  const unknown = await decide(p, {
+    viewOf: async () => {
+      throw new Error('unreadable');
+    },
+  });
+  assert.ok(unknown.reasons.some((r) => r.record === digest && r.code === 'validity_unknown'));
+  const v = p.verdicts()[0]!;
+  const { family, model } = v.profile.used;
+  for (const kind of ['author', 'co-author', 'writer'] as const) {
+    const answer = await decide(p, {
+      authors: { candidate: p.head, entries: [{ kind, family, model }] },
+    });
+    assert.ok(answer.reasons.some((r) => r.record === digest && r.code === 'family_ineligible'));
+  }
+  await gitGovernanceStore(git, 'verdict').add({
+    ...v,
+    binding: {
+      ...v.binding,
+      assignment: { round: 1, role: 'another' },
+      authors: [...v.binding.authors, { kind: 'co-author', family, model }],
+    },
+  });
+  const conflict = await decide(p);
+  assert.ok(conflict.reasons.some((r) => r.record === digest && r.code === 'family_ineligible'));
+});

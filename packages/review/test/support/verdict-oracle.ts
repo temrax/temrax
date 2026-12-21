@@ -3,6 +3,7 @@
 // docs/design/review-assignment.md that the writer passes through. It predicts the answers of
 // `verdictValidity`, `writeVerdict` and `readVerdicts` from plain scenario data and calls none of
 // the functions under test.
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { Switch } from '@temrax/router';
 import type { Result } from '@temrax/schema';
@@ -49,7 +50,7 @@ export function isFinishedReview(result: Result): result is FinishedReview {
 export function expectValidity(verdict: Verdict, current: CurrentReview): Validity {
   const { binding } = verdict;
   const reasons: StaleCause[] = [];
-  if (current.head !== binding.head)
+  if (current.headChanges.length && current.head !== binding.head)
     reasons.push({ code: 'head_changed', paths: sortedUnique(current.headChanges) });
   if (current.view.sha256 !== binding.view.sha256) {
     const before = new Set(binding.view.paths);
@@ -153,7 +154,15 @@ export function expectedRecord(
   if (!isFinishedReview(result)) throw new Error('the oracle builds records of finished reviews');
   const { assigned, request, chain } = input;
   return {
-    schemaVersion: 1,
+    schemaVersion: 4,
+    contentKey: {
+      ...input.content,
+      profile: createHash('sha256')
+        .update(JSON.stringify([used.id, used.provider, used.family, used.model, used.effort]))
+        .digest('hex'),
+    },
+    toolRevision: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+      .version,
     kind: 'verdict',
     binding: {
       repository: input.repository,

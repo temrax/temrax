@@ -78,6 +78,8 @@ export interface RecheckSources {
 }
 
 export interface GateInput {
+  readonly authors?:
+    { readonly candidate: string; readonly entries: Verdict['binding']['authors'] } | undefined;
   readonly qaOrder?: ((number: number) => Promise<string | null>) | undefined;
   /** The repository holding base, head, merge commit and every store. */
   readonly git: GitRepository;
@@ -297,6 +299,7 @@ async function receive<R extends Verdict | RoleResult>(
   stored: readonly { readonly digest: string; readonly record: R }[],
   viewOf: ReturnType<typeof cachedViews>,
   unknown: UnknownValidity[],
+  contract: ContractInput,
 ): Promise<Received<R>[]> {
   const { git, subject } = input;
   const settings = reviewSettings(config);
@@ -305,6 +308,7 @@ async function receive<R extends Verdict | RoleResult>(
     const { record } = entry;
     const { binding } = record;
     const validity = await recordValidity(record, subject, {
+      content: { config, contract: contract.head, merge: subject.merge },
       viewOf,
       changes: (from, to) => changedPaths(git, from, to),
     });
@@ -339,6 +343,8 @@ async function commitOf(git: GitRepository, name: string, commit: string): Promi
 /** What one reading of the composition's inputs judged; `judgeGate` and `judgePreliminary` share it. */
 async function readAndJudge(input: GateInput) {
   const { git, subject } = input;
+  if (input.authors && input.authors.candidate !== subject.head)
+    throw new Refused('configuration_refused', { field: 'authors' });
   const configuration = await readBase(git, subject.base);
   const { config } = configuration;
   const kinds = refCollisions(config);
@@ -372,7 +378,14 @@ async function readAndJudge(input: GateInput) {
   );
   const views = cachedViews(input.viewOf, config);
   const unknownValidity: UnknownValidity[] = [];
-  const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views, unknownValidity);
+  const verdicts = await receive<Verdict>(
+    input,
+    config,
+    reviews.verdicts,
+    views,
+    unknownValidity,
+    contract,
+  );
   // Only the role paths narrow. Verification, stage checks and the decision keep the actual tree.
   const rolePaths =
     subject.repository === 'temrax/temrax' &&
@@ -395,6 +408,7 @@ async function readAndJudge(input: GateInput) {
     reviews.results.filter((entry) => !isQa(entry)),
     views,
     unknownValidity,
+    contract,
   );
   let qaOrderUnreadable = false;
   if (requiredQa.length) {
@@ -423,6 +437,7 @@ async function readAndJudge(input: GateInput) {
   const judgement = judgeDelivery(
     {
       subject: judged,
+      authors: input.authors?.entries,
       qaOrderUnreadable,
       changed: rolePaths,
       contract,

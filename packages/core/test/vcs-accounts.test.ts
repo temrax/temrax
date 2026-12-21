@@ -95,6 +95,19 @@ test('reuse and publication require the exact developer identity allowed by the 
     );
   assert.equal(await matchesReviewAccount(vcs, { ...record, schemaVersion: 2 }), false);
   assert.equal(await matchesReviewAccount(vcs, record), true);
+  assert.equal(
+    await matchesReviewAccount(
+      { currentAccount: async () => 'builder' },
+      { schemaVersion: 4, team: { account: 'builder' } },
+    ),
+    true,
+  );
+  assert.equal(await matchesReviewAccount(vcs, { ...record, schemaVersion: 4 }), true);
+  assert.equal(await matchesReviewAccount(vcs, { schemaVersion: 4, team: null }), false);
+  assert.equal(
+    await matchesReviewAccount(vcs, { schemaVersion: 4, team: { account: 'builder[Bot]' } }),
+    false,
+  );
   await publish();
   login = 'Builder';
   assert.equal(await matchesReviewAccount(vcs, record), false);

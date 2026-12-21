@@ -1,0 +1,113 @@
+// Keep Git identity separate from the released view. In particular, neither a withheld blob's
+// object ID nor a new field enters the manifest, checkout or prompt.
+import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
+import type { ReviewView, Side } from './view.ts';
+
+interface Entry {
+  readonly id: string;
+  readonly mode: string;
+}
+type Index = ReadonlyMap<string, string>;
+const retained = new WeakMap<ReviewView, Record<Side, Index>>();
+
+export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<string, Entry>>) {
+  const index = (entries: ReadonlyMap<string, Entry>) => {
+    const result = new Map<string, string>();
+    for (const [path, entry] of entries)
+      result.set(
+        path,
+        createHash('sha256')
+          .update(JSON.stringify([path, entry.mode, entry.id]))
+          .digest('hex'),
+      );
+    return result;
+  };
+  retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
+}
+
+// A workspace import without a file entry point selects the imported package's source.
+// Resolve explicit relative paths at file granularity, without following transitive imports.
+function targets(path: string, text: string, entries: Index, files: ReadonlyMap<string, string>) {
+  const paths = new Set<string>();
+  function include(target: string) {
+    const name = posix.normalize(target);
+    const matches = [
+      name,
+      ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json'].flatMap((ext) => [
+        name + ext,
+        name + '/index' + ext,
+      ]),
+    ];
+    if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
+    for (const file of matches) if (entries.has(file)) paths.add(file);
+    for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
+      if (entries.has(dir + '/')) paths.add(dir + '/');
+  }
+  for (const [, specifier] of text.matchAll(
+    /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu,
+  )) {
+    if (!specifier) continue;
+    if (/^\.\.?\//u.test(specifier)) {
+      include(posix.join(posix.dirname(path), specifier));
+      continue;
+    }
+    const workspace = /^@temrax\/([a-z0-9-]+)(\/.*)?$/u.exec(specifier);
+    if (!workspace) continue;
+    const root = 'packages/' + workspace[1] + '/';
+    const manifest = root + 'package.json';
+    include(manifest);
+    const json = files.get(manifest);
+    let entry;
+    if (json) {
+      try {
+        const pkg = JSON.parse(json);
+        entry =
+          typeof pkg.exports === 'string' && !workspace[2]
+            ? pkg.exports
+            : pkg.exports?.['.' + (workspace[2] ?? '')];
+      } catch {
+        /* Without a usable export map bind the package source conservatively. */
+      }
+    }
+    if (typeof entry === 'string' && entry.startsWith('./')) include(posix.join(root, entry));
+    else for (const name of entries.keys()) if (name.startsWith(root + 'src/')) paths.add(name);
+  }
+  return paths;
+}
+
+/** Fingerprint the judged files and their direct context on both sides of the change.
+ * A disjoint base refresh shows the branch before integration. Its untouched files
+ * come from the base at merge time, including imports changed only by that refresh. */
+export function viewUnits(
+  view: ReviewView,
+  judged: readonly string[],
+  authored: readonly string[],
+) {
+  const found = retained.get(view);
+  if (!found) throw new Error('Unknown review view');
+  const sides = found;
+  const changes = new Set(authored);
+  const selected = new Set(judged);
+  const imports = new Set<string>();
+  for (const side of ['base', 'candidate'] as const) {
+    const files = new Map(view.files[side].map((file) => [file.path, file.text]));
+    for (const path of selected) {
+      const text = files.get(path);
+      if (text === undefined) continue;
+      for (const dependency of targets(path, text, sides[side], files))
+        if (!selected.has(dependency)) imports.add(dependency);
+    }
+  }
+  function units(paths: Set<string>) {
+    return [...paths]
+      .sort()
+      .map((path) => {
+        const base = sides.base.get(path) ?? null;
+        const candidate = changes.has(path) ? (sides.candidate.get(path) ?? null) : base;
+        return { path, base, candidate };
+      })
+      .filter((unit) => unit.base !== null || unit.candidate !== null);
+  }
+  return { judged: units(selected), imports: units(imports) };
+}

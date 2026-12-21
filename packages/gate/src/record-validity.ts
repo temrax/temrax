@@ -1,5 +1,13 @@
 import type { EffectiveConfig } from '@temrax/core/config';
-import { verdictValidity, type Validity } from '@temrax/review';
+import { reviewContent } from './review-content.ts';
+import type { ContractHead } from '@temrax/schema/verify';
+import {
+  compareContent,
+  contentKey,
+  type ContentView,
+  verdictValidity,
+  type Validity,
+} from '@temrax/review';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { failureOf, type ValidityFailure } from './validity-failure.ts';
 
@@ -15,6 +23,7 @@ export interface RecordPair extends Pair {
 
 /** The view hash and the released paths on either side, sorted. */
 export interface PairView {
+  readonly review?: ContentView;
   readonly sha256: string;
   readonly paths: readonly string[];
 }
@@ -47,6 +56,12 @@ export async function recordValidity(
   record: Verdict | RoleResult,
   subject: Pair,
   sources: {
+    content?: {
+      readonly config: EffectiveConfig;
+      readonly contract: ContractHead | null;
+      readonly merge?: string;
+      readonly authored?: readonly string[] | null;
+    };
     viewOf(pair: RecordPair): Promise<PairView>;
     changes(from: string, to: string): Promise<readonly string[]>;
   },
@@ -54,6 +69,49 @@ export async function recordValidity(
   const { base, head } = record.binding;
   let step: Unavailable['step'] = 'view';
   try {
+    const context = sources.content;
+    const role = record.binding.assignment.role;
+    if (record.kind === 'verdict' && context) {
+      const { config, contract } = context;
+      if (!contract) throw new Error('review contract unavailable');
+      const used = record.profile.used;
+      const pair = { provider: used.provider, operation: 'review' as const };
+      let original = record.schemaVersion === 4 ? record.contentKey : null;
+      if (!original) {
+        // Old records have no content projection. First authenticate their exact historical
+        // release, then project it. A missing pair cannot be substituted with the current one.
+        const previous = await sources.viewOf({ ...pair, base, head });
+        const checked = verdictValidity(record, {
+          base,
+          head,
+          view: previous,
+          baseChanges: [],
+          headChanges: [],
+        });
+        if (checked.status === 'stale') return checked;
+        if (previous.review)
+          original = contentKey(reviewContent(previous.review, config, role, contract), used);
+      }
+      if (original) {
+        const current = await sources.viewOf({
+          ...pair,
+          base: subject.base,
+          head: context.merge ?? subject.head,
+        });
+        if (!current.review) throw new Error('review content unavailable');
+        const profile = config.models.find((model) => model.id === used.id);
+        if (!profile) throw new Error('review profile unavailable');
+        const key = contentKey(
+          reviewContent(current.review, config, role, contract, context.authored),
+          profile,
+        );
+        return compareContent(role, original, key, {
+          headMoved: subject.head !== head,
+          baseMoved: subject.base !== base,
+        });
+      }
+    }
+    if (record.schemaVersion === 4) throw new Error('review content unavailable');
     const view = await sources.viewOf({
       base,
       head,
