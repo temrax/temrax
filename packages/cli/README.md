@@ -113,8 +113,10 @@ any required plans and reviews. The base must select single-user mode and requir
 both verification and the gate.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
-Git repository. It checks the plan, receipts, tools, host and inputs, including ignored
-files. A match skips test listing and execution. Otherwise verification runs afresh.
+Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
+files, must be unchanged since that run ended. An ignored cache that the run's first step
+rewrote is no obstacle, but a change by a later step prevents a match.
+A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
 For an unprotected GitHub branch without a queue, a base advance can land without a

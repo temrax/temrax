@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import test from 'node:test';
-import { executionWorld, ends, toyReport } from './support/execution.ts';
+import test, { type TestContext } from 'node:test';
+import { executionWorld, ends, toyAdapter, toyReport, type Script } from './support/execution.ts';
 import { newRun } from './support/verification.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
   deliveryGreen,
+  indexJournals,
   runVerification,
   storeFullSelection,
   countCases,
   planScaffold,
   recheck,
+  type AdapterGroup,
+  type ExecutionInput,
   type RecheckInput,
 } from '../src/index.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
+import { testStep, toyGroups } from './support/world.ts';
 
 test('the verified Git tree survives replay without ancestry but another tree cannot count', async (t) => {
   const run = await verificationWorld(t);
@@ -216,3 +220,126 @@ test('only the intact local run with current inputs and no newer overlapping fai
   const next = await start();
   assert.equal(await lookup(), next);
 });
+
+/** A plan's only passing run, with an ignored cache and dependency, and the lookup after it. */
+async function cachedRun(
+  t: TestContext,
+  /** Runs in every command and may name another result than a pass. */
+  change: (cache: string, start: number) => Script | void,
+  options: {
+    readonly groups?: readonly AdapterGroup[];
+    /** Runs after a test step's end is recorded, before the next command. */
+    readonly between?: (cache: string) => void;
+  } = {},
+) {
+  const w = await executionWorld(t, {
+    verify: { effectLevel: 'required' },
+    externalReports: true,
+    baseFiles: { '.gitignore': '.cache\n.installed\n' },
+    groups: options.groups,
+  });
+  const { plan, contract, toy, store } = w.world;
+  const inventory = inventoryAnswer(plan);
+  const count = countCases(plan, inventory);
+  assert.equal(count.outcome, 'counted');
+  const { binding } = w.admission;
+  const scaffold = planScaffold({ binding, basePlan: plan, inventory: count.inventory });
+  const approval = await storeFullSelection(store, { contract, basePlan: plan, scaffold });
+  const admission = w.world.admission({ approval: null, fullSelection: true });
+  const cache = join(toy.repository, '.cache');
+  const installed = join(toy.repository, '.installed');
+  writeFileSync(cache, 'start');
+  writeFileSync(installed, 'a');
+  const scripts = Object.fromEntries(
+    Object.entries(passing()).map(([member, script]): [string, Script] => [
+      member,
+      (call, folder) => (change(cache, call.index) ?? script)(call, folder),
+    ]),
+  );
+  const adapter = toyAdapter(w.reports, () => {
+    options.between?.(cache);
+    return null;
+  });
+  const input = (overrides: Partial<ExecutionInput> = {}) =>
+    w.input(scripts, { run: newRun(), ...overrides });
+  const result = await runVerification({
+    inventory,
+    admission: { ...admission, approval },
+    execution: input({ adapter }),
+  });
+  assert.equal(result.result.verdict, 'passed', JSON.stringify(result.result));
+  assert.ok(result.green);
+  const index = await indexJournals(w.journalRoot, '', w.store, store);
+  assert.ok(index);
+  const moved = index.flatMap(({ dispatch, terminal }) => {
+    assert.ok(terminal?.entry === 'end' && terminal.execution.schemaVersion === 2);
+    const { inputs } = terminal.execution;
+    const { outcome } = terminal.record;
+    return inputs?.before === inputs?.after ? [] : [{ first: dispatch.sequence === 1, outcome }];
+  });
+  const starts = w.witnessed.length;
+  assert.equal(starts, index.length);
+  return {
+    green: result.green,
+    cache,
+    installed,
+    moved,
+    /** The toy adapter rejects any inventory call, so an answer also shows that none was made. */
+    async lookup() {
+      const green = await deliveryGreen({ admission, execution: input() });
+      assert.equal(w.witnessed.length, starts);
+      return green;
+    },
+  };
+}
+
+test('a run that rewrote an ignored cache counts until another ignored file changes', async (t) => {
+  const run = await cachedRun(t, (cache) => writeFileSync(cache, 'rewritten'), {
+    groups: [{ group: 'toy-alpha', steps: [testStep('toy/test/alpha.test.ts')] }],
+  });
+  assert.deepEqual(run.moved, [{ first: true, outcome: 'passed' }]);
+  assert.equal(await run.lookup(), run.green);
+  writeFileSync(run.installed, 'b');
+  assert.equal(await run.lookup(), null);
+});
+
+test('with several steps the first command may rewrite an ignored cache', async (t) => {
+  const run = await cachedRun(t, (cache, start) => {
+    if (start === 0) writeFileSync(cache, 'rewritten');
+  });
+  assert.deepEqual(run.moved, [{ first: true, outcome: 'passed' }]);
+  assert.equal(await run.lookup(), run.green);
+});
+
+for (const outcome of ['passed', 'failed'] as const)
+  test(
+    'a change between two steps prevents reuse although a ' + outcome + ' command undoes it',
+    async (t) => {
+      let outside = false;
+      let undone = false;
+      const run = await cachedRun(
+        t,
+        (cache) => {
+          if (!outside || undone) return;
+          writeFileSync(cache, 'start');
+          undone = true;
+          // The step passes on its retry. Only that attempt is named by the green record.
+          if (outcome === 'failed') return ends(1, toyReport({ passed: 2, failed: 1 }));
+        },
+        {
+          // Without a risk or a criterion a failed test may run once more.
+          groups: toyGroups().map(({ group, steps }) => ({
+            group,
+            steps: steps.map((step) => ({ ...step, risks: [] })),
+          })),
+          between(cache) {
+            if (!outside) writeFileSync(cache, 'outside');
+            outside = true;
+          },
+        },
+      );
+      assert.deepEqual(run.moved, [{ first: false, outcome }]);
+      assert.equal(readFileSync(run.cache, 'utf8'), 'start');
+      assert.equal(await run.lookup(), null);
+    },
+  );
