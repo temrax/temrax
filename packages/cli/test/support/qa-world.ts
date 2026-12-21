@@ -186,7 +186,7 @@ export async function setup(
       codes.map((code) => ['qa', code]),
     );
   }
-  async function reviewCall(prompt: string, response: string, role = false) {
+  async function reviewCall(prompt: string, response: string) {
     const authors = world.file(
       'authors.json',
       JSON.stringify({
@@ -201,8 +201,7 @@ export async function setup(
       'run',
       ...common,
       '--role',
-      role ? 'qa' : 'code-review',
-      ...(role ? ['--operation', 'role'] : []),
+      'code-review',
       '--authors',
       authors,
       '--prompt-file',

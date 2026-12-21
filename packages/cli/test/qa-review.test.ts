@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { pairViews } from '../src/gate-views.ts';
+import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { NAME, PULL } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -31,9 +34,24 @@ test(
     assert.deepEqual(unused.line.records, []);
     assert.equal(unused.line.plan.round, 1);
     // The role may use sequence one even when a QA result has that number.
-    const role = await w.reviewCall('Assess the change as a role.', 'finished\nRole report', true);
-    assert.equal(role.line.status, 'written', JSON.stringify(role.line));
+    // Use the role's actual base/head view. The base-only QA view cannot
+    // establish the history of a role, even under the same assignment name.
+    const first = (await w.records()).find((r) => r.binding.assignment.round === 1)!;
+    const { base, head } = w.row;
+    const { sha256, paths } = await pairViews(w.host, placesOf(w.world.home), {
+      repository: w.work,
+      git: gitPath(),
+    })(
+      { base, head, operation: 'role', provider: first.profile.used.provider },
+      resolveConfig({ project: w.local('show', base + ':temrax.config.json') }),
+    );
+    await w.store.add({
+      ...first,
+      operation: 'role',
+      binding: { ...first.binding, base, head, view: { sha256, paths } },
+    });
     const used = await status();
+    assert.equal(used.exit, 0, JSON.stringify(used.line));
     assert.equal(used.line.records.length, 1, JSON.stringify(used.line));
     assert.equal(used.line.records[0].round, 1);
     await w.judge();
