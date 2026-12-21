@@ -82,7 +82,7 @@ const defaultText = JSON.stringify({
     route: 'api-first',
     assignments: [],
     maxBudgetUsd: 0,
-    timeoutMs: 60000,
+    timeoutMs: 1_800_000,
     effectLevel: 'observing',
   },
   models: [],

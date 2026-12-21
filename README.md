@@ -56,6 +56,9 @@ Temrax finds the ready pull request, verifies the pushed commit and passes the
 result to the gate. A moved base requires a fresh check. On `update_unconfirmed`,
 inspect GitHub before writing again.
 
+A new project requires no review. [Turn on review](packages/cli/README.md#turn-on-review)
+to have a model of another family check each change before it is merged.
+
 Temrax reads the optional test locations in Vitest 5.1.2 listings. Its verification
 reports stay outside the checkout. Leave Git's line ending settings in place.
 A mix of LF and CRLF can pass when Git's built-in check-in conversion

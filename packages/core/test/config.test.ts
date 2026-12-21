@@ -30,7 +30,8 @@ for (const [index, row] of oracle.precedence.entries()) {
     });
     assert.equal(effective.router.route, row.route);
     assert.equal(effective.router.maxBudgetUsd, row.budget);
-    assert.equal(effective.router.timeoutMs, 60000);
+    // Without a configured value a job has 30 minutes: a CLI review runs for minutes.
+    assert.equal(effective.router.timeoutMs, 30 * 60 * 1000);
     assert.equal(effective.router.effectLevel, 'observing');
   });
 }

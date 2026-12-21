@@ -119,7 +119,13 @@ import {
 } from './review-input.ts';
 import { checkOutputFiles, writeJobRecordOf } from './route.ts';
 import { readConfinement, requireReadRole } from './route-release.ts';
-import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
+import {
+  CLIENT_OPTIONS,
+  WSL_OPTIONS,
+  clientSettings,
+  gitExecutable,
+  hostPath,
+} from './settings.ts';
 
 const PULL_OPTIONS = {
   '--git': 'value',
@@ -150,6 +156,30 @@ export const REVIEW_RUN_OPTIONS = {
   '--read-confinement': 'value',
   '--caller-provider': 'value',
 } as const;
+
+const RUN_REQUIRED = [
+  '--repository',
+  '--repository-name',
+  '--pull-request',
+  '--role',
+  '--authors',
+  '--prompt-file',
+  '--result',
+] as const;
+
+// A verdict job's prompt ends with the grammar the router's `parseVerdict` reads: without a
+// canonical verdict line a finished review records nothing. The finding line stands without code
+// marks, because a marked one would not be counted.
+const ANSWER_FORMAT = `## Answer format
+
+Write these lines as plain text, outside any code block.
+For each finding, one line in this form:
+FINDING: <blocker|major|minor> | <file:line> | <why>
+Without a finding, this one line:
+FINDING: none
+The last line of the answer is \`VERDICT: APPROVE\` or \`VERDICT: REQUEST_CHANGES\`, with nothing
+else on it. State no verdict anywhere else.
+`;
 
 const OPERATIONS = ['review', 'role'] as const;
 const LOCALES = ['en', 'de'] as const;
@@ -964,9 +994,43 @@ async function withQa(
   return parts.join('\n\n');
 }
 
+function gitFound(host: Host, options: ParsedOptions): boolean {
+  try {
+    gitExecutable(host, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// One refusal names every missing option, so a caller does not learn them one attempt at a time.
+// Some are required only by what else was given: `--gh` without a GitHub App, an app's two options,
+// and the four of the WSL launcher on the host that has it.
+function requireRunOptions(host: Host, options: ParsedOptions): void {
+  const given = (name: string): boolean => options.value(name) !== undefined;
+  const appOptions = Object.keys(APP_OPTIONS);
+  const app = appOptions.some(given);
+  const wsl =
+    host.platform === 'win32' && (options.value('--launcher') === 'wsl' || WSL_OPTIONS.some(given));
+  const missing = [
+    ...RUN_REQUIRED,
+    ...(options.value('--vcs') === 'github' && !app ? ['--gh'] : []),
+    ...(app ? appOptions : []),
+    ...(wsl ? WSL_OPTIONS : []),
+  ].filter((name) => !given(name));
+  if (missing.length === 0) return;
+  // A lone missing `--git` keeps its own refusal, which names the places looked at.
+  if (!given('--git') && !gitFound(host, options)) missing.push('--git');
+  throw new CliRefusal(
+    'missing_option',
+    `required options are missing: ${missing.join(', ')}; see temrax review run --help`,
+  );
+}
+
 // `run`: the planned round of the role; a current record answers without a job.
 async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
+  requireRunOptions(host, options);
   const request = runRequest(host, options);
   const settings = clientSettings(host, options);
   const { target } = request;
@@ -1060,10 +1124,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
-  const prompt = scopedPrompt(
+  const scoped = scopedPrompt(
     await withQa(host, target, planned, brief, profiles[0]?.provider),
     scopeBlock(target.role, plan, review.rounds),
   );
+  // A role call states its report state on the first line instead of a verdict.
+  const prompt = target.operation === 'review' ? scopedPrompt(scoped, ANSWER_FORMAT) : scoped;
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
