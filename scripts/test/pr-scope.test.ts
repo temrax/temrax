@@ -2,15 +2,7 @@
 // classifier helpers supply expected results.
 import assert from 'node:assert/strict';
 import child, { execFileSync, spawnSync } from 'node:child_process';
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -161,7 +153,12 @@ test('the actual guard starts without installed packages and sees both names and
     mkdirSync(dirname(dst), { recursive: true });
     return dst;
   }
-  const schema = 'packages/schema/';
+  // Copy just the reader and its imported documents, without installed packages.
+  const documents = (reader: string) =>
+    Array.from(
+      readFileSync(join(root, reader), 'utf8').matchAll(/from '\.\.\/([\w-]+\.schema\.json)'/gu),
+      (match) => 'packages/schema/' + match[1],
+    );
   for (const path of [
     'package.json',
     'scripts/queue-gate/pr.ts',
@@ -171,12 +168,14 @@ test('the actual guard starts without installed packages and sees both names and
     'packages/verify/src/guard.ts',
     'packages/core/src/config.ts',
     'packages/core/src/config-source.ts',
-    ...readdirSync(join(root, schema))
-      .filter((f) => f.endsWith('.schema.json'))
-      .map((f) => schema + f),
-    ...readdirSync(join(root, schema, 'src'))
-      .filter((f) => f.endsWith('.ts'))
-      .map((f) => schema + 'src/' + f),
+    'packages/schema/src/config.ts',
+    'packages/schema/src/config-types.ts',
+    'packages/schema/src/config-secrets.ts',
+    'packages/schema/src/json-text.ts',
+    'packages/schema/src/decimal.ts',
+    'packages/schema/src/schema.ts',
+    ...documents('packages/schema/src/config.ts'),
+    ...documents('packages/schema/src/schema.ts'),
   ])
     copyFileSync(join(root, path), file(path));
   const git = (...args: string[]) =>
