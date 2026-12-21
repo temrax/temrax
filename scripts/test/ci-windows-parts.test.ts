@@ -114,8 +114,8 @@ test('parts: on the real suite and times, balanced parts end before the old shar
   const shard = Array.from({ length: 8 }, (_, at) => sorted.filter((_, i) => i % 8 === at));
   const sharded = Math.max(...shard.map((part) => predictedEnd(part, weight)));
   assert.ok(balanced < sharded, `balanced ${balanced} ms, shard ${sharded} ms`);
-  // The job limit is 10 minutes; setup takes about one.
-  assert.ok(balanced < 7 * 60_000, `predicted ${balanced} ms`);
+  // The job limit is 15 minutes; setup takes about one, and a slow runner half as long again.
+  assert.ok(balanced < 9 * 60_000, `predicted ${balanced} ms`);
 });
 
 test('partition proof: duplicates, missing, foreign and empty parts are refused', () => {
@@ -126,6 +126,18 @@ test('partition proof: duplicates, missing, foreign and empty parts are refused'
     /in parts 1 and 2/,
   );
   assert.match(partitionProblem('windows', [[suite[0]]], suite)!, /in no part/);
+  // Only a pull request may name part of the suite, and still no file twice or from elsewhere.
+  assert.equal(partitionProblem('windows', [[suite[0]]], suite, 'pull_request'), undefined);
+  for (const event of ['merge_group', 'schedule', 'workflow_dispatch', ''])
+    assert.match(partitionProblem('windows', [[suite[0]]], suite, event)!, /in no part/, event);
+  assert.match(
+    partitionProblem('windows', [[suite[0]], [suite[0]]], suite, 'pull_request')!,
+    /in parts 1 and 2/,
+  );
+  assert.match(
+    partitionProblem('windows', [['packages/a/test/c.test.ts']], suite, 'pull_request')!,
+    /not a test file of the suite/,
+  );
   assert.match(
     partitionProblem('windows', [suite, ['packages/a/test/c.test.ts']], suite)!,
     /not a test file of the suite/,

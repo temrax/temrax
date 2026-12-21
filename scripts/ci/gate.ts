@@ -6,16 +6,18 @@
 // Environment: NEEDS (the job's `needs` context as JSON), GITHUB_EVENT_NAME and GITHUB_SHA (set by
 // GitHub Actions), GITHUB_STEP_SUMMARY (optional).
 //
-// Each event gives the check its meaning.
-//   - pull_request: check admission at the live head and run the selected Windows jobs.
-//   - schedule and workflow_dispatch: run both full suites and the Windows proof.
-//   - merge_group: every obligation the plan named for this commit ran and succeeded. The plan
-//     names them from the change set (scripts/ci/select.ts); `static` and `secrets` are the minimum.
+// Each event gives the check its meaning (obligationsOf below).
+//   - pull_request: the head may enter the queue. Format, types and the tests near the change
+//     passed (scripts/ci/select.ts). It says nothing about the rest of the suite.
+//   - merge_group: the full suite passed on the commit that would land, together with the required
+//     queue verifier. CI either leaves Linux to the verifier or runs everything itself.
+//   - schedule: the Linux suite passed on the lowest Node line, which no merge group runs.
+//   - workflow_dispatch: both full suites and the Windows proof passed.
 //
 // The gate is red when the planner did not succeed; when its contract is unreadable, names another
-// event or commit, misses an obligation, names an unknown one, falls short of the event's minimum or
-// disagrees with the job outputs the jobs were started by (the flags, the Linux test files and their
-// matrix, the type check and gitleaks steps); when a required job did not succeed
+// event or commit, misses an obligation, names an unknown one, leaves out or adds a job against the
+// rules of the event or disagrees with the job outputs the jobs were started by (the flags, the
+// matrices, the type check and gitleaks steps); when a required job did not succeed
 // (failed, cancelled, skipped or missing); when a job ran that the plan did not require; and when the
 // gate sees a job it does not know or misses one. "Every need is success or skipped" is never
 // enough: a job skipped by mistake would pass.
@@ -49,19 +51,22 @@ export interface Admission {
 
 /** What the plan job promises for one run; written by scripts/ci/plan.ts. */
 export interface Contract {
-  readonly version: 5;
+  readonly version: 6;
   readonly event: PlannedEvent;
   /** The commit of the run (`github.sha`): the merge commit of a pull request, the group head. */
   readonly sha: string;
   /** Pull requests only. */
   readonly admission: Admission | null;
   readonly jobs: Readonly<Record<Obligation, boolean>>;
-  /** The Linux test files `test-part` runs; null for the whole suite or when it does not run. */
-  readonly linuxTests: readonly string[] | null;
-  /** Shared by both Node lines. Null requests Node sharding when Linux runs. */
+  /**
+   * The test files of each `test-part` part, the same on every Node line; null when it does not run.
+   * A pull request names the selected files. Any other run names the whole suite, and each runner
+   * proves that on its own checkout.
+   */
   readonly linuxParts: readonly (readonly string[])[] | null;
-  /** The package test files of each `windows-test-part` part; null when it does not run. */
+  /** The package test files of each `windows-test-part` part, read the same way. */
   readonly windowsParts: readonly (readonly string[])[] | null;
+  /** The change holds only the version metadata of a release. */
   readonly versionOnly?: true;
   /** Whether static runs the full type check. */
   readonly typecheck: boolean;
@@ -83,7 +88,6 @@ const CONTRACT_KEYS = [
   'sha',
   'admission',
   'jobs',
-  'linuxTests',
   'linuxParts',
   'windowsParts',
   'typecheck',
@@ -99,44 +103,17 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return own.length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 }
 
-/** The Node lines of the Linux tests; ci.yml maps each to its exact version. */
-export const NODE_LINES = ['24.12', '26'] as const;
-/** Preserve the full five-shard run if the Linux measurements cannot be read. */
-export const FALLBACK_SHARDS = 5;
+/**
+ * The Node lines of the Linux tests; ci.yml maps each to its exact version. The reference line is
+ * 26, which the queue verifier runs for every merge group, so the nightly run adds the lowest one.
+ */
+export const NODE_LINES: Readonly<Record<PlannedEvent, readonly string[]>> = {
+  pull_request: ['26'],
+  merge_group: ['24.12', '26'],
+  schedule: ['24.12'],
+  workflow_dispatch: ['24.12', '26'],
+};
 const TEST_FILE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*\.test\.(?:ts|mjs)$/;
-
-/** Whether a path may stand in the Linux tests of a contract: a test file of plain words. */
-export function isContractTestPath(path: string): boolean {
-  return TEST_FILE.test(path);
-}
-
-function linuxTestsProblem(linuxTests: unknown): string | undefined {
-  if (linuxTests === null) return undefined;
-  if (
-    !Array.isArray(linuxTests) ||
-    linuxTests.length === 0 ||
-    !linuxTests.every((test, at) => {
-      const before: unknown = linuxTests[at - 1];
-      return (
-        typeof test === 'string' &&
-        isContractTestPath(test) &&
-        (at === 0 || (typeof before === 'string' && before < test))
-      );
-    })
-  )
-    return 'the Linux tests of the plan contract are not a sorted list of test files';
-  return undefined;
-}
-
-/** The same part count drives the matrix and the runner's check. */
-export function linuxPartCount(contract: Contract): number {
-  return contract.linuxParts?.length ?? FALLBACK_SHARDS;
-}
-
-/** The job output `test-files`: the selected files as JSON, empty for the whole suite. */
-export function testFilesOutput(contract: Contract): string {
-  return contract.linuxTests === null ? '' : JSON.stringify(contract.linuxTests);
-}
 
 /**
  * The Linux tests that need gitleaks on PATH: the hook tests, the hook bootstrap test, which
@@ -157,15 +134,9 @@ export function needsGitleaks(test: string): boolean {
   );
 }
 
-/**
- * The job output `test-gitleaks`: whether `test-part` installs gitleaks, that is whether it runs
- * the whole suite or a selected test that needs it.
- */
+/** The job output `test-gitleaks`: whether `test-part` runs a test that needs gitleaks. */
 export function testGitleaksOutput(contract: Contract): string {
-  return String(
-    contract.jobs['test-part'] &&
-      (contract.linuxTests === null || contract.linuxTests.some(needsGitleaks)),
-  );
+  return String(contract.linuxParts?.flat().some(needsGitleaks) ?? false);
 }
 
 /** Each runner also proves coverage against its own checkout. */
@@ -179,7 +150,7 @@ function partsProblem(platform: Platform, parts: unknown): string | undefined {
   for (const part of parts) {
     if (!Array.isArray(part) || part.length === 0) return problem;
     for (const [at, file] of part.entries()) {
-      if (typeof file !== 'string' || !isContractTestPath(file) || !isSuiteFile(platform, file))
+      if (typeof file !== 'string' || !TEST_FILE.test(file) || !isSuiteFile(platform, file))
         return problem;
       const before: unknown = part[at - 1];
       if (seen.has(file) || (at > 0 && !(typeof before === 'string' && before < file)))
@@ -195,23 +166,19 @@ export function windowsPartsOutput(contract: Contract): string {
   return contract.windowsParts === null ? '' : JSON.stringify(contract.windowsParts);
 }
 
+/** One job per part. A job that does not run gets part 0 of 0, which would fail if it ever did. */
+function partsMatrix(parts: Contract['linuxParts']) {
+  return { part: parts?.map((_, at) => at + 1) ?? [0], parts: [parts?.length ?? 0] };
+}
+
 /** The job output `windows-matrix`: the strategy matrix of `windows-test-part`. */
 export function windowsMatrixOutput(contract: Contract): string {
-  const parts = contract.windowsParts?.length ?? MAX_PARTS.windows;
-  return JSON.stringify({
-    part: Array.from({ length: parts }, (_, at) => at + 1),
-    parts: [parts],
-  });
+  return JSON.stringify(partsMatrix(contract.windowsParts));
 }
 
 /** The job output `test-matrix`: the strategy matrix of `test-part`. */
 export function testMatrixOutput(contract: Contract): string {
-  const parts = linuxPartCount(contract);
-  return JSON.stringify({
-    line: NODE_LINES,
-    part: Array.from({ length: parts }, (_, at) => at + 1),
-    parts: [parts],
-  });
+  return JSON.stringify({ line: NODE_LINES[contract.event], ...partsMatrix(contract.linuxParts) });
 }
 
 /** Reads a contract exactly; returns the reason when it is not one. */
@@ -230,9 +197,8 @@ export function readContract(text: string): Contract | string {
     )
   )
     return 'the plan contract does not have exactly the contract fields';
-  if (value.version !== 5) return 'the plan contract has another version';
-  const { event, sha, admission, jobs, linuxTests, linuxParts, windowsParts, typecheck, reasons } =
-    value;
+  if (value.version !== 6) return 'the plan contract has another version';
+  const { event, sha, admission, jobs, linuxParts, windowsParts, typecheck, reasons } = value;
   if (
     event !== 'pull_request' &&
     event !== 'merge_group' &&
@@ -259,70 +225,68 @@ export function readContract(text: string): Contract | string {
   if (unknown !== undefined) return `the plan contract names an unknown obligation: ${unknown}`;
   const missing = OBLIGATIONS.find((name) => typeof jobs[name] !== 'boolean');
   if (missing !== undefined) return `the plan contract misses the obligation ${missing}`;
-  const tests = linuxTestsProblem(linuxTests);
-  if (tests !== undefined) return tests;
   const parts = partsProblem('linux', linuxParts) ?? partsProblem('windows', windowsParts);
   if (parts !== undefined) return parts;
-  if (
-    value.versionOnly &&
-    (event !== 'merge_group' ||
-      typecheck ||
-      OBLIGATIONS.some((name) => jobs[name] !== minimumOf('merge_group').includes(name)))
-  )
-    return 'a version change needs the queue and only its release preflight';
   if (typeof typecheck !== 'boolean') return 'the plan contract has no type check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
     return 'the reasons of the plan contract are unreadable';
   return value as unknown as Contract;
 }
 
-/**
- * The obligations an event requires whatever the planner selects; the gate holds the plan to it.
- * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
- */
-export function minimumOf(event: PlannedEvent): readonly Obligation[] {
-  if (event === 'schedule' || event === 'workflow_dispatch') return ['test-part', ...WINDOWS_JOBS];
-  return event === 'merge_group' ? ['static', 'secrets'] : [];
-}
-
-/** A Windows job belongs to PR admission or a full run. */
-function shapeProblem(contract: Contract): string | undefined {
-  if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
-    return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
-  if ((contract.linuxTests !== null || contract.linuxParts !== null) && !contract.jobs['test-part'])
-    return 'the plan names Linux tests but does not require test-part';
-  if (contract.typecheck && !contract.jobs.static)
-    return 'the plan asks for the type check but does not require static';
+/** The jobs a run must have, and those the plan may add. The gate holds the plan to both. */
+function obligationsOf(contract: Contract): {
+  readonly required: readonly Obligation[];
+  readonly optional: readonly Obligation[];
+} {
   switch (contract.event) {
-    case 'schedule':
-    case 'workflow_dispatch':
-      if (
-        contract.admission !== null ||
-        contract.linuxTests !== null ||
-        OBLIGATIONS.some((name) => !minimumOf(contract.event).includes(name) && contract.jobs[name])
-      )
-        return 'the run must cover the full Linux and Windows suites';
-      return undefined;
-    case 'merge_group':
-      if (contract.admission !== null) return 'a merge group plan carries an admission';
-      if (WINDOWS_JOBS.some((name) => contract.jobs[name]))
-        return 'a merge group cannot run Windows jobs';
-      return undefined;
     case 'pull_request':
-      if (contract.admission === null) return 'a pull request plan carries no admission';
-      if (OBLIGATIONS.some((name) => contract.jobs[name] && !WINDOWS_JOBS.includes(name)))
-        return 'a pull request may run only selected Windows jobs';
-      return undefined;
+      return contract.versionOnly || !contract.admission?.admitted
+        ? { required: [], optional: [] }
+        : { required: ['static'], optional: ['test-part', ...WINDOWS_JOBS] };
+    case 'merge_group':
+      // The queue verifier checks the release tree of a version change.
+      if (contract.versionOnly) return { required: ['static', 'secrets'], optional: [] };
+      // Without the verifier CI owes everything. With it, whatever the verifier does not run.
+      return contract.jobs['test-part']
+        ? { required: OBLIGATIONS, optional: [] }
+        : { required: ['secrets', ...WINDOWS_JOBS], optional: ['static'] };
+    case 'schedule':
+      return { required: ['test-part'], optional: [] };
+    case 'workflow_dispatch':
+      return { required: ['test-part', ...WINDOWS_JOBS], optional: [] };
   }
 }
 
-function meaningOf(contract: Contract): string {
-  if (contract.event === 'pull_request')
-    return 'admission passed at the current pull request head with all selected Windows checks';
-  if (contract.event === 'schedule' || contract.event === 'workflow_dispatch')
-    return 'the full Linux and Windows suites and Windows proof passed';
-  return 'the planned obligations passed on the merge group head';
+function shapeProblem(contract: Contract): string | undefined {
+  const { event, jobs, typecheck } = contract;
+  if ((contract.windowsParts !== null) !== jobs['windows-test-part'])
+    return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
+  if ((contract.linuxParts !== null) !== jobs['test-part'])
+    return 'the plan gives Linux parts exactly when it requires test-part, and it does not';
+  if (typecheck && (!jobs.static || contract.versionOnly))
+    return 'the plan asks for the type check but static does not run it';
+  if (event === 'merge_group' && jobs.static && !typecheck && !contract.versionOnly)
+    return 'static in a merge group leaves out the type check';
+  if ((event === 'pull_request') !== (contract.admission !== null))
+    return 'the plan carries an admission exactly for a pull request, and it does not';
+  if (contract.versionOnly && event !== 'pull_request' && event !== 'merge_group')
+    return 'a version change belongs to a pull request or its merge group';
+  const { required, optional } = obligationsOf(contract);
+  const missing = required.find((name) => !jobs[name]);
+  if (missing !== undefined) return `the plan leaves out ${missing}, which this ${event} run owes`;
+  const extra = OBLIGATIONS.find(
+    (name) => jobs[name] && !required.includes(name) && !optional.includes(name),
+  );
+  if (extra !== undefined) return `the plan adds ${extra}, which this ${event} run does not owe`;
+  return undefined;
 }
+
+const MEANING: Readonly<Record<PlannedEvent, string>> = {
+  pull_request: 'the current head may enter the queue; the merge group runs the full suite',
+  merge_group: 'every check CI owes passed on the merge group head',
+  schedule: 'the Linux suite passed on the lowest Node line',
+  workflow_dispatch: 'the full Linux and Windows suites and the Windows proof passed',
+};
 
 /**
  * Judges the `needs` context of the gate job (JSON) for the event and commit of the run. Never
@@ -363,13 +327,10 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   if (contract.sha !== sha) return red(['the plan is for another commit than the run']);
   const shape = shapeProblem(contract);
   if (shape !== undefined) return red([shape]);
-  const meaning = meaningOf(contract);
+  const meaning = MEANING[contract.event];
 
   if (contract.admission !== null && !contract.admission.admitted)
     problems.push(`admission refused: ${contract.admission.reason}`);
-  for (const name of minimumOf(contract.event))
-    if (!contract.jobs[name])
-      problems.push(`the plan leaves out ${name}, which every ${contract.event} run requires`);
   if ((outputs['version-only'] ?? '') !== (contract.versionOnly ? 'true' : ''))
     problems.push('the version selection disagrees with the plan contract');
   if (outputs.typecheck !== String(contract.typecheck))
@@ -377,8 +338,6 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   if (outputs['test-gitleaks'] !== testGitleaksOutput(contract))
     problems.push('the job output test-gitleaks disagrees with the plan contract');
   // GitHub leaves an empty output out of the needs context: a missing output reads as empty.
-  if ((outputs['test-files'] ?? '') !== testFilesOutput(contract))
-    problems.push('the job output test-files disagrees with the plan contract');
   if (outputs['test-matrix'] !== testMatrixOutput(contract))
     problems.push('the job output test-matrix disagrees with the plan contract');
   if ((outputs['windows-parts'] ?? '') !== windowsPartsOutput(contract))

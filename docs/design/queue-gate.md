@@ -99,9 +99,9 @@ A legacy tool can still require both inputs until its pin changes.
 
 ## Trust boundaries of G and V
 
-For a normal group with both controls required, V runs the Linux selection once.
-CI runs selected Windows checks at admission and full Linux and Windows suites nightly. When a
-repair skips V, CI keeps the selected Linux checks. See [CI events](../delivery/merge-queue.md#events).
+For a normal group with both controls required, V runs the full Linux suite, format and
+types once. CI runs the full Windows suite in the same group and repeats none of V's work.
+When a repair skips V, CI runs everything. See [CI events](../delivery/merge-queue.md#events).
 
 P plans from the trusted base. Its manifest determines the matrix. Each V runner checks
 its assignment and installs the candidate dependencies with scripts disabled before
