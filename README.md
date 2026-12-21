@@ -33,10 +33,10 @@ a matching result, then checks the evidence against the proposed merge.
 Use Node.js 24.x (24.12.0 or later) or 26.x with npm. Install Git and GitHub CLI in their
 standard locations and sign in to GitHub CLI.
 
-Run [Temrax 0.10.6][release] directly from npm to see the options without starting a delivery.
+Run [Temrax 1.0.0][release] directly from npm to see the options without starting a delivery.
 
 ```sh
-npx temrax@0.10.6 deliver --help
+npx temrax@1.0.0 deliver --help
 ```
 
 ## First pull request
@@ -50,7 +50,7 @@ Keep existing branch protections in place. This example uses TypeScript, Vitest 
 Start at the repository root on the current `main`, with no local copy of Temrax installed.
 
 ```sh
-npx temrax@0.10.6 init
+npx temrax@1.0.0 init
 ```
 
 Review `temrax.config.json`, `AGENTS.md`, `CLAUDE.md` and `.claude/settings.json`.
@@ -72,7 +72,7 @@ It runs `deliver` at the root of a clean checkout of the pushed branch.
 **This command can merge the pull request.**
 
 ```sh
-npx temrax@0.10.6 deliver
+npx temrax@1.0.0 deliver
 ```
 
 Temrax looks for exactly one ready pull request from this branch to the same repository's
@@ -119,7 +119,7 @@ including one that verified the stock count stayed unchanged after a rejected or
 We call this approach **Verifiable Agentic Delivery**. You can trace a merge decision to the
 checks that passed. You still decide whether those checks cover the right behavior.
 
-Temrax is pre-1.0. For the [tested cases](docs/requirements/claims.md), the verdict is
+For the [tested cases](docs/requirements/claims.md), the verdict is
 **mechanics proven, effect not yet measured**. These trials don't establish whether Temrax
 improves quality, saves time or reduces cost.
 
@@ -137,6 +137,6 @@ Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
 **TEMRAX · Engineered to deliver.**
 
-[release]: CHANGELOG.md#0106
+[release]: CHANGELOG.md#100
 [cli]: packages/cli/README.md
 [guarantees]: docs/delivery/guarantees.md

@@ -1,4 +1,4 @@
-# Open gaps for the 1.0 target
+# Open gaps
 
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.

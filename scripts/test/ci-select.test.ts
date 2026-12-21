@@ -560,6 +560,7 @@ const ENUMERATION =
 const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'test/architecture-register.test.mjs': 'lists docs/architecture/, which it names',
   'test/requirements-register.test.mjs': 'lists docs/requirements/, which it names',
+  'test/compatibility-records.test.mjs': 'lists two schema packages, which it names',
   'test/packed-install.test.mjs': 'lists its temporary consumer folder',
   'test/config-packed-install.test.mjs': 'lists its temporary consumer folder',
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
