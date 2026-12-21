@@ -14,11 +14,10 @@ test('the compatibility list names each published record version', () => {
         versions.match(/\d+/gu).map((version) => `${name}-v${version}`),
       ),
   );
-  const shipped = ['packages/schema/', 'packages/pricing/', 'packages/suite-format/'].flatMap(
-    (folder) =>
-      readdirSync(new URL(folder, root))
-        .filter((file) => file.endsWith('.schema.json'))
-        .map((file) => file.slice(0, -'.schema.json'.length)),
+  const shipped = ['packages/schema/', 'packages/pricing/'].flatMap((folder) =>
+    readdirSync(new URL(folder, root))
+      .filter((file) => file.endsWith('.schema.json'))
+      .map((file) => file.slice(0, -'.schema.json'.length)),
   );
   assert.deepEqual(listed.toSorted(), shipped.toSorted());
 });

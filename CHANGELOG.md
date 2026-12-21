@@ -31,8 +31,11 @@ match. The current inputs are now compared with those recorded right after the c
 runner that rewrites its own ignored cache no longer forces a second run. In a plan with several
 steps, only the first may have moved its inputs (mechanics).
 
-A required review comes from another model family unless the project explicitly allows a weaker
-mode, which the gate discloses (mechanics).
+A required review meets the family policy that the protected base sets for its role. Under
+`other-family` the reviewer's family differs from every author's. In the explicit single-family mode
+another model of the authors' family can count, and the gate discloses a same-family review. The
+policies `other-model` and `any` can admit a reviewer of the same family without that disclosure
+(mechanics).
 
 `temrax review run` adds the answer format to the reviewer's prompt. A job without
 `router.timeoutMs` now ends after 30 minutes instead of 60 seconds (mechanics). The
