@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { adapter } from './queue-world.ts';
 import type { TestContext } from 'node:test';
 import { project } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
@@ -9,7 +12,7 @@ import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/tes
 
 export async function setup(
   t: TestContext,
-  mode: 'pass' | 'python' | 'red' | 'observing' | 'moved' = 'pass',
+  mode: 'pass' | 'python' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
 ) {
   const world = await gateWorld(t, {
     config: {
@@ -38,8 +41,17 @@ export async function setup(
           }
         : {
             ...VERIFIED_PROJECT,
+            ...(mode === 'counted'
+              ? {
+                  'list.mjs':
+                    "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                }
+              : {}),
             'test/a.test.mjs':
               "import test from 'node:test';\n" +
+              (mode === 'counted'
+                ? "import {appendFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n"
+                : '') +
               (mode === 'red'
                 ? "test('fails',()=>{throw Error('failed')});"
                 : "test('passes',()=>{});"),
@@ -59,22 +71,103 @@ export async function setup(
     base,
     ref: 'main',
   };
+  let lastMerge = '';
+  let hook: (() => void) | undefined;
   const service = platform({
-    read: () =>
-      ok(
+    read: () => {
+      hook?.();
+      return ok(
         pullAnswer(
           {
-            headRefOid: head,
-            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : base } },
+            headRefOid: row.head,
+            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
           },
           { mergeQueue: null },
         ),
-      ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(base, head, n === 2))),
+      );
+    },
+    landing: (n) => {
+      const after = n % 2 === 0;
+      const result = landingAnswer(row.base, row.head, after);
+      if (row.base !== base) {
+        const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
+        const oid = git(work, [
+          'commit-tree',
+          tree,
+          '-p',
+          row.base,
+          '-p',
+          row.head,
+          '-m',
+          'Predicted landing',
+        ]);
+        const { pullRequest, defaultBranchRef } = result.data.repository;
+        if (after) {
+          defaultBranchRef.target.oid = lastMerge;
+          pullRequest.mergeCommit = { oid: lastMerge };
+        } else {
+          lastMerge = oid;
+          Object.assign(pullRequest, {
+            potentialMergeCommit: {
+              oid,
+              tree: { oid: tree },
+              parents: { totalCount: 2, nodes: [{ oid: row.base }, { oid: row.head }] },
+            },
+          });
+        }
+      }
+      return ok(JSON.stringify(result));
+    },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
   });
+  let listings = 0;
   const hostFor = (rows: unknown): Host => ({
     ...world.host,
+    execution: (slot) => {
+      if (mode === 'counted' && basename(slot) === 'listing') {
+        const execute = world.host.execution(slot);
+        return async (request) => {
+          listings++;
+          return execute(request);
+        };
+      }
+      if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
+      return async (request) => {
+        const result = await adapter(request);
+        // The fixture has a trusted adapter that knows this one file cannot
+        // affect tests. Real Node and Python stacks conservatively select all.
+        const { operation, input } = JSON.parse(request.input);
+        // The Node runner has no listing. Give the counted fixture a real
+        // listing command so a premature inventory lookup is observable.
+        if (operation === 'steps') {
+          const reply = JSON.parse(result.stdout);
+          assert.equal(reply.outcome, 'answered');
+          for (const entry of reply.output.steps) {
+            entry.listing = {
+              tool: 'node',
+              cwd: '.',
+              stdout: true,
+              report: entry.report.path.replace(/\.xml$/, '.list.json'),
+              args: ['list.mjs'],
+            };
+          }
+          return { ...result, stdout: JSON.stringify(reply) };
+        }
+        if (
+          operation === 'affected' &&
+          input.changed.length === 1 &&
+          input.changed[0] === 'docs/other.md'
+        ) {
+          const reply = JSON.parse(result.stdout);
+          assert.equal(reply.outcome, 'answered');
+          return {
+            ...result,
+            stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+          };
+        }
+        return result;
+      };
+    },
     github: () => ({
       run: async (args, input, limit) => {
         if (args[0] === 'api' && args[1] === '--hostname') {
@@ -90,5 +183,29 @@ export async function setup(
     }),
   });
   const target = await project(world.host, work, gitPath());
-  return { world, service, target, row, hostFor };
+  return {
+    world,
+    service,
+    target,
+    row,
+    hostFor,
+    listings: () => listings,
+    onRead(fn: () => void) {
+      hook = fn;
+    },
+  };
+}
+
+// Count actual records independently of the lookup and journal pointers.
+export function greenDigests(home: string) {
+  return readdirSync(join(home, '.temrax', 'state', 'verify', 'evidence'), {
+    recursive: true,
+    withFileTypes: true,
+  })
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        readFileSync(join(entry.parentPath, entry.name)).includes('"kind":"green-record"'),
+    )
+    .map((entry) => entry.name);
 }

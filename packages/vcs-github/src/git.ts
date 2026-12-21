@@ -188,20 +188,27 @@ export async function mergeTree(
   return answer.code === 1 ? { conflict: true } : { tree };
 }
 
-/** A conditional ref update lands the head itself. Its tree must match the gate decision. */
-export async function checkFastForward(
+/** Never move main backwards. A diverged pair needs a separate server commit proof. */
+export async function checkAdvance(
   local: LocalRepository,
   base: string,
   head: string,
   tree: string,
-): Promise<'non_fast_forward' | 'tree_mismatch' | null> {
+): Promise<'non_fast_forward' | 'tree_mismatch' | 'merge' | 'head'> {
   await requireCommits(local, base, head);
   const ancestor = await runGit(local, ['merge-base', '--is-ancestor', base, head]);
-  if (ancestor.code === 1 || base === head) return 'non_fast_forward';
+  if (base === head) return 'non_fast_forward';
+  if (ancestor.code === 1) {
+    const behind = await runGit(local, ['merge-base', '--is-ancestor', head, base]);
+    if (behind.code === 0) return 'non_fast_forward';
+    if (behind.code !== 1) throw new LocalGitFailure('Git could not compare the commits');
+    const merged = await mergeTree(local, base, head);
+    return 'tree' in merged && merged.tree === tree ? 'merge' : 'non_fast_forward';
+  }
   const tip = await runGit(local, ['rev-parse', '--verify', head + '^{tree}']);
   if (ancestor.code !== 0 || tip.code !== 0)
     throw new LocalGitFailure('Git could not check the head');
-  return tip.stdout.trim() === tree ? null : 'tree_mismatch';
+  return tip.stdout.trim() === tree ? 'head' : 'tree_mismatch';
 }
 
 /**

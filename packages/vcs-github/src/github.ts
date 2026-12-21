@@ -20,6 +20,7 @@ import {
   ACCOUNT_QUERY,
   ADVANCE_MUTATION,
   LANDING_QUERY,
+  MERGE_LANDING_QUERY,
   landingRepository,
   updateAccepted,
   ANSWER_LIMIT,
@@ -35,7 +36,7 @@ import {
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
-import { checkFastForward, mergeTree, type LocalRepository } from './git.ts';
+import { checkAdvance, mergeTree, type LocalRepository } from './git.ts';
 import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
 export type GitHubRunner = GhRunner;
@@ -242,29 +243,33 @@ class GitHubAdapter implements Vcs {
     const { id, base, head, tree } = request;
     if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
       throw new AdapterRefusal('invalid_input');
-    const refusal = await checkFastForward(this.local, base, head, tree);
-    if (refusal) throw new AdapterRefusal(refusal);
-    const read = async (after: boolean) => {
-      const { exit, document } = await this.#connection.graphql(LANDING_QUERY, {
-        owner: this.owner,
-        name: this.name,
-        number: id,
-      });
+    const kind = await checkAdvance(this.local, base, head, tree);
+    if (kind !== 'head' && kind !== 'merge') throw new AdapterRefusal(kind);
+    const read = async (landed: string | null) => {
+      const needsMerge = kind === 'merge' && landed === null;
+      const { exit, document } = await this.#connection.graphql(
+        needsMerge ? MERGE_LANDING_QUERY : LANDING_QUERY,
+        {
+          owner: this.owner,
+          name: this.name,
+          number: id,
+        },
+      );
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      return landingRepository(document, request, after);
+      return landingRepository(document, request, landed, needsMerge);
     };
-    const { id: repository } = await read(false);
+    const { id: repository, target } = await read(null);
     // Once sent, the update may have landed even if the PR still looks open.
     try {
       const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
         repository,
         base,
-        head,
+        head: target,
       });
       if (exit === 0 && updateAccepted(document)) {
         for (const wait of [0, 500, 1000, 1500]) {
           if (wait) await delay(wait);
-          const observed = await read(true);
+          const observed = await read(target);
           if (observed.id !== repository) break;
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };

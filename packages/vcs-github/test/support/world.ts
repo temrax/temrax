@@ -12,6 +12,7 @@ import {
   ADVANCE_MUTATION,
   ENQUEUE_MUTATION,
   LANDING_QUERY,
+  MERGE_LANDING_QUERY,
   READ_QUERY,
 } from '../../src/answers.ts';
 import { githubVcs, type GitHubRunner, type GitHubVcsOptions } from '../../src/github.ts';
@@ -173,7 +174,8 @@ export function platform(answers: {
       calls.push({ args: [...args], query, variables });
       let answer: Answer;
       if (query === READ_QUERY) answer = answers.read((reads += 1));
-      else if (query === LANDING_QUERY && answers.landing) answer = answers.landing(++landings);
+      else if ((query === LANDING_QUERY || query === MERGE_LANDING_QUERY) && answers.landing)
+        answer = answers.landing(++landings);
       else if (query === ADVANCE_MUTATION && answers.advance) answer = answers.advance(variables);
       else if (query === ENQUEUE_MUTATION && answers.enqueue)
         answer = answers.enqueue(variables.head ?? '');

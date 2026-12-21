@@ -749,6 +749,12 @@ async function decide(
       'pull_changed',
       'The verified pull request changed. Start delivery again.',
     );
+  if (expected) {
+    if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
+      throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+    if (!(await isWorkingTreeClean(delivery.repository, expected.head)))
+      throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
+  }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
       JSON.stringify({
@@ -771,6 +777,15 @@ async function decide(
   checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
   const team = operationSettings(configuration.config).mode === 'team';
+  if (
+    expected &&
+    (team || capabilities.queue !== 'blocked' || !vcs.fastForward) &&
+    !(await isAncestor(delivery.repository, pull.base, pull.head))
+  )
+    throw new CliRefusal(
+      'base_changed',
+      'Include the current base before delivery through this merge path.',
+    );
   if (team) {
     if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
     const path = teamMergePath(capabilities);
@@ -797,7 +812,7 @@ async function decide(
       try {
         if (
           pull.base === pull.head ||
-          !(await isAncestor(delivery.repository, pull.base, pull.head))
+          (!expected && !(await isAncestor(delivery.repository, pull.base, pull.head)))
         )
           return notLanding(out, 'non_fast_forward');
       } catch (error) {

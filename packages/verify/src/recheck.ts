@@ -113,7 +113,7 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   const keys = await untrustedConfigurationKeys(repository);
   if (keys.length > 0) return stale('unsafe_git_configuration', keys);
 
-  const checked = await checkGreenRecord(input, input.green);
+  const checked = await checkGreenRecord(input, input.green, true);
   if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
   const { green, plan } = checked;
   const { binding } = green;
@@ -130,9 +130,9 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     input.candidate.length !== binding.head.length
   )
     return stale('unbound_candidate');
-  // The candidate is the green head itself, or the merge of exactly that head onto the base: a
-  // commit on top of the head (an empty one included) was never verified.
-  if (input.candidate !== binding.head) {
+  // An equivalent commit can supply the reviewed tree. With a moved base the
+  // other parent must still supply it, and every change to that tree is checked below.
+  if ((await treeOf(repository, input.candidate)) !== binding.tree) {
     const parents = (
       await gitText(repository, [
         'rev-list',
@@ -144,10 +144,13 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     )
       .trim()
       .split(' ')
-      .slice(1)
-      .sort();
-    const expected = [binding.head, input.base].sort();
-    if (parents.length !== 2 || parents[0] !== expected[0] || parents[1] !== expected[1])
+      .slice(1);
+    const other = parents.filter((parent) => parent !== input.base);
+    if (
+      parents.length !== 2 ||
+      other.length !== 1 ||
+      (await treeOf(repository, other[0]!)) !== binding.tree
+    )
       return stale('head_not_merged');
   }
   if (!(await isAncestor(repository, binding.base, input.base))) return stale('base_not_ancestor');

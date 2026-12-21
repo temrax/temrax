@@ -99,13 +99,17 @@ target and lock together. Without a queue the team command therefore blocks befo
 ### Single-user fast-forward
 
 Only the single-user gate with `gh` can select `fastForward` for a branch without a queue.
-The head must descend from the checked base and have exactly the tree in the open gate
-decision. The ready PR must belong to the same repository and target its unprotected default
+For a head descending from the checked base, its tree must match the open gate decision.
+On a disjoint, test-neutral advance, single-user delivery can supply a checked merge tree.
+The adapter recomputes the merge locally and reads GitHub's `potentialMergeCommit`.
+It requires exactly two parents in order (current base, PR head) and the same tree.
+Only that server commit can advance the branch in this case. The plain gate still
+requires the head to include the base. The ready PR must belong to the same repository and target its unprotected default
 branch `main`. A fresh read checks the branch tip, the PR and both classic protection and
 active rules. Missing evidence stops the update.
 
 One [conditional ref update](https://docs.github.com/en/graphql/reference/git#updaterefs)
-names that repository, the expected base and the exact head. A plain fast-forward could
+names that repository, the expected base and the exact commit selected above. A plain fast-forward could
 still succeed after a competing push moved the base to an intermediate commit. The expected
 base prevents that. Success requires a successful write and a fresh read of the same repository,
 the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).

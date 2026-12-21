@@ -206,6 +206,18 @@ test('P and V use only the current plan and G keeps one snapshot across two grou
   cloneAt(world, checkout, group);
   const elsewhere = join(world.root, 'v-elsewhere');
   cpSync(checkout, elsewhere, { recursive: true });
+  // Put a genuine host run at the same commit with the same repository contract
+  // in this very checkout. The server must still produce its own dispatches.
+  assert.equal(
+    await run(
+      ['verify', 'run', '--repository', checkout, '--git', gitPath(), '--base', world.base],
+      world.host,
+    ),
+    EXIT.passed,
+    JSON.stringify(world.line()),
+  );
+  const hostGreen = world.line().green;
+  assert.match(hostGreen, /^[a-f0-9]{64}$/u);
   const vOut = join(world.root, 'v-artifact');
   const vRun = (repository: string, plan: string, out: string) => [
     'verify',
@@ -243,6 +255,31 @@ test('P and V use only the current plan and G keeps one snapshot across two grou
   );
   assert.equal(world.line().outcome, 'ran');
   const green = world.line().green as string;
+  assert.notEqual(green, hostGreen);
+  const ownGreen = parseVerifyRecord(
+    readFileSync(join(vOut, 'evidence', green), 'utf8'),
+    'green-record',
+  );
+  const prior = parseVerifyRecord(
+    readFileSync(join(world.state, 'evidence', hostGreen.slice(0, 2), hostGreen), 'utf8'),
+    'green-record',
+  );
+  assert.equal(prior.binding.tree, ownGreen.binding.tree);
+  assert.equal(prior.binding.contract, ownGreen.binding.contract);
+  assert.notEqual(prior.run, ownGreen.run);
+  assert.ok(ownGreen.steps.length > 0);
+  assert.deepEqual(
+    ownGreen.steps.map((s) => s.step),
+    prior.steps.map((s) => s.step),
+  );
+  for (const step of ownGreen.steps) {
+    const record = parseVerifyRecord(
+      readFileSync(join(vOut, 'evidence', step.record), 'utf8'),
+      'step-record',
+    );
+    assert.equal(record.origin, 'fresh');
+    assert.equal(record.run, ownGreen.run);
+  }
   // Its twin: V in another environment than the one P's binding names. The server binds its own
   // profile, one for P and V: V's run checks it before any dispatch, blocks, and its manifest
   // names no green record.

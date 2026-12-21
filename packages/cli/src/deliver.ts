@@ -1,13 +1,14 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
+import { mergeTree } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import {
   checkProvenance,
   githubCheckout,
-  isAncestor,
+  changedPaths,
+  mergeBase,
   repositoryHead,
-  resolveCommit,
   verifierLocation,
 } from '@temrax/verify';
 import { gateVerified } from './gate.ts';
@@ -164,7 +165,8 @@ export async function deliverProject(host: Host, target: Project) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   const configuration = await checkedBase(repo, pull.base).catch(() => null);
-  if (!configuration || !(await isAncestor(repo, pull.base, head)))
+  const base = configuration ? await mergeBase(repo, pull.base, head) : null;
+  if (!configuration || !base || base === head)
     throw new CliRefusal(
       'base_changed',
       'Fetch the current base, include it in this branch and verify again.',
@@ -178,16 +180,52 @@ export async function deliverProject(host: Host, target: Project) {
       'delivery_mode',
       'Use a single-user base with required verification and gate.',
     );
+  if (base !== pull.base) {
+    const previous = await checkedBase(repo, base).catch(() => null);
+    if (!previous || previous.digest !== configuration.digest)
+      throw new CliRefusal(
+        'base_changed',
+        'Include the current main configuration before delivery.',
+      );
+    const merged = await mergeTree(repo, pull.base, head).catch(() => null);
+    if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
+    if ('conflict' in merged) {
+      host.write(
+        JSON.stringify({
+          command: 'deliver',
+          exit: EXIT.domainBlocked,
+          outcome: 'merge_refused',
+          merge: { refused: 'merge_conflict' },
+          judgements: 0,
+          decision: null,
+          report: null,
+        }),
+      );
+      return EXIT.domainBlocked;
+    }
+    const authored = new Set(await changedPaths(repo, base, head));
+    if ((await changedPaths(repo, base, pull.base)).some((path) => authored.has(path)))
+      throw new CliRefusal(
+        'base_changed',
+        'Include overlapping changes from main before delivery.',
+      );
+  }
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
-  const verification = await verifyMerge(host, repo, pull.base, repositoryHead(), python);
-  if (
-    verification?.result.mode !== 'required' ||
-    verification.result.verdict !== 'passed' ||
-    !verification.green
-  ) {
+  // Verify against the branch point. Only the gate can accept the actual merge
+  // after checking every path moved by the current base for test impact.
+  let original: string | null = null;
+  const verification = await verifyMerge(host, repo, base, repositoryHead(), python, (digest) => {
+    original = digest;
+  });
+  const green =
+    original ??
+    (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
+      ? verification.green
+      : null);
+  if (!green) {
     host.write(
       JSON.stringify({
         command: 'deliver',
@@ -201,7 +239,7 @@ export async function deliverProject(host: Host, target: Project) {
     );
     return EXIT.domainBlocked;
   }
-  if (verification.result.candidate !== head || (await resolveCommit(repo, 'HEAD')) !== head)
+  if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  return gateVerified(host, repo, name, gh, pull, verification.green);
+  return gateVerified(host, repo, name, gh, pull, green);
 }

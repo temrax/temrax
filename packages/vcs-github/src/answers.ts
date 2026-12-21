@@ -35,11 +35,22 @@ const defaultBranch =
   'defaultBranchRef { name target { oid } branchProtectionRule { id } ' +
   'refUpdateRule { __typename } rules(first: 1) { totalCount } }';
 
-export const LANDING_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!) { ' +
-  `repository(owner: $owner, name: $name) { id ${defaultBranch} ` +
-  'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
-  'baseRefName baseRefOid headRefOid mergeCommit { oid } } } }';
+function landingQuery(proof: string) {
+  return (
+    'query($owner: String!, $name: String!, $number: Int!) { ' +
+    'repository(owner: $owner, name: $name) { id ' +
+    defaultBranch +
+    ' ' +
+    'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
+    'baseRefName baseRefOid headRefOid mergeCommit { oid } ' +
+    proof +
+    '} } }'
+  );
+}
+export const LANDING_QUERY = landingQuery('');
+export const MERGE_LANDING_QUERY = landingQuery(
+  'potentialMergeCommit { oid tree { oid } parents(first: 3) { totalCount nodes { oid } } } ',
+);
 
 export const ADVANCE_MUTATION =
   'mutation($repository: ID!, $base: GitObjectID!, $head: GitObjectID!) { updateRefs(input: ' +
@@ -250,7 +261,13 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
 
 /** Re-read the actual branch and PR before and after the single conditional update.
  * On an indirect merge the first parent can belong to the PR. Read the original base directly. */
-export function landingRepository(document: Json, request: MergeRequest, after: boolean) {
+export function landingRepository(
+  document: Json,
+  request: MergeRequest,
+  landed: string | null,
+  needsMerge = false,
+) {
+  const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
   const repo = exactly(
     nested(exactly(data, 'repository'), 'repository'),
@@ -269,22 +286,45 @@ export function landingRepository(document: Json, request: MergeRequest, after: 
     'baseRefOid',
     'headRefOid',
     'mergeCommit',
+    ...(needsMerge ? ['potentialMergeCommit'] : []),
   );
   if (pull.number !== request.id || pull.isCrossRepository !== false || pull.baseRefName !== 'main')
     throw new AdapterRefusal('wrong_target');
   if (pull.isMergeQueueEnabled !== false) throw new AdapterRefusal('queue_required');
   if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
   const tip = unprotectedMain(nested(repo, 'defaultBranchRef'));
-  if (pull.baseRefOid !== request.base || tip !== (after ? request.head : request.base))
+  if (pull.baseRefOid !== request.base || tip !== (landed ?? request.base))
     throw new AdapterRefusal('stale_base');
   if (pull.isDraft !== false) throw new AdapterRefusal('wrong_state');
   const id = text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
   // An indirect merge can leave an open PR briefly behind the already verified tip.
-  if (after && pull.state === 'OPEN' && pull.mergeCommit === null) return { id, pending: true };
+  if (after && pull.state === 'OPEN' && pull.mergeCommit === null)
+    return { id, pending: true, target: landed };
   if (pull.state !== (after ? 'MERGED' : 'OPEN')) throw new AdapterRefusal('wrong_state');
-  if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== request.head)
+  if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== landed)
     throw new AdapterRefusal('head_mismatch');
-  return { id, pending: false };
+  if (!after && pull.mergeCommit !== null) throw new AdapterRefusal('wrong_state');
+  const target =
+    landed ??
+    (needsMerge ? checkedMerge(nested(pull, 'potentialMergeCommit'), request) : request.head);
+  return { id, pending: false, target };
+}
+
+function checkedMerge(raw: Json, request: MergeRequest) {
+  const commit = exactly(raw, 'oid', 'tree', 'parents');
+  const oid = text(commit, 'oid', objectId);
+  if (oid === request.head || oid === request.base) throw invalid();
+  const { totalCount, nodes } = exactly(nested(commit, 'parents'), 'totalCount', 'nodes');
+  if (totalCount !== 2 || !Array.isArray(nodes) || nodes.length !== 2) throw invalid();
+  const [base, head] = nodes.map((node) => {
+    if (!isObject(node)) throw invalid();
+    return text(exactly(node, 'oid'), 'oid', objectId);
+  });
+  if (base !== request.base) throw new AdapterRefusal('stale_base');
+  if (head !== request.head) throw new AdapterRefusal('head_mismatch');
+  if (text(exactly(nested(commit, 'tree'), 'oid'), 'oid', objectId) !== request.tree)
+    throw new AdapterRefusal('tree_mismatch');
+  return oid;
 }
 
 /** The conditional update must succeed even when someone else lands the same head. */

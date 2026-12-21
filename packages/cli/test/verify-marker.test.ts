@@ -92,7 +92,7 @@ test('each marker operation takes its own options; each invalid line has a valid
   assert.equal(world.line().outcome, 'not_running');
 });
 
-test('recheck: the green record holds for its own head and nothing runs; a moved base with test impact is stale', async (t) => {
+test('recheck keeps the original green for a tree-equivalent commit and refuses test impact', async (t) => {
   const world = markerWorld(t);
   const green = await greenRun(world);
   const before = world.activity();
@@ -125,12 +125,21 @@ test('recheck: the green record holds for its own head and nothing runs; a moved
   assert.equal(await recheck(world.base), EXIT.domainBlocked);
   assert.equal(world.line().reason, 'head_not_merged');
 
-  // A commit on top of the green head was never verified; an unclean checkout is not its tree.
   world.git(['checkout', '--quiet', '--detach', world.candidate]);
   world.git(['commit', '--quiet', '--allow-empty', '--message', 'invented empty']);
-  assert.equal(await recheck(world.base), EXIT.domainBlocked);
-  assert.equal(world.line().reason, 'head_not_merged');
-  world.git(['checkout', '--quiet', '--detach', world.candidate]);
+  const empty = world.git(['rev-parse', 'HEAD']);
+  assert.notEqual(empty, world.candidate);
+  assert.equal(
+    world.git(['rev-parse', 'HEAD^{tree}']),
+    world.git(['rev-parse', world.candidate + '^{tree}']),
+  );
+  assert.equal(await recheck(world.base), EXIT.passed);
+  assert.deepEqual(
+    [world.line().outcome, world.line().head, world.line().candidate, world.line().moved],
+    ['holds', world.candidate, empty, []],
+  );
+  assert.deepEqual(withoutAdapter(world.activity()), withoutAdapter(before));
+  // A stray file defeats the same equivalent commit.
   writeFileSync(join(world.repository, 'stray.txt'), 'invented\n');
   assert.equal(await recheck(world.base), EXIT.domainBlocked);
   assert.equal(world.line().reason, 'dirty_tree');

@@ -36,10 +36,11 @@ green run, passed, judged by the authority reuse judges originals by (`indexJour
 journal folder: dispatch and its sequence, journal end, execution record; `recordedCompletion`:
 report and outputs in the store, a confirmed and unstopped end; a reused one through the reuse list
 to an original that is a `completeReceipt`, whose inputs did not move during its command); a torn
-journal breaks them all; the candidate the green head or a merge whose parents are exactly the green
-head and the new base (a commit on top of the head, an empty one included, was never verified); the
-old base an ancestor of the new base; the moved paths (old to new base) disjoint from the plan's
-changed paths; the merge tree equal to the head's tree with the moved paths taken from the new base.
+journal breaks them all. The candidate must have the recorded tree or be a merge of a commit with
+that tree and the new base. This includes an empty commit or a replay with unchanged bytes and
+modes. The original head stays on the record. The old base must be an ancestor of the new base.
+The moved paths (old to new base) must be disjoint from the plan's changed paths. The merge tree
+must equal the recorded tree with the moved paths taken from the new base.
 Without movement it holds. With movement it holds only when no moved path is a rule path, the new
 base's configuration bytes are the plan's, every moved path has a path class, and `affected` names
 no test, group or unknown path for them; any of these is test impact (`stale`). Graph narrowing is

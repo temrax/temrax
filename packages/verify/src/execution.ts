@@ -69,6 +69,8 @@ import {
 import { createJournal, type JournalWriter } from './journal.ts';
 import { scopeCovers } from './scope.ts';
 import {
+  completeReceipt,
+  newerFailure,
   appendReuseList,
   chooseOriginal,
   grantCovers,
@@ -403,11 +405,10 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
  * right before, with nothing written in between; the files themselves are read here.
  */
 function untrackedState(
-  context: RunContext,
+  checkout: GitRepository,
   own: readonly string[],
   entries: readonly string[],
 ): { readonly digest: string; readonly unbound: boolean } {
-  const checkout = context.input.checkout;
   const items: [string, string][] = [];
   let unbound = false;
   const skipped = (path: string) =>
@@ -619,18 +620,8 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     throw new TypeError('The journal folder and the checkout must be absolute');
   if (isInside(checkout.repository, input.journal) || isInside(input.journal, checkout.repository))
     return { outcome: 'refused', reason: 'journal_inside_checkout' };
-  // The obligations are exactly the admitted steps, each once and unchanged.
-  const admitted = new Map(admission.steps.map((step) => [step.id, canonicalJson(step)]));
-  const seen = new Set<string>();
-  for (const obligation of input.obligations) {
-    if (
-      admitted.get(obligation.step.id) !== canonicalJson(obligation.step) ||
-      seen.has(obligation.step.id)
-    )
-      return { outcome: 'refused', reason: 'unbound_obligations' };
-    seen.add(obligation.step.id);
-  }
-  if (seen.size !== admitted.size) return { outcome: 'refused', reason: 'unbound_obligations' };
+  if (!matchesPlan(admission.steps, input.obligations))
+    return { outcome: 'refused', reason: 'unbound_obligations' };
   if (Object.keys(input.environment).length === 0)
     return { outcome: 'refused', reason: 'profile_mismatch' };
   // Reuse and known-failing steps need the plan's records, exactly those the binding names.
@@ -1063,7 +1054,7 @@ async function dispatchOnce(
     await checkBefore.index.close();
   }
   // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
-  const inputsBefore = untrackedState(context, writable, entriesBefore);
+  const inputsBefore = untrackedState(context.input.checkout, writable, entriesBefore);
 
   const environment = { ...hold.environment, ...input.environment };
   const dispatch: Dispatch = {
@@ -1151,7 +1142,8 @@ async function dispatchOnce(
   }
   // The inputs right after the command, beside those right before it: an original whose inputs
   // moved while it ran is never taken over. The files are read once the moment's index is gone.
-  const after = entriesAfter === null ? null : untrackedState(context, writable, entriesAfter);
+  const after =
+    entriesAfter === null ? null : untrackedState(context.input.checkout, writable, entriesAfter);
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
@@ -1345,7 +1337,7 @@ async function reuseOriginal(
     await check.index.close();
   }
   // The files are read once the moment's index is gone, as before a dispatch.
-  const state = untrackedState(context, writable, entries);
+  const state = untrackedState(context.input.checkout, writable, entries);
   if (state.unbound) return fresh('inputs_unbound');
   const outputs =
     step.outputs.length === 0 ? null : outputManifest(root, step.outputs, report?.path ?? null);
@@ -1430,4 +1422,105 @@ async function reuseOriginal(
     cases: original.terminal.record.receipt!.cases,
     evidence: null,
   };
+}
+
+function matchesPlan(steps: readonly StepBody[], obligations: readonly Obligation[]) {
+  // The obligations are exactly the admitted steps, each once and unchanged.
+  const admitted = new Map(steps.map((step) => [step.id, canonicalJson(step)]));
+  const seen = new Set<string>();
+  for (const obligation of obligations) {
+    if (
+      admitted.get(obligation.step.id) !== canonicalJson(obligation.step) ||
+      seen.has(obligation.step.id)
+    )
+      return false;
+    seen.add(obligation.step.id);
+  }
+  if (seen.size !== admitted.size) return false;
+  return true;
+}
+
+/** Check the original dispatches for a whole local run without importing or running a step. */
+export async function currentReceipts(
+  input: Pick<
+    ExecutionInput,
+    | 'store'
+    | 'tools'
+    | 'launchers'
+    | 'host'
+    | 'environment'
+    | 'checkout'
+    | 'journal'
+    | 'reports'
+    | 'obligations'
+  >,
+  admission: AdmittedPlan,
+  originals: readonly { step: string; record: string }[],
+  index: readonly IndexedDispatch[],
+) {
+  const { checkout, store, host } = input;
+  const { binding, steps } = admission;
+  if (
+    isInside(checkout.repository, input.journal) ||
+    isInside(input.journal, checkout.repository) ||
+    Object.keys(input.environment).length === 0 ||
+    !matchesPlan(steps, input.obligations) ||
+    environmentProfileDigest(input.environment, input.tools) !== binding.profile ||
+    !(await isWorkingTreeClean(checkout, binding.head))
+  )
+    return false;
+  const tracked = await trackedEntries(checkout, binding.head);
+  const entries = await untrackedEntries(checkout, binding.head);
+  const environment = sha256(canonicalJson(sortedEntries(input.environment)));
+  const policy = canonicalJson(host.policy());
+  for (const { step, report, qualification } of input.obligations) {
+    if (qualification.outcome !== 'qualified' || (step.class === 'test' && report === null))
+      return false;
+    const digest = originals.find((o) => o.step === step.id)?.record;
+    const original = index.find(
+      (o) => o.terminal?.entry === 'end' && o.terminal.recordDigest === digest,
+    );
+    const tool = input.tools.get(step.command.tool) ?? input.launchers?.get(step.command.tool);
+    if (
+      !tool ||
+      step.resources.length ||
+      !original ||
+      canonicalJson(original.step) !== canonicalJson(step) ||
+      original.terminal?.entry !== 'end' ||
+      !(await completeReceipt(original, step, store))
+    )
+      return false;
+    const { execution, record } = original.terminal;
+    const source = execution.environment;
+    if (
+      source.host !== host.host ||
+      source.platform !== host.platform ||
+      source.arch !== host.arch ||
+      canonicalJson(source.policy) !== policy
+    )
+      return false;
+    const external = step.class === 'test' && input.reports !== undefined;
+    const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
+    if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
+    const state = untrackedState(checkout, paths, entries);
+    const { effective } = original.dispatch;
+    if (
+      state.unbound ||
+      effective.inputs !== inputsDigest(binding.tree, step, tracked, state.digest) ||
+      effective.tool !== toolDigest(tool) ||
+      effective.environment !== environment
+    )
+      return false;
+    if (step.outputs.length) {
+      const outputs = outputManifest(
+        external ? input.reports!.root : checkout.repository,
+        step.outputs,
+        report?.path ?? null,
+      );
+      if (outputs.includes('"outside:') || sha256(outputs) !== record.receipt?.outputs)
+        return false;
+    }
+    if (newerFailure(original, step, index)) return false;
+  }
+  return true;
 }

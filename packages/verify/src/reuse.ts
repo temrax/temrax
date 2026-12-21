@@ -338,6 +338,24 @@ export async function completeReceipt(
   return recordedCompletion(candidate, step, store);
 }
 
+export function newerFailure(
+  candidate: IndexedDispatch,
+  step: StepBody,
+  index: readonly IndexedDispatch[],
+) {
+  // No newer dispatch of an overlapping obligation that did not pass: not ended, stopped, red,
+  // retried or still open; in any earlier run or this one.
+  for (const later of index) {
+    // Not older than the original: a start at the same instant counts as newer (fail closed).
+    if (later.started < candidate.started || later.digest === candidate.digest) continue;
+    if (later.step === null || !overlaps(step, later.step)) continue;
+    const end = later.terminal;
+    if (end?.entry !== 'end' || end.record.outcome !== 'passed' || end.execution.tree !== 'intact')
+      return true;
+  }
+  return false;
+}
+
 async function refusalOf(
   candidate: IndexedDispatch,
   input: Parameters<typeof chooseOriginal>[0],
@@ -390,16 +408,7 @@ async function refusalOf(
     return 'not_ancestor';
   if (receipt.outputs !== null && (await storedText(store, receipt.outputs)) !== current.outputs)
     return 'outputs_changed';
-  // No newer dispatch of an overlapping obligation that did not pass: not ended, stopped, red,
-  // retried or still open; in any earlier run or this one.
-  for (const later of input.index) {
-    // Not older than the original: a start at the same instant counts as newer (fail closed).
-    if (later.started < candidate.started || later.digest === candidate.digest) continue;
-    if (later.step === null || !overlaps(step, later.step)) continue;
-    const end = later.terminal;
-    if (end?.entry !== 'end' || end.record.outcome !== 'passed' || end.execution.tree !== 'intact')
-      return 'newer_failure';
-  }
+  if (newerFailure(candidate, step, input.index)) return 'newer_failure';
   for (const later of input.runDispatches)
     if (later.started >= candidate.started && overlaps(step, later.step) && !later.passed)
       return 'newer_failure';

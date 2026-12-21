@@ -108,13 +108,19 @@ configuration, conflicting settings or an edited procedure block stops setup wit
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. Use one ready pull request to the same repository's
-`main`. Include the current base in the branch, install locked tools and obtain
+`main`. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
 
-Temrax finds GitHub CLI, verifies the head and passes the green digest to the
-gate. A failed check, changed head or missing evidence stops delivery. If the
-base moves, include it and repeat the checks. If GitHub returns
+Temrax first looks for a passing run for this tree and contract in this checkout's
+Git repository. It checks the plan, receipts, tools, host and inputs, including ignored
+files. A match skips test listing and execution. Otherwise verification runs afresh.
+The gate checks the original evidence against the current pull request and merge tree.
+
+For an unprotected GitHub branch without a queue, a base advance can land without a
+local merge when it is disjoint, has no test impact and GitHub confirms the exact
+merge tree and both parents. If the base affects tests, include it and verify again.
+A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
 ## CLI protection checks
@@ -826,8 +832,9 @@ A store destination other than `local` is refused (`store_unsupported`).
 A run stopped before a base plan exists (the plan stage) records no verify result.
 
 **Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
-record `--green` applies to the checkout's `HEAD`, the green head itself or the merge of exactly
-that head onto `--base`, decided by `recheck` of `@temrax/verify` without execution. It opens no
+record `--green` applies to the checkout's `HEAD`. An empty commit or replay with the recorded
+tree can count. For a merge onto `--base`, the other parent must have the recorded tree and
+the merge must preserve the verified changes. The original head stays on the record. Recheck opens no
 slot, runs no listing and starts no step; the installed adapter is asked only `layout` and
 `affected` for the paths the base moved by. The rules come from `--base`; the checkout must be
 exactly `HEAD`'s tree (`dirty_tree` otherwise). Exit 0 `holds` with the moved paths, exit 1
