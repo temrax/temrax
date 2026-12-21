@@ -43,8 +43,11 @@ stand in for the required run.
 The independent [PR scope job](../../scripts/queue-gate/pr.ts) runs on opening,
 reopening, marking ready and each push, including drafts. It checks out the
 workflow source from main. It reads the proposed merge only as Git data, binds
-both parents and compares it with the event base with rename detection off.
-The base supplies the review rules. The workflow supplies the enforcing paths.
+both parents and compares it with its first parent with rename detection off.
+The second parent must be the event head. The first must be reachable
+from main and equal to or descended from the reported base. This lets
+GitHub refresh a merge before it updates the reported base. The actual
+first parent supplies the review rules. The workflow supplies the enforcing paths.
 The same classifier as local planning and the queue rejects mixed changes.
 Unreadable inputs fail the job. This comparison starts no suite, build or review.
 
