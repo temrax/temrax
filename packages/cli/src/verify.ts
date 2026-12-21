@@ -208,6 +208,7 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  readonly queueRepository?: string;
   readonly operation: Operation;
   readonly known: string | null;
   readonly refresh: VcsChoice | null;
@@ -629,6 +630,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             known: null,
             refresh: null,
             enforcing,
+            queueRepository: request.queueRepository,
             repository: request.repository,
             git: request.git,
             base: request.base,
@@ -1001,6 +1003,7 @@ async function verifyOperation(
     ])
       mkdirSync(folder, { recursive: true });
     planned = await planCandidate({
+      ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
       reportRoot: reports.open(places.root),
       host,
       candidate,
