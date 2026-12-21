@@ -69,12 +69,12 @@ import {
 import { createJournal, type JournalWriter } from './journal.ts';
 import { scopeCovers } from './scope.ts';
 import {
-  completeReceipt,
   newerFailure,
   appendReuseList,
   chooseOriginal,
   grantCovers,
   indexJournals,
+  recordedCompletion,
   resumedOriginals,
   type IndexedDispatch,
   type ReuseGrant,
@@ -1440,7 +1440,12 @@ function matchesPlan(steps: readonly StepBody[], obligations: readonly Obligatio
   return true;
 }
 
-/** Check the original dispatches for a whole local run without importing or running a step. */
+/**
+ * Check the original dispatches for a whole local run without importing or running a step. The
+ * inputs must be what each command left. Only the run's first dispatch may have moved them, as a
+ * runner that rewrites its ignored cache does. A later one that did started from another state than
+ * the command before it left, so something outside the run changed in between.
+ */
 export async function currentReceipts(
   input: Pick<
     ExecutionInput,
@@ -1487,7 +1492,7 @@ export async function currentReceipts(
       !original ||
       canonicalJson(original.step) !== canonicalJson(step) ||
       original.terminal?.entry !== 'end' ||
-      !(await completeReceipt(original, step, store))
+      !(await recordedCompletion(original, step, store))
     )
       return false;
     const { execution, record } = original.terminal;
@@ -1503,10 +1508,14 @@ export async function currentReceipts(
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
     const state = untrackedState(checkout, paths, entries);
-    const { effective } = original.dispatch;
+    const inputs = inputsDigest(binding.tree, step, tracked, state.digest);
+    const { effective, sequence } = original.dispatch;
     if (
       state.unbound ||
-      effective.inputs !== inputsDigest(binding.tree, step, tracked, state.digest) ||
+      execution.schemaVersion !== 2 ||
+      execution.inputs?.before !== effective.inputs ||
+      execution.inputs.after !== inputs ||
+      (sequence !== 1 && effective.inputs !== inputs) ||
       effective.tool !== toolDigest(tool) ||
       effective.environment !== environment
     )

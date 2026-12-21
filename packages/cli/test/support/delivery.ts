@@ -43,6 +43,7 @@ export async function setup(
             ...VERIFIED_PROJECT,
             ...(mode === 'counted'
               ? {
+                  '.gitignore': '.temrax/\nnode_modules/\n',
                   'list.mjs':
                     "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
                 }
@@ -50,7 +51,9 @@ export async function setup(
             'test/a.test.mjs':
               "import test from 'node:test';\n" +
               (mode === 'counted'
-                ? "import {appendFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n"
+                ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
+                  // Vitest rewrites an ignored cache like this one on every run.
+                  "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
                 : '') +
               (mode === 'red'
                 ? "test('fails',()=>{throw Error('failed')});"
