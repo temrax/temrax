@@ -62,7 +62,8 @@ export interface Contract {
   readonly linuxParts: readonly (readonly string[])[] | null;
   /** The package test files of each `windows-test-part` part; null when it does not run. */
   readonly windowsParts: readonly (readonly string[])[] | null;
-  /** Whether `static` runs the full type check; false only for a change of Markdown alone. */
+  readonly versionOnly?: true;
+  /** Whether static runs the full type check. */
   readonly typecheck: boolean;
   /** Why each job is or is not required, for the run summary. */
   readonly reasons: readonly string[];
@@ -221,7 +222,13 @@ export function readContract(text: string): Contract | string {
   } catch {
     return 'the plan contract is not JSON';
   }
-  if (!isRecord(value) || !hasExactKeys(value, CONTRACT_KEYS))
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(
+      value,
+      value.versionOnly === true ? [...CONTRACT_KEYS, 'versionOnly'] : CONTRACT_KEYS,
+    )
+  )
     return 'the plan contract does not have exactly the contract fields';
   if (value.version !== 5) return 'the plan contract has another version';
   const { event, sha, admission, jobs, linuxTests, linuxParts, windowsParts, typecheck, reasons } =
@@ -256,6 +263,13 @@ export function readContract(text: string): Contract | string {
   if (tests !== undefined) return tests;
   const parts = partsProblem('linux', linuxParts) ?? partsProblem('windows', windowsParts);
   if (parts !== undefined) return parts;
+  if (
+    value.versionOnly &&
+    (event !== 'merge_group' ||
+      typecheck ||
+      OBLIGATIONS.some((name) => jobs[name] !== minimumOf('merge_group').includes(name)))
+  )
+    return 'a version change needs the queue and only its release preflight';
   if (typeof typecheck !== 'boolean') return 'the plan contract has no type check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
     return 'the reasons of the plan contract are unreadable';
@@ -356,6 +370,8 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   for (const name of minimumOf(contract.event))
     if (!contract.jobs[name])
       problems.push(`the plan leaves out ${name}, which every ${contract.event} run requires`);
+  if ((outputs['version-only'] ?? '') !== (contract.versionOnly ? 'true' : ''))
+    problems.push('the version selection disagrees with the plan contract');
   if (outputs.typecheck !== String(contract.typecheck))
     problems.push('the job output typecheck disagrees with the plan contract');
   if (outputs['test-gitleaks'] !== testGitleaksOutput(contract))

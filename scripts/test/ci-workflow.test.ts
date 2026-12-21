@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { versionDiff } from '../../packages/verify/src/version-diff.ts';
 import { NODE_LINES, OBLIGATIONS, judge } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
@@ -80,7 +81,12 @@ const GITLEAKS = 'Install gitleaks with a checked digest for the hook tests';
 
 /** The step conditions of the short text path, by job and step name. */
 const EXPECTED_STEPS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  static: { [TYPES]: `!cancelled() && steps.install.outcome == 'success' && ${owed('typecheck')}` },
+  static: {
+    'Check release workflows': owed('version-only'),
+    'Install dependencies': "needs.plan.outputs.version-only != 'true'",
+    'Check formatting': "needs.plan.outputs.version-only != 'true'",
+    [TYPES]: `!cancelled() && steps.install.outcome == 'success' && ${owed('typecheck')}`,
+  },
   'test-part': { [GITLEAKS]: owed('test-gitleaks') },
 };
 
@@ -93,6 +99,7 @@ const PLAN_OUTPUTS = [
   'windows-parts',
   'windows-matrix',
   'typecheck',
+  'version-only',
   'linux-runner',
 ];
 
@@ -183,7 +190,13 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
   assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 1);
   assert.deepEqual(
     [...stepsOf(JOBS.get('static')!).keys()],
-    ['Verify the checked-out commit', 'Install dependencies', 'Check formatting', TYPES],
+    [
+      'Verify the checked-out commit',
+      'Check release workflows',
+      'Install dependencies',
+      'Check formatting',
+      TYPES,
+    ],
   );
 });
 
@@ -324,6 +337,7 @@ interface Scenario {
   readonly eventName: 'pull_request' | 'merge_group' | 'schedule' | 'workflow_dispatch';
   readonly ref?: string;
   readonly verified?: boolean;
+  readonly versionOnly?: PlanSources['versionOnly'];
   readonly draft?: boolean;
   /** The plan job fails before it writes anything (a runner fault, a broken script). */
   readonly planFails?: boolean;
@@ -373,6 +387,7 @@ const TREE: RepositoryTree = {
 
 function sourcesFor(scenario: Scenario): PlanSources {
   return {
+    ...(scenario.versionOnly ? { versionOnly: scenario.versionOnly } : {}),
     rulesOfMain: async () => scenario.rules ?? QUEUE_RULES,
     pullRequest: async (number) => ({
       number,
@@ -583,6 +598,179 @@ test('run: a cancelled run reaches the gate, never a skipped one; a cancelled me
 test('run: a draft runs nothing, not even the gate', async () => {
   const results = await run({ eventName: 'pull_request', draft: true });
   for (const name of JOBS.keys()) assert.equal(results[name], 'skipped', name);
+});
+
+// Independent release fixture. Build both trees by hand. Do not call the version tool.
+function versionFixture() {
+  const files = new Map<string, string>();
+  const manifests = ['cli', ...Array.from({ length: 24 }, (_, i) => 'lib-' + i)].map(
+    (name) => 'packages/' + name + '/package.json',
+  );
+  const changes = [...manifests, 'CHANGELOG.md', 'pnpm-lock.yaml'];
+  for (const [rev, version] of [
+    [BASE, '2.0.0'],
+    [SHA, '2.0.1'],
+  ] as const) {
+    for (const [index, path] of manifests.entries()) {
+      const record =
+        index === 0
+          ? {
+              name: 'temrax',
+              version,
+              dependencies: { '@temrax/lib-0': 'workspace:' + version, external: '1.0.0' },
+            }
+          : { name: '@temrax/lib-' + (index - 1), version };
+      files.set(rev + ':' + path, JSON.stringify(record, null, 2) + '\n');
+    }
+    files.set(rev + ':pnpm-lock.yaml', '        specifier: workspace:' + version + '\n');
+    files.set(
+      rev + ':CHANGELOG.md',
+      (rev === SHA ? '## 2.0.1\n\nFix installation.\n\n' : '') + '## 2.0.0\n',
+    );
+  }
+  let mode = '100644';
+  const read = async (args: string[]) => {
+    if (args[0] === 'diff-tree')
+      return changes
+        .map((path) => ':100644 ' + mode + ' ' + BASE + ' ' + SHA + ' M\0' + path + '\0')
+        .join('');
+    if (args[0] === 'ls-tree') return manifests.join('\0') + '\0';
+    return files.get(args.at(-1)!)!;
+  };
+  return {
+    changes,
+    files,
+    manifests,
+    read,
+    chmod: () => {
+      mode = '100755';
+    },
+    versionOnly: async (base: string, head: string) =>
+      (await versionDiff(read, base, head)) !== null,
+  };
+}
+
+test('patch recognition requires a strictly increasing version on the same line', async () => {
+  const { patchAfter } = await import('../../packages/verify/src/version-diff.ts');
+  assert.equal(patchAfter('3.0.1', '3.0.1'), false);
+  for (const [before, after, expected] of [
+    ['3.0.0', '3.0.1', true],
+    ['3.0.0', '3.1.1', false],
+    ['3.0.0', '4.0.1', false],
+    ['3.0.10', '3.0.9', false],
+    ['3.0.9', '3.0.10', true],
+  ] as const) {
+    const f = versionFixture();
+    for (const [key, value] of f.files)
+      f.files.set(key, value.replaceAll('2.0.0', before).replaceAll('2.0.1', after));
+    assert.equal(await f.versionOnly(BASE, SHA), expected, before + ' to ' + after);
+  }
+});
+
+test('a missing head object or duplicate input retains ordinary checks', async () => {
+  const f = versionFixture();
+  const path = 'packages/lib-0/package.json';
+  const key = SHA + ':' + path;
+  const unavailable = async (args: string[]) => {
+    if (args[0] === 'cat-file' && args.at(-1) === key) throw new Error('missing object');
+    return f.read(args);
+  };
+  assert.equal(await versionDiff(unavailable, BASE, SHA), null);
+
+  // The last value is correct, so parsing JSON alone would hide the earlier value.
+  const duplicate = versionFixture();
+  duplicate.files.set(key, duplicate.files.get(key)!.replace('{', '{"version":"9.9.9",'));
+  assert.equal(await duplicate.versionOnly(BASE, SHA), false);
+
+  // Leave the distinct public name count at 25. Both manifests would otherwise match.
+  const names = versionFixture();
+  const copy = 'packages/copy/package.json';
+  names.manifests.push(copy);
+  names.changes.push(copy);
+  for (const rev of [BASE, SHA])
+    names.files.set(rev + ':' + copy, names.files.get(rev + ':' + path)!);
+  assert.equal(await names.versionOnly(BASE, SHA), false);
+
+  const repeated = async (args: string[]) => {
+    const data = await f.read(args);
+    return args[0] === 'diff-tree'
+      ? data + ':100644 100644 ' + BASE + ' ' + HEAD + ' M\0' + path + '\0'
+      : data;
+  };
+  assert.equal(await versionDiff(repeated, BASE, SHA), null);
+});
+
+test('only mechanical version references may change in the README', async () => {
+  const f = versionFixture();
+  f.changes.push('README.md');
+  f.files.set(BASE + ':README.md', '2.0.0 [2.0.0](CHANGELOG.md#200)\n');
+  const next = '2.0.1 [2.0.1](CHANGELOG.md#201)\n';
+  f.files.set(SHA + ':README.md', next);
+  assert.equal(await f.versionOnly(BASE, SHA), true);
+  f.files.set(SHA + ':README.md', next + 'Another change.\n');
+  assert.equal(await f.versionOnly(BASE, SHA), false);
+});
+
+test('only a pure version change removes product jobs, including in the merge group', async () => {
+  const fixture = versionFixture();
+  const settings = { ...fixture, verified: true };
+  const pr = { ...settings, eventName: 'pull_request' } as const;
+  const group = { ...settings, eventName: 'merge_group' } as const;
+  assert.deepEqual(jobsThatRan(await run(pr)), ['ci-gate', 'plan']);
+  const result = await run(group);
+  assert.equal(result['ci-gate'], 'success');
+  assert.deepEqual(jobsThatRan(result), ['ci-gate', 'plan', 'secrets', 'static']);
+  assert.equal(result['static: Check release workflows'], 'ran');
+  for (const step of ['Install dependencies', 'Check formatting', TYPES])
+    assert.equal(result['static: ' + step], 'skipped');
+  assert.equal((await run({ ...group, dropOutputs: ['version-only'] }))['ci-gate'], 'failure');
+  assert.equal((await run({ ...group, failing: ['static'] }))['ci-gate'], 'failure');
+  fixture.changes.push('packages/toy/src/toy.ts');
+  assert.deepEqual(jobsThatRan(await run(pr)), [
+    'ci-gate',
+    'plan',
+    'windows-proof',
+    'windows-test-part',
+  ]);
+  assert.equal((await run(group))['static: Check release workflows'], 'skipped');
+});
+
+test('a lock resolution, extra file, script, stale pin, lost history or mode change keeps normal selection', async () => {
+  for (const file of [
+    'package.json',
+    'docs/readme.md',
+    '.github/workflows/release.yml',
+    'packages/cli/src/main.ts',
+  ]) {
+    const f = versionFixture();
+    f.changes.push(file);
+    assert.equal(await f.versionOnly(BASE, SHA), false);
+  }
+  const f = versionFixture();
+  assert.equal(await f.versionOnly(BASE, SHA), true);
+  for (const [path, from, to] of [
+    ['pnpm-lock.yaml', '\n', '\nversion: link:../elsewhere\n'],
+    ['packages/cli/package.json', 'workspace:2.0.1', 'workspace:2.0.0'],
+    ['packages/cli/package.json', '"version"', '"scripts": {}, "version"'],
+    ['packages/cli/package.json', '"external": "1.0.0"', '"external": "1.0.1"'],
+    ['packages/lib-0/package.json', '2.0.1', '2.0.0'],
+    ['packages/lib-0/package.json', '2.0.1', '2.0.2'],
+    ['packages/lib-0/package.json', '{', ''],
+    ['CHANGELOG.md', '## 2.0.1', '## missing'],
+    ['CHANGELOG.md', '## 2.0.0', '## prior'],
+  ] as const) {
+    const key = SHA + ':' + path,
+      original = f.files.get(key)!;
+    assert.ok(original.includes(from), path);
+    f.files.set(key, original.replace(from, to));
+    assert.equal(await f.versionOnly(BASE, SHA), false);
+    f.files.set(key, original);
+  }
+  f.chmod();
+  assert.equal(await f.versionOnly(BASE, SHA), false);
+  const absent = versionFixture();
+  absent.changes.length = 0;
+  assert.equal(await absent.versionOnly(BASE, SHA), false);
 });
 
 test('run: Markdown alone runs the format check and its contract test, no type check and no gitleaks', async () => {

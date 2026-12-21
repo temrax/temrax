@@ -28,6 +28,7 @@ jobs:
       contents: read
     outputs:
       manifest: ${{ steps.pack.outputs.manifest }}
+      packages: ${{ steps.pack.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,10 +49,6 @@ jobs:
       - name: Check the tag against the release set
         shell: bash
         run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"
-      - name: Check the workflows
-        run: node scripts/release.ts check-workflows
-      - name: Check types with TypeScript 7
-        run: pnpm typecheck
       # The pack step fetches the Windows keeper's runtime by its pinned digest and checks every
       # file against the pins; Git never holds the runtime.
       - name: Build, pack and check every shipped file
@@ -60,14 +57,8 @@ jobs:
         run: |
           node scripts/release.ts pack --out "$RUNNER_TEMP/release"
           echo "manifest=$(sha256sum "$RUNNER_TEMP/release/release.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - name: Record the tarball digests
-        shell: bash
-        run: |
-          node scripts/release.ts digests --from "$RUNNER_TEMP/release" > "$RUNNER_TEMP/digests.txt"
-          { echo "Tarball digests (sha512) of $GITHUB_SHA:"; echo '```text'; cat "$RUNNER_TEMP/digests.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Show what npm would publish
-        shell: bash
-        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
+          node scripts/release-check/registry.ts inputs "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -224,3 +215,25 @@ jobs:
       - name: Publish the checked tarballs with npm trusted publishing
         shell: bash
         run: node scripts/release.ts publish --from "$RUNNER_TEMP/release"
+
+  registry:
+    name: registry
+    needs: [build, publish]
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Check npm propagation and install from the registry
+        env:
+          RELEASE_PACKAGES: ${{ needs.build.outputs.packages }}
+        run: node scripts/release-check/registry.ts verify

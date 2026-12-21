@@ -24,8 +24,8 @@ import { createHash } from 'node:crypto';
  * Change a workflow, check it with these rules, then put its new digest here in the same change.
  */
 export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
-  'release.yml': '08f753b9e9f964278b2d3f65ce710f92adb8aaacd076791f7885b9f58f7c3b8f',
-  'release-candidate.yml': 'b956caa6c84664be60b3ba5944609bc7b5a8e2667579d56fa3d431ab94c87a48',
+  'release.yml': 'e2196c2b186ec300aa639c0e0269f164f78820d1978cedd86d70bb60d5ebc924',
+  'release-candidate.yml': '271d8d87803c1b626edd337df451ecb4c2418cb45dc1bd140b5db4b8b1b523a0',
 };
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
@@ -44,12 +44,10 @@ const FORBIDDEN: readonly [RegExp, string][] = [
   [/\b(?:npm|pnpm|yarn)\s+publish\b/, 'publishes outside scripts/release.ts'],
 ];
 
-/** The jobs of release.yml, in order; release-candidate.yml has the same without `publish`. */
-const RELEASE_JOBS = ['build', 'suite', 'windows-install', 'publish'];
-const CANDIDATE_JOBS = ['build', 'suite', 'windows-install'];
+const RELEASE_JOBS = ['build', 'suite', 'windows-install', 'publish', 'registry'];
+const CANDIDATE_JOBS = ['scope', 'build', 'suite', 'windows-install'];
 /** The jobs both release workflows run line for line alike. */
 const SHARED_JOBS = ['suite', 'windows-install'];
-/** The one job on Windows: the install proof; every other job runs on GitHub's Ubuntu. */
 const WINDOWS_JOB = 'windows-install';
 
 const RELEASE_FOLDER = '"$RUNNER_TEMP/release"';
@@ -58,12 +56,9 @@ const DRY_RUN = `node scripts/release.ts publish --from ${RELEASE_FOLDER} --dry-
 const PUBLISH = `node scripts/release.ts publish --from ${RELEASE_FOLDER}`;
 /** The command lines each job must run, exactly, so that no job drops its proof unnoticed. */
 const REQUIRED_RUNS: Readonly<Record<string, readonly string[]>> = {
-  build: [
-    'node scripts/release.ts check-workflows',
-    `node scripts/release.ts pack --out ${RELEASE_FOLDER}`,
-    `node scripts/release.ts digests --from ${RELEASE_FOLDER} > "$RUNNER_TEMP/digests.txt"`,
-    DRY_RUN,
-  ],
+  build: [`node scripts/release.ts pack --out ${RELEASE_FOLDER}`],
+  registry: ['node scripts/release-check/registry.ts verify'],
+  scope: ['node scripts/ci/version.ts'],
   suite: [`node scripts/release.ts suite --from ${RELEASE_FOLDER}`],
   'windows-install': ['node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"'],
   publish: [PUBLISH],
@@ -77,8 +72,10 @@ const CANDIDATE_PULL_REQUEST = [
   /^ {6}- '[A-Za-z0-9._/*-]+'$/,
 ];
 /** A draft pull request starts nothing, as in ci.yml. */
+const SCOPE_CONDITION =
+  "    if: github.event_name == 'pull_request' && !github.event.pull_request.draft";
 const CANDIDATE_BUILD_CONDITION =
-  "    if: github.event_name == 'push' || !github.event.pull_request.draft";
+  "    if: (github.event_name == 'push' || (needs.scope.result == 'success' && needs.scope.outputs.version-only == 'false')) && !cancelled()";
 /** Steps of the candidate's build that only a tag runs. */
 const CANDIDATE_TAG_STEPS = [
   'run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
@@ -229,7 +226,8 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
   for (const job of found) {
     if (job.lines.filter((line) => /^\s*permissions:/.test(line)).length !== 1)
       problems.push(`job ${job.name} must have exactly one permissions block`);
-    const runner = job.name === WINDOWS_JOB ? 'windows-latest' : 'ubuntu-latest';
+    const runner =
+      job.name === WINDOWS_JOB || job.name === 'registry' ? 'windows-latest' : 'ubuntu-latest';
     if (!job.lines.includes(`    runs-on: ${runner}`))
       problems.push(`job ${job.name} must run on ${runner}`);
     if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
@@ -238,7 +236,12 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
     for (const command of REQUIRED_RUNS[job.name] ?? [])
       if (!commands.includes(command)) problems.push(`job ${job.name} must run ${command}`);
     // A publication is named only by the two exact command lines, each in its own place.
-    const allowed = job.name === 'publish' ? PUBLISH : DRY_RUN;
+    const allowed =
+      job.name === 'publish'
+        ? PUBLISH
+        : job.name === 'build' && file === 'release-candidate.yml'
+          ? DRY_RUN
+          : undefined;
     for (const command of commands)
       if (/\bpublish\b/.test(command) && command !== allowed)
         problems.push(`job ${job.name} names a publication other than ${allowed}: ${command}`);
@@ -275,6 +278,12 @@ export function checkReleaseWorkflow(text: string): string[] {
     problems.push('release.yml must make no job or step conditional');
   const build = found.find((job) => job.name === 'build');
   const buildCommands = build === undefined ? [] : commandLines(build);
+  if (
+    !buildCommands.includes(
+      'node scripts/release-check/registry.ts inputs "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"',
+    )
+  )
+    problems.push('job build must pass package identities to the registry job');
   if (!buildCommands.includes('node scripts/release.ts check-tag "$GITHUB_REF_NAME"'))
     problems.push('job build must check the tag with scripts/release.ts check-tag');
   if (
@@ -291,6 +300,14 @@ export function checkReleaseWorkflow(text: string): string[] {
       const allowed = scope === 'id-token' && job.name === 'publish' ? 'write' : 'read';
       if (level !== allowed) problems.push(`job ${job.name} grants ${scope}: ${level}`);
     }
+    if (
+      job.name === 'registry' &&
+      (!job.lines.includes('    needs: [build, publish]') ||
+        job.lines.some((line) => /^ +environment:/.test(line)) ||
+        JSON.stringify([...granted]) !== JSON.stringify([['contents', 'read']]) ||
+        !job.lines.includes('          RELEASE_PACKAGES: ${{ needs.build.outputs.packages }}'))
+    )
+      problems.push('registry must read only the published build on Windows');
     if (job.name === 'publish') {
       if (granted.get('id-token') !== 'write')
         problems.push('job publish must request id-token: write');
@@ -339,12 +356,28 @@ export function checkCandidateWorkflow(text: string): string[] {
       problems.push(`job ${job.name} must grant contents: read and nothing else`);
   }
   const build = found.find((job) => job.name === 'build')?.lines ?? [];
-  if (!build.includes(CANDIDATE_BUILD_CONDITION))
-    problems.push('job build must skip draft pull requests');
-  // Only `build` has a job condition; the jobs after it run exactly when it passed.
+  const scope = found.find((job) => job.name === 'scope');
+  if (
+    !scope?.lines.includes(SCOPE_CONDITION) ||
+    !build.includes(CANDIDATE_BUILD_CONDITION) ||
+    !build.includes('    needs: scope')
+  )
+    problems.push('job build must skip draft and version-only pull requests');
+  const commands = commandLines(
+    found.find((job) => job.name === 'build') ?? { name: 'build', lines: [] },
+  );
+  for (const command of [
+    DRY_RUN,
+    'node scripts/release.ts check-workflows',
+    `node scripts/release.ts digests --from ${RELEASE_FOLDER} > "$RUNNER_TEMP/digests.txt"`,
+  ])
+    if (!commands.includes(command)) problems.push('job build must run ' + command);
   for (const job of found)
     for (const line of job.lines.filter((entry) => /^ {4}if:/.test(entry)))
-      if (job.name !== 'build' || line !== CANDIDATE_BUILD_CONDITION)
+      if (
+        !(job.name === 'scope' && line === SCOPE_CONDITION) &&
+        (job.name !== 'build' || line !== CANDIDATE_BUILD_CONDITION)
+      )
         problems.push(`job ${job.name} must not have the condition ${line.trim()}`);
   // Each tag step: its `- name:` line, then `if:` on a tag, then `shell:`, then the command.
   for (const step of CANDIDATE_TAG_STEPS) {

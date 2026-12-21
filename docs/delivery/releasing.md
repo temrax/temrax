@@ -1,7 +1,7 @@
 # Releasing
 
-The owner authorizes the tags and approves publication on GitHub. A candidate
-packs and tests the release without publishing.
+A commissioned patch with unchanged names has one owner stop at the protected GitHub deployment.
+Other releases also need explicit tag approval.
 
 ## What ships
 
@@ -93,127 +93,123 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
 
 ## Workflows
 
-- `ci.yml` has no release job; `check-workflows` still holds it to the rules: no OIDC token, no
-  secret, no publish. It checks pull requests and merge groups. Scheduled and manual runs
-  exercise the [full test matrix](merge-queue.md#events).
-- `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
-  ready pull request that changes the release tooling listed in its
-  [path filter](../../.github/workflows/release-candidate.yml). On a pull request only, the
-  disposable build checkout uses `<run ID>.0.0` for the packages and their workspace pins.
-  npm checks even a dry run against `latest`, so the run ID goes first. The same npm
-  integrity check and dry run apply. These test builds cannot supply a tag's release evidence.
-  Job `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
-  then the workflows and the types; it packs, records the tarball digests in the run summary and
-  dry-runs. Job `suite` runs the packed suite on Node 24.12 and 26, and job `windows-install` the
-  Windows install proof on both lines. No job requests an OIDC token, reads a secret or uses an
-  environment; nothing is published. It is not a required check of `main`.
-- `release.yml` runs only on a pushed final tag `v<x.y.z>`; a tag with a hyphen never starts it.
-  Its jobs `build`, `suite` and `windows-install` are those of the candidate path (`suite` and
-  `windows-install` line for line, which `check-workflows` holds), with `check-tag` in place of
-  `check-candidate`. Job `publish` needs all three, verifies the manifest digest from `build` and
-  publishes. Only `publish` requests `id-token: write`; it runs on `ubuntu-latest` (trusted
-  publishing needs GitHub-hosted runners) in the environment `npm-release`, installs no package
-  tools and reads no secret. Every action is pinned to a commit.
+The owner commissions a release. Prepare one tooling PR from the last product merge.
+Use `node scripts/release.ts version X.Y.Z` and `pnpm install --lockfile-only`.
+Preserve prior notes. In a single short patch section describe what changed, the kind of
+guarantee, limits, qualified environments and gaps. Update README version references
+mechanically. Land any new product guidance with the product change.
 
-`check-workflows` (`scripts/release-workflows.ts`) reads the workflows line by line, so both
-release workflows keep to a plain subset of YAML in which a line means what it shows: plain keys,
-plain or single-quoted values, flow lists of plain words and `|` blocks; a quoted key, an escape, a
-flow mapping, an anchor, an alias, a tag, a folded or continued value is refused. The commands that
-prove and publish must be whole command lines, and a publication is named by exactly two: the dry
-run, and the publication in job `publish`. Beyond these rules, the text of both release workflows is
-pinned by its SHA-256 in the same file: a change to either workflow changes the checker with it.
+For this repository in single-user mode the gate reads Git objects against the protected
+base. Only the exact patch rewrite of the existing manifests and internal pins, matching
+lockfile specifiers, new notes and optional README version substitutions qualifies.
+The PR needs no QA plan or review for that diff. Any ambiguity, extra file, mode change
+or unrelated edit keeps normal checks. The same selection applies to the merge group.
+Do no local work that repeats CI.
 
-Both workflows pack at the same commit with the same tools, so a candidate and its final tag on
-that commit produce the same tarball digests; the digests in the two run summaries are compared
-before anything is published.
+- Admission binds the current head and the active queue rules. The candidate workflow
+  skips its disposable build for a proven version PR. Other selected tooling PRs keep it.
+- The merge group checks the workflow contract and scans new text for secrets.
+  Required server verification installs from the frozen lock and runs the release
+  consistency test. The main audit checks the landed revision.
+- The final tag builds once. Each consumer checks the manifest digest from that build.
+  The packed suites and Windows installs run on Node 24.12 and 26. Only after all pass
+  can `publish` request the protected `npm-release` deployment. It checks the exact
+  tarballs against that manifest. Only this job gets `id-token: write`.
+- After publication, `registry` on Windows x64 waits up to ten minutes for npm.
+  It checks all published versions, latest tags, integrity values, downloadable
+  provenance and tarball availability, then installs from npm into a fresh project
+  with scripts disabled. The lock must include every target. Only compatible packages
+  may be installed. This job has read access, no secrets and no publishing token.
+
+`check-workflows` checks triggers, jobs, permissions, actions and dependencies, and
+pins the full release workflow texts. Review the exact change before updating the
+corresponding digest in `scripts/release-workflows.ts`.
 
 ## Release steps
 
-1. After milestone acceptance, propose a version. In one tooling PR run
-   `node scripts/release.ts version <x.y.z>` and `pnpm install --lockfile-only`. Move the guarantees,
-   non-promises, qualified environments and gaps from Unreleased to the new changelog section.
-   Update the [README](../../README.md) for the actual stages, packages, Node range and support
-   evidence. Check the merge, any repairs and the main audit. A version correction needs a PR.
-2. Work from the clean release commit on main history. Use the last release or repair PR number,
-   its full merge SHA and the exact candidate tag. The companion reads GitHub and npm. It never
-   pushes a tag, publishes a package or approves a deployment.
+Use a clean checkout of the exact merge SHA. In the commands below, PR is the version
+PR number, SHA its full merge commit, C the candidate run ID and F the final run ID.
+Keep protected tags immutable. Only the owner approves the deployment on GitHub.
+The agent shares the account and must never approve or bypass the protection.
 
-   ```sh
-   node scripts/release-check.ts inspect <pr> <sha> <vX.Y.Z-rc.N>
-   node scripts/release-check.ts inspect <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id>
-   node scripts/release-check.ts compare <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id> <final-run-id>
-   node scripts/release-check.ts verify <pr> <sha> <vX.Y.Z-rc.N> <candidate-run-id> <final-run-id>
-   ```
+### Patch on the current line
 
-3. **Owner decision 1.** After `INSPECTED`, present the version, notes, full SHA, both exact tags,
-   package changes and any setup work. Ask once for the candidate and, conditional on its success,
-   the final tag on that same SHA. Recheck before each push. With explicit consent, push only the
-   candidate. Repeat `inspect` with its run ID. Only `CANDIDATE_PASSED` permits the final push.
-   Watch each tag push directly. A PR run cannot substitute for either proof.
-4. **Owner decision 2.** Run `compare` while `publish` waits. Both runs need a green original build,
-   packed suites and Windows proofs on both Node lines. See [recovery](#recovery) for a setup interruption.
-   The manifest and every tarball digest must
-   match. Show the runs, SHA, digest results and present and pending counts. On `MATCHED`, link the
-   exact waiting run. On `SETUP_REQUIRED`, include the setup below and withhold approval until
-   resolved. On `ONBOARDING_REQUIRED`, keep the job waiting and follow the new-name procedure.
-   Only the owner approves `npm-release` on GitHub. The shared account permits approval
-   technically. The agent must never approve or bypass it. GitHub cannot enforce the comparison.
-5. Observe through completion without a chat reply. Run `verify` on Windows x64. Report the runs,
-   times, digests, exact versions, latest tags, pins, downloaded bytes, provenance references and
-   clean install with scripts disabled. Only `VERIFIED` closes the release. Report signature
-   verification and private account settings as unchecked.
+For a positive patch number with the same names and publishers, the owner's release
+order authorizes one final tag on that exact merge. Check the order is still current.
+
+```sh
+node scripts/release-check.ts inspect PR SHA vX.Y.Z
+```
+
+Only `INSPECTED` with green main audit permits the agent to tag SHA and push that
+one tag. Stop and ask the owner on any mismatch, missing audit or uncertainty.
+Watch the run directly. When the proofs pass, run
+
+```sh
+node scripts/release-check.ts waiting PR SHA vX.Y.Z F
+```
+
+On `WAITING`, give the owner the exact run link and SHA for the single deployment
+approval. Watch through completion, then read the registry job result with
+
+```sh
+node scripts/release-check.ts verify PR SHA vX.Y.Z F
+```
+
+Report `VERIFIED` only for the successful, approved run. Record time from last product
+merge through publication and owner stops in the PR. Private account settings and
+cryptographic provenance signatures remain unchecked.
+
+### Major, minor or new names
+
+Use the candidate path, including for 1.0.0. Inspect before asking the owner to approve
+both exact tags on SHA. Only a successful candidate and original artifact authorize
+the final tag on the same revision.
+
+```sh
+node scripts/release-check.ts inspect PR SHA vX.Y.Z-rc.N
+node scripts/release-check.ts inspect PR SHA vX.Y.Z-rc.N C
+node scripts/release-check.ts compare PR SHA vX.Y.Z-rc.N C F
+node scripts/release-check.ts verify PR SHA vX.Y.Z-rc.N C F
+```
+
+Push the candidate after approval and the final tag only on `CANDIDATE_PASSED`.
+At the waiting deployment compare both manifests and every tarball digest. Resolve
+`SETUP_REQUIRED` or `ONBOARDING_REQUIRED` before asking for the owner's GitHub approval.
+GitHub cannot enforce this comparison. Only `MATCHED` permits approval. After publication
+the registry job supplies the completion evidence.
 
 ## Publisher setup
 
-Keep the 23 connections validated at 0.9.0 when their inputs are unchanged. For the release
-after 0.10.0, give the owner both macOS package links together on `SETUP_REQUIRED` while the
-final job waits.
-
-In each package's [trusted publisher settings](https://docs.npmjs.com/trusted-publishers/) the owner
-connects GitHub Actions, `temrax/temrax`, `release.yml`, `npm-release` and direct publishing.
-Staging alone is insufficient. Withhold approval on any doubt or if the first trusted publication
-cannot succeed within two days of the earliest new connection. Never substitute a token. After
-first use, require two-factor authentication and disallow tokens for each name.
+Keep the 25 existing connections. The owner configures each [trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+for `temrax/temrax`, `release.yml`, `npm-release` and direct publishing. Never substitute
+a token. First use must succeed within two days. Require two-factor authentication
+and disallow tokens after first use.
 
 ## A release with new names
 
-Apply this procedure to `@temrax/keeper-darwin-arm64` and `@temrax/keeper-darwin-x64` on their
-first publication at 0.10.0. Both inspections must list exactly these two in `newNames`.
-They have no install scripts. Each ships only one architecture.
-
-A [new npm name](https://docs.npmjs.com/cli/v12/commands/npm-trust) requires separate onboarding.
-A changed set stops the routine path. Obtain separate approval and prove the final artifact
-against the candidate before any first publication. With the protected job waiting, the owner
-checks that the dry run lists exactly the remaining `newNames` from `ONBOARDING_REQUIRED`
-and publishes only those from the checked final artifact with two-factor authentication.
+A changed set requires separate approval, an explicit onboarding change to the checker
+and a proven candidate. Identify every new name and any first publication without
+provenance. Keep the protected deployment waiting. Only the owner may use two-factor
+sign-in to publish the approved new names from the matched final artifact.
 
 ```sh
 node scripts/release.ts publish --from <artifact> --new-names-only --dry-run
 node scripts/release.ts publish --from <artifact> --new-names-only
 ```
 
-Repeat `compare` before approval. A partial publication leaves the remaining name in `newNames`.
-Require `MATCHED` with two present and 23 pending. The job skips both matching versions.
-Report `manualWithoutProvenance` from `verify` alongside the 23 provenance references. Both
-manual packages need the same digest, download, pin and installation checks as the other packages.
+The dry run must list exactly the missing names. Repeat the comparison after onboarding.
+Withhold approval until every existing version has the exact expected digest.
 
 ## Recovery
 
-- Stop on rejection, lost consent, a changed SHA or tag, a failed candidate or ambiguous evidence.
-  Read remote refs and runs after a lost response. Never repeat an uncertain push, move or delete a
-  release tag. Get fresh consent for outstanding writes after a restart. After both pushes, resume
-  observation only for a unique proven pair. Treat early approval as an incident.
-- A failed product proof stops the release. One proof in the pair may have one
-  owner-authorized second attempt if GitHub shows that the first attempt stopped during
-  runner setup. Only checkout and tool setup may have run, including a successful Git
-  revision check during suite setup. All subsequent steps through the product check must
-  be explicitly skipped. A failed revision check never qualifies.
-- Inspect the first attempt and confirm four green proofs, the original upload ID and
-  digest, and a skipped publication on a final run. Repeat only the interrupted job.
-  The checker reads both attempts from GitHub. The other executions, including the build,
-  must be unchanged. A new archive, missing evidence, another failure or any further attempt
-  stops the release. Keep the deployment waiting until the ordinary comparison passes.
-- A mismatched final proof blocks the recommendation. A source fix needs a new version.
-  On partial publication reconcile every name. Retry only transient reads with backoff. Report
-  unresolved names 30 minutes after job completion. Recovery needs separate authorization and the
-  same checked final artifact. Never repack, overwrite a conflict or unpublish.
+A failed patch proof spends the version. Do not repeat a job, move a tag or publish
+by hand. Correct the problem and use the next patch only after confirming publication
+was skipped. If publication started, stop and report the registry state. A failed
+registry job leaves the release unverified and never authorizes a second publication.
+
+On the candidate path only, a single interrupted setup job across both runs may be
+repeated once. Require GitHub step evidence that all product work was skipped, all
+other proofs passed and the original build and artifact stayed unchanged. Any other
+failure stops the cut. Recheck consent, refs, protections and run identities after
+any interruption.

@@ -258,8 +258,12 @@ const proofNames = [
 ];
 
 function jobSet(jobs: readonly Job[], run: Run, stage: Stage) {
+  const extra = stage === 'candidate' ? 'scope' : 'registry';
+  const expected = stage === 'candidate' ? proofNames : [...proofNames, 'publish'];
+  const extraJobs = jobs.filter((j) => j.name === extra);
   assert(
-    jobs.length === proofNames.length + Number(stage !== 'candidate') &&
+    extraJobs.length <= 1 &&
+      jobs.length === expected.length + extraJobs.length &&
       new Set(jobs.map((j) => positive(j.id))).size === jobs.length,
     'unexpected job set',
   );
@@ -272,8 +276,20 @@ function jobSet(jobs: readonly Job[], run: Run, stage: Stage) {
       'wrong job identity',
     );
   }
-  const names = stage === 'candidate' ? proofNames : [...proofNames, 'publish'];
-  for (const name of names)
+  const optional = extraJobs[0];
+  if (optional) {
+    if (stage === 'candidate')
+      assert(
+        optional.status === 'completed' && optional.conclusion === 'skipped',
+        'unexpected scope execution',
+      );
+    else if (stage === 'waiting')
+      assert(
+        optional.conclusion === 'skipped' || optional.conclusion === null,
+        'early registry job',
+      );
+  }
+  for (const name of expected)
     one(
       jobs.filter((j) => j.name === name),
       name,
@@ -285,6 +301,11 @@ export function checkJobs(jobs: readonly Job[], run: Run, stage: Stage) {
   const job = jobSet(jobs, run, stage);
   for (const name of proofNames) assert(green(job(name)), 'missing proof: ' + name);
   if (stage === 'candidate') return;
+  if (stage === 'waiting')
+    assert(
+      !jobs.some((j) => j.name === 'registry' && j.conclusion !== null),
+      'registry is not pending',
+    );
   const publish = job('publish');
   if (stage === 'waiting') {
     assert(
@@ -310,7 +331,7 @@ function checkIdentity(run: Run, workflow: Workflow, cut: Cut, stage: Stage, att
       run.workflow_id === workflow.id &&
       run.path === workflow.path &&
       run.event === 'push' &&
-      (attempt === 1 || attempt === 2) &&
+      (attempt === 1 || (cut.candidate !== '' && attempt === 2)) &&
       run.run_attempt === attempt &&
       run.head_branch === (candidate ? cut.candidate : cut.final) &&
       run.head_sha === cut.sha &&
@@ -368,7 +389,7 @@ export function stoppedProof(
   return { job, lost };
 }
 
-export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
+function runJobs(read: Get, cut: Cut, stage: Stage) {
   const file = stage === 'candidate' ? 'release-candidate.yml' : 'release.yml';
   const path = 'actions/workflows/' + file;
   const workflow = read(path) as Workflow;
@@ -392,7 +413,33 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
   const jobs = pages<Job>(read, attempt + '/jobs', 'jobs');
   const publish = checkJobs(jobs, run, stage);
   if (publish && stage === 'published')
-    assert(green(run) === green(publish), 'run and publication disagree');
+    assert(!green(run) || green(publish), 'run and publication disagree');
+  return { run, base, workflow, jobs, publish };
+}
+
+// The job reports what npm added. No second archive read, installation or registry polling.
+export function deploymentResult(read: Get, cut: Cut, stage: 'waiting' | 'published', now: number) {
+  // The two-tag path still binds both original uploads and any setup-only repeat.
+  // Check their GitHub receipts without transferring the archives again.
+  if (cut.candidate) proof(read, cut, 'candidate', now);
+  const { run, jobs, publish } = cut.candidate
+    ? proof(read, cut, stage, now)
+    : runJobs(read, cut, stage);
+  if (stage === 'published') {
+    const registry = one(
+      jobs.filter((job) => job.name === 'registry'),
+      'registry result',
+    );
+    assert(
+      green(run) && publish && green(publish) && green(registry),
+      'publication or registry incomplete',
+    );
+  }
+  return { run: run.html_url, completed: publish?.completed_at, attempt: run.run_attempt };
+}
+
+export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
+  const { run, base, workflow, jobs, publish } = runJobs(read, cut, stage);
   const artifact = one(pages<Artifact>(read, base + '/artifacts', 'artifacts'), 'release artifact');
   const source = artifact.workflow_run;
   assert(
@@ -403,7 +450,7 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
       positive(artifact.size_in_bytes) <= archiveLimit &&
       source.id === run.id &&
       source.head_sha === cut.sha &&
-      source.head_branch === ref &&
+      source.head_branch === run.head_branch &&
       source.repository_id === run.repository.id &&
       source.head_repository_id === run.repository.id,
     'wrong or expired release artifact',
@@ -412,11 +459,12 @@ export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
     const { job, lost } = stoppedProof(read, cut, stage, workflow, artifact);
     for (const current of jobs) {
       if (current.name === lost.name) replacement(lost, current);
-      else if (current.name !== 'publish') sameExecution(job(current.name), current);
+      else if (!['publish', 'scope', 'registry'].includes(current.name))
+        sameExecution(job(current.name), current);
     }
-    return { run, artifact, publish, recovered: lost.name };
+    return { run, artifact, jobs, publish, recovered: lost.name };
   }
-  return { run, artifact, publish };
+  return { run, artifact, jobs, publish };
 }
 
 export function checkDeployment(
@@ -484,7 +532,51 @@ export function checkHistory(read: Get, cut: Cut) {
     assert(!runs.some((r) => r.id !== id && r.status !== 'completed'), 'another release is active');
   }
   assert(repeats <= 1, 'more than one repeated release proof');
-  const last = finals.filter((r) => r.id !== cut.finalRun).sort((a, b) => b.id - a.id)[0];
+  const history = finals.filter((r) => r.id !== cut.finalRun).sort((a, b) => b.id - a.id);
+  const last = history.find(green);
+  if (!cut.candidate) {
+    assert(
+      !candidates.some((r) => r.head_branch.startsWith(cut.final + '-rc.')),
+      'patch has a candidate',
+    );
+    assert(!repeats, 'a patch cannot repeat');
+  }
+  // A failed proof spends the version. A job that started publication needs intervention.
+  let next = cut.final;
+  for (const prior of history) {
+    if (prior === last) break;
+    const patch = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)$/;
+    const before = patch.exec(prior.head_branch),
+      after = patch.exec(next);
+    assert(
+      before &&
+        after &&
+        before[1] === after[1] &&
+        before[2] === after[2] &&
+        BigInt(before[3]!) < BigInt(after[3]!) &&
+        prior.path === '.github/workflows/release.yml' &&
+        prior.repository.full_name === repository &&
+        prior.event === 'push' &&
+        prior.run_attempt === 1 &&
+        prior.status === 'completed' &&
+        ['failure', 'cancelled', 'timed_out'].includes(prior.conclusion ?? ''),
+      'unresolved prior release',
+    );
+    const job = jobSet(
+      pages<Job>(read, 'actions/runs/' + positive(prior.id) + '/attempts/1/jobs', 'jobs'),
+      prior,
+      'waiting',
+    );
+    const publish = job('publish');
+    assert(
+      publish.status === 'completed' &&
+        publish.conclusion === 'skipped' &&
+        publish.steps?.length === 0 &&
+        proofNames.some((n) => !green(job(n))),
+      'previous publication may have started',
+    );
+    next = prior.head_branch;
+  }
   assert(
     last &&
       green(last) &&
