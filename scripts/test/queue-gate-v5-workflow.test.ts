@@ -221,6 +221,7 @@ const LAUNCHER_OF: Readonly<Record<string, string>> = {
 };
 const ANY_LAUNCHER = /\bscripts\/queue-gate\/v[0-9]+\/main\.ts\b/u;
 const PERMISSIONS: Readonly<Record<string, JsonObject>> = {
+  scope: { contents: 'read' },
   plan: { contents: 'read', actions: 'read' },
   verify: {},
   gate: { contents: 'read', actions: 'read', 'pull-requests': 'read' },
@@ -373,18 +374,11 @@ function trustViolations(workflow: unknown): string[] {
     const expected = PERMISSIONS[name];
     const actual = job(name).permissions;
     const holds =
-      name === 'scope'
-        ? isObject(actual) &&
-          Object.entries(actual).every(
-            ([key, value]) =>
-              ['contents', 'actions', 'pull-requests'].includes(key) &&
-              (value === 'read' || value === 'none'),
-          )
-        : expected === undefined
-          ? actual === undefined ||
-            (isObject(actual) &&
-              Object.values(actual).every((level) => level === 'read' || level === 'none'))
-          : isObject(actual) && sameEntries(actual, expected);
+      expected === undefined
+        ? actual === undefined ||
+          (isObject(actual) &&
+            Object.values(actual).every((level) => level === 'read' || level === 'none'))
+        : isObject(actual) && sameEntries(actual, expected);
     if (!holds) violate('job-permissions', `jobs.${name}.permissions`);
   }
 
@@ -634,7 +628,12 @@ const scopeFailures: [string, (job: JsonObject, steps: JsonObject[]) => void][] 
   ],
   ['no event condition', (job) => delete job.if],
   ['depends on P', (job) => (job.needs = ['plan'])],
+  ['depends on G', (job) => (job.needs = ['gate'])],
   ['default checkout', (_, s) => delete objectOf(s[0]!.with).ref],
+  [
+    'checks out the head',
+    (_, s) => (objectOf(s[0]!.with).ref = '${{ github.event.pull_request.head.sha }}'),
+  ],
   ['no source check', (_, s) => s.splice(1, 1)],
   ['checks out the proposal', (_, s) => (s[2]!.run = 'git checkout "$GITHUB_SHA"')],
   ['installs dependencies', (_, s) => s.push({ run: 'pnpm install' })],
@@ -657,6 +656,18 @@ const MUTATIONS: readonly Mutation[] = [
     rule: 'exact-job-set',
     at: 'jobs',
     mutate: (w) => delete objectOf(w.jobs).scope,
+  },
+  {
+    name: 'scope gains an extra read permission',
+    rule: 'job-permissions',
+    at: 'jobs.scope.permissions',
+    mutate: (w) => (objectOf(jobIn(w, 'scope').permissions).actions = 'read'),
+  },
+  {
+    name: 'a path filter skips some pushes',
+    rule: 'all-pr-triggers',
+    at: 'on',
+    mutate: (w) => (objectOf(objectOf(w.on).pull_request).paths = ['packages/**']),
   },
   {
     name: 'scope can write',

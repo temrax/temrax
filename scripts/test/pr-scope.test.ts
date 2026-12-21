@@ -86,10 +86,16 @@ test('a candidate cannot change the protected list or start work in the guard', 
     return Buffer.from(reads[action]!);
   };
   const upper = 'Packages/cli/src/verify.ts';
+  const pin = 'temrax.pin.json',
+    gate = 'scripts/ci/gate.ts';
   for (const [paths, expected] of [
     [[], allowed('none')],
     [[rule, 'docs/x.md'], allowed('rule')],
     [[rule, 'docs/x.md', product], mixed([rule])],
+    [[pin, 'docs/x.md'], allowed('rule')],
+    [[pin, 'docs/x.md', product], mixed([pin])],
+    [[gate], allowed('rule')],
+    [[gate, product], mixed([gate])],
     [[product], allowed('product')],
     [[tool], allowed('rule')],
     [[tool, product], mixed([tool])],
@@ -117,6 +123,13 @@ test('a candidate cannot change the protected list or start work in the guard', 
       }),
     );
   }
+  for (const offMain of [source, base])
+    await assert.rejects(
+      scopeOf(env, event(), (...args) => {
+        if (args[0] === 'merge-base' && args[2] === offMain) throw new Error('not on main');
+        return git(...args);
+      }),
+    );
   for (const [key, bad] of [
     ['ls-tree', ['']],
     [
@@ -211,7 +224,7 @@ test('the actual guard starts without installed packages and sees both names and
     b: string,
     h: string,
     tree: string,
-    expected: ReturnType<typeof mixed> | ReturnType<typeof allowed>,
+    expected: ReturnType<typeof mixed> | ReturnType<typeof allowed> | null,
   ) {
     writeFileSync(eventFile, event(b, h));
     const answer = spawnSync(process.execPath, [command], {
@@ -222,12 +235,13 @@ test('the actual guard starts without installed packages and sees both names and
         SystemRoot: process.env.SystemRoot,
         ...env,
         GITHUB_WORKFLOW_SHA: start,
-        GITHUB_SHA: commit(tree, b, h),
+        GITHUB_SHA: expected ? commit(tree, b, h) : h,
         GITHUB_EVENT_PATH: eventFile,
       },
     });
-    assert.equal(answer.status, expected.exit, answer.stderr);
-    assert.deepEqual(JSON.parse(answer.stdout), expected);
+    assert.equal(answer.status, expected?.exit ?? 1, answer.stderr);
+    if (expected) assert.deepEqual(JSON.parse(answer.stdout), expected);
+    else assert.equal(answer.stdout, '');
   }
   const empty = commit(original, start);
   check(start, empty, original, allowed('none'));
@@ -242,10 +256,19 @@ test('the actual guard starts without installed packages and sees both names and
   const rules = git('write-tree'),
     r = commit(rules, start);
   check(start, r, rules, allowed('rule'));
+  check(start, r, rules, null);
   git('mv', product, 'docs/example.ts');
   const renamed = git('write-tree');
-  check(start, commit(renamed, r), renamed, mixed([tool, rule]));
+  const successor = commit(renamed, r);
+  check(start, successor, renamed, mixed([tool, rule]));
+  check(start, commit(renamed, successor), renamed, mixed([tool, rule]));
   git('read-tree', rules);
+  const added = 'packages/cli/src/new.ts';
+  git('mv', 'docs/a.md', added);
+  const incoming = git('write-tree');
+  check(start, commit(incoming, r), incoming, mixed([tool, rule], added));
+  git('read-tree', rules);
+  writeFileSync(file('docs/a.md'), 'a');
   git('mv', 'docs/a.md', 'docs/b.md');
   const docs = git('write-tree');
   check(start, commit(docs, r), docs, allowed('rule'));
@@ -265,4 +288,14 @@ test('the actual guard starts without installed packages and sees both names and
   git('update-ref', 'refs/remotes/origin/main', moved);
   check(moved, branch, combined, allowed('product'));
   check(moved, commit(combined, moved), combined, allowed('product'));
+  git('read-tree', renamed);
+  git('add', 'AGENTS.md');
+  const rebased = git('write-tree');
+  check(moved, commit(rebased, moved), rebased, mixed([tool, rule]));
+  // The trusted program must actually call the product classifier.
+  writeFileSync(
+    file('packages/verify/src/guard.ts'),
+    "export const classifyChange = () => ({ kind: 'mixed', rule: ['forced'], product: ['test'] });",
+  );
+  check(start, r, rules, mixed(['forced'], 'test'));
 });
