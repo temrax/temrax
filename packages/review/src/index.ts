@@ -5,7 +5,13 @@ export { checkUsedProfile } from './used-profile.ts';
 export { eligibleUse } from './use.ts';
 export type { IneligibleCause, RecordedUse, UseEligibility } from './use.ts';
 export { MAX_AUTHORS } from './input.ts';
-export { readRoleResults, readVerdicts, writeRoleResult, writeVerdict } from './verdict.ts';
+export {
+  recordsForPull,
+  readRoleResults,
+  readVerdicts,
+  writeRoleResult,
+  writeVerdict,
+} from './verdict.ts';
 export { verdictValidity } from './validity.ts';
 export { domainAnswer, readProfileStanding, recordReasons, verdictOutcome } from './outcome.ts';
 export type {

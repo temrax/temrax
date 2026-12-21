@@ -130,7 +130,8 @@ export async function recordValidity(
         baseMoved: subject.base !== base,
       });
     }
-    if (record.schemaVersion === 4) throw new Error('review content unavailable');
+    if (record.kind === 'verdict' && record.schemaVersion === 4)
+      throw new Error('review content unavailable');
     const view = await sources.viewOf({
       base,
       head,

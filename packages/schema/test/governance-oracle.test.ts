@@ -459,7 +459,7 @@ for (const kind of kinds) {
       variant(doc, { schemaVersion: new RawToken(token) }),
       Number(token) === 2 && expect === 'unsupported_version'
         ? v2OldShape
-        : (token === '3' && review) || (token === '4' && kind === 'verdict')
+        : (token === '3' || token === '4') && review
           ? bad
           : expect,
     );

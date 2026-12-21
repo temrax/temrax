@@ -3,7 +3,12 @@
 // record, reports it through the VCS adapter and answers under the verdict's effect level.
 // `docs/design/review-command.md` is the note.
 import { fromVersion5, fromVersion8 } from '@temrax/core/config';
-import { confirmGrant, recordPermission, type RoundException } from './review-grant.ts';
+import {
+  budgetedPlan,
+  confirmGrant,
+  recordPermission,
+  type RoundException,
+} from './review-grant.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -32,6 +37,7 @@ import {
   readProfileStanding,
   readRoleResults,
   readVerdicts,
+  recordsForPull,
   recordDisclosures,
   recordReasons,
   releasedPaths,
@@ -48,6 +54,8 @@ import type {
   DomainAnswer,
   DomainBlockCode,
   Locale,
+  RoundWork,
+  RoundInput,
   RoundPlan,
   Validity,
 } from '@temrax/review';
@@ -63,7 +71,13 @@ import type { ModelProfile, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { readContract } from './verify.ts';
-import { repositoryHead, changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
+import {
+  reviewHistory,
+  repositoryHead,
+  changedPaths,
+  gitGovernanceStore,
+  mergeBase,
+} from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
@@ -311,22 +325,58 @@ const git = (target: PullTarget): GitRepository => ({
 // Keep declarations across roles, but plan rounds within the requested role.
 async function pullRecords(target: PullTarget) {
   const pullRequest = { repository: target.name, pullRequest: target.number };
-  const read =
-    kindOf(target) === 'verdict'
-      ? await readVerdicts(gitGovernanceStore(git(target), 'verdict'), pullRequest)
-      : await readRoleResults(gitGovernanceStore(git(target), 'role-result'), pullRequest);
+  const repo = git(target);
+  const history = await reviewHistory(repo, kindOf(target)).catch(() => null);
+  if (!history) throw new CliRefusal('store_refused', 'cannot read the review history');
+  const read = recordsForPull(history, pullRequest);
   if (read.status !== 'read')
     throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
-  const records: readonly StoredGovernanceRecord<Kind>[] =
-    'verdicts' in read ? read.verdicts : read.results;
-  return {
-    all: records,
-    records: records.filter(
-      (stored) =>
-        stored.record.binding.assignment.role === target.role &&
-        (stored.record.kind !== 'role-result' || stored.record.operation === target.operation),
-    ),
-  };
+  const records = read.records;
+  const selected = ({ record }: StoredGovernanceRecord<Kind>) =>
+    record.binding.repository === target.name &&
+    record.binding.assignment.role === target.role &&
+    (record.kind !== 'role-result' || record.operation === target.operation);
+  return { all: records, records: records.filter(selected), history: history.filter(selected) };
+}
+
+async function pastRounds(
+  target: PullTarget,
+  history: readonly StoredGovernanceRecord<Kind>[],
+  config: EffectiveConfig,
+  viewOf: ReturnType<typeof pairViews>,
+) {
+  const rows = [];
+  const seen = new Set<string>();
+  for (const { digest, record } of history) {
+    const { pullRequest, assignment, base, head } = record.binding;
+    const key = pullRequest + '/' + assignment.round;
+    if (seen.has(key))
+      throw new CliRefusal('store_refused', 'the review history has a duplicate round');
+    seen.add(key);
+    let content: Pick<RoundWork, 'order' | 'judged'> | null =
+      record.schemaVersion === 4 ? record.contentKey : null;
+    if (!content) {
+      // Earlier formats carry no order. Never claim they identify another PR.
+      if (pullRequest !== target.number) continue;
+      const previous = await viewOf(
+        { base, head, operation: target.operation, provider: record.profile.used.provider },
+        config,
+      ).catch(() => null);
+      if (!previous?.review || previous.sha256 !== record.binding.view.sha256)
+        throw new CliRefusal('store_refused', 'cannot reconstruct the prior review budget');
+      content = reviewContent(previous.review, config, target.role, target.contract);
+    }
+    rows.push({
+      digest,
+      repository: target.name,
+      role: target.role,
+      operation: target.operation,
+      pullRequest,
+      order: content.order,
+      judged: content.judged,
+    });
+  }
+  return rows;
 }
 
 interface Planned {
@@ -350,7 +400,7 @@ function reviewMode(record: Recorded, config: EffectiveConfig) {
   return record.team === null ? operationSettings(config).mode : 'team';
 }
 
-// Everything both subcommands read before any job: the pull request, the base configuration, the
+// Everything the commands read before any job: the pull request, the base configuration, the
 // role's records, the pair and its view now, and the round plan.
 async function planReview(
   host: Host,
@@ -367,7 +417,7 @@ async function planReview(
   }
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
-  const { all, records } = await pullRecords(target);
+  const { all, records, history } = await pullRecords(target);
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
@@ -424,8 +474,7 @@ async function planReview(
     read = await readPair(pair);
     if ('cause' in read) return { ...planned, pair, read, plan: null, cause: read.cause };
   }
-  const plan = planRound({
-    reviewedHeads: records.map(({ record }) => record.binding.head),
+  const input: RoundInput = {
     newest:
       newest === null || validity === null
         ? null
@@ -433,8 +482,27 @@ async function planReview(
     view: read.view,
     rounds: settings.rounds,
     shortCheck: settings.shortCheck,
-  });
-  return { ...planned, pair, read, authored, plan, cause: null };
+  };
+  const result = { ...planned, pair, read, authored, cause: null };
+  if (validity?.status === 'effective') return { ...result, plan: planRound(input) };
+  const { judged, order, imports, rules } = reviewContent(
+    read.view,
+    config,
+    target.role,
+    target.contract,
+    authored,
+  );
+  const work = {
+    repository: target.name,
+    role: target.role,
+    operation: target.operation,
+    pullRequest: target.number,
+    order,
+    judged,
+  };
+  const past = await pastRounds(target, history, config, viewOf);
+  const next = await budgetedPlan(repository, config, input, work, past, { imports, rules });
+  return { ...result, ...next };
 }
 
 // The answer of a stored record under the base configuration.
@@ -981,7 +1049,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (assigned.status !== 'assigned')
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
-  const profiles = jobProfiles(assigned.eligible, target.profile);
+  const eligible = jobProfiles(assigned.eligible, target.profile);
+  const profiles = planned.exception?.grant ? eligible.slice(0, 1) : eligible;
   const facts = reviewFacts(jobRead.view, config, await verifyEnforcing(), planned.authored);
   let brief = request.prompt + '\n\n' + factsBlock(facts);
   if (planned.authored !== null) {
@@ -1062,23 +1131,11 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     repository: target.name,
     pullRequest: target.number,
     round: plan.round,
+    content: reviewContent(jobRead.view, config, target.role, target.contract, planned.authored),
   };
   const written =
     target.operation === 'review'
-      ? await writeVerdict(
-          gitGovernanceStore(git(target), 'verdict'),
-          {
-            ...input,
-            content: reviewContent(
-              jobRead.view,
-              config,
-              target.role,
-              target.contract,
-              planned.authored,
-            ),
-          },
-          config,
-        )
+      ? await writeVerdict(gitGovernanceStore(git(target), 'verdict'), input, config)
       : await writeRoleResult(
           gitGovernanceStore(git(target), 'role-result'),
           { ...input, operation: target.operation },

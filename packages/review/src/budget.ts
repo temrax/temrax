@@ -1,10 +1,6 @@
 import { createHash } from 'node:crypto';
-
-interface Entry {
-  readonly path: string;
-  readonly base: string | null;
-  readonly candidate: string | null;
-}
+import type { ReviewUnit } from '@temrax/schema/governance';
+import { changedUnits } from './content.ts';
 
 export interface RoundWork {
   readonly repository: string;
@@ -12,7 +8,7 @@ export interface RoundWork {
   readonly operation: 'review' | 'role';
   readonly order: string;
   readonly pullRequest: number;
-  readonly judged: readonly Entry[];
+  readonly judged: readonly ReviewUnit[];
 }
 
 type Past = RoundWork & { readonly digest: string };
@@ -63,24 +59,13 @@ function linked(work: RoundWork, records: readonly Past[]) {
   return { entries: records.filter((item) => included.has(item)), links: [...links].sort() };
 }
 
-function differences(before: readonly Entry[], after: readonly Entry[]) {
-  const remaining = new Map(before.map((item) => [item.path, item]));
-  const paths: string[] = [];
-  for (const { path, base, candidate } of after) {
-    const last = remaining.get(path);
-    if (!last || last.base !== base || last.candidate !== candidate) paths.push(path);
-    remaining.delete(path);
-  }
-  return [...paths, ...remaining.keys()].sort();
-}
-
 /** Records are in append order, including those of replacement pull requests. */
 export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBudget {
   const { entries, links } = linked(work, records);
   let units = 1;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
-    delta = differences(item.judged, (entries[i + 1] ?? work).judged);
+    delta = changedUnits(item.judged, (entries[i + 1] ?? work).judged);
     if (delta.length > 0) units++;
   }
   return { units, delta, links, history: entries.map((item) => item.digest) };

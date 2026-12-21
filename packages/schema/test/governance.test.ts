@@ -102,7 +102,7 @@ test('claim 8: each kind reads its example and refuses an unknown version beside
     assert.deepEqual(parseGovernanceRecord(json(record), kind), record, kind);
     const next = {
       verdict: 5,
-      'role-result': 4,
+      'role-result': 5,
       acceptance: 3,
       'gate-decision': 2,
       'contract-choice': 2,

@@ -107,7 +107,15 @@ export type Verdict = ReviewRecordBase &
     readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
   };
 /** The result of a QA or role job, with the domain state the router read (REQ-REVIEW-013). */
-export type RoleResult = EarlierAttestation &
+export type RoleResult = (
+  | EarlierAttestation
+  | {
+      readonly schemaVersion: 4;
+      readonly team: { readonly account: string } | null;
+      readonly contentKey: ReviewContentKey;
+      readonly operation: 'role';
+    }
+) &
   ReviewRecordBase & {
     readonly kind: 'role-result';
     readonly operation: 'qa' | 'role';

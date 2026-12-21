@@ -197,12 +197,19 @@ function roleResultOf(
   used: Verdict['profile']['used'],
   attestation: ReviewAttestation,
 ): RoleResult {
-  return {
-    ...reviewParts(input, result, used, attestation),
-    kind: 'role-result',
-    operation: input.operation,
-    state: result.reportState,
-  };
+  const parts = reviewParts(input, result, used, attestation);
+  const kind = 'role-result';
+  const state = result.reportState;
+  if (input.operation === 'role')
+    return {
+      ...parts,
+      schemaVersion: 4,
+      kind,
+      operation: 'role',
+      state,
+      contentKey: contentKey(input.content, used),
+    };
+  return { ...parts, kind, operation: input.operation, state };
 }
 
 // Claim 8 at the writing side: nothing is stored that the record reader would refuse.
@@ -301,6 +308,8 @@ export async function writeRoleResult(
   input: RoleResultInput,
   config: EffectiveConfig,
 ): Promise<RoleResultWrite> {
+  if (input.operation === 'role' && !input.content)
+    return refused('invalid_record', { refusal: 'invalid_document' });
   return writeRecord(store, input, config, input.operation, (result, used, attestation) =>
     roleResultOf(input, result as FinishedReport, used, attestation),
   );
@@ -337,6 +346,15 @@ async function readRecords<K extends ReviewKind>(
       return refused('store_refused', storeDetail(error));
     throw error;
   }
+  return recordsForPull(stored, subject);
+}
+
+export function recordsForPull<K extends ReviewKind>(
+  stored: readonly StoredGovernanceRecord<K>[],
+  subject: ReviewedPullRequest,
+):
+  | { status: 'read'; records: StoredGovernanceRecord<K>[] }
+  | VerdictRefused<VerdictReadRefusalCode> {
   const records = stored
     .filter(
       ({ record }) =>

@@ -4,6 +4,7 @@ import verdictV4 from '../review-verdict-v4.schema.json' with { type: 'json' };
 import verdictV3 from '../review-verdict-v3.schema.json' with { type: 'json' };
 import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
 import verdictV1 from '../review-verdict-v1.schema.json' with { type: 'json' };
+import roleResultV4 from '../review-role-result-v4.schema.json' with { type: 'json' };
 import roleResultV3 from '../review-role-result-v3.schema.json' with { type: 'json' };
 import roleResultV2 from '../review-role-result-v2.schema.json' with { type: 'json' };
 import roleResultV1 from '../review-role-result-v1.schema.json' with { type: 'json' };
@@ -50,6 +51,7 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
       [1, compileResultSchema(roleResultV1)],
       [2, compileResultSchema(roleResultV2)],
       [3, compileResultSchema(roleResultV3)],
+      [4, compileResultSchema(roleResultV4)],
     ]),
   ],
   [

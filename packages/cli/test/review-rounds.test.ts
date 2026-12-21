@@ -1,0 +1,252 @@
+// This oracle observes actual Git commits, records, terminal prompts and provider
+// starts. No planner, budget or review key function computes the expected values.
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { mergeCommit } from '@temrax/vcs-github';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { ok, pullAnswer, platform } from '../../vcs-github/test/support/world.ts';
+import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
+import { CONFIG, git, onPlatform } from './support/review-platform.ts';
+import { gitPath } from './support/world.ts';
+
+const file = 'packages/a/src/x.ts';
+const dependency = 'packages/b/src/y.ts';
+const edit = (n: number) => ({
+  [file]: "import { y } from '../../b/src/y.ts';\nexport const x = y + " + n + ';\n',
+});
+const author = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+const ref = 'refs/temrax/review-rounds';
+
+function setup(t: TestContext, team = false) {
+  const config = {
+    ...CONFIG,
+    ...(team ? teamProject : {}),
+    mergeGovernance: { ...CONFIG.mergeGovernance, approvers: ['toy-owner'] },
+    review: {
+      ...CONFIG.review,
+      shortCheck: false,
+      required: [{ role: 'code-review', paths: [file] }],
+    },
+  };
+  const p = onPlatform(t, config);
+  const state = {
+    number: 7,
+    login: 'other',
+    reply: 'toy-owner',
+    shown: '',
+    expectClaim: false,
+    role: false,
+  };
+  const read = (...args: string[]) => git(p.world.repository, args);
+  const records = () =>
+    read('for-each-ref', ref) === ''
+      ? []
+      : read('ls-tree', '--name-only', ref)
+          .split('\n')
+          .map((name) => JSON.parse(read('show', ref + ':' + name)));
+  const github = platform({
+    read: () =>
+      ok(
+        pullAnswer({
+          number: state.number,
+          headRefOid: p.head,
+          baseRef: { target: { oid: p.tip } },
+        }),
+      ),
+  });
+  const host: Host = {
+    ...p.host,
+    terminal: () => ({
+      show: (text) => {
+        state.shown = text;
+      },
+      ask: async () => state.reply,
+    }),
+    github: () => ({
+      run: async (args, input, limit) =>
+        args.some((field) => field.includes('viewer'))
+          ? {
+              exit: 0,
+              stdout: Buffer.from(JSON.stringify({ data: { viewer: { login: state.login } } })),
+            }
+          : github.runner.run(args, input, limit),
+    }),
+    transport: async (url, init) => {
+      if (state.expectClaim && url.endsWith('/responses'))
+        assert.equal(records().filter((r) => r.claim !== null).length, 1);
+      return p.host.transport!(url, init);
+    },
+  };
+  const invoke = async (
+    action: 'authorize' | 'run' | 'status',
+    code: number,
+    extra: string[] = [],
+    surface: Host = host,
+  ) => {
+    const args = p.args(action === 'run' ? 'run' : 'status', [
+      ...(team ? ['--ci', 'github-actions'] : []),
+      ...(state.role ? ['--operation', 'role'] : []),
+      ...extra,
+    ]);
+    args[1] = action;
+    args[args.indexOf('--pull-request') + 1] = String(state.number);
+    const exit = await run(args, surface);
+    assert.equal(exit, code, JSON.stringify(p.last()));
+    return p.last();
+  };
+  const check = async (jobs: number, round: number) => {
+    const answer = await invoke('run', EXIT.passed);
+    assert.equal(answer.status, 'written');
+    assert.equal(answer.record.round, round);
+    assert.equal(p.api.requests, jobs);
+  };
+  const exhausted = async () => {
+    const starts = p.api.requests;
+    assert.equal((await invoke('run', EXIT.domainBlocked)).reason.code, 'rounds_exhausted');
+    assert.equal(p.api.requests, starts);
+  };
+  p.tip = p.commitOn(p.world.base, {
+    [file]: 'export const x = 0;\n',
+    [dependency]: 'export const y = 0;\n',
+  });
+  p.head = p.commitOn(p.tip, edit(1));
+  return { p, state, read, records, invoke, check, exhausted, host, config };
+}
+
+test('review counts changes across Git movements and a replacement, then spends one narrow round', async (t) => {
+  const { p, read, records, invoke, check, exhausted, state } = setup(t);
+  await check(1, 1);
+  const first = p.head;
+  p.head = read(...author, 'commit-tree', first + '^{tree}', '-p', first, '-m', 'unchanged');
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  p.tip = p.commitOn(p.tip, { 'elsewhere.txt': 'unrelated' });
+  read('checkout', '--quiet', '--detach', p.tip);
+  read(...author, 'cherry-pick', first);
+  p.head = read('rev-parse', 'HEAD');
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  assert.equal(p.api.requests, 1);
+  p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 1;\n' });
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  await check(2, 2);
+  const old = p.head;
+  p.head = p.commitOn(old, edit(2));
+  await check(3, 3);
+  const second = p.head;
+  p.head = old;
+  await exhausted();
+  state.number = 8;
+  p.head = second;
+  await check(4, 1);
+  p.head = p.commitOn(second, edit(3));
+  assert.equal((await invoke('status', EXIT.passed)).plan.reason.code, 'rounds_exhausted');
+  await exhausted();
+  assert.deepEqual(records(), []);
+  const third = p.head;
+  state.number = 9;
+  p.head = p.commitOn(p.tip, { 'new.ts': 'independent' });
+  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
+  state.number = 8;
+  p.head = third;
+  await invoke('authorize', EXIT.passed);
+  for (const word of ['#8', 'code-review', 'review', file]) assert.ok(state.shown.includes(word));
+  for (let i = 0; i < 2; i++) {
+    const plan = (await invoke('status', EXIT.passed)).plan;
+    assert.equal(plan.shortCheck, true);
+    assert.deepEqual(plan.delta, [file]);
+  }
+  assert.equal(records().length, 1);
+  assert.equal(p.api.requests, 4);
+  state.expectClaim = true;
+  p.api.answer =
+    'VERDICT: REQUEST_CHANGES\nFINDING: major | in-scope | T1 | x.ts:1 | wrong value | fix';
+  const result = await invoke('run', EXIT.domainBlocked);
+  assert.deepEqual(result.reasons, ['changes_required']);
+  assert.equal(result.record.round, 2);
+  assert.equal(p.api.requests, 5);
+  assert.equal(records().length, 2);
+  assert.equal(p.verdicts().length, 5);
+  p.head = p.commitOn(third, edit(4));
+  await exhausted();
+  await invoke('authorize', EXIT.domainBlocked);
+  assert.equal(records().length, 2);
+  state.number = 10;
+  p.tip = third;
+  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
+  assert.equal(p.api.requests, 5);
+});
+
+test('terminal grant uses the base list and a failed start still spends it', async (t) => {
+  const { p, state, read, records, invoke, check, exhausted, host, config } = setup(t);
+  await check(1, 1);
+  p.head = p.commitOn(p.head, edit(2));
+  await check(2, 2);
+  p.head = p.commitOn(p.head, {
+    ...edit(3),
+    'temrax.config.json': JSON.stringify({
+      ...config,
+      mergeGovernance: { ...config.mergeGovernance, approvers: ['head-only'] },
+    }),
+  });
+  assert.equal(
+    (await invoke('authorize', EXIT.refused, [], { ...host, terminal: () => null })).refusal,
+    'terminal_required',
+  );
+  assert.equal((await invoke('authorize', EXIT.refused, ['--yes'])).refusal, 'invalid_option');
+  state.reply = 'head-only';
+  const refusal = await invoke('authorize', EXIT.domainBlocked);
+  assert.equal(refusal.reason.code, 'approver_unlisted');
+  assert.ok(!JSON.stringify(refusal).includes(state.reply));
+  state.reply = '';
+  await invoke('authorize', EXIT.domainBlocked);
+  assert.deepEqual(records(), []);
+  state.reply = 'toy-owner';
+  await invoke('authorize', EXIT.passed);
+  const granted = p.head;
+  p.head = p.commitOn(p.head, edit(4));
+  await exhausted();
+  p.head = granted;
+  state.expectClaim = true;
+  p.api.answer = 'no verdict';
+  await invoke('run', EXIT.jobBlocked);
+  assert.equal(p.api.requests, 3);
+  assert.equal(records().length, 2);
+  await exhausted();
+  await invoke('authorize', EXIT.domainBlocked);
+  assert.equal(records().length, 2);
+  read('update-ref', ref, p.head);
+  await exhausted();
+  assert.equal(p.api.requests, 3);
+});
+
+test('role budgets span replacements and a team grant requires the acting approver', async (t) => {
+  const { p, state, records, invoke, check } = setup(t, true);
+  state.role = true;
+  p.api.answer = 'finished\nChecks completed.';
+  await check(1, 1);
+  p.head = p.commitOn(p.head, edit(2));
+  await check(2, 2);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(3));
+  assert.equal((await invoke('status', EXIT.passed)).plan.reason.code, 'rounds_exhausted');
+  state.role = false;
+  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
+  state.role = true;
+  state.reply = 'toy-owner';
+  await invoke('authorize', EXIT.domainBlocked);
+  state.reply = 'yes';
+  assert.equal((await invoke('authorize', EXIT.domainBlocked)).reason.code, 'approver_unlisted');
+  assert.deepEqual(records(), []);
+  state.login = 'Toy-Owner';
+  await invoke('authorize', EXIT.passed);
+  assert.equal(records()[0].account, state.login);
+  assert.equal(records()[0].provenance, 'interactive-vcs-account');
+  assert.equal(p.api.requests, 2);
+});

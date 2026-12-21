@@ -18,7 +18,6 @@ export interface RoundInput {
   /** `null` when the role has no record on the pull request. */
   readonly newest: NewestRecord | null;
   /** Without a history every sequence number costs one unit. */
-  readonly reviewedHeads?: readonly string[];
   readonly budget?: RoundBudget;
   readonly authorized?: boolean;
   /** The view of the pull request's pair now. */
@@ -61,12 +60,7 @@ export function planRound(input: RoundInput): RoundPlan {
   if (newest?.validity.status === 'effective')
     return { status: 'current', round: newest.round, digest: newest.digest };
   const round = (newest?.round ?? 0) + 1;
-  const history = input.reviewedHeads;
-  const units =
-    budget?.units ??
-    (history === undefined
-      ? round
-      : 1 + history.filter((head, i) => head !== (history[i + 1] ?? view.candidate)).length);
+  const units = budget?.units ?? round;
   // A new PR needs its own record even for content already assessed in an extra round.
   const unchangedReplacement =
     !newest && budget && budget.history.length > 0 && budget.delta.length === 0;
