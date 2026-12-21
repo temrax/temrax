@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import child, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { Socket } from 'node:net';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { buildView } from '@temrax/router';
@@ -17,7 +19,7 @@ const blob = (input: string, mode = '100644') => ({
   id: execFileSync(gitPath(), ['hash-object', '--stdin'], { input, encoding: 'utf8' }).trim(),
 });
 
-test('the change inventory uses both modes and Git IDs, independent of commit labels and unrelated context', async () => {
+test('the change inventory uses both modes and Git IDs, independent of commit labels and unrelated context', async (t) => {
   const objects = memoryObjects();
   const before = { 'src/a': 'a', 'src/b': 'b', 'src/c': 'c', 'src/same': 'same' };
   const after = {
@@ -48,6 +50,24 @@ test('the change inventory uses both modes and Git IDs, independent of commit la
     ],
   };
   // A disjoint base advance leaves the merge base of the original PR unchanged.
+  const unexpected = () => assert.fail('inventory started external work');
+  for (const method of [
+    'spawn',
+    'spawnSync',
+    'execFile',
+    'execFileSync',
+    'exec',
+    'execSync',
+    'fork',
+  ] as const)
+    t.mock.method(child, method, unexpected);
+  t.mock.method(Socket.prototype, 'connect', unexpected);
+  t.mock.method(globalThis, 'fetch', unexpected);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   for (const [from, to] of [
     [base, head],
     [base, same],
@@ -67,6 +87,7 @@ test('withheld is distinct from absent, including excluded folders and hidden na
   const base = objects.commit({ 'src/a': 'before' });
   const candidate = objects.commit({
     'src/a': 'after',
+    'src/suppressed': 'provider omission',
     'src/private/child': 'private body',
     'src/link': { link: 'a' },
     'src/MASK_12345678': 'sensitive',
@@ -76,12 +97,15 @@ test('withheld is distinct from absent, including excluded folders and hidden na
     objects,
     base,
     candidate,
-    security: { ...security, sides: ['candidate'] },
+    security: { ...security, sides: ['candidate'], providerExclude: ['src/suppressed'] },
   });
   const data = reviewFacts(view, config, []);
   const text = factsBlock(data);
   assert.deepEqual(JSON.parse(text.split('\n')[1]!), data);
   assert.equal(data.complete, false);
+  assert.deepEqual(data.changes.find((c) => c.path === 'src/suppressed')?.candidate, {
+    withheld: 'excluded',
+  });
   assert.deepEqual(
     data.changes.find((c) => c.path === 'src/a'),
     { path: 'src/a', status: 'modified', base: { withheld: 'excluded' }, candidate: blob('after') },
@@ -101,6 +125,7 @@ test('withheld is distinct from absent, including excluded folders and hidden na
     blob('private body').id,
     blob('a').id,
     blob('sensitive').id,
+    blob('provider omission').id,
   ])
     assert.ok(!text.includes(value), value);
 });
