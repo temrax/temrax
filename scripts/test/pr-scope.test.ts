@@ -156,6 +156,32 @@ test('a candidate cannot change the protected list or start work in the guard', 
     reads[key] = saved;
   }
   assert.deepEqual(await scopeOf(env, event(), git), allowed('rule'));
+
+  // The default reader above gives no ancestry proof. Grant one only for this pair.
+  const drift = (parents: string[], failAt = -1) => {
+    let calls = 0;
+    const result = scopeOf(env, event(), (...args) => {
+      if (++calls === failAt) throw new Error('missing proof');
+      if (args[0] === 'rev-list') {
+        if (args[1] === '--parents') return Buffer.from([merge, ...parents].join(' '));
+        assert.deepEqual(args.slice(1), ['--first-parent', source]);
+        return Buffer.from(source + '\n' + base + '\n');
+      }
+      if (args[0] === 'ls-tree' || args[0] === 'diff') {
+        assert.equal(args[2] === source || args.at(-3) === source, true);
+        return Buffer.from(reads[args[0]]!);
+      }
+      return git(...args);
+    });
+    return { result, calls: () => calls };
+  };
+  const pair = [source, head];
+  const anchor = drift(pair);
+  assert.deepEqual(await anchor.result, allowed('rule'));
+  for (let i = 1; i <= anchor.calls(); i++) await assert.rejects(drift(pair, i).result);
+  await assert.rejects(drift([source, base]).result);
+  await assert.rejects(drift([...pair, base]).result);
+  assert.deepEqual(await drift(pair).result, allowed('rule'));
 });
 
 test('the actual guard starts without installed packages and sees both names and only the proposed changes', (t) => {
@@ -225,8 +251,11 @@ test('the actual guard starts without installed packages and sees both names and
     h: string,
     tree: string,
     expected: ReturnType<typeof mixed> | ReturnType<typeof allowed> | null,
+    reported = b,
+    workflowSource = start,
+    proposed = commit(tree, b, h),
   ) {
-    writeFileSync(eventFile, event(b, h));
+    writeFileSync(eventFile, event(reported, h));
     const answer = spawnSync(process.execPath, [command], {
       cwd,
       encoding: 'utf8',
@@ -234,8 +263,8 @@ test('the actual guard starts without installed packages and sees both names and
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
         ...env,
-        GITHUB_WORKFLOW_SHA: start,
-        GITHUB_SHA: expected ? commit(tree, b, h) : h,
+        GITHUB_WORKFLOW_SHA: workflowSource,
+        GITHUB_SHA: proposed,
         GITHUB_EVENT_PATH: eventFile,
       },
     });
@@ -256,7 +285,7 @@ test('the actual guard starts without installed packages and sees both names and
   const rules = git('write-tree'),
     r = commit(rules, start);
   check(start, r, rules, allowed('rule'));
-  check(start, r, rules, null);
+  check(start, r, rules, null, start, start, r);
   git('mv', product, 'docs/example.ts');
   const renamed = git('write-tree');
   const successor = commit(renamed, r);
@@ -292,6 +321,35 @@ test('the actual guard starts without installed packages and sees both names and
   git('add', 'AGENTS.md');
   const rebased = git('write-tree');
   check(moved, commit(rebased, moved), rebased, mixed([tool, rule]));
+  // A stale report alone must neither attribute the main rule to H nor exempt H's own rules.
+  check(moved, branch, combined, null, start, start);
+  git('update-ref', 'HEAD', moved);
+  check(moved, branch, combined, allowed('product'), start, moved);
+  check(moved, successor, rebased, mixed([tool, rule]), start, moved);
+
+  // A side parent is an ancestor but is not a prior point on the main line.
+  const side = commit(original, start);
+  const joined = commit(git('rev-parse', moved + '^{tree}'), moved, side);
+  git('update-ref', 'HEAD', joined);
+  git('update-ref', 'refs/remotes/origin/main', joined);
+  const proposed = commit(combined, joined, branch);
+  check(joined, branch, combined, null, side, joined, proposed);
+  check(joined, branch, combined, allowed('product'), start, joined, proposed);
+
+  // Only the new first parent protects docs. The head edits a tool and that document.
+  git('read-tree', original);
+  replace(tool, '');
+  replace('docs/a.md', 'edit');
+  const docHead = commit(git('write-tree'), start);
+  git('read-tree', joined);
+  replace(rule, config.replace('packages/cli/src/', 'docs/'));
+  const stricter = commit(git('write-tree'), joined);
+  git('update-ref', 'HEAD', stricter);
+  git('update-ref', 'refs/remotes/origin/main', stricter);
+  replace(tool, '');
+  replace('docs/a.md', 'edit');
+  check(stricter, docHead, git('write-tree'), mixed([tool], 'docs/a.md'), start, stricter);
+  git('update-ref', 'HEAD', start);
   // The trusted program must actually call the product classifier.
   writeFileSync(
     file('packages/verify/src/guard.ts'),
