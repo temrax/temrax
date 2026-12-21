@@ -4,6 +4,7 @@
 // or transport. Only the read of the two checkout settings sees user and system configuration.
 // Admission checks repository configuration before anything else. Only keys that
 // start no program and move no path are allowed.
+import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
@@ -154,6 +155,11 @@ function executeGit(
     });
     child.stdin?.end(input ?? new Uint8Array());
   });
+}
+
+/** The internal release rule never trusts the candidate's paths, working tree or scripts. */
+export async function versionChange(target: GitRepository, base: string, head: string) {
+  return (await versionDiff((args) => gitText(target, args), base, head)) !== null;
 }
 
 /** The answer of a subcommand that must succeed. */

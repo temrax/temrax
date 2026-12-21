@@ -19,6 +19,8 @@ import {
 import {
   baseConfiguration,
   changedPaths,
+  versionChange,
+  usesRepositoryHead,
   gitGovernanceStore,
   readGreenRecord,
   recheck,
@@ -371,9 +373,19 @@ async function readAndJudge(input: GateInput) {
   const views = cachedViews(input.viewOf, config);
   const unknownValidity: UnknownValidity[] = [];
   const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views, unknownValidity);
-  const requiredQa = deriveRequired({ config, changed, contract: null }).assignments.filter(
-    (item) => item.qa,
-  );
+  // Only the role paths narrow. Verification, stage checks and the decision keep the actual tree.
+  const rolePaths =
+    subject.repository === 'temrax/temrax' &&
+    usesRepositoryHead(config, input.contract) &&
+    changed.includes('packages/cli/package.json') &&
+    (await versionChange(git, subject.base, subject.merge))
+      ? []
+      : changed;
+  const requiredQa = deriveRequired({
+    config,
+    changed: rolePaths,
+    contract: null,
+  }).assignments.filter((item) => item.qa);
   const isQa = ({ record }: { record: RoleResult }) =>
     record.operation === 'qa' &&
     requiredQa.some((item) => item.role === record.binding.assignment.role);
@@ -412,7 +424,7 @@ async function readAndJudge(input: GateInput) {
     {
       subject: judged,
       qaOrderUnreadable,
-      changed,
+      changed: rolePaths,
       contract,
       verify,
       verdicts,

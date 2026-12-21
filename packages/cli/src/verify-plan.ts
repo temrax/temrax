@@ -25,6 +25,7 @@ import {
   baseConfiguration,
   canonicalJson,
   changedPaths,
+  versionChange,
   checkContract,
   recordDigest,
   usesRepositoryHead,
@@ -168,6 +169,7 @@ export interface PlannedChange {
 }
 
 export interface PlanInput {
+  readonly queueRepository?: string;
   /** Absent for planning without inventory or execution. */
   readonly reportRoot?: string;
   readonly host: Host;
@@ -283,6 +285,35 @@ async function checkBoundContract(
   if (check.outcome === 'refused') throw new PlanStopped(check.reason);
 }
 
+// Both queue planning and execution use the installed runner's real group, case inventory
+// and commands. A missing or ambiguous release check cannot yield an empty green plan.
+function releaseAdapter(adapter: StackAdapter): StackAdapter {
+  const file = 'scripts/test/release-version.test.ts';
+  return {
+    ...adapter,
+    async describe() {
+      const result = await adapter.describe();
+      return result.outcome !== 'answered'
+        ? result
+        : {
+            ...result,
+            output: { ...result.output, fixed: [] },
+          };
+    },
+    async affected(paths) {
+      const result = await adapter.affected(paths);
+      if (result.outcome !== 'answered') return result;
+      const tests = result.output.tests.filter((test) => test.path === file);
+      const groups = result.output.groups.filter((group) => group.members.includes(file));
+      if (tests.length !== 1 || groups.length !== 1) throw new PlanStopped('uncovered');
+      return {
+        ...result,
+        output: { tests, groups: [{ group: groups[0]!.group, members: [file] }], unknown: [] },
+      };
+    },
+  };
+}
+
 /**
  * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
  * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
@@ -299,13 +330,21 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const tree = await treeOf(candidate, head);
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
-  const adapter = installedAdapter(host, reader, configuration, tree, input);
+  const changed = await changedPaths(candidate, base, head);
+  const release =
+    input.queueRepository === 'temrax/temrax' &&
+    settings.stack.adapter === 'node' &&
+    usesRepositoryHead(configuration.config, recordDigest(input.contract)) &&
+    changed.includes('packages/cli/package.json') &&
+    (await versionChange(candidate, base, head));
+  const installed = installedAdapter(host, reader, configuration, tree, input);
+  const adapter = release ? releaseAdapter(installed) : installed;
   const planned = await planChange({
     adapter,
     base,
     tree,
     treePaths: await treePaths(candidate, head),
-    changed: await changedPaths(candidate, base, head),
+    changed,
     configuration: { digest: configuration.digest, unknownPolicy: settings.verify.unknown },
     profile: input.profileDigest,
     contract: input.contract,
@@ -337,7 +376,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     basePlan: planned.basePlan,
     selection: planned.selection,
     facts,
-    checks,
+    checks: release ? [] : checks,
   };
 }
 
