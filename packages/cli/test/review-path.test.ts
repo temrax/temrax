@@ -33,8 +33,8 @@ test('review run lists its options and names every missing one in one refusal', 
   assert.equal(await run(['review', 'run', '--help'], world.host), EXIT.passed);
   for (const option of Object.keys(REVIEW_RUN_OPTIONS))
     assert.ok(world.lines.at(-1)!.includes(option), option);
-  const missing = async (args: readonly string[]) => {
-    assert.equal(await run(['review', 'run', ...args], world.host), EXIT.refused);
+  const missing = async (args: readonly string[], host = world.host) => {
+    assert.equal(await run(['review', 'run', ...args], host), EXIT.refused);
     const answer = JSON.parse(world.lines.at(-1)!) as { refusal: string; message: string };
     assert.equal(answer.refusal, 'missing_option');
     return /: ([^;]+);/u.exec(answer.message)![1]!.split(', ');
@@ -51,9 +51,22 @@ test('review run lists its options and names every missing one in one refusal', 
   ]);
   // An option that was given is not named.
   const given = ['--repository', '--repository-name', '--pull-request', '--role', '--prompt-file'];
-  assert.deepEqual(await missing(given.flatMap((option) => [option, 'given'])), [
+  const most = given.flatMap((option) => [option, 'given']);
+  assert.deepEqual(await missing(most), ['--authors', '--result']);
+  // What only a GitHub App or the WSL launcher requires is named in the same refusal.
+  assert.deepEqual(await missing([...most, '--vcs', 'github', '--github-app-id', '1']), [
     '--authors',
     '--result',
+    '--github-app-key',
+  ]);
+  const onWindows = { ...world.host, platform: 'win32' as const };
+  assert.deepEqual(await missing([...most, '--launcher', 'wsl', '--git', 'given'], onWindows), [
+    '--authors',
+    '--result',
+    '--wsl-distribution',
+    '--wsl-node',
+    '--wsl-bridge',
+    '--wsl-slot',
   ]);
 });
 
