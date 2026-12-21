@@ -17,14 +17,24 @@ export function reviewFacts(
   view: ReviewView,
   config: EffectiveConfig,
   enforcing: readonly string[],
+  authored: readonly string[] | null = null,
 ) {
   const files = { base: entries(view.files.base), candidate: entries(view.files.candidate) };
+  // During a refresh the raw comparison also contains base-only edits. Intersect the
+  // authored paths with this provider's released files before deriving even the scope.
+  const paths = authored === null ? null : new Set(authored);
+  const selected =
+    paths === null
+      ? view.changes
+      : view.changes.filter(
+          ({ path }) => paths.has(path) && (files.base.has(path) || files.candidate.has(path)),
+        );
   const scope = classifyChange(
-    view.changes.map((change) => change.path),
+    selected.map((change) => change.path),
     config,
     enforcing,
   );
-  let complete = true;
+  let complete = paths === null || selected.length === paths.size;
   function side(change: Change, name: Side) {
     const state = change[name];
     if (state === null) return null;
@@ -37,7 +47,7 @@ export function reviewFacts(
     complete = false;
     return { withheld: state };
   }
-  const changes = view.changes.map((change) => ({
+  const changes = selected.map((change) => ({
     path: change.path,
     status: change.status,
     base: side(change, 'base'),

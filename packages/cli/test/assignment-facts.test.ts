@@ -100,6 +100,14 @@ test('withheld is distinct from absent, including excluded folders and hidden na
     security: { ...security, sides: ['candidate'], providerExclude: ['src/suppressed'] },
   });
   const data = reviewFacts(view, config, []);
+  const refresh = reviewFacts(view, config, [], ['src/a', 'src/suppressed']);
+  assert.equal(refresh.complete, false);
+  assert.deepEqual(
+    refresh.changes,
+    data.changes.filter((change) => change.path === 'src/a'),
+  );
+  assert.deepEqual(refresh.scope, { kind: 'product', rule: [], product: ['src/a'] });
+  assert.ok(!factsBlock(refresh).includes('suppressed'));
   const text = factsBlock(data);
   assert.deepEqual(JSON.parse(text.split('\n')[1]!), data);
   assert.equal(data.complete, false);
