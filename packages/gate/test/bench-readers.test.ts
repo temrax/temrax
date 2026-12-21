@@ -131,7 +131,7 @@ for (const kind of kinds) {
         kind,
         (record) =>
           (record.schemaVersion = {
-            verdict: 4,
+            verdict: 5,
             'role-result': 4,
             acceptance: 3,
             'gate-decision': 2,
