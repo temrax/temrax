@@ -227,6 +227,15 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   }
   row.base = branchBase;
 
+  const late = join(work, 'after-lookup');
+  onRead(() => writeFileSync(late, 'untracked'));
+  const racing = hostFor([row]);
+  await assert.rejects(deliverProject(racing, await project(racing, work, gitPath())), {
+    code: 'dirty_tree',
+  });
+  assert.equal(service.advances().length, advances);
+  rmSync(late);
+
   // A supporting record can disappear after discovery, before the fresh platform read.
   const evidence = (key: string) =>
     join(world.world.home, '.temrax', 'state', 'verify', 'evidence', key.slice(0, 2), key);

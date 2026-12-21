@@ -749,6 +749,12 @@ async function decide(
       'pull_changed',
       'The verified pull request changed. Start delivery again.',
     );
+  if (expected) {
+    if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
+      throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+    if (!(await isWorkingTreeClean(delivery.repository, expected.head)))
+      throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
+  }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
       JSON.stringify({

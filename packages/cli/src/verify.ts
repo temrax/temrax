@@ -1098,7 +1098,9 @@ async function verifyOperation(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
+      layout = await layoutOf(planned);
       const digest = await deliveryGreen(
         verificationWork(
           host,
@@ -1107,7 +1109,7 @@ async function verifyOperation(
           profile,
           profileDigest,
           runId,
-          await layoutOf(planned),
+          layout,
           journal,
           boundLaunchers(candidate.repository, planned.basePlan, request.tools),
         ),
@@ -1198,7 +1200,7 @@ async function verifyOperation(
 
     // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
     // there.
-    const layout = await layoutOf(planned);
+    layout ??= await layoutOf(planned);
     mkdirSync(journal!, { recursive: true });
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.

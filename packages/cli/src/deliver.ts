@@ -8,9 +8,7 @@ import {
   githubCheckout,
   changedPaths,
   mergeBase,
-  isWorkingTreeClean,
   repositoryHead,
-  resolveCommit,
   verifierLocation,
 } from '@temrax/verify';
 import { gateVerified } from './gate.ts';
@@ -241,12 +239,7 @@ export async function deliverProject(host: Host, target: Project) {
     );
     return EXIT.domainBlocked;
   }
-  if (
-    (verification && verification.result.candidate !== head) ||
-    (await resolveCommit(repo, 'HEAD')) !== head
-  )
+  if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  if (original && !(await isWorkingTreeClean(repo, head)))
-    throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
   return gateVerified(host, repo, name, gh, pull, green);
 }
