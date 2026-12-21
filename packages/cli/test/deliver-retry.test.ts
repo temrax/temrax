@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { repositoryHead, storeContract } from '@temrax/verify';
+import { repositoryHead, sha256, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -66,7 +66,8 @@ test('delivery retries use the original result only for the matching contract', 
   const stored = (key: string) => join(evidence, key.slice(0, 2), key);
   const read = (key: string) => JSON.parse(readFileSync(stored(key), 'utf8'));
   const { outputs } = read(read(original!).steps[0].record).receipt;
-  assert.equal(read(outputs).files.length, 1);
+  const second = '.temrax/reports/node.results.json';
+  assert.deepEqual(read(outputs).files, [[second, sha256('{}')]]);
   rmSync(stored(outputs));
   assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
   assert.notEqual(world.last().green, original);
