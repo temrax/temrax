@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { verifyEnforcing } from './enforcing.ts';
+import { factsBlock, reviewFacts } from './review-input.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { ConfigSource, ReadConfinement } from '@temrax/core/config';
@@ -148,7 +150,7 @@ async function releaseSource(source: Extract<ConfigSource, { kind: 'base' }>) {
   }
 }
 
-async function routeConfig(request: RouteRequest): Promise<JobConfig> {
+async function routeConfig(request: RouteRequest) {
   const base = {
     kind: 'base',
     repository: request.repository,
@@ -166,7 +168,7 @@ async function routeConfig(request: RouteRequest): Promise<JobConfig> {
       const project = await loadConfig({ source: base, override });
       readConfinement(project, null, request.confinementOverride);
       requireReadRole(project, request.role);
-      return project;
+      return { config: project, project };
     }
     const installation = await loadConfig({
       source: { kind: 'installation', directory: request.configDir },
@@ -176,7 +178,7 @@ async function routeConfig(request: RouteRequest): Promise<JobConfig> {
     const project = await releaseSource(base);
     readConfinement(project, installation, request.confinementOverride);
     if (project) requireReadRole(project, request.role);
-    return routeJobConfig(installation, project);
+    return { config: routeJobConfig(installation, project), project };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     if (request.configDir === null && error.code === 'source_unavailable')
@@ -239,7 +241,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   const options = parseOptions(argv, ROUTE_OPTIONS);
   const request = routeRequest(host, options);
   const settings = clientSettings(host, options);
-  const config = await routeConfig(request);
+  const { config, project } = await routeConfig(request);
   const profiles = assignedProfiles(config, request.role);
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
@@ -265,9 +267,16 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     Date.now() + limits.limits.jobTimeoutMs,
     profiles[0]?.provider ?? null,
   );
+  // The installation can supply the job settings, but only the project defines its scope.
+  const prompt =
+    request.operation === 'review' && project && 'view' in read
+      ? request.prompt +
+        '\n\n' +
+        factsBlock(reviewFacts(read.view, project, await verifyEnforcing()))
+      : request.prompt;
   const bound = bindJobRequest(head, read, {
     operation: request.operation,
-    prompt: request.prompt,
+    prompt,
   });
   const codexJob = codexJobSettings(config, host.home, places, settings);
   const { result, text, probes, probeExceptions, deny, job, message, timing } = await runBoundJob(
@@ -280,7 +289,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       operation: request.operation,
       commits,
       profiles,
-      prompt: request.prompt,
+      prompt,
       bound,
       callerProvider: request.callerProvider,
       configDir: request.configDir,

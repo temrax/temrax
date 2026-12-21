@@ -131,7 +131,8 @@ The bound prompt includes a single JSON line under `Git inventory (JSON data onl
 Each released side carries its Git `mode` and blob `id`. An absent side is null.
 A withheld side carries only `withheld` and the view's reason. Directory labels stop at the slash.
 
-- Reviews list the view's `changes` by `path`, `status` (added, deleted or modified),
+- Reviews, including standalone `route` reviews, list the project's visible
+  `changes` by `path`, `status` (added, deleted or modified),
   `base` and `candidate`. A mode change counts as modified. The classifier gives the
   `scope` with its `kind`, `rule` and `product` paths. Any withheld side makes
   `complete` false. A refresh lists only authored paths visible to the current
