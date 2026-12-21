@@ -420,6 +420,49 @@ test('checks at one key count distinct starts across heads, even before landing'
   }
 });
 
+test('a review is comparable only inside its role, authority and complete input set', () => {
+  const counts = checkCounts();
+  const verdict = fixtureObject('verdict-v1.json');
+  const unit = { path: 'lib.ts', base: sha('before'), candidate: sha('after') };
+  const key = {
+    judged: [unit],
+    imports: [],
+    order: sha('order'),
+    profile: sha('profile'),
+    rules: sha('rules'),
+  };
+  const original = { ...verdict, schemaVersion: 4, contentKey: key, toolRevision: '1.0.0' };
+  const binding = verdict.binding;
+  const variants = [
+    {},
+    { team: { account: 'reviewer' } },
+    { binding: { ...binding, repository: 'other/project' } },
+    { binding: { ...binding, assignment: { ...binding.assignment, role: 'other' } } },
+    { readProfile: 'non-strict' },
+    { contentKey: { ...key, order: sha('another order') } },
+    { contentKey: { ...key, profile: sha('another profile') } },
+    { contentKey: { ...key, rules: sha('other view') } },
+    { contentKey: { ...key, judged: [], imports: [unit] } },
+    { contentKey: { ...key, imports: [{ ...unit, path: 'import.ts' }] } },
+    { contentKey: { ...key, judged: [{ ...unit, base: null }] } },
+  ];
+  for (const [i, change] of variants.entries()) {
+    const bytes = JSON.stringify({
+      ...original,
+      ...change,
+      job: { ...verdict.job, id: 'job-' + i },
+    });
+    counts.review(parseGovernanceRecord(bytes, 'verdict'));
+  }
+  assert.deepEqual(counts.report(), {
+    checksAtSameKey: 0,
+    checkCoverage: {
+      reviewJobs: { comparable: variants.length, unavailable: 0, repeated: 0 },
+      verifySteps: { comparable: 0, unavailable: 0, repeated: null },
+    },
+  });
+});
+
 test('only another successful fresh step inside the same authority repeats a check', () => {
   const counts = checkCounts();
   const step = {
