@@ -11,6 +11,7 @@ import { queueWorld } from '../../packages/cli/test/support/queue-world.ts';
 import { gitPath } from '../../packages/cli/test/support/world.ts';
 import teamProject from '../../packages/core/test/fixtures/team-project.json' with { type: 'json' };
 import { projectText } from '../../packages/gate/test/support/world.ts';
+import { lockfileOf } from '../../packages/stack-node/test/support/lockfile.ts';
 import { environmentProfileDigest, repositoryHead } from '../../packages/verify/src/index.ts';
 
 const workflow = (file: string) =>
@@ -189,16 +190,40 @@ test('actual candidate scope requires a pure patch and the project queue in sing
   mkdirSync(places.jobs, { recursive: true });
   const profile = { environment: {}, tools: new Map() };
   async function checkSelection(team: boolean) {
+    const lock = lockfileOf({
+      'node_modules/typescript/package.json': JSON.stringify({ version: '7.0.2' }),
+    });
+    function revision(version: string) {
+      const original = tree(version);
+      if (team) return original;
+      const importer =
+        '  packages/cli:\n    devDependencies:\n      lib-1:\n' +
+        '        specifier: workspace:' +
+        version +
+        '\n        version: link:../lib-1\n';
+      write('pnpm-lock.yaml', lock.replace('\npackages:', importer + '\npackages:'));
+      git('add', '--', 'pnpm-lock.yaml');
+      return commit();
+    }
+    if (!team) {
+      write('tsconfig.json', '{"compilerOptions":{"noEmit":true}}');
+      git('add', '--', 'tsconfig.json');
+    }
     write(
       'temrax.config.json',
       projectText({
         version: 9,
-        extra: team ? teamProject : { operation: { mode: 'single-user' } },
+        extra: team
+          ? teamProject
+          : {
+              operation: { mode: 'single-user' },
+              evidence: { stack: { adapter: 'node', checks: ['typecheck'] } },
+            },
       }),
     );
     git('add', '--', 'temrax.config.json');
-    const base = tree('1.2.3');
-    const head = tree('1.2.4');
+    const base = revision('1.2.3');
+    const head = revision('1.2.4');
     const plan = await planCandidate({
       host: world.host,
       candidate: { repository: root, git: gitPath() },
@@ -210,11 +235,15 @@ test('actual candidate scope requires a pure patch and the project queue in sing
       contract: team ? readContract(world.contract) : repositoryHead(),
       ...(team ? { queueRepository: 'temrax/temrax' } : {}),
     });
+    if (!team) {
+      assert.deepEqual(plan.checks, ['typecheck']);
+      assert.ok(plan.basePlan.steps.some((step) => step.fixed && step.label === 'typecheck'));
+    }
     assert.deepEqual(
       plan.basePlan.steps.flatMap((step) => step.members).sort(),
       [release, regular],
       team ? 'team queue' : 'outside the queue',
     );
   }
-  return checkSelection(false).then(() => checkSelection(true));
+  return checkSelection(true).then(() => checkSelection(false));
 });
