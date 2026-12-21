@@ -2,6 +2,8 @@
 // independently of the adapter's classes and of either implementation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { basename, join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { gitPath } from './support/world.ts';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
@@ -13,6 +15,12 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { queueWorld } from './support/queue-world.ts';
 import { APPROVE, PROJECT } from './support/verify.ts';
+
+function approvalRef(repository: string) {
+  return execFileSync(gitPath(), ['-C', repository, 'for-each-ref', 'refs/temrax/approvals'], {
+    encoding: 'utf8',
+  }).trim();
+}
 
 const pin = 'temrax.pin.json';
 const config = 'temrax.config.json';
@@ -89,6 +97,7 @@ test('confirmation and run admission reject the last row even when the head drop
   ]);
   const { rule: rules, product } = selfQualification;
   const refusal = { outcome: 'refused', reason: 'mixed_change', rules, product };
+  await refusedBeforeListing(world, prefixes, refusal);
   const confirm = [
     'verify',
     'confirm',
@@ -109,4 +118,90 @@ test('confirmation and run admission reject the last row even when the head drop
     assert.equal(active.line().stopped, 'admission');
     assert.deepEqual(active.line().admission, refusal);
   }
+});
+
+async function refusedBeforeListing(
+  world: ReturnType<typeof queueWorld>,
+  flags: string[],
+  expected: unknown,
+) {
+  const host = {
+    ...world.host,
+    execution(slot: string) {
+      assert.notEqual(basename(slot), 'listing');
+      return world.host.execution(slot);
+    },
+  };
+  for (const args of [['plan'], ['approve', ...APPROVE]]) {
+    assert.equal(
+      await run(['verify', ...args, ...world.shared(), ...flags], host),
+      EXIT.domainBlocked,
+      JSON.stringify(world.line()),
+    );
+    assert.deepEqual(world.line().admission, expected);
+    assert.equal(approvalRef(world.repository), '');
+    const journal = join(world.state, 'journal');
+    if (existsSync(journal)) assert.deepEqual(readdirSync(journal), []);
+  }
+}
+
+// A real listable step makes a zero-start assertion distinguish early and late refusal.
+const listable = {
+  'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }),
+  'src/view.test.ts': 'test',
+  'node_modules/vitest/package.json': JSON.stringify({
+    name: 'vitest',
+    version: '5.1.2',
+    bin: { vitest: './vitest.mjs' },
+  }),
+  'node_modules/vitest/vitest.mjs': `import { resolve } from 'node:path';
+if (process.argv[2] !== 'list') process.exit(1);
+const file=resolve('src/view.test.ts').split(String.fromCharCode(92)).join('/');
+console.log(JSON.stringify([{name:'view',file,location:{line:1,column:1}}]));`,
+};
+
+test('the caller can supply enforcing paths to plan and approve, including in a package', async (t) => {
+  const world = queueWorld(t, base, { ...listable, [source]: 'source', [script]: 'rule' });
+  await refusedBeforeListing(world, ['--enforcing', 'scripts/queue-gate/'], {
+    outcome: 'refused',
+    reason: 'mixed_change',
+    rules: [script],
+    product: [source],
+  });
+});
+
+test('product-only planning still lists tests and stores exactly one approval', async (t) => {
+  const world = queueWorld(t, base, { ...listable, [source]: 'source' });
+  let starts = 0;
+  const host: typeof world.host = {
+    ...world.host,
+    execution(slot) {
+      const execute = world.host.execution(slot);
+      return async (request) => {
+        if (basename(slot) === 'listing') starts++;
+        return execute(request);
+      };
+    },
+  };
+  for (const [args, outcome] of [
+    [['plan'], 'planned'],
+    [['approve', ...APPROVE], 'approved'],
+  ] as const) {
+    assert.equal(
+      await run(['verify', ...args, ...world.shared()], host),
+      EXIT.passed,
+      JSON.stringify(world.line()),
+    );
+    assert.equal(world.line().outcome, outcome);
+    assert.equal(Boolean(approvalRef(world.repository)), outcome === 'approved');
+  }
+  assert.ok(starts > 0);
+  assert.equal(
+    execFileSync(
+      gitPath(),
+      ['-C', world.repository, 'rev-list', '--count', 'refs/temrax/approvals'],
+      { encoding: 'utf8' },
+    ).trim(),
+    '1',
+  );
 });

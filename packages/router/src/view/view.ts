@@ -88,6 +88,12 @@ interface Unit {
 }
 
 const views = new WeakSet<ReviewView>();
+const planningViews = new WeakSet<ReviewView>();
+
+/** A base-only QA read has no candidate, even though both binding slots name the base. */
+export function baseOnlyView(view: ReviewView): boolean {
+  return planningViews.has(view);
+}
 // The release rules a view was built with; its request is checked against the same rules.
 const viewRules = new WeakMap<ReviewView, ReleaseRules>();
 
@@ -401,6 +407,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   const manifest = viewManifest(content);
   const view = deepFreeze({ ...content, manifest, sha256: sha256(manifest) });
   views.add(view);
+  if (input.baseOnly) planningViews.add(view);
   viewRules.set(view, rules);
   return view;
 }
