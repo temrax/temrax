@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const version = '0.10.0';
+export const version = '0.10.6';
 export const registry = 'https://registry.npmjs.org/';
 export const digest = (file: string) =>
   createHash('sha256').update(readFileSync(file)).digest('hex');

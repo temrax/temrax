@@ -83,9 +83,9 @@ test('accept the official trio only at canonical entries outside the checkout', 
   const packages = ['temrax', '@temrax/supervisor', '@temrax/keeper-darwin-arm64'].map(
     (name, i) => ({
       name,
-      version: '0.10.0',
+      version: '0.10.6',
       resolved:
-        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.0.tgz',
+        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.6.tgz',
       entry: join(
         root,
         'node_modules',
@@ -126,7 +126,7 @@ test('read the installed manifests and reject a linked package even with matchin
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'product-install-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const lock: Record<string, { version: string; resolved: string; link?: boolean }> = {};
-  const version = '0.10.0';
+  const version = '0.10.6';
   for (const [name, entry] of [
     ['temrax', 'src/main.js'],
     ['@temrax/supervisor', 'src/posix/index.js'],
@@ -144,7 +144,7 @@ test('read the installed manifests and reject a linked package even with matchin
     lock['node_modules/' + name] = {
       version,
       resolved:
-        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.0.tgz',
+        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.6.tgz',
     };
   }
   const read = () => {
