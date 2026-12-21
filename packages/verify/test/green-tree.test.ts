@@ -17,7 +17,7 @@ import {
   type RecheckInput,
 } from '../src/index.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
-import { testStep } from './support/world.ts';
+import { testStep, toyGroups } from './support/world.ts';
 
 test('the verified Git tree survives replay without ancestry but another tree cannot count', async (t) => {
   const run = await verificationWorld(t);
@@ -224,13 +224,12 @@ test('only the intact local run with current inputs and no newer overlapping fai
 /** A plan's only passing run, with an ignored cache and dependency, and the lookup after it. */
 async function cachedRun(
   t: TestContext,
-  change: (cache: string, start: number) => void,
+  /** Runs in every command and may name another result than a pass. */
+  change: (cache: string, start: number) => Script | void,
   options: {
     readonly groups?: readonly AdapterGroup[];
     /** Runs after a test step's end is recorded, before the next command. */
     readonly between?: (cache: string) => void;
-    /** The commands by member, instead of one passing command each. */
-    readonly commands?: Readonly<Record<string, Script | readonly Script[]>>;
   } = {},
 ) {
   const w = await executionWorld(t, {
@@ -251,14 +250,10 @@ async function cachedRun(
   const installed = join(toy.repository, '.installed');
   writeFileSync(cache, 'start');
   writeFileSync(installed, 'a');
-  const commands = { ...passing(), ...options.commands };
   const scripts = Object.fromEntries(
-    Object.entries(commands).map(([member, script]): [string, Script[]] => [
+    Object.entries(passing()).map(([member, script]): [string, Script] => [
       member,
-      [script].flat().map((command) => (call, folder) => {
-        change(cache, call.index);
-        return command(call, folder);
-      }),
+      (call, folder) => (change(cache, call.index) ?? script)(call, folder),
     ]),
   );
   const adapter = toyAdapter(w.reports, () => {
@@ -279,7 +274,8 @@ async function cachedRun(
   const moved = index.flatMap(({ dispatch, terminal }) => {
     assert.ok(terminal?.entry === 'end' && terminal.execution.schemaVersion === 2);
     const { inputs } = terminal.execution;
-    return inputs?.before === inputs?.after ? [] : [dispatch.sequence];
+    const { outcome } = terminal.record;
+    return inputs?.before === inputs?.after ? [] : [{ first: dispatch.sequence === 1, outcome }];
   });
   const starts = w.witnessed.length;
   assert.equal(starts, index.length);
@@ -301,7 +297,7 @@ test('a run that rewrote an ignored cache counts until another ignored file chan
   const run = await cachedRun(t, (cache) => writeFileSync(cache, 'rewritten'), {
     groups: [{ group: 'toy-alpha', steps: [testStep('toy/test/alpha.test.ts')] }],
   });
-  assert.deepEqual(run.moved, [1]);
+  assert.deepEqual(run.moved, [{ first: true, outcome: 'passed' }]);
   assert.equal(await run.lookup(), run.green);
   writeFileSync(run.installed, 'b');
   assert.equal(await run.lookup(), null);
@@ -311,41 +307,38 @@ test('with several steps the first command may rewrite an ignored cache', async 
   const run = await cachedRun(t, (cache, start) => {
     if (start === 0) writeFileSync(cache, 'rewritten');
   });
-  assert.deepEqual(run.moved, [1]);
+  assert.deepEqual(run.moved, [{ first: true, outcome: 'passed' }]);
   assert.equal(await run.lookup(), run.green);
 });
 
-for (const [undoing, commands] of [
-  ['the last command', {}],
-  [
-    'a failed attempt before its retry',
-    {
-      beta: [
-        ends(1, toyReport({ passed: 2, failed: 1 })),
-        ends(0, toyReport({ passed: 3, failed: 0 })),
-      ],
-    },
-  ],
-] as const)
+for (const outcome of ['passed', 'failed'] as const)
   test(
-    'a change between two steps prevents reuse although ' + undoing + ' undoes it',
+    'a change between two steps prevents reuse although a ' + outcome + ' command undoes it',
     async (t) => {
       let outside = false;
+      let undone = false;
       const run = await cachedRun(
         t,
         (cache) => {
-          if (outside) writeFileSync(cache, 'start');
+          if (!outside || undone) return;
+          writeFileSync(cache, 'start');
+          undone = true;
+          // The step passes on its retry. Only that attempt is named by the green record.
+          if (outcome === 'failed') return ends(1, toyReport({ passed: 2, failed: 1 }));
         },
         {
-          commands,
+          // Without a risk or a criterion a failed test may run once more.
+          groups: toyGroups().map(({ group, steps }) => ({
+            group,
+            steps: steps.map((step) => ({ ...step, risks: [] })),
+          })),
           between(cache) {
             if (!outside) writeFileSync(cache, 'outside');
             outside = true;
           },
         },
       );
-      assert.equal(run.moved.length, 1);
-      assert.ok(run.moved[0]! > 1);
+      assert.deepEqual(run.moved, [{ first: false, outcome }]);
       assert.equal(readFileSync(run.cache, 'utf8'), 'start');
       assert.equal(await run.lookup(), null);
     },
