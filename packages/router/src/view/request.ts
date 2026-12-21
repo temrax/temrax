@@ -2,7 +2,7 @@ import { RouterRefusal } from '../refusal.ts';
 import { OPERATIONS } from '../types.ts';
 import type { Operation } from '../types.ts';
 import type { WithheldReason } from './release-rules.ts';
-import { deepFreeze, isIntactView, rulesOf, sha256, viewItems } from './view.ts';
+import { baseOnlyView, deepFreeze, isIntactView, rulesOf, sha256, viewItems } from './view.ts';
 import type { ReviewView } from './view.ts';
 
 export interface Attachment {
@@ -82,11 +82,13 @@ function composeText(view: ReviewView, prompt: string, attachments: readonly Att
     ...attachments.map(
       (attachment, index) => `Attachment ${index + 1} (${attachment.name}):\n${attachment.text}`,
     ),
-    [
-      `Review view ${view.sha256}: base ${view.base}, candidate ${view.candidate}.`,
-      'Read it through the read functions, or in the working directory under base/, candidate/ and',
-      'changes.txt. Withheld items are listed by read_diff and in changes.txt.',
-    ].join('\n'),
+    baseOnlyView(view)
+      ? `QA view ${view.sha256} at base ${view.base}. Read base/ and changes.txt for omissions.`
+      : [
+          `Review view ${view.sha256}: base ${view.base}, candidate ${view.candidate}.`,
+          'Read it through the read functions, or in the working directory under base/, candidate/ and',
+          'changes.txt. Withheld items are listed by read_diff and in changes.txt.',
+        ].join('\n'),
   ].join('\n\n');
 }
 
