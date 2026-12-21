@@ -1,6 +1,6 @@
 {
   "name": "@temrax/vcs-local",
-  "version": "0.10.6",
+  "version": "1.0.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -35,6 +35,6 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.6"
+    "@temrax/core": "workspace:1.0.0"
   }
 }

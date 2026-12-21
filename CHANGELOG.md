@@ -2,12 +2,70 @@
 
 All notable changes to the published Temrax packages are recorded here: the CLI `temrax` and the
 `@temrax/*` packages it ships with. Each release gets a section `## <version>` with the date of its
-tag; a release of 0.x may break compatibility only in a new minor version, and every break names
-how to move over. The first published version was 0.4.0.
+tag. From 1.0.0 on, a change that breaks a [stable interface](docs/delivery/compatibility.md) needs a
+new major version. A release of 0.x could break compatibility in a new minor version. Every break
+names how to move over. The first published version was 0.4.0.
 
 Every release section carries the four release items of REQ-DIST-013: the guarantees, each labelled
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
+
+## 1.0.0
+
+The first stable release. Set a project up once with `temrax init`. After that your coding agent
+delivers a ready pull request with `temrax deliver`: Temrax runs the project's tests on the pushed
+commit, checks the result at the gate and merges the change, or says why it did not. A project set
+up with 0.10.x needs no configuration change.
+
+### Packages
+
+All 25 packages move together on 2026-12-22.
+
+### Guarantees
+
+A delivery merges only when the required evidence matches the exact commit and proposed merge
+(mechanics).
+
+A passing run is reused only while its tree, contract, plan, inputs, tools and environment still
+match. The current inputs are now compared with those recorded right after the command, so a test
+runner that rewrites its own ignored cache no longer forces a second run. In a plan with several
+steps, only the first may have moved its inputs (mechanics).
+
+A required review comes from another model family unless the project explicitly allows a weaker
+mode, which the gate discloses (mechanics).
+
+`temrax review run` adds the answer format to the reviewer's prompt. A job without
+`router.timeoutMs` now ends after 30 minutes instead of 60 seconds (mechanics). The
+[CLI manual](packages/cli/README.md#turn-on-review) shows how one user turns review on.
+
+`init` and `deliver` without flags and the other
+[stable interfaces](docs/delivery/compatibility.md) keep their meaning across 1.x (text rule).
+
+### Non-promises
+
+New single-user projects require verification and the gate, not a review. Temrax does not promise
+defect-free changes, full regression coverage, isolation outside the qualified environments, that an
+agent follows instructions, or better quality, time or cost. Experimental commands, `review run`
+among them, can change between minor releases.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Installation runs with 0.10.x releases cover Windows 11 x64
+with Smart App Control on and WSL2 x64 with Windows interop disabled. CI covers process handling on
+Windows Server 2025 and Linux x64. macOS is supported on hosted evidence and is not yet qualified: a
+scripted delivery on macOS 26 and 27 and a product check on macOS 26 and 15, all with administrator
+accounts and system integrity protection off. See the
+[measurements](docs/delivery/guarantees.md#installation-runs).
+
+### Gaps
+
+A delivery on a private Mac with a standard account and system integrity protection on is still
+open, as is the macOS background notice. Agents do not reliably stop on a refusal: in three of four
+refusals on earlier releases they changed the project and delivered again. A team merge through a
+GitHub App is not yet proven live. Native Linux has no installation run, Linux arm64 and containers
+are not qualified, Intel Macs are best effort and Windows on arm64 is unsupported. `init` and
+`deliver` find GitHub CLI only in its usual folders. The effect on delivery quality, time and cost
+is not measured. See [all gaps](docs/delivery/gaps.md).
 
 ## 0.10.6
 

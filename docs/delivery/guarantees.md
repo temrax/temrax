@@ -1,6 +1,6 @@
 # What a green delivery establishes
 
-Use this guide for the [1.0 interface](compatibility.md) on the development branch.
+Use this guide for the [1.x interface](compatibility.md).
 For an installed release, check [its own evidence](../../CHANGELOG.md).
 Read the [open gaps](gaps.md) before choosing a host, review profile or approval process.
 

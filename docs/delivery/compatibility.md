@@ -3,8 +3,8 @@
 Use this list before pinning a script or saving a record for another release.
 [Distribution decision 19](../architecture/adr/0010-distribution-and-packaging.md)
 covers the CLI, project configuration, published schemas, adapter contracts and
-`@temrax/router`. The list describes the 1.0 target. The installed package version
-determines which features are available today.
+`@temrax/router`. The list describes the interface of 1.x. The installed package version
+determines which features are available.
 
 - **Stable** entries keep their meaning across 1.x. Removing one or changing its
   meaning requires a major release.
@@ -148,13 +148,13 @@ the schema file, for example `verify-plan-approval-v3.schema.json`. Consult
 <!-- prettier-ignore -->
 | Versions | Record names |
 | --- | --- |
-| v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `task` |
+| v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `task`, `review-round-grant` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `verify-result`, `price-catalog` |
 | v1, v2, v3, v4, v5, v6, v7, v8, v9 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
-| v1, v2, v3 | `result`, `review-role-result`, `verify-plan-approval` |
-| v1, v2, v3, v4 | `review-verdict` |
+| v1, v2, v3 | `result`, `verify-plan-approval` |
+| v1, v2, v3, v4 | `review-role-result`, `review-verdict` |
 | v2, v3 | `router-job-record` |
 
 A schema describes a single record. Each operation still selects the versions
