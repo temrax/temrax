@@ -6,6 +6,7 @@
 // launcher's jobs through `execute` with invented Git, programs and GitHub answers, and checks what
 // each process receives and what P hands on, every case with its twin.
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -120,7 +121,9 @@ const REAL = readWorkflowText(REAL_TEXT);
 const RULES = [
   // 1. P and V only in the queue. G runs after both, even on a ready pull request.
   'workflow-permissions-empty',
-  'jobs-are-plan-verify-gate',
+  'exact-job-set',
+  'all-pr-triggers',
+  'independent-pr-scope',
   'merge-group-only',
   'gate-always-unless-draft',
   'gate-needs-plan-and-verify',
@@ -218,6 +221,7 @@ const LAUNCHER_OF: Readonly<Record<string, string>> = {
 };
 const ANY_LAUNCHER = /\bscripts\/queue-gate\/v[0-9]+\/main\.ts\b/u;
 const PERMISSIONS: Readonly<Record<string, JsonObject>> = {
+  scope: { contents: 'read' },
   plan: { contents: 'read', actions: 'read' },
   verify: {},
   gate: { contents: 'read', actions: 'read', 'pull-requests': 'read' },
@@ -340,8 +344,17 @@ function trustViolations(workflow: unknown): string[] {
   // Rule 1.
   if (!isObject(root.permissions) || Object.keys(root.permissions).length > 0)
     violate('workflow-permissions-empty', 'permissions');
-  if (jobNames.slice().sort().join(',') !== 'gate,plan,verify')
-    violate('jobs-are-plan-verify-gate', 'jobs');
+  if (jobNames.slice().sort().join(',') !== 'gate,plan,scope,verify')
+    violate('exact-job-set', 'jobs');
+  if (
+    !isDeepStrictEqual(root.on, {
+      pull_request: { types: ['opened', 'synchronize', 'reopened', 'ready_for_review'] },
+      merge_group: { types: ['checks_requested'] },
+    })
+  )
+    violate('all-pr-triggers', 'on');
+  if (Object.hasOwn(jobs, 'scope') && !validScopeJob(job('scope')))
+    violate('independent-pr-scope', 'jobs.scope');
   for (const name of ['plan', 'verify'])
     if (!(conjunctsOf(job(name).if)?.includes(MERGE_GROUP_ONLY) ?? false))
       violate('merge-group-only', `jobs.${name}.if`);
@@ -562,6 +575,43 @@ const rewriteCommands = (step: JsonObject, change: (commands: string[]) => strin
 };
 const isAttributesWrite = (command: string) => command.startsWith('printf ');
 
+// Only these steps can supply the PR result. Descriptive step names do not affect it.
+function validScopeJob(job: JsonObject) {
+  const { steps, permissions: _, ...header } = job;
+  return (
+    isDeepStrictEqual(header, {
+      name: 'PR scope',
+      if: "${{ github.event_name == 'pull_request' }}",
+      'runs-on': 'ubuntu-latest',
+      'timeout-minutes': 5,
+    }) &&
+    Array.isArray(steps) &&
+    isDeepStrictEqual(
+      stepsOf(job).map(({ name, ...step }) => step),
+      [
+        {
+          uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+          with: {
+            ref: '${{ github.workflow_sha }}',
+            'fetch-depth': 0,
+            'persist-credentials': false,
+          },
+        },
+        { shell: 'bash', run: 'test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"' },
+        {
+          shell: 'bash',
+          run: 'git fetch --no-tags --quiet origin "$GITHUB_SHA" +refs/heads/main:refs/remotes/origin/main',
+        },
+        {
+          uses: 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+          with: { 'node-version': '26.13.1' },
+        },
+        { shell: 'bash', run: 'node scripts/queue-gate/pr.ts' },
+      ],
+    )
+  );
+}
+
 interface Mutation {
   readonly name: string;
   readonly rule: Rule;
@@ -570,7 +620,70 @@ interface Mutation {
   readonly mutate: (workflow: Workflow) => void;
 }
 
+const scopeFailures: [string, (job: JsonObject, steps: JsonObject[]) => void][] = [
+  [
+    'draft excluded',
+    (job) =>
+      (job.if = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"),
+  ],
+  ['no event condition', (job) => delete job.if],
+  ['depends on P', (job) => (job.needs = ['plan'])],
+  ['depends on G', (job) => (job.needs = ['gate'])],
+  ['default checkout', (_, s) => delete objectOf(s[0]!.with).ref],
+  [
+    'checks out the head',
+    (_, s) => (objectOf(s[0]!.with).ref = '${{ github.event.pull_request.head.sha }}'),
+  ],
+  ['no source check', (_, s) => s.splice(1, 1)],
+  ['checks out the proposal', (_, s) => (s[2]!.run = 'git checkout "$GITHUB_SHA"')],
+  ['installs dependencies', (_, s) => s.push({ run: 'pnpm install' })],
+  ['uploads a file', (_, s) => s.push({ uses: 'actions/upload-artifact@' + 'a'.repeat(40) })],
+  ['allows job failure', (job) => (job['continue-on-error'] = true)],
+  ['allows step failure', (_, s) => (s[4]!['continue-on-error'] = true)],
+  ['swallows the guard result', (_, s) => (s[4]!.run += ' || true')],
+  ['skips draft command', (_, s) => (s[4]!.if = '${{ !github.event.pull_request.draft }}')],
+];
+
 const MUTATIONS: readonly Mutation[] = [
+  ...scopeFailures.map(([name, change]): Mutation => ({
+    name: 'scope ' + name,
+    rule: 'independent-pr-scope',
+    at: 'jobs.scope',
+    mutate: (w) => change(jobIn(w, 'scope'), stepsIn(w, 'scope')),
+  })),
+  {
+    name: 'no scope job',
+    rule: 'exact-job-set',
+    at: 'jobs',
+    mutate: (w) => delete objectOf(w.jobs).scope,
+  },
+  {
+    name: 'scope gains an extra read permission',
+    rule: 'job-permissions',
+    at: 'jobs.scope.permissions',
+    mutate: (w) => (objectOf(jobIn(w, 'scope').permissions).actions = 'read'),
+  },
+  {
+    name: 'a path filter skips some pushes',
+    rule: 'all-pr-triggers',
+    at: 'on',
+    mutate: (w) => (objectOf(objectOf(w.on).pull_request).paths = ['packages/**']),
+  },
+  {
+    name: 'scope can write',
+    rule: 'job-permissions',
+    at: 'jobs.scope.permissions',
+    mutate: (w) => (objectOf(jobIn(w, 'scope').permissions).contents = 'write'),
+  },
+  ...['synchronize', 'ready_for_review'].map((event): Mutation => ({
+    name: 'no ' + event,
+    rule: 'all-pr-triggers',
+    at: 'on',
+    mutate: (w) => {
+      const pr = objectOf(objectOf(w.on).pull_request);
+      pr.types = (pr.types as string[]).filter((type) => type !== event);
+    },
+  })),
   {
     name: 'the job token in the launcher step of V',
     rule: 'token-only-in-plan-and-gate-launchers',
@@ -941,8 +1054,8 @@ const MUTATIONS: readonly Mutation[] = [
       void (objectOf(jobIn(w, 'plan').outputs).manifest = '${{ steps.other.outputs.manifest }}'),
   },
   {
-    name: 'a fourth job',
-    rule: 'jobs-are-plan-verify-gate',
+    name: 'a fifth job',
+    rule: 'exact-job-set',
     at: 'jobs',
     mutate: (w) =>
       void (objectOf(w.jobs).extra = {
