@@ -79,17 +79,17 @@ The [release evidence][environments] distinguishes process supervision from a co
 | Runtime or platform                               | Evidence available for 0.10.6                                                                                                                                                |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Node.js](packages/cli/package.json)              | [24.x from 24.12.0 and 26.x][environments]                                                                                                                                   |
-| Windows x64                                       | Supervision on Windows 11 and Server 2025. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full qualification open][gaps].          |
+| Windows x64                                       | Supervision on Windows 11 and Server 2025, an [install check](docs/delivery/releasing.md#windows-install-proof) and [0.10.4 installation runs][installs]. [Gaps][gaps].      |
 | Linux x64                                         | Supervision in CI. The supervisor includes a static helper. [Live client review remains open][router-gaps].                                                                  |
-| WSL2 x64                                          | Supervision with Windows interop disabled and [a live review on the WSL launcher][probes].                                                                                   |
+| WSL2 x64                                          | Supervision with Windows interop disabled, [a live review on the WSL launcher][probes] and [0.10.1 installation runs][installs].                                             |
 | Linux arm64 and Linux containers                  | [Implemented, unqualified][gaps].                                                                                                                                            |
 | macOS 26 and 15                                   | [Hosted product run on 0.10.0](https://github.com/temrax/temrax/actions/runs/50499293024). Apple Silicon passed on both systems. Intel passed on 26 and remains best effort. |
 | Windows arm64, WSL1 and WSL2 with interop enabled | [Unsupported][gaps].                                                                                                                                                         |
 
 macOS needs a logged-in desktop and two undocumented kernel interfaces. The
 hosted process checks used administrator accounts with system integrity
-protection disabled. The keeper had no quarantine attribute. Full delivery
-under a standard account with protection enabled remains untested.
+protection disabled. The keeper had no quarantine attribute. **Open:** a full
+delivery under a standard account with protection enabled.
 
 ### Review channels
 
@@ -155,6 +155,7 @@ The [product requirements](docs/requirements/prod.md) exclude these guarantees f
 
 [release]: CHANGELOG.md#0106
 [environments]: CHANGELOG.md#qualified-environments
+[installs]: docs/delivery/guarantees.md#installation-runs
 [gaps]: CHANGELOG.md#gaps
 [cli]: packages/cli/README.md
 [doctor]: packages/cli/README.md#temrax-doctor

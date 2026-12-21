@@ -5,23 +5,44 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 ## Qualification
 
-- **Fresh installation.** The packaged checks and [assisted trials](client-runs.md)
-  cover different steps. Full fresh-host runs are pending. For each client and
-  platform, record the commands the user typed, active user time, interventions
-  per delivery, elapsed time to the first verified merge, median time from ready
-  to merge and cost per verified delivery. Separate agent build time from active
-  user time. Compare the delivered result with the original order.
+- **Fresh installation.** The [installation runs](guarantees.md#installation-runs)
+  cover two desktop apps on Windows 11 and one command-line client on WSL2, on
+  earlier releases. **Open:** the macOS 26 run with a standard account. The
+  Windows runs used an existing account and measure an upgrade. No installation
+  run used native Linux or a command-line client on Windows. Cost per verified
+  delivery was not recorded. For other hosts, record the same measures and
+  compare the delivered result with the original order. Right after a release,
+  npm may not yet serve every package. Retry after a few minutes.
+- **Client prompts.** Answering a client's prompts counts as user time. The
+  Antigravity CLI asks before a push, before marking a pull request ready and
+  before running Temrax, and documents no project file that allows only those
+  commands. In the first WSL2 run the four answers took 5 min 17 s, including
+  time when nobody watched. A new project in the Codex desktop app starts in a
+  sandbox mode that asked for eight approvals in the Windows run.
 - **Windows.** Application control can deny the runtime. An installation check
   cannot establish behavior under every policy. Windows arm64 is unsupported.
-  An x64 runtime under emulation may still start without a refusal.
-- **Linux and WSL.** Native Linux lacks a live client review. Qualification of
-  arm64 and containers remains open. WSL1 and WSL2 with Windows interop enabled
-  are unsupported.
-- **Mac desktop.** Test the shipped package with a standard account and system
-  integrity protection enabled. Check quarantine, first launch and the visible
-  background notice separately. The previous major version also needs a measurement.
-  The two kernel interfaces are undocumented. Headless use is unsupported.
-- **Managed Macs.** At the start, record device enrollment and configuration
+  An x64 runtime under emulation may still start without a refusal. On a fresh PC,
+  PowerShell may refuse `npx` until the script execution policy allows it.
+  `npx.cmd` starts without a script. The installation runs used a PC whose policy
+  already allowed scripts.
+- **Linux and WSL.** Native Linux lacks a live client review and an installation
+  run. Qualification of arm64 and containers remains open. WSL1 and WSL2 with
+  Windows interop enabled are unsupported. Disabling interop takes a root edit of
+  the distribution's settings and a restart from Windows. In one new
+  distribution, Ubuntu's first-start setup stopped responding with interop
+  disabled.
+- **Mac desktop.** **Open:** first launch, quarantine, process checks and an
+  installation run with a standard account and system integrity protection
+  enabled. Nobody has observed whether macOS shows a background notice for
+  supervised jobs. A client app started from the Dock may not see the shell's
+  `PATH` and so not find `node` or `gh`. This is untested. The
+  [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024)
+  counts as the macOS 15 measurement. It used administrator accounts with system
+  integrity protection disabled. The two kernel interfaces are undocumented.
+  Supervision needs the user's desktop sign-in. Headless use and a remote shell
+  without a desktop sign-in are refused.
+- **Managed Macs.** **Open:** which profiles the Mac of the installation run has
+  and what they limit. At the start, record device enrollment and configuration
   payload names only. If a profile controls Login Items, Gatekeeper or
   notifications, label the background-notice result **managed Mac only**.
   Keep the unmanaged desktop result open until measured separately. An unknown
@@ -56,9 +77,16 @@ Read these limits alongside the [guarantees](guarantees.md). The
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no
   project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
+- **Turning review on.** Setup does not turn it on. The one run on the user path
+  used a Windows host that already had its personal-host mark and a qualified
+  reviewer client. A first-time setup is untested.
 
 ## Verification and local trust
 
+- Agents do not reliably stop on a refusal. In three of four delivery refusals
+  observed on earlier releases, the agent changed an ignore rule, a Git setting
+  or the line endings of every file and delivered again. Temrax then checked the
+  changed state. Look for such changes before you rely on the merge.
 - Use trusted executables outside the checkout. Local callers can supply a Git
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation
@@ -107,3 +135,13 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - A refused PostgreSQL container lease can leave a hold until recovery or
   operator release. An interruption during acquisition can leave a database
   and role behind. Check those resources before reusing the environment.
+
+## Command line
+
+- An unknown command reports `unknown_command` and points to `temrax --help`.
+  The message does not name the word it did not recognize.
+- `temrax review status` needs the checkout, pull request number, repository name
+  and role. In a GitHub checkout it also needs `--vcs github` and the absolute
+  path of `gh`. Without `--profile` it does not check the reviewer's family.
+  Delivery does not need the command, because `temrax deliver` reads the required
+  reviews itself.
