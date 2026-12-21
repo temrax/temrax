@@ -217,6 +217,7 @@ test('a replacement links through either an equal base entry or two absent entri
   const b = { ...entry('B'), digest: 'b' };
   const next = { ...entry('B'), pullRequest: 8 };
   const history = [a, b];
+  assert.equal(roundBudget({ ...entry('C'), order: 'new' }, history).units, 3);
   const replacement = (budget: ReturnType<typeof roundBudget>) =>
     planRound({ newest: null, budget, view, rounds: 2, shortCheck: true });
   const same = roundBudget(next, history);

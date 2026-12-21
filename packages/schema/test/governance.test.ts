@@ -73,6 +73,19 @@ test('a version 4 verdict requires a canonical, unambiguous content key', () => 
   const key = { judged: [unit], imports: [], order: hex, profile: hex, rules: hex };
   const record = { ...example('verdict'), schemaVersion: 4, toolRevision: '1.0.0', team: null };
   assert.equal(outcome({ ...record, contentKey: key }, 'verdict'), 'accept');
+  const role = {
+    ...example('role-result'),
+    schemaVersion: 4,
+    operation: 'role',
+    team: null,
+    contentKey: key,
+  };
+  assert.deepEqual(parseGovernanceRecord(json(role), 'role-result'), role);
+  assert.equal(outcome({ ...role, operation: 'qa' }, 'role-result'), 'invalid_document');
+  assert.equal(
+    outcome({ ...role, contentKey: { ...key, order: 'invalid' } }, 'role-result'),
+    'invalid_document',
+  );
   assert.equal(outcome(record, 'verdict'), 'invalid_document');
   for (const fields of [
     { profile: 'bad' },

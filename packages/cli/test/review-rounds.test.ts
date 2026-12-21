@@ -2,6 +2,7 @@
 // starts. No planner, budget or review key function computes the expected values.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { gitGovernanceStore } from '@temrax/verify';
 import { mergeCommit } from '@temrax/vcs-github';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { ok, pullAnswer, platform } from '../../vcs-github/test/support/world.ts';
@@ -12,6 +13,7 @@ import { CONFIG, git, onPlatform } from './support/review-platform.ts';
 import { gitPath } from './support/world.ts';
 
 const file = 'packages/a/src/x.ts';
+const other = 'packages/a/src/z.ts';
 const dependency = 'packages/b/src/y.ts';
 const edit = (n: number) => ({
   [file]: "import { y } from '../../b/src/y.ts';\nexport const x = y + " + n + ';\n',
@@ -27,7 +29,7 @@ function setup(t: TestContext, team = false) {
     review: {
       ...CONFIG.review,
       shortCheck: false,
-      required: [{ role: 'code-review', paths: [file] }],
+      required: [{ role: 'code-review', paths: [file, other] }],
     },
   };
   const p = onPlatform(t, config);
@@ -109,6 +111,7 @@ function setup(t: TestContext, team = false) {
   };
   p.tip = p.commitOn(p.world.base, {
     [file]: 'export const x = 0;\n',
+    [other]: 'export const z = 0;\n',
     [dependency]: 'export const y = 0;\n',
   });
   p.head = p.commitOn(p.tip, edit(1));
@@ -141,6 +144,7 @@ test('review counts changes across Git movements and a replacement, then spends 
   await check(3, 3);
   const second = p.head;
   p.head = old;
+  assert.equal((await invoke('status', EXIT.passed)).plan.reason.code, 'rounds_exhausted');
   await exhausted();
   state.number = 8;
   p.head = second;
@@ -151,8 +155,8 @@ test('review counts changes across Git movements and a replacement, then spends 
   assert.deepEqual(records(), []);
   const third = p.head;
   state.number = 9;
-  p.head = p.commitOn(p.tip, { 'new.ts': 'independent' });
-  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
+  p.head = p.commitOn(p.tip, { [other]: 'export const z = 1;\n' });
+  await check(5, 1);
   state.number = 8;
   p.head = third;
   await invoke('authorize', EXIT.passed);
@@ -163,24 +167,30 @@ test('review counts changes across Git movements and a replacement, then spends 
     assert.deepEqual(plan.delta, [file]);
   }
   assert.equal(records().length, 1);
-  assert.equal(p.api.requests, 4);
+  assert.equal(p.api.requests, 5);
   state.expectClaim = true;
   p.api.answer =
     'VERDICT: REQUEST_CHANGES\nFINDING: major | in-scope | T1 | x.ts:1 | wrong value | fix';
   const result = await invoke('run', EXIT.domainBlocked);
   assert.deepEqual(result.reasons, ['changes_required']);
   assert.equal(result.record.round, 2);
-  assert.equal(p.api.requests, 5);
+  assert.equal(p.api.requests, 6);
   assert.equal(records().length, 2);
-  assert.equal(p.verdicts().length, 5);
+  assert.equal(p.verdicts().length, 6);
   p.head = p.commitOn(third, edit(4));
   await exhausted();
   await invoke('authorize', EXIT.domainBlocked);
   assert.equal(records().length, 2);
+  state.number = 11;
+  await exhausted();
+  await invoke('authorize', EXIT.domainBlocked);
+  assert.equal(records().length, 2);
   state.number = 10;
-  p.tip = third;
-  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
-  assert.equal(p.api.requests, 5);
+  state.expectClaim = false;
+  p.api.answer = 'VERDICT: APPROVE';
+  p.tip = second;
+  p.head = p.commitOn(second, edit(4));
+  await check(7, 1);
 });
 
 test('terminal grant uses the base list and a failed start still spends it', async (t) => {
@@ -231,10 +241,25 @@ test('role budgets span replacements and a team grant requires the acting approv
   state.role = true;
   p.api.answer = 'finished\nChecks completed.';
   await check(1, 1);
+  const reports = gitGovernanceStore(
+    { repository: p.world.repository, git: gitPath() },
+    'role-result',
+  );
+  const first = (await reports.list())[0]!.record;
+  assert.equal(first.schemaVersion, 4);
+  const { contentKey: _content, ...legacy } = first;
+  await reports.add({
+    ...legacy,
+    operation: 'qa',
+    schemaVersion: 3,
+    team: { account: state.login },
+  });
+  assert.equal((await invoke('status', EXIT.passed)).records.length, 1);
   p.head = p.commitOn(p.head, edit(2));
   await check(2, 2);
-  state.number = 8;
   p.head = p.commitOn(p.head, edit(3));
+  assert.equal((await invoke('run', EXIT.domainBlocked)).reason.code, 'rounds_exhausted');
+  state.number = 8;
   assert.equal((await invoke('status', EXIT.passed)).plan.reason.code, 'rounds_exhausted');
   state.role = false;
   assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
@@ -248,5 +273,68 @@ test('role budgets span replacements and a team grant requires the acting approv
   await invoke('authorize', EXIT.passed);
   assert.equal(records()[0].account, state.login);
   assert.equal(records()[0].provenance, 'interactive-vcs-account');
+  assert.equal(p.api.requests, 2);
+});
+
+test('only the changed file is required and an unused permission cannot be replaced', async (t) => {
+  const { p, read, state, records, invoke, check, exhausted } = setup(t);
+  assert.equal(
+    (await invoke('authorize', EXIT.domainBlocked)).reason.code,
+    'authorization_unavailable',
+  );
+  assert.deepEqual(records(), []);
+  p.head = p.commitOn(p.head, { [other]: 'export const z = 1;\n' });
+  await check(1, 1);
+  p.head = p.commitOn(p.head, edit(2));
+  await check(2, 2);
+  p.head = p.commitOn(p.head, edit(3));
+  const granted = p.head;
+  await invoke('authorize', EXIT.passed);
+  const refs = () => read('for-each-ref', '--format=%(refname) %(objectname)', 'refs/temrax/');
+  const before = refs();
+  for (const changed of [edit(4), { [other]: 'export const z = 2;\n' }]) {
+    p.head = p.commitOn(granted, changed);
+    await exhausted();
+    assert.equal((await invoke('authorize', EXIT.domainBlocked)).reason.code, 'rounds_exhausted');
+    assert.equal(refs(), before);
+  }
+  p.head = granted;
+  for (let i = 0; i < 2; i++) {
+    const plan = (await invoke('status', EXIT.passed)).plan;
+    assert.equal(plan.shortCheck, true);
+    assert.deepEqual(plan.scope, ['base:' + file, 'candidate:' + file]);
+    assert.equal(refs(), before);
+  }
+  state.expectClaim = true;
+  await check(3, 3);
+  assert.equal(records().length, 2);
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  assert.equal(p.api.requests, 3);
+});
+
+test('pre-key pairs still cost units on this PR and cannot identify another PR', async (t) => {
+  const { p, read, invoke, check, state, exhausted } = setup(t);
+  await check(1, 1);
+  p.head = p.commitOn(p.head, edit(2));
+  await check(2, 2);
+  const current = p
+    .verdicts()
+    .sort((a, b) => a.binding.assignment.round - b.binding.assignment.round);
+  const name = 'refs/temrax/verdicts';
+  // Only this disposable repository changes fixture format.
+  read('update-ref', '-d', name, read('rev-parse', name));
+  const store = gitGovernanceStore({ repository: p.world.repository, git: gitPath() }, 'verdict');
+  for (const record of current) {
+    assert.equal(record.schemaVersion, 4);
+    const { contentKey: _key, toolRevision: _tool, ...rest } = record;
+    await store.add({ ...rest, schemaVersion: 1, team: null });
+  }
+  p.head = read(...author, 'commit-tree', p.head + '^{tree}', '-p', p.head, '-m', 'same files');
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  p.head = p.commitOn(p.head, edit(3));
+  await exhausted();
+  assert.equal(p.api.requests, 2);
+  state.number = 8;
+  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
   assert.equal(p.api.requests, 2);
 });

@@ -405,6 +405,9 @@ test(
     assert.notEqual((await w.invoke('qa')).exit, 0);
     const [record] = await w.records();
     assert.equal(record?.kind, 'role-result');
+    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.team, null);
+    assert.ok(!('contentKey' in record));
     assert.equal(record.operation, 'qa');
     assert.equal(record.state, 'owner_needed');
     assert.equal(record.binding.base, w.row.base);
