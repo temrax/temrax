@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -7,7 +7,7 @@ import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
-import { setup } from './support/delivery.ts';
+import { setup, greenDigests } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
@@ -136,14 +136,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8');
   const evidenceRoot = join(world.world.home, '.temrax', 'state', 'verify', 'evidence');
   const evidence = (key: string) => join(evidenceRoot, key.slice(0, 2), key);
-  const greens = () =>
-    readdirSync(evidenceRoot, { recursive: true, withFileTypes: true })
-      .filter(
-        (file) =>
-          file.isFile() &&
-          readFileSync(join(file.parentPath, file.name)).includes('"kind":"green-record"'),
-      )
-      .map((file) => file.name);
+  const greens = () => greenDigests(world.world.home);
   let listings = 0;
   const deliver = async (blockedAt?: number) => {
     const host = hostFor([row]);

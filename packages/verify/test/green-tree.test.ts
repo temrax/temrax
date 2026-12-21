@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { executionWorld, ends, toyReport } from './support/execution.ts';
 import { newRun } from './support/verification.ts';
-import { writeFileSync, rmSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import {
   deliveryGreen,
   runVerification,
@@ -109,12 +109,17 @@ test('only the intact local run with current inputs and no newer overlapping fai
     assert.ok(result.green);
     return result.green;
   };
+  const inputs = join(toy.repository, '.installed');
+  writeFileSync(inputs, 'a');
   const original = await start();
   assert.equal(await lookup(), original);
-  const inputs = join(toy.repository, '.installed');
-  writeFileSync(inputs, 'changed ignored dependency');
+  const tools = new Map(execution.tools);
+  const node = tools.get('node')!;
+  tools.set('node', { ...node, args: [...node.args, '--other'] });
+  assert.equal(await deliveryGreen({ admission, execution: { ...execution, tools } }), null);
+  writeFileSync(inputs, 'b');
   assert.equal(await lookup(), null);
-  rmSync(inputs);
+  writeFileSync(inputs, 'a');
   assert.equal(await lookup(), original);
   for (const difference of [
     { contract: { ...contract, package: 'other' } },

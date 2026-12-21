@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { basename } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { adapter } from './queue-world.ts';
 import type { TestContext } from 'node:test';
 import { project } from '../../src/deliver.ts';
@@ -162,4 +163,18 @@ export async function setup(
       hook = fn;
     },
   };
+}
+
+// Count actual records independently of the lookup and journal pointers.
+export function greenDigests(home: string) {
+  return readdirSync(join(home, '.temrax', 'state', 'verify', 'evidence'), {
+    recursive: true,
+    withFileTypes: true,
+  })
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        readFileSync(join(entry.parentPath, entry.name)).includes('"kind":"green-record"'),
+    )
+    .map((entry) => entry.name);
 }

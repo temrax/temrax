@@ -107,6 +107,10 @@ export const journalFolder = (_candidate: GitRepository, _ref: string, places: V
   places.journal;
 export const openSlots = () => ({});
 export const slotJobRoot = (root: string) => root;
+export function currentReceipts(): never {
+  throw new Error('a server part must never look for a local delivery result');
+}
+
 export function runVerification(): never {
   throw Error('a part entered whole-plan verification');
 }
