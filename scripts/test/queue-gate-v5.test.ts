@@ -81,7 +81,8 @@ test('only merge groups plan and verify, G depends on both jobs', () => {
   assert.deepEqual(Object.keys(document.on).sort(), ['merge_group', 'pull_request']);
   assert.deepEqual(document.permissions, {});
   const jobs = document.jobs as Record<string, Workflow>;
-  assert.deepEqual(Object.keys(jobs), ['plan', 'verify', 'gate']);
+  assert.deepEqual(Object.keys(jobs), ['scope', 'plan', 'verify', 'gate']);
+  assert.equal(Object.values(jobs).filter((job) => job.name === 'queue-gate').length, 1);
   assert.equal(jobs.plan!.if, ON_QUEUE);
   assert.equal(jobs.plan!.needs, undefined);
   assert.equal(
@@ -103,7 +104,7 @@ test('only merge groups plan and verify, G depends on both jobs', () => {
   );
   assert.deepEqual(jobs.verify!.needs, ['plan']);
   assert.deepEqual(jobs.gate!.needs, ['plan', 'verify']);
-  // One runner image for all three, as P's plan names the environment V runs in.
+  // One runner image, as P's plan names the environment V runs in.
   for (const job of Object.values(jobs)) assert.equal(job['runs-on'], 'ubuntu-latest');
   // P hands G the digest of its manifest and V whether it planned.
   assert.deepEqual(jobs.plan!.outputs, {
@@ -819,7 +820,7 @@ test('only the legacy wire sends a label and the commit still has to be on main'
   assert.deepEqual(stale.runs, []);
 });
 
-test('the launcher and all three jobs must propagate failure', async () => {
+test('the launcher and all four jobs must propagate failure', async () => {
   const rejected = (change: (jobs: Workflow) => void) => {
     const doc = workflow();
     change(doc.jobs);
@@ -827,7 +828,7 @@ test('the launcher and all three jobs must propagate failure', async () => {
     assert.ok(checkWorkflow(bytes).reasons.length);
     return bytes;
   };
-  for (const job of ['plan', 'verify', 'gate'])
+  for (const job of ['scope', 'plan', 'verify', 'gate'])
     rejected((jobs) => {
       jobs[job]['continue-on-error'] = true;
     });
