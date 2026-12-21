@@ -11,9 +11,9 @@
 //
 // A ready pull request passes admission, the format and type checks and the tests near its change
 // (scripts/ci/select.ts). The merge group runs the full suite once, on the content that lands: the
-// required queue verifier runs Linux with the format and type checks, CI runs Windows and the secret
-// scan. When the verifier does not run, CI runs everything. scripts/ci/gate.ts holds each plan to
-// that split.
+// required queue verifier runs Linux with the format and type checks, CI runs the secret scan and,
+// where the change can alter their result, Windows and its proof. When the verifier does not run, CI
+// runs its share too. scripts/ci/gate.ts holds each plan to that split.
 //
 // A failed plan writes no output. Every planned job starts only on a successful plan and an
 // explicit `true`, so nothing runs, and `ci-gate` reports the failure red.
@@ -50,7 +50,7 @@ import {
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { versionOnly } from './version.ts';
-import { select, windowsTests, type RepositoryTree } from './select.ts';
+import { affectsWindows, select, windowsTests, type RepositoryTree } from './select.ts';
 import { TIMES_FILE, isSuiteFile, readTimes, testParts, type Platform } from './test-parts.ts';
 
 const MAIN_BRANCH = 'main';
@@ -237,25 +237,15 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         ],
       };
     }
-    case 'schedule': {
-      return {
-        ...base,
-        event: 'schedule',
-        admission: null,
-        jobs: jobsFor(['test-part']),
-        linuxParts: partsFor('linux', sources.tree()),
-        windowsParts: null,
-        typecheck: false,
-        reasons: ['The Linux suite on the lowest Node line, which no merge group runs'],
-      };
-    }
+    case 'schedule':
     case 'workflow_dispatch': {
       // A green ci-gate on a PR branch could satisfy admission without checking the PR.
-      if (input.ref !== MAIN_REF) throw new PlanRefused(`manual runs require ${MAIN_REF}`);
+      if (input.eventName === 'workflow_dispatch' && input.ref !== MAIN_REF)
+        throw new PlanRefused(`manual runs require ${MAIN_REF}`);
       const tree = sources.tree();
       return {
         ...base,
-        event: 'workflow_dispatch',
+        event: input.eventName,
         admission: null,
         jobs: jobsFor(['test-part', ...WINDOWS_JOBS]),
         linuxParts: partsFor('linux', tree),
@@ -296,13 +286,15 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           ],
         };
       }
+      const onWindows =
+        paths === undefined ? 'the change set is unreadable' : affectsWindows(paths, tree);
       const jobs = jobsFor(
-        OBLIGATIONS.filter(
-          (name) =>
-            !verified ||
-            name === 'secrets' ||
-            WINDOWS_JOBS.includes(name) ||
-            (name === 'static' && !queueRunsStatic(configuration)),
+        OBLIGATIONS.filter((name) =>
+          WINDOWS_JOBS.includes(name)
+            ? onWindows !== undefined
+            : !verified ||
+              name === 'secrets' ||
+              (name === 'static' && !queueRunsStatic(configuration)),
         ),
       );
       return {
@@ -311,12 +303,15 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         admission: null,
         jobs,
         linuxParts: verified ? null : partsFor('linux', tree),
-        windowsParts: partsFor('windows', tree),
+        windowsParts: onWindows === undefined ? null : partsFor('windows', tree),
         typecheck: jobs.static,
         reasons: [
           verified
             ? 'The required queue verifier runs the full Linux suite; CI runs what it does not'
-            : 'The queue verifier does not run for this group, so CI runs everything',
+            : 'The queue verifier does not run for this group, so CI runs the full Linux suite',
+          onWindows === undefined
+            ? 'No Windows: no changed path can alter a Windows result'
+            : `Full Windows suite: ${onWindows}`,
         ],
       };
     }

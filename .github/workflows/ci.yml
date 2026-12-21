@@ -43,9 +43,10 @@ concurrency:
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract. A pull request runs `static` and the tests near its change. A merge group runs the full
-# suite once: the required queue verifier takes Linux, format and types, this workflow takes Windows
-# and the secret scan, and everything when the verifier does not run. The nightly run adds the
-# lowest Node line, a manual run repeats both full suites and the Windows proof.
+# suite once: the required queue verifier takes Linux, format and types, this workflow takes the
+# secret scan and, where the change can alter their result, Windows and its proof. It takes Linux
+# and the rest too when the verifier does not run. The nightly run repeats Windows and adds the
+# lowest Node line; a manual run repeats both full suites and the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See
@@ -329,8 +330,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-test-part == 'true' }}
     runs-on: windows-latest
-    # Windows runners vary by half. In a merge group a timeout would cost the whole group.
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
     strategy:

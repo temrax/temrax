@@ -330,7 +330,7 @@ test('the evaluator reads the expression forms of ci.yml as GitHub does', () => 
 // ---- Whole runs ------------------------------------------------------------------------------
 
 const WINDOWS = ['windows-test-part', 'windows-proof'];
-/** What CI runs in a merge group whose Linux tests, format and types the queue verifier runs. */
+/** A product change in a group whose Linux tests, format and types the queue verifier runs. */
 const BESIDE_VERIFIER = ['secrets', ...WINDOWS];
 const PRODUCT = ['packages/toy/src/toy.ts'];
 const WINDOWS_CODE = ['packages/toy/src/windows/job.ts'];
@@ -551,18 +551,24 @@ test('run: a plan output GitHub did not pass on skips its job, and the gate is r
   }
 });
 
-test('run: without the queue verifier a merge group runs every job; a failed one turns the gate red', async () => {
-  for (const scenario of [
-    {},
-    { changes: ['docs/glossary.md'] },
-    { changes: PRODUCT },
+test('run: without the queue verifier a merge group runs its whole share; a failed job turns the gate red', async () => {
+  for (const [scenario, windows] of [
+    [{}, true],
+    [{ changes: PRODUCT }, true],
+    [{ changes: ['docs/glossary.md'] }, false],
     // The verifier is required, but a repair of its wrapper or an unreadable change set skips it.
-    { verified: true, changes: ['scripts/queue-gate/v5/main.ts'] },
-    { verified: true },
-  ]) {
+    [{ verified: true, changes: ['scripts/queue-gate/v5/main.ts'] }, false],
+    [{ verified: true }, true],
+  ] as const) {
     const results = await run({ eventName: 'merge_group', ...scenario });
-    for (const name of [...OBLIGATIONS, 'ci-gate'])
-      assert.equal(results[name], 'success', `${name} ${JSON.stringify(scenario)}`);
+    assert.deepEqual(
+      jobsThatRan(results),
+      ['ci-gate', 'plan', ...OBLIGATIONS]
+        .filter((name) => windows || !WINDOWS.includes(name))
+        .sort(),
+      JSON.stringify(scenario),
+    );
+    assert.equal(results['ci-gate'], 'success');
     assert.equal(results[`static: ${TYPES}`], 'ran');
     assert.equal(results[`test-part: ${GITLEAKS}`], 'ran');
   }
@@ -574,17 +580,23 @@ test('run: without the queue verifier a merge group runs every job; a failed one
   }
 });
 
-test('run: beside the queue verifier a merge group runs Windows and the secret scan, whatever changed', async () => {
-  for (const changes of [PRODUCT, ['docs/glossary.md'], ['mystery.bin'], []]) {
+test('run: beside the queue verifier a merge group runs the secret scan, and Windows unless the change cannot matter there', async () => {
+  for (const [changes, jobs] of [
+    [PRODUCT, BESIDE_VERIFIER],
+    [['mystery.bin'], BESIDE_VERIFIER],
+    [[], BESIDE_VERIFIER],
+    [['docs/glossary.md'], ['secrets']],
+    [['scripts/checked-gh.ts'], ['secrets']],
+  ] as const) {
     const group = { eventName: 'merge_group', verified: true, changes } as const;
     const results = await run(group);
     assert.deepEqual(
       jobsThatRan(results),
-      ['ci-gate', 'plan', ...BESIDE_VERIFIER].sort(),
+      ['ci-gate', 'plan', ...jobs].sort(),
       JSON.stringify(changes),
     );
     assert.equal(results['ci-gate'], 'success');
-    for (const job of BESIDE_VERIFIER)
+    for (const job of jobs)
       assert.equal((await run({ ...group, failing: [job] }))['ci-gate'], 'failure', job);
   }
 });
@@ -971,11 +983,9 @@ test('a dispatch to a PR branch fails the gate before any tests run', async () =
   assert.equal(result['ci-gate'], 'failure');
 });
 
-for (const [eventName, jobs] of [
-  ['schedule', ['test-part']],
-  ['workflow_dispatch', ['test-part', ...WINDOWS]],
-] as const) {
-  test(`${eventName} runs ${jobs.join(', ')} in full`, async () => {
+for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
+  test(`${eventName} runs both full suites and the Windows proof`, async () => {
+    const jobs = ['test-part', ...WINDOWS];
     const full = await run({ eventName });
     assert.deepEqual(jobsThatRan(full), ['ci-gate', 'plan', ...jobs].sort());
     assert.equal(full['ci-gate'], 'success');

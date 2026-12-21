@@ -10,9 +10,10 @@
 //   - pull_request: the head may enter the queue. Format, types and the tests near the change
 //     passed (scripts/ci/select.ts). It says nothing about the rest of the suite.
 //   - merge_group: the full suite passed on the commit that would land, together with the required
-//     queue verifier. CI either leaves Linux to the verifier or runs everything itself.
-//   - schedule: the Linux suite passed on the lowest Node line, which no merge group runs.
-//   - workflow_dispatch: both full suites and the Windows proof passed.
+//     queue verifier. CI either leaves Linux to the verifier or runs it. Windows runs in full or,
+//     where the change cannot alter its result (affectsWindows in scripts/ci/select.ts), not at all.
+//   - schedule and workflow_dispatch: both full suites and the Windows proof passed. The nightly run
+//     takes the lowest Node line, which no ordinary group runs.
 //
 // The gate is red when the planner did not succeed; when its contract is unreadable, names another
 // event or commit, misses an obligation, names an unknown one, leaves out or adds a job against the
@@ -246,12 +247,14 @@ function obligationsOf(contract: Contract): {
     case 'merge_group':
       // The queue verifier checks the release tree of a version change.
       if (contract.versionOnly) return { required: ['static', 'secrets'], optional: [] };
-      // Without the verifier CI owes everything. With it, whatever the verifier does not run.
+      // Without the verifier CI owes its share too. The plan adds Windows where it can matter.
       return contract.jobs['test-part']
-        ? { required: OBLIGATIONS, optional: [] }
-        : { required: ['secrets', ...WINDOWS_JOBS], optional: ['static'] };
+        ? {
+            required: OBLIGATIONS.filter((name) => !WINDOWS_JOBS.includes(name)),
+            optional: WINDOWS_JOBS,
+          }
+        : { required: ['secrets'], optional: ['static', ...WINDOWS_JOBS] };
     case 'schedule':
-      return { required: ['test-part'], optional: [] };
     case 'workflow_dispatch':
       return { required: ['test-part', ...WINDOWS_JOBS], optional: [] };
   }
@@ -278,13 +281,15 @@ function shapeProblem(contract: Contract): string | undefined {
     (name) => jobs[name] && !required.includes(name) && !optional.includes(name),
   );
   if (extra !== undefined) return `the plan adds ${extra}, which this ${event} run does not owe`;
+  if (event === 'merge_group' && jobs['windows-test-part'] !== jobs['windows-proof'])
+    return 'a merge group runs both Windows jobs or neither, and the plan names one';
   return undefined;
 }
 
 const MEANING: Readonly<Record<PlannedEvent, string>> = {
   pull_request: 'the current head may enter the queue; the merge group runs the full suite',
   merge_group: 'every check CI owes passed on the merge group head',
-  schedule: 'the Linux suite passed on the lowest Node line',
+  schedule: 'the full suites passed, Linux on the lowest Node line, and the Windows proof',
   workflow_dispatch: 'the full Linux and Windows suites and the Windows proof passed',
 };
 

@@ -127,17 +127,16 @@ function runPlan(
   }
 }
 
-test('the nightly run and a manual start plan the whole Linux suite, the manual one Windows too', () => {
+test('the nightly run and a manual start plan the same full suites', () => {
   function outputs(event: string) {
     const result = runPlan('ubuntu-latest', event, 'refs/heads/main');
     assert.equal(result.status, 0, result.stdout);
     const lines = result.output.trim().split('\n');
     const contract = JSON.parse(lines.shift()!.slice('contract='.length));
     assert.equal(contract.event, event);
-    assert.ok(lines.includes('test-part=true'));
-    for (const job of ['windows-test-part', 'windows-proof'])
-      assert.ok(lines.includes(`${job}=${event === 'workflow_dispatch'}`), job);
-    return contract.linuxParts;
+    for (const job of ['test-part', 'windows-test-part', 'windows-proof'])
+      assert.ok(lines.includes(`${job}=true`), job);
+    return { ...contract, event: undefined };
   }
   assert.deepEqual(outputs('workflow_dispatch'), outputs('schedule'));
 });

@@ -18,16 +18,16 @@ It runs for every push to main. A failure freezes other merges until the repair 
 
 ## Events
 
-| Event                | CI                                                                       | Required queue workflow                                                  |
-| -------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Draft PR             | Jobs skip                                                                | Check PR scope only                                                      |
-| Ready PR             | Admission, format, types and the tests near the change                   | Check PR scope, source and proposed workflow                             |
-| Ordinary merge group | Full Windows suite and proof, secret scan                                | Plan, run the full Linux suite with format and types and judge the group |
-| Single-user repair   | Everything: Linux on both Node lines, Windows, static, Docker, synthetic | Check the subject and successor without launching the tool under repair  |
-| Version change       | Release checks and secret scan in the group, admission alone on the PR   | Plan, verify and judge the group                                         |
-| Nightly at 04:43 UTC | Full Linux suite on Node 24.12, the line no ordinary group runs          | No group to judge                                                        |
-| Manual run           | Full Linux suite on Node 24.12 and 26, full Windows suite and proof      | No group to judge                                                        |
-| Push to main         | Main audit                                                               | No group to judge                                                        |
+| Event                | CI                                                                           | Required queue workflow                                                  |
+| -------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Draft PR             | Jobs skip                                                                    | Check PR scope only                                                      |
+| Ready PR             | Admission, format, types and the tests near the change                       | Check PR scope, source and proposed workflow                             |
+| Ordinary merge group | Secret scan, full Windows suite and proof where the change can matter there  | Plan, run the full Linux suite with format and types and judge the group |
+| Single-user repair   | The Linux share as well: Linux on both Node lines, static, Docker, synthetic | Check the subject and successor without launching the tool under repair  |
+| Version change       | Release checks and secret scan in the group, admission alone on the PR       | Plan, verify and judge the group                                         |
+| Nightly at 04:43 UTC | Full Linux suite on Node 24.12, full Windows suite and proof                 | No group to judge                                                        |
+| Manual run           | Full Linux suite on Node 24.12 and 26, full Windows suite and proof          | No group to judge                                                        |
+| Push to main         | Main audit                                                                   | No group to judge                                                        |
 
 ## Selection
 
@@ -42,13 +42,19 @@ check. An unreadable diff fails the plan.
 The selection is short on purpose and can miss a test. That test then fails in the merge
 group and the change does not land. Fix the cause on the branch and submit the new head.
 
-A merge group has no selection. The [gate](../../scripts/ci/gate.ts) refuses a group plan
-that leaves out Windows, the proof or the secret scan. The protected base determines
-whether the required [queue verifier](../design/queue-gate.md) covers Linux, format and
-types. Only when both `queue-gate` and `verify` are required does CI leave them to V.
+Apart from a version change every merge group runs the full Linux suite and the secret
+scan. The full Windows suite and the proof run where the change can alter their result. That holds for broad inputs
+such as the lock file and `scripts/ci/`, for every change in a package except its shipped
+Markdown, for code outside the packages that a package or a Windows script reads through
+any number of files, and for every path the selector cannot place. Documents, settings
+and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
+
+The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half
+of the Linux share or with one Windows job alone. The protected base determines whether
+the required [queue verifier](../design/queue-gate.md) covers Linux, format and types. Only when both `queue-gate` and `verify` are required does CI leave them to V.
 The static job returns to CI if the base's `evidence.stack.checks` names no format or type
-check. An unknown change set or a [repair](recovery.md#repairing-the-pin-or-wrapper) gives CI
-the full suite. A single-user change confined to the pin, the required workflow and
+check. An unknown change set gives CI both full suites, a [repair](recovery.md#repairing-the-pin-or-wrapper)
+the full Linux suite. A single-user change confined to the pin, the required workflow and
 the wrapper folder retains CI coverage even when it replaces the repair classifier.
 Missing or failed verification stops an ordinary merge.
 

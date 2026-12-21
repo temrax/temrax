@@ -114,8 +114,8 @@ test('parts: on the real suite and times, balanced parts end before the old shar
   const shard = Array.from({ length: 8 }, (_, at) => sorted.filter((_, i) => i % 8 === at));
   const sharded = Math.max(...shard.map((part) => predictedEnd(part, weight)));
   assert.ok(balanced < sharded, `balanced ${balanced} ms, shard ${sharded} ms`);
-  // The job limit is 15 minutes; setup takes about one, and a slow runner half as long again.
-  assert.ok(balanced < 9 * 60_000, `predicted ${balanced} ms`);
+  // The job limit is 10 minutes; setup takes about one.
+  assert.ok(balanced < 7 * 60_000, `predicted ${balanced} ms`);
 });
 
 test('partition proof: duplicates, missing, foreign and empty parts are refused', () => {

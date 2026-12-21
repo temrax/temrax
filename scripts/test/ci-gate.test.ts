@@ -35,8 +35,12 @@ const REPOSITORY_ID = 1101;
 const AUDIT = { repositoryId: REPOSITORY_ID, stage: 'observing' } as const;
 
 const WINDOWS = ['windows-test-part', 'windows-proof'];
-/** The jobs of a merge group whose Linux tests, format and types the queue verifier runs. */
+/** A product change in a group whose Linux tests, format and types the queue verifier runs. */
 const BESIDE_VERIFIER = ['secrets', ...WINDOWS];
+const NOT_WINDOWS = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
+/** Changes that can alter a Windows result, or that no rule places, and one that cannot. */
+const ON_WINDOWS = [[], ['mystery.bin'], ['pnpm-lock.yaml'], ['packages/toy/src/toy.ts']];
+const TEXT = ['docs/glossary.md'];
 const PRODUCT = ['packages/toy/src/toy.ts'];
 
 const QUEUE_RULES = [
@@ -200,8 +204,8 @@ function gate(needs: Record<string, unknown>, event: string, sha = SHA) {
 
 // ---- Plan ----------------------------------------------------------------------------------
 
-test('plan: a merge group without the queue verifier runs everything here, whatever changed', async () => {
-  for (const changes of [undefined, [], ['mystery.bin'], ['docs/glossary.md'], PRODUCT]) {
+test('plan: a merge group without the queue verifier runs everything here', async () => {
+  for (const changes of [undefined, ...ON_WINDOWS]) {
     const seen = sources({ ...(changes === undefined ? {} : { changes }) });
     const contract = await plan(mergeGroupEvent(), seen);
     assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS], JSON.stringify(changes));
@@ -227,16 +231,25 @@ test('plan: a merge group without the queue verifier runs everything here, whate
   // Even with a base that requires the verifier, an unreadable change set could be a repair.
   const unreadable = await plan(mergeGroupEvent(), sources({ base: baseConfiguration() }));
   assert.deepEqual(requiredJobs(unreadable), [...OBLIGATIONS]);
+  // The full Linux suite stays, whatever changed. Only Windows follows the change.
+  const text = await plan(mergeGroupEvent(), sources({ changes: TEXT }));
+  assert.deepEqual(requiredJobs(text), NOT_WINDOWS);
+  assert.deepEqual(text.linuxParts?.flat().sort(), LINUX_SUITE);
+  assert.deepEqual(gate(needsOf(text), 'merge_group').problems, []);
 });
 
-test('plan: beside the queue verifier a merge group runs all of Windows and the secret scan, nothing twice', async () => {
-  for (const changes of [PRODUCT, ['docs/glossary.md'], ['mystery.bin'], []]) {
+test('plan: beside the queue verifier a merge group runs the secret scan, and all of Windows where it can matter', async () => {
+  for (const changes of ON_WINDOWS) {
     const contract = await plan(mergeGroupEvent(), sources({ changes, base: baseConfiguration() }));
     assert.deepEqual(requiredJobs(contract), BESIDE_VERIFIER, JSON.stringify(changes));
     assert.deepEqual(contract.windowsParts?.flat().sort(), WINDOWS_SUITE);
     assert.equal(contract.linuxParts, null);
     assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
   }
+  const text = await plan(mergeGroupEvent(), sources({ changes: TEXT, base: baseConfiguration() }));
+  assert.deepEqual(requiredJobs(text), ['secrets']);
+  assert.match(text.reasons.join(), /no changed path can alter a Windows result/);
+  assert.deepEqual(gate(needsOf(text), 'merge_group').problems, []);
   // The verifier checks what the protected base names. A check it drops comes back here.
   for (const checks of [[], ['typecheck'], ['format'], ['lint', 'format']]) {
     const contract = await plan(
@@ -432,8 +445,8 @@ test('gate: an unknown or missing obligation, or one below what the event owes, 
     readContract(JSON.stringify(missing)) as string,
     /misses the obligation windows-proof/,
   );
-  // A plan that leaves out one job contradicts the event, even with matching job outputs: with
-  // Linux in CI every job is owed, beside the verifier the secret scan and Windows.
+  // A plan that leaves out one job contradicts the event, even with matching job outputs. With
+  // Linux in CI its whole share is owed, beside the verifier the secret scan. Windows is one piece.
   const beside = await plan(
     mergeGroupEvent(),
     sources({ changes: PRODUCT, base: baseConfiguration() }),
@@ -451,7 +464,10 @@ test('gate: an unknown or missing obligation, or one below what the event owes, 
       };
       const verdict = gate(needsOf(narrowed), 'merge_group');
       assert.equal(verdict.passed, false);
-      assert.match(verdict.problems.join('\n'), new RegExp(`leaves out ${name}`));
+      assert.match(
+        verdict.problems.join('\n'),
+        WINDOWS.includes(name) ? /both Windows jobs or neither/ : new RegExp(`leaves out ${name}`),
+      );
     }
   // Leaving Linux to the verifier takes its Docker and Python tests along: half of it is no plan.
   const half = { ...contract, linuxParts: null, jobs: { ...contract.jobs, 'test-part': false } };
@@ -758,9 +774,11 @@ test('only the protected base can leave Linux to the queue verifier', async () =
       sources({ changes, base: baseConfiguration(base) }),
     );
     assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
-    // Either everything runs here, or exactly what the verifier leaves.
-    const jobs = requiredJobs(contract);
-    assert.deepEqual(jobs, contract.jobs['test-part'] ? [...OBLIGATIONS] : BESIDE_VERIFIER);
+    // Either the whole share runs here, or exactly what the verifier leaves.
+    assert.deepEqual(
+      requiredJobs(contract).filter((name) => !WINDOWS.includes(name)),
+      contract.jobs['test-part'] ? NOT_WINDOWS : ['secrets'],
+    );
     return contract;
   };
   const inCi = async (...input: Parameters<typeof run>) => (await run(...input)).jobs['test-part'];
@@ -778,14 +796,16 @@ test('only the protected base can leave Linux to the queue verifier', async () =
   assert.equal(await inCi(PRODUCT, { queue: 'observing' }), true);
 });
 
-for (const [eventName, owed, lines] of [
-  ['schedule', ['test-part'], ['24.12']],
-  ['workflow_dispatch', ['test-part', ...WINDOWS], ['24.12', '26']],
+for (const [eventName, lines] of [
+  ['schedule', ['24.12']],
+  ['workflow_dispatch', ['24.12', '26']],
 ] as const) {
-  test(`${eventName} runs ${owed.join(', ')} on Node ${lines.join(' and ')} and refuses less`, async () => {
+  test(`${eventName} runs both suites and the proof, Linux on Node ${lines.join(' and ')}, and refuses less`, async () => {
+    const owed = ['test-part', ...WINDOWS];
     const full = await plan({ eventName, sha: SHA, ref: 'refs/heads/main', event: {} }, sources());
     assert.deepEqual(requiredJobs(full), owed);
     assertPartition(full.linuxParts!, LINUX_SUITE);
+    assertPartition(full.windowsParts!, WINDOWS_SUITE);
     assert.deepEqual(JSON.parse(testMatrixOutput(full)).line, lines);
     assert.equal(gate(needsOf(full), eventName).passed, true);
     for (const job of owed) {

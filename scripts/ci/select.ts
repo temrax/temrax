@@ -13,8 +13,14 @@
 //
 // The tests of WHOLE_TREE_TESTS read every tracked file and run for every change.
 //
-// Windows. The package tests run on Linux. A change to code for Windows also runs its selected
-// package tests and the supervision proof there, since those cases skip on Linux.
+// Windows on a pull request. The package tests run on Linux. A change to code for Windows also runs
+// its selected package tests and the supervision proof there, since those cases skip on Linux.
+//
+// Windows in the merge group (affectsWindows). The full Windows suite and the proof run where the
+// change can alter their result: a broad input, a change in a package other than its shipped prose,
+// a path of no known area, and code outside the packages that a package or a Windows script reads,
+// through any number of files. New data read by unchanged tests is left to Linux, which reads the
+// same bytes and runs its full suite in every group.
 //
 // The type check is left out only when every changed path is Markdown, which the compiler does not
 // read.
@@ -54,6 +60,62 @@ const CODE = /\.(?:[cm]?[jt]s|py|cs|c|h|sh|ps1|cmd|bat)$/;
 const SCRIPT = /\.[cm]?[jt]s$/;
 const WINDOWS_CODE =
   /^packages\/.*(?:windows|win32)|^scripts\/(?:ci\/)?(?:windows-|keeper-runtime)/;
+
+const BROAD_FILES = new Set([
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  '.gitattributes',
+  '.github/workflows/ci.yml',
+  'scripts/build-package.ts',
+  'scripts/built-package-hooks.ts',
+]);
+const BROAD_FOLDERS = ['scripts/ci/', '.githooks/'];
+
+/** Known areas outside the packages whose readers are found by search. */
+const SEARCHED_FOLDERS = [
+  'docs/',
+  'scripts/',
+  'test/',
+  '.github/',
+  '.claude/',
+  '.codex/',
+  '.agents/',
+];
+const SEARCHED_ROOT_FILES = new Set([
+  'AGENTS.md',
+  'CHANGELOG.md',
+  'CONTRIBUTING.md',
+  'LICENSE',
+  'NOTICE',
+  'README.md',
+  'SECURITY.md',
+  'temrax.config.json',
+  'temrax.pin.json',
+  '.editorconfig',
+  '.gitignore',
+  '.prettierignore',
+  '.prettierrc.json',
+]);
+
+function isBroad(path: string): boolean {
+  const name = posix.basename(path);
+  return (
+    name === 'package.json' ||
+    /^tsconfig.*\.json$/.test(name) ||
+    BROAD_FILES.has(path) ||
+    BROAD_FOLDERS.some((folder) => path.startsWith(folder))
+  );
+}
+
+function isShippedProse(path: string): boolean {
+  return /^packages\/[^/]+\/[^/]+\.md$/.test(path);
+}
+
+function isSearchedArea(path: string): boolean {
+  return (
+    SEARCHED_ROOT_FILES.has(path) || SEARCHED_FOLDERS.some((folder) => path.startsWith(folder))
+  );
+}
 
 /** A path a file names; a folder reads the data below it. */
 interface Reference {
@@ -145,11 +207,11 @@ class Readers {
   private readonly exact = new Map<string, Set<string>>();
   private readonly below = new Map<string, Set<string>>();
 
-  constructor(tree: RepositoryTree) {
+  constructor(tree: RepositoryTree, prepare = (text: string) => text) {
     const imports = packageImports(tree);
     for (const file of tree.files) {
       if (!SCRIPT.test(file)) continue;
-      const text = tree.read(file);
+      const text = prepare(tree.read(file));
       for (const { path, folder } of referencesOf(file, text)) {
         add(this.exact, path, file);
         if (folder) add(this.below, path, file);
@@ -161,9 +223,9 @@ class Readers {
     }
   }
 
-  of(path: string): Set<string> {
+  of(path: string, throughFolders = !CODE.test(path)): Set<string> {
     const readers = new Set(this.exact.get(path));
-    if (!CODE.test(path))
+    if (throughFolders)
       for (let at = posix.dirname(path); at !== '.'; at = posix.dirname(at))
         for (const file of this.below.get(at) ?? []) readers.add(file);
     readers.delete(path);
@@ -202,6 +264,37 @@ export function select(changes: readonly string[], tree: RepositoryTree): Select
     windows: changes.some((path) => CODE.test(path) && WINDOWS_CODE.test(path)),
     typecheck: !changes.every((path) => posix.extname(path) === '.md'),
   };
+}
+
+/**
+ * Why a change can alter a result of the Windows jobs, or undefined when it cannot. A path it cannot
+ * place counts as able to. Unlike the tests of a pull request nothing runs after this decision, so
+ * the search has no step limit and follows folder words to code too.
+ */
+export function affectsWindows(
+  changes: readonly string[],
+  tree: RepositoryTree,
+): string | undefined {
+  if (changes.length === 0) return 'the change set is empty';
+  // A comment that names a file does not read it.
+  const readers = new Readers(tree, (text) => text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, ''));
+  for (const change of changes) {
+    if (WINDOWS_CODE.test(change) || isBroad(change)) return change;
+    if (packageOf(change) === undefined ? !isSearchedArea(change) : !isShippedProse(change))
+      return change;
+    if (!CODE.test(change)) continue;
+    const reached = new Set([change]);
+    for (const file of reached)
+      // A folder word such as `test/` in another file names test patterns, not imports.
+      for (const reader of readers.of(file, !isRunnableTest(file))) {
+        // What a broad file reads has a rule of its own above.
+        if (isBroad(reader)) continue;
+        if (packageOf(reader) !== undefined || WINDOWS_CODE.test(reader))
+          return `${change}, read by ${reader}`;
+        reached.add(reader);
+      }
+  }
+  return undefined;
 }
 
 /** The selected tests that also run on Windows: package tests. */

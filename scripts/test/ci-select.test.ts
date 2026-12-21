@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { needsGitleaks } from '../ci/gate.ts';
 import {
   WHOLE_TREE_TESTS,
+  affectsWindows,
   referencesOf,
   select,
   windowsTests,
@@ -37,7 +38,15 @@ const FILES: Readonly<Record<string, string>> = {
   'scripts/test/guard.test.ts': "import { guard } from '../guard.ts';\n",
   'scripts/test/hooks-config.test.ts': "read(path.join(ROOT, '.codex', 'hooks.json'));\n",
   'scripts/test/patterns.test.ts': "const patterns = ['test/*.test.mjs', 'scripts/'];\n",
-  'scripts/windows-proof/run.ts': 'prove();\n',
+  // The proof imports a helper; it names the reporter in a comment only.
+  'scripts/windows-proof/run.ts':
+    "// Reported by scripts/report.ts.\nimport { wait } from '../wait.ts';\n",
+  'scripts/wait.ts': "import { clock } from './clock.ts';\n",
+  'scripts/clock.ts': 'export const clock = 1;\n',
+  'scripts/report.ts': "read('docs/notes.md');\n",
+  // A script that product code imports.
+  'scripts/rules.ts': 'export const rules = [];\n',
+  'packages/near/src/rules.ts': "import(new URL('../../../scripts/rules.ts', import.meta.url));\n",
   // Two packages: near imports toy.
   'packages/toy/package.json': '{"name":"@temrax/toy","exports":{".":"./src/index.ts"}}\n',
   'packages/toy/src/toy.ts': 'export const toy = 1;\n',
@@ -141,6 +150,42 @@ test('rules: a change to code for Windows takes its package tests there too, any
     'scripts/ci/plan.ts',
   ])
     assert.deepEqual(windows(other), [false, []], other);
+});
+
+test('rules: a merge group leaves Windows out only for a change that cannot alter a result there', () => {
+  for (const [change, reason] of [
+    // Broad inputs, product code and tests, the code Windows runs, and paths no rule places.
+    ['pnpm-lock.yaml', 'pnpm-lock.yaml'],
+    ['packages/toy/package.json', 'packages/toy/package.json'],
+    ['.github/workflows/ci.yml', '.github/workflows/ci.yml'],
+    ['scripts/ci/plan.ts', 'scripts/ci/plan.ts'],
+    ['packages/toy/src/toy.ts', 'packages/toy/src/toy.ts'],
+    ['packages/toy/test/toy.test.ts', 'packages/toy/test/toy.test.ts'],
+    ['packages/toy/src/prompt.md', 'packages/toy/src/prompt.md'],
+    ['scripts/windows-proof/run.ts', 'scripts/windows-proof/run.ts'],
+    ['scripts/keeper-runtime.ts', 'scripts/keeper-runtime.ts'],
+    ['mystery.bin', 'mystery.bin'],
+    ['new-area/readme.md', 'new-area/readme.md'],
+    // Code outside the packages that a Windows script or a package reads, however far away.
+    ['scripts/clock.ts', 'scripts/clock.ts, read by scripts/windows-proof/run.ts'],
+    ['scripts/rules.ts', 'scripts/rules.ts, read by packages/near/src/rules.ts'],
+  ] as const) {
+    assert.equal(affectsWindows([change], TOY), reason);
+    assert.equal(affectsWindows(['docs/notes.md', change], TOY), reason);
+  }
+  assert.equal(affectsWindows([], TOY), 'the change set is empty');
+  for (const change of [
+    'docs/notes.md',
+    'AGENTS.md',
+    'temrax.pin.json',
+    'packages/toy/README.md',
+    'test/glossary.test.mjs',
+    'scripts/guard.ts',
+    'scripts/test/guard.test.ts',
+    // The proof names it in a comment, which reads nothing.
+    'scripts/report.ts',
+  ])
+    assert.equal(affectsWindows([change], TOY), undefined, change);
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {
