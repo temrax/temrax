@@ -229,6 +229,8 @@ async function cachedRun(
     readonly groups?: readonly AdapterGroup[];
     /** Runs after a test step's end is recorded, before the next command. */
     readonly between?: (cache: string) => void;
+    /** The commands by member, instead of one passing command each. */
+    readonly commands?: Readonly<Record<string, Script | readonly Script[]>>;
   } = {},
 ) {
   const w = await executionWorld(t, {
@@ -249,13 +251,14 @@ async function cachedRun(
   const installed = join(toy.repository, '.installed');
   writeFileSync(cache, 'start');
   writeFileSync(installed, 'a');
+  const commands = { ...passing(), ...options.commands };
   const scripts = Object.fromEntries(
-    Object.entries(passing()).map(([member, script]): [string, Script] => [
+    Object.entries(commands).map(([member, script]): [string, Script[]] => [
       member,
-      (call, folder) => {
+      [script].flat().map((command) => (call, folder) => {
         change(cache, call.index);
-        return script(call, folder);
-      },
+        return command(call, folder);
+      }),
     ]),
   );
   const adapter = toyAdapter(w.reports, () => {
@@ -279,7 +282,7 @@ async function cachedRun(
     return inputs?.before === inputs?.after ? [] : [dispatch.sequence];
   });
   const starts = w.witnessed.length;
-  assert.equal(starts, plan.steps.length);
+  assert.equal(starts, index.length);
   return {
     green: result.green,
     cache,
@@ -312,22 +315,38 @@ test('with several steps the first command may rewrite an ignored cache', async 
   assert.equal(await run.lookup(), run.green);
 });
 
-test('a change between two steps prevents reuse although the last command undoes it', async (t) => {
-  let outside = false;
-  const run = await cachedRun(
-    t,
-    (cache) => {
-      if (outside) writeFileSync(cache, 'start');
-    },
+for (const [undoing, commands] of [
+  ['the last command', {}],
+  [
+    'a failed attempt before its retry',
     {
-      between(cache) {
-        if (!outside) writeFileSync(cache, 'outside');
-        outside = true;
-      },
+      beta: [
+        ends(1, toyReport({ passed: 2, failed: 1 })),
+        ends(0, toyReport({ passed: 3, failed: 0 })),
+      ],
+    },
+  ],
+] as const)
+  test(
+    'a change between two steps prevents reuse although ' + undoing + ' undoes it',
+    async (t) => {
+      let outside = false;
+      const run = await cachedRun(
+        t,
+        (cache) => {
+          if (outside) writeFileSync(cache, 'start');
+        },
+        {
+          commands,
+          between(cache) {
+            if (!outside) writeFileSync(cache, 'outside');
+            outside = true;
+          },
+        },
+      );
+      assert.equal(run.moved.length, 1);
+      assert.ok(run.moved[0]! > 1);
+      assert.equal(readFileSync(run.cache, 'utf8'), 'start');
+      assert.equal(await run.lookup(), null);
     },
   );
-  assert.equal(run.moved.length, 1);
-  assert.ok(run.moved[0]! > 1);
-  assert.equal(readFileSync(run.cache, 'utf8'), 'start');
-  assert.equal(await run.lookup(), null);
-});

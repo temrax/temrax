@@ -679,9 +679,10 @@ same common Git directory and approval ref. `deliveryGreen` compares the current
 contract digest, profile and complete base plan. It admits the current obligations against
 the recorded inventory. Each original dispatch must still have a recorded completion and
 matching tools, host, policy and outputs. The current inputs, including ignored files, must
-equal those recorded right after its command. Only the run's first dispatch may have moved
-its inputs, for example by rewriting a test runner's ignored cache. If a later one did, the
-records cannot show that nothing changed between two steps, and there is no match. A later
+equal those recorded right after every command of the run, a failed attempt before a retry
+included. Only the run's first dispatch may have moved its inputs, for example by rewriting
+a test runner's ignored cache. If a later one did, the records cannot show that nothing
+changed between two steps, and there is no match. A later
 overlapping failure or an incomplete proof also prevents reuse. A match returns the original
 digest without writing a new run. A miss requires fresh verification. This lookup grants no
 step reuse. The server does its own work.
