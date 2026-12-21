@@ -489,10 +489,15 @@ test('only another successful fresh step inside the same authority repeats a che
   counts.step(false, 'different', { ...step, record: sha('changed') });
   assert.equal(counts.report().checksAtSameKey, 0);
   counts.step(false, 'same', { ...step, run: sha('new'), record: sha('new') });
-  assert.deepEqual(counts.report().checkCoverage.verifySteps, {
-    comparable: 4,
-    unavailable: 0,
-    repeated: 1,
+  // A missing run read twice leaves one gap. A known repeat still counts without a review.
+  counts.missingStep(sha('missing'));
+  counts.missingStep(sha('missing'));
+  assert.deepEqual(counts.report(), {
+    checksAtSameKey: 1,
+    checkCoverage: {
+      reviewJobs: { comparable: 0, unavailable: 0, repeated: null },
+      verifySteps: { comparable: 4, unavailable: 1, repeated: 1 },
+    },
   });
 });
 
