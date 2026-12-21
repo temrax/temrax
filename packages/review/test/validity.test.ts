@@ -42,12 +42,8 @@ test('the candidate changed after the verdict: stale, the same role reviews what
     reasons: [{ code: 'head_changed', paths: [alpha, beta] }],
     delta: { role, paths: [alpha, beta] },
   });
-  // A head that moved without a file change still needs a verdict bound to it.
-  assert.deepEqual(verdictValidity(verdict, now({ head: otherHead })), {
-    status: 'stale',
-    reasons: [{ code: 'head_changed', paths: [] }],
-    delta: { role, paths: [] },
-  });
+  // The reconstructed verdict has no delta after a change of commit identity alone.
+  assert.deepEqual(verdictValidity(verdict, now({ head: otherHead })), { status: 'effective' });
   // Head changes reported for an unchanged head decide nothing.
   assert.deepEqual(verdictValidity(verdict, now({ headChanges: [alpha] })), {
     status: 'effective',

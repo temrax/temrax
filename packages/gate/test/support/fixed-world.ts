@@ -1,3 +1,4 @@
+import { fixtureViews } from './review-views.ts';
 // A gate world whose commits carry fixed author and committer dates, so the same world gives the
 // same commit IDs, and with them the same decision record, on every run and host. It holds what the
 // composition test's world holds: the base files, the standard configuration, a head that changes
@@ -92,7 +93,7 @@ export async function fixedWorld(): Promise<{
     contract,
     green: null,
     verification: null,
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: fixtureViews(repository.git, reviewView),
   };
   return { repository, input, remove: () => rmSync(folder, { recursive: true, force: true }) };
 }

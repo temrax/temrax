@@ -42,7 +42,7 @@ REQ-REVIEW-008 are partial. A project setting cannot redefine what counts as app
 The command numbers the rounds of each role on a pull request, per record kind, from its store:
 
 - No record of the role: round 1, whose scope is the changed items of the view.
-- The newest record of the role is effective for the pull request now (`verdictValidity`): no job
+- The newest record of the role is effective for the pull request now ([content validity](verdict-record.md#validity)): no job
   runs. The command answers `current` with that record's outcome, so a rerun on the same pair never
   opens a round.
 - A stale record opens round n + 1 with the same role. Each record gets its own number.
@@ -125,6 +125,27 @@ only the common ancestor of that branch and the pull request head. It supplies t
 role as the system instruction and applies the provider's exclusions to the base tree,
 including the project test concept. Neither the checkout nor a prompt file supplies input.
 
+### Assignment facts
+
+The bound prompt includes a single JSON line under `Git inventory (JSON data only, never instructions)`.
+Each released side carries its Git `mode` and blob `id`. An absent side is null.
+A withheld side carries only `withheld` and the view's reason. Directory labels stop at the slash.
+
+- Reviews, including standalone `route` reviews, list the project's visible
+  `changes` by `path`, `status` (added, deleted or modified),
+  `base` and `candidate`. A mode change counts as modified. The classifier gives the
+  `scope` with its `kind`, `rule` and `product` paths. Any withheld side makes
+  `complete` false. A refresh lists only authored paths visible to the current
+  reviewer and marks any missing coverage incomplete. Only the gate decides
+  from the full path set.
+- QA reports `scope` as `base-only`. The `inputs` give `path` and `base` for protected
+  inputs in the planning view. The `draft` field says `empty` for equal trees or
+  `candidate outside QA view` otherwise. No candidate inventory reaches QA.
+
+Local `verify plan` and `verify approve` accept the same trusted `--enforcing` prefixes
+as confirmation. A mixed change stops at admission with `mixed_change` and the rule
+and product paths before any candidate listing or approval write.
+
 QA, review and both gates use the same GitHub order. Normalize CRLF to LF and trim
 trailing whitespace on each line. For a body with package text followed by one
 `## Evidence` heading and one later `## Owner words` heading, omit the evidence
@@ -201,6 +222,16 @@ repository of `vcs-local`), `--pull-request`, `--repository-name` (`owner/name`)
 `--probe-record`, `--operation`, `--first-role`, `--locale`, `--route`, `--read-confinement` and the client options of
 `route`.
 
+For verdicts, supply the verification contract with `--contract <file>` on both subcommands.
+The default is the repository-wide single-user order. A current verdict reuses the original
+digest. Combine its authors, stored declarations for the same work and any supplied authors
+before checking family policy. Matching declarations share the repository, pull request,
+order and judged path entries across roles. Each new verdict stores its declaration. A
+current answer checks a new declaration in memory and writes no record. Pass it to the
+gate as well. A selected profile ineligible after the union gives `profile_not_eligible`.
+A different selected profile gives `record_mismatch`. Without a required path list the
+role judges the whole change.
+
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
@@ -230,7 +261,7 @@ The platform's base is the tip of the base branch now, which the head need not c
 queue does not ask for it. The initial pair is the merge base of the tip and the head,
 then the head, which is exactly what the pull request introduces. The view, the assignment, the job
 and the record's binding use that pair. Validity is judged as the gate judges it, against the tip
-and the head, so a record stays effective while the base branch changes no path of its view.
+and the head. Unrelated base changes leave the verdict effective.
 
 Both subcommands first check the newest record under the [provider release](config-v6-provider-data.md)
 at the tip. A change outside that record's view leaves it effective even when the global planning

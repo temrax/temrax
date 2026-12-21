@@ -1,3 +1,4 @@
+import { fixtureViews } from './support/review-views.ts';
 // A record whose validity the composition cannot compute stays `validity_unknown` and blocks; the
 // answer also names why, in closed fields only: the record, its pair, the step that failed (the view
 // of the pair, or the changes from its base or head to the subject's), and the failure's cause,
@@ -30,7 +31,7 @@ async function world(t: TestContext) {
     contract,
     green: null,
     verification: null,
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: fixtureViews(repository.git, reviewView),
   };
   const verdicts = gitGovernanceStore(repository.git, 'verdict');
   const add = async (fields: VerdictOptions = {}) =>
@@ -163,25 +164,26 @@ test("an output the supervisor confirmed incomplete keeps its own class on the g
   );
 });
 
-test("a record whose base Git cannot read names the step of its changes and verify's code", async (t) => {
+test('a missing legacy base prevents reconstruction of the recorded view', async (t) => {
   const { input, add } = await world(t);
   const unknownBase = 'f'.repeat(40);
   const digest = await add({ base: unknownBase, job: 'job-base' });
   const answer = decided(await judgeGate(input));
   assert.deepEqual(unknownRoles(answer), [['review', digest]]);
   const [entry] = answer.unknownValidity ?? [];
-  assert.equal(entry?.step, 'base_changes');
+  assert.equal(entry?.step, 'view');
   assert.equal(entry?.base, unknownBase);
-  assert.equal(entry?.cause, 'git_failed');
-  assert.ok(['git_failed', 'other'].includes(entry?.class ?? ''), entry?.class);
+  assert.equal(entry?.cause, 'unknown');
+  assert.deepEqual(answer.decision.inputs.verdicts, []);
 });
 
-test('a record of the head side that Git cannot read names its own step', async (t) => {
+test('a missing legacy head prevents reconstruction of the recorded view', async (t) => {
   const { input, add } = await world(t);
   const unknownHead = 'e'.repeat(40);
   const digest = await add({ head: unknownHead, job: 'job-head' });
   const answer = decided(await judgeGate(input));
   assert.deepEqual(unknownRoles(answer), [['review', digest]]);
-  assert.equal(answer.unknownValidity?.[0]?.step, 'head_changes');
-  assert.equal(answer.unknownValidity?.[0]?.cause, 'git_failed');
+  assert.equal(answer.unknownValidity?.[0]?.step, 'view');
+  assert.equal(answer.unknownValidity?.[0]?.head, unknownHead);
+  assert.deepEqual(answer.decision.inputs.verdicts, []);
 });

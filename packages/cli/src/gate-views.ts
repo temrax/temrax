@@ -30,7 +30,7 @@ export function recordViews(
         helper: null,
       });
     const view = await read(pair, releasedSecurity(config.security, answer.release), config);
-    return { sha256: view.sha256, paths: releasedPaths(view) };
+    return { sha256: view.sha256, paths: releasedPaths(view), review: view };
   };
 }
 

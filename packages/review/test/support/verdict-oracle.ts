@@ -3,6 +3,7 @@
 // docs/design/review-assignment.md that the writer passes through. It predicts the answers of
 // `verdictValidity`, `writeVerdict` and `readVerdicts` from plain scenario data and calls none of
 // the functions under test.
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { Switch } from '@temrax/router';
 import type { Result } from '@temrax/schema';
@@ -49,7 +50,7 @@ export function isFinishedReview(result: Result): result is FinishedReview {
 export function expectValidity(verdict: Verdict, current: CurrentReview): Validity {
   const { binding } = verdict;
   const reasons: StaleCause[] = [];
-  if (current.head !== binding.head)
+  if (current.headChanges.length && current.head !== binding.head)
     reasons.push({ code: 'head_changed', paths: sortedUnique(current.headChanges) });
   if (current.view.sha256 !== binding.view.sha256) {
     const before = new Set(binding.view.paths);
@@ -153,7 +154,15 @@ export function expectedRecord(
   if (!isFinishedReview(result)) throw new Error('the oracle builds records of finished reviews');
   const { assigned, request, chain } = input;
   return {
-    schemaVersion: 1,
+    schemaVersion: 4,
+    contentKey: {
+      ...input.content,
+      profile: createHash('sha256')
+        .update(JSON.stringify([used.id, used.provider, used.family, used.model, used.effort]))
+        .digest('hex'),
+    },
+    toolRevision: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+      .version,
     kind: 'verdict',
     binding: {
       repository: input.repository,
@@ -430,4 +439,31 @@ export function expectRead(store: StoreFacts, query: ReviewedPullRequest): Expec
       left.record.binding.assignment.round - right.record.binding.assignment.round,
   );
   return { status: 'read', verdicts };
+}
+
+// Expected credit by change and assignment, derived from the order. No key
+// construction or digest comparison. Columns are path list, whole repository, risk.
+export const creditByChange = [
+  ['unchanged', true, true, true],
+  ['rename', false, false, false],
+  ['executable', false, false, false],
+  ['candidate', false, false, false],
+  ['base', false, false, false],
+  ['withheld', false, false, false],
+  ['direct import', false, false, false],
+  ['rules', false, false, false],
+  ['scope', false, false, false],
+  ['criteria', false, false, false],
+  ['profile', false, false, false],
+  ['label', true, true, true],
+  ['documentation', true, false, false],
+  ['test', true, false, false],
+  ['neighbour', true, true, true],
+] as const;
+export function expectedCredit(
+  row: (typeof creditByChange)[number],
+  column: 1 | 2 | 3,
+  readable: boolean,
+) {
+  return readable ? (row[column] ? 'effective' : 'stale') : 'unknown';
 }

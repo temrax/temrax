@@ -44,3 +44,18 @@ test('a view failure stays with its operation and provider across verdicts and r
   }
   assert.deepEqual(calls, ['openai review', 'anthropic qa', 'anthropic review', 'anthropic role']);
 });
+
+test('role results still report the failing side when Git cannot read changes', async () => {
+  for (const side of ['base', 'head'] as const) {
+    const record = roleResult();
+    const failed = await recordValidity(record, subject, {
+      viewOf: async () => reviewView,
+      changes: async (from) => {
+        if (from === record.binding[side]) throw new Error('unavailable');
+        return [];
+      },
+    });
+    assert.equal(failed.status, 'unknown');
+    assert.equal(failed.step, side + '_changes');
+  }
+});

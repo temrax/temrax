@@ -67,6 +67,28 @@ function expectAll(kind: Kind, cases: readonly [string, (record: Json) => void, 
     assert.equal(outcome(variant(kind, change), kind), expected, `${kind}: ${label}`);
 }
 
+test('a version 4 verdict requires a canonical, unambiguous content key', () => {
+  const hex = 'a'.repeat(64);
+  const unit = { path: 'a.ts', base: null, candidate: hex };
+  const key = { judged: [unit], imports: [], order: hex, profile: hex, rules: hex };
+  const record = { ...example('verdict'), schemaVersion: 4, toolRevision: '1.0.0', team: null };
+  assert.equal(outcome({ ...record, contentKey: key }, 'verdict'), 'accept');
+  assert.equal(outcome(record, 'verdict'), 'invalid_document');
+  for (const fields of [
+    { profile: 'bad' },
+    { extra: true },
+    { judged: [unit, unit] },
+    { imports: [unit] },
+    { judged: [{ ...unit, candidate: null }] },
+    { judged: [{ ...unit, path: 'b.ts' }, unit] },
+  ]) {
+    assert.equal(
+      outcome({ ...record, contentKey: { ...key, ...fields } }, 'verdict'),
+      'invalid_document',
+    );
+  }
+});
+
 test('claim 8: each kind reads its example and refuses an unknown version beside it', () => {
   assert.deepEqual(governanceRecordKinds, [
     'verdict',
@@ -79,7 +101,7 @@ test('claim 8: each kind reads its example and refuses an unknown version beside
     const record = example(kind);
     assert.deepEqual(parseGovernanceRecord(json(record), kind), record, kind);
     const next = {
-      verdict: 4,
+      verdict: 5,
       'role-result': 4,
       acceptance: 3,
       'gate-decision': 2,
