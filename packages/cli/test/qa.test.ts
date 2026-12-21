@@ -29,6 +29,7 @@ async function setup(
   budget?: 'warn' | 'default' | 'stop',
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
   inventory = false,
+  omissions = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -38,6 +39,7 @@ async function setup(
     ...template,
     schemaVersion: budget ? 9 : 8,
     security: {
+      ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
       providerData: template.security.providerData.map((rule) =>
         rule.provider === 'openai' && reviewer ? { ...rule, ...reviewer } : rule,
       ),
@@ -65,6 +67,9 @@ async function setup(
       '.gitignore': '.temrax/*\n!.temrax/test-concept.md\n',
       'src/a.ts': 'BASE-A',
       'docs/note.md': 'BASE-N',
+      ...(omissions
+        ? { 'src/hidden.ts': 'OMITTED-FILE', 'src/private/child.ts': 'OMITTED-CHILD' }
+        : {}),
       ...(inventory ? { 'src/mode.ts': 'same', 'src/removed.ts': 'gone' } : {}),
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
@@ -281,6 +286,41 @@ test(
     assert.notEqual(w.row.head, w.row.base);
     await w.finish();
     assert.equal(facts(w.calls()[0]!.input).draft, 'empty');
+  },
+);
+
+test(
+  'QA reports omitted protected inputs at the client without their modes, IDs or children',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t, false, 2, ['src/'], undefined, undefined, false, true);
+    await w.finish();
+    const [plan] = await w.records();
+    assert.deepEqual(
+      plan!.binding.omissions.filter((o) => o.item.startsWith('base:src/')),
+      [
+        { item: 'base:src/hidden.ts', reason: 'excluded' },
+        { item: 'base:src/private/', reason: 'excluded' },
+      ],
+    );
+    assert.equal(w.calls().length, 1);
+    const call = w.calls()[0]!;
+    const id = (path: string) => w.local('rev-parse', w.row.base + ':src/' + path);
+    assert.deepEqual(facts(call.input).inputs, [
+      { path: 'src/a.ts', base: { mode: '100644', id: id('a.ts') } },
+      { path: 'src/hidden.ts', base: { withheld: 'excluded' } },
+      { path: 'src/private/', base: { withheld: 'excluded' } },
+    ]);
+    const sent = [call.input, ...call.args, readFileSync(w.capture, 'utf8')].join('\n');
+    for (const hidden of [
+      id('hidden.ts'),
+      id('private/child.ts'),
+      id('private'),
+      'child.ts',
+      'OMITTED-FILE',
+      'OMITTED-CHILD',
+    ])
+      assert.ok(!sent.includes(hidden), hidden);
   },
 );
 

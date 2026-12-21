@@ -138,6 +138,28 @@ test('withheld is distinct from absent, including excluded folders and hidden na
     assert.ok(!text.includes(value), value);
 });
 
+test('a restricted review makes no statement about an unselected package', async () => {
+  const objects = memoryObjects();
+  const path = 'packages/one/src/a.ts',
+    outside = 'packages/two/src/b.ts';
+  const base = objects.commit({ [path]: 'old', [outside]: 'other' });
+  const candidate = objects.commit({ [path]: 'new', [outside]: 'other' });
+  const view = await buildView({ objects, base, candidate, security });
+  for (const side of [view.files.base, view.files.candidate])
+    assert.deepEqual(
+      side.map((file) => file.path),
+      [path],
+    );
+  const result = reviewFacts(view, config, []);
+  assert.deepEqual(result, {
+    scope: { kind: 'none', rule: [], product: [] },
+    complete: true,
+    changes: [{ path, status: 'modified', base: blob('old'), candidate: blob('new') }],
+  });
+  const text = factsBlock(result);
+  for (const hidden of [outside, blob('other').id, 'unchanged']) assert.ok(!text.includes(hidden));
+});
+
 test('QA exposes only protected base entries and the labels of omissions', async () => {
   const objects = memoryObjects();
   const base = objects.commit({
