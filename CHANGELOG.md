@@ -19,7 +19,8 @@ up with 0.10.x needs no configuration change.
 
 ### Packages
 
-All 25 packages move together on 2026-12-22.
+All 25 packages move together on 2026-12-22. The price catalog adds two current Claude models,
+whose calls had an unknown cost until now.
 
 ### Guarantees
 
@@ -28,8 +29,10 @@ A delivery merges only when the required evidence matches the exact commit and p
 
 A passing run is reused only while its tree, contract, plan, inputs, tools and environment still
 match. The current inputs are now compared with those recorded right after the command, so a test
-runner that rewrites its own ignored cache no longer forces a second run. In a plan with several
-steps, only the first may have moved its inputs (mechanics).
+runner that rewrites its own ignored cache no longer forces a second run. What a test step wrote
+into its private report folder counts by its stored records, so the second report of the Vitest
+step no longer forces one either. In a plan with several steps, only the first may have moved its
+inputs (mechanics).
 
 A required review meets the family policy that the protected base sets for its role. Under
 `other-family` the reviewer's family differs from every author's. In the explicit single-family mode
