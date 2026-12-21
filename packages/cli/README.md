@@ -331,6 +331,9 @@ temrax review run --repository <bare repository> --pull-request <n>
              and the client options of `route`
 ```
 
+For one user, `temrax deliver` checks required reviews. Use `temrax review run` for a missing
+review role only if delivery reports `assignment_missing`. Then retry delivery.
+
 The review of one role on one pull request
 ([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
 local VCS adapter (`vcs-local`): it holds the pull request, its commits and the records. Base and
