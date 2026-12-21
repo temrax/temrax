@@ -127,8 +127,16 @@ export async function readPull(
     const vcs = await openVcs(host, chosen, records, name);
     return { vcs, ...(await vcs.readTarget(number)) };
   } catch (error) {
-    if (error instanceof AdapterRefusal)
-      throw new CliRefusal('vcs_refused', `the pull request could not be read: ${error.reason}`);
+    if (error instanceof AdapterRefusal) {
+      const hint =
+        chosen.vcs === 'local' && error.reason === 'invalid_repository'
+          ? '. The local adapter needs a bare repository. For a GitHub checkout, pass --vcs github --gh <absolute-path-to-gh>.'
+          : '';
+      throw new CliRefusal(
+        'vcs_refused',
+        `the pull request could not be read: ${error.reason}${hint}`,
+      );
+    }
     if (error instanceof PlatformUnavailable)
       throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
     throw error;

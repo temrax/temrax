@@ -255,6 +255,7 @@ for (const [index, digest] of [
   'ad1e967676fe6d039811bd0606b09271a769e2f1580fe64b3c8f27691b0fe778',
   'c3116cc3650c0b8defc07e3d35d2b92cc56dd159768fd6f48616bb1c82a64741',
   'fc53450893235a8b949d923dd34beaeb629bb61d58035f40328b2c8ea5ddc644',
+  'f6a7281aedd24923c56758d9c060bd3e4fcb17c1ad5ad4af3f22a49b0c5555c3',
 ].entries()) {
   test('setup preserves previous layout ' + index + ' but refuses an edit', async (t) => {
     const p = project(t);
