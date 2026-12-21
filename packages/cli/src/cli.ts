@@ -46,7 +46,7 @@ const HELP = {
   verify:
     'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
-    'temrax review <status|run> --repository <dir> --pull-request <n> --repository-name <owner/name> --role <role> [options]\nInspect a review or run it with --authors <file> --prompt-file <file> --result <new file>.',
+    'temrax review <status|run|authorize> --repository <dir> --pull-request <n> --repository-name <owner/name> --role <role> [options]\nInspect a review, authorize one extra delta check at the terminal, or run it with --authors <file> --prompt-file <file> --result <new file>.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
@@ -67,7 +67,7 @@ export const USAGE = [
   '           hook --client claude-code reads one time marker from standard input',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
-  '  review   status and run: the round of a role on a pull request, its record and report',
+  '  review   inspect or run a review and authorize a single extra check',
   '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces;',
   '           choose the contract and check the records to publish',
   "  host     mark this host personal for named providers' subscriptions, or unmark it",

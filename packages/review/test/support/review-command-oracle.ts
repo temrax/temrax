@@ -163,8 +163,11 @@ export interface ViewItemFacts {
 }
 
 export interface PlanFacts {
+  /** Newest record for this role and kind on this pull request. */
   readonly newest: NewestFacts | null;
   readonly view: ViewItemFacts;
+  /** First assessment plus changes to judged entries across linked history, including proposed work. */
+  readonly units: number;
   /** `review.rounds`. */
   readonly rounds: number;
   /** `review.shortCheck`. */
@@ -204,39 +207,30 @@ export function viewItemsOfPaths(paths: readonly string[], view: ViewItemFacts):
 }
 
 /**
- * Round 1 without a record; `current` for an effective newest record; round n + 1 after a stale
- * one, or `rounds_exhausted` above `review.rounds`.
+ * An effective record always answers `current`. For an ordinary job, compare the charged
+ * units with `review.rounds` even on a replacement pull request. Reading: the exhaustion
+ * detail names the proposed local record number, 1 without a record or n + 1 after a stale one.
  *
- * Readings:
- * - Round 1 has no delta: its scope is the changed items, its `delta` is empty and its
- *   `shortCheck` is false, also when `review.rounds` is 1.
- * - An effective newest record answers `current` whatever `review.rounds` is now: no job runs.
- * - The exhausted round named in the detail is n + 1, the round that would be taken.
- * - The last-head short scope is the delta items only if every delta path has a view item.
- *   Otherwise the scope also includes every changed item, including withheld labels.
- *
- * The plan's `delta` and `shortCheck` fields follow the note's paragraph on the plan of a round:
- * - `delta` is the stale record's delta paths as paths, sorted and without duplicates, whether or
- *   not they are in the new view; it is empty in round 1.
- * - `shortCheck` holds only when the scope is the delta's own view items: the last round
- *   (n + 1 = `review.rounds`) under `review.shortCheck` with every delta path in the view.
- *   A hidden delta path prevents a short check.
+ * Round 1 covers the full change with no delta even at the limit. A follow-up lists every
+ * distinct delta path, including paths missing from the view. At the limit a short check
+ * requires a nonempty delta with an item for every path. Otherwise include all changed
+ * items, including withheld ones, alongside the available delta items.
  */
 export function expectPlan(facts: PlanFacts): ExpectedPlan {
-  const changed = sortedUnique(facts.view.changedItems);
   const newest = facts.newest;
-  if (newest === null) {
-    return { status: 'review', round: 1, scope: changed, delta: [], shortCheck: false };
-  }
-  if (newest.validity.status === 'effective') {
+  if (newest?.validity.status === 'effective') {
     return { status: 'current', round: newest.round, digest: newest.digest };
   }
-  const round = newest.round + 1;
-  if (round > facts.rounds) {
+  const round = (newest?.round ?? 0) + 1;
+  if (facts.units > facts.rounds) {
     return {
       status: 'blocked',
       reason: { code: 'rounds_exhausted', detail: { rounds: facts.rounds, round } },
     };
+  }
+  const changed = sortedUnique(facts.view.changedItems);
+  if (newest === null) {
+    return { status: 'review', round, scope: changed, delta: [], shortCheck: false };
   }
   const deltaItems = viewItemsOfPaths(newest.validity.deltaPaths, facts.view);
   const visible = new Set(facts.view.viewItems);
@@ -244,7 +238,7 @@ export function expectPlan(facts: PlanFacts): ExpectedPlan {
     (path) => visible.has(`base:${path}`) || visible.has(`candidate:${path}`),
   );
   const deltaAlone =
-    round === facts.rounds && facts.shortCheck && deltaItems.length > 0 && allDeltaVisible;
+    facts.units === facts.rounds && facts.shortCheck && deltaItems.length > 0 && allDeltaVisible;
   const scope = deltaAlone ? deltaItems : sortedUnique([...deltaItems, ...changed]);
   return {
     status: 'review',

@@ -6,7 +6,11 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { test } from 'node:test';
-import { GovernanceRecordRefusal, parseGovernanceRecord } from '@temrax/schema/governance';
+import {
+  GovernanceRecordRefusal,
+  parseGovernanceRecord,
+  parseRoundGrant,
+} from '@temrax/schema/governance';
 import { governanceOracle, type GovernanceOracleOutcome } from './support/governance-oracle.ts';
 
 type Kind = 'verdict' | 'role-result' | 'acceptance' | 'gate-decision';
@@ -397,7 +401,7 @@ for (const kind of kinds) {
       bad,
     );
   }
-  if (kind === 'verdict') {
+  if (kind === 'verdict' || kind === 'role-result') {
     const unit = { path: 'lib/entry.ts', base: digest(1), candidate: digest(2) };
     const contentKey = {
       judged: [unit],
@@ -406,17 +410,21 @@ for (const kind of kinds) {
       order: digest(4),
       profile: digest(5),
     };
-    const fields = { schemaVersion: 4, toolRevision: '1.2.3', contentKey };
-    add('v4 with the original single-user attestation', kind, variant(doc, fields), ok);
+    const header: Changes = kind === 'verdict' ? { toolRevision: '1.2.3' } : { operation: 'role' };
+    const fields = { schemaVersion: 4, ...header, contentKey };
+    add(kind + ': v4 unknown field', kind, variant(doc, { ...fields, extra: true }), bad);
+    if (kind === 'role-result')
+      add('QA cannot carry the role key', kind, variant(doc, { ...fields, operation: 'qa' }), bad);
+    add(kind + ': v4 with the original single-user attestation', kind, variant(doc, fields), ok);
     add(
-      'v4 team attestation',
+      kind + ': v4 team attestation',
       kind,
       variant(doc, { ...fields, team: { account: 'builder[bot]' } }),
       ok,
     );
-    add('v4 without key', kind, variant(doc, { schemaVersion: 4, toolRevision: '1.2.3' }), bad);
+    add(kind + ': v4 without key', kind, variant(doc, { schemaVersion: 4, ...header }), bad);
     add(
-      'v4 overlap',
+      kind + ': v4 overlap',
       kind,
       variant(doc, { ...fields, contentKey: { ...contentKey, imports: [unit] } }),
       bad,
@@ -459,7 +467,7 @@ for (const kind of kinds) {
       variant(doc, { schemaVersion: new RawToken(token) }),
       Number(token) === 2 && expect === 'unsupported_version'
         ? v2OldShape
-        : (token === '3' && review) || (token === '4' && kind === 'verdict')
+        : (token === '3' || token === '4') && review
           ? bad
           : expect,
     );
@@ -1968,4 +1976,43 @@ test('the reader and the oracle from the note decide every record alike', () => 
   }
   assert.deepEqual(againstNote, []);
   assert.deepEqual(againstOracle, []);
+});
+
+// Literal examples and expected reader outcomes from the grant contract.
+test('the round grant binds both the authorization and its optional claim', () => {
+  const example = {
+    schemaVersion: 1,
+    kind: 'review-round-grant',
+    repository: 'sample/lib',
+    operation: 'role',
+    role: 'design',
+    account: 'sam-1',
+    provenance: 'interactive-vcs-account',
+    authorizedAt: '2026-06-01T00:00:00Z',
+    order: digest(11),
+    links: [digest(12), digest(13)],
+    subject: digest(14),
+    claim: digest(15),
+  };
+  const table: [unknown, Outcome][] = [
+    [example, ok],
+    [{ ...example, provenance: 'interactive-text-rule', operation: 'review', claim: null }, ok],
+    [{ ...example, schemaVersion: 2 }, 'unsupported_version'],
+    [{ ...example, extra: false }, bad],
+    [{ ...example, links: [digest(12), digest(12)] }, bad],
+    [{ ...example, links: [digest(13), digest(12)] }, bad],
+    [{ ...example, authorizedAt: '2026-02-29T00:00:00Z' }, bad],
+    [{ ...example, claim: 'absent' }, bad],
+  ];
+  for (const field of Object.keys(example)) table.push([{ ...example, [field]: undefined }, bad]);
+  for (const [value, expected] of table) {
+    const text = JSON.stringify(value);
+    if (expected === ok) assert.deepEqual(parseRoundGrant(text), value);
+    else
+      assert.throws(
+        () => parseRoundGrant(text),
+        (e) => e instanceof GovernanceRecordRefusal && e.code === expected,
+        text,
+      );
+  }
 });

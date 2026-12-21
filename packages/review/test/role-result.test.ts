@@ -100,6 +100,9 @@ test('a role attestation needs the acting account only in team mode', async () =
   const input = roleInput();
   const team = reviewConfig({ sections: teamProject });
   const store = resultStore();
+  const unkeyed = { ...input, operation: 'role', content: undefined } as unknown as RoleResultInput;
+  const unbound = await writeRoleResult(store, unkeyed, config);
+  assert.equal(unbound.status, 'refused');
   const missing = await writeRoleResult(store, input, team);
   assert.equal(missing.status, 'refused');
   assert.deepEqual(await store.list(), []);
@@ -110,23 +113,24 @@ test('a role attestation needs the acting account only in team mode', async () =
   for (const account of ['example-writer', 'builder[bot]']) {
     const results = resultStore();
     const { record, digest } = written(await writeRoleResult(results, acting(account), team));
-    assert.equal(record.schemaVersion, 3);
+    assert.equal(record.schemaVersion, 4);
     assert.deepEqual(record.team, { account });
     assert.deepEqual(await results.list(), [{ record, digest }]);
   }
   const single = written(await writeRoleResult(resultStore(), input, config));
-  assert.equal(single.record.schemaVersion, 1);
+  assert.equal(single.record.schemaVersion, 4);
   assert.equal(single.record.team, null);
   assert.deepEqual(await writeRoleResult(resultStore(), acting('builder[bot]'), config), single);
 });
 
-test('a finished role job is written as a bound role result that its version-1 reader reads', async () => {
+test('a finished role job is written as a bound role result that its versioned reader accepts', async () => {
   for (const operation of ['role', 'qa'] as const)
     for (const state of ['finished', 'owner_needed', 'blocked'] as const) {
       const store = resultStore();
       const answer = written(await writeRoleResult(store, roleInput({ operation, state }), config));
       const { record } = answer;
       assert.equal(record.kind, 'role-result');
+      assert.equal(record.schemaVersion, operation === 'role' ? 4 : 1);
       assert.equal(record.operation, operation);
       assert.equal(record.state, state);
       assert.equal(record.readProfile, 'strict');
@@ -172,7 +176,7 @@ test('a job of another operation or a blocked job writes no role result; the wri
   assert.equal(review.status === 'refused' && review.reason.code, 'job_not_finished');
   const qaAsRole = await writeRoleResult(
     store,
-    { ...roleInput({ operation: 'qa' }), operation: 'role' },
+    { ...roleInput({ operation: 'qa' }), operation: 'role', content: base.content },
     config,
   );
   assert.equal(qaAsRole.status === 'refused' && qaAsRole.reason.code, 'job_not_finished');

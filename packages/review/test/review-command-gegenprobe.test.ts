@@ -426,7 +426,13 @@ const planCases: readonly PlanCase[] = views.flatMap(({ name, view: reviewView }
     ROUND_LIMITS.flatMap((rounds) =>
       SHORT_CHECKS.map((shortCheck) => ({
         label: `view=${name} ${describeNewest(newest)} rounds=${rounds} shortCheck=${shortCheck}`,
-        expected: expectPlan({ newest, view: itemFacts, rounds, shortCheck }),
+        expected: expectPlan({
+          newest,
+          units: (newest?.round ?? 0) + 1,
+          view: itemFacts,
+          rounds,
+          shortCheck,
+        }),
         actual: answerOf(() => planRound(planInputOf(newest, reviewView, rounds, shortCheck))),
       })),
     ),

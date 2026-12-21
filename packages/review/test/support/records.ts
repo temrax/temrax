@@ -30,6 +30,7 @@ export function verdictWith(
 export function resultWith(
   fields: Partial<Omit<RoleResult, 'kind' | 'schemaVersion' | 'team'>>,
 ): RoleResult {
+  if (exampleResult.schemaVersion !== 1) throw new Error('expected the version 1 example');
   return parseGovernanceRecord(
     canonicalGovernanceText({ ...exampleResult, ...fields }),
     'role-result',

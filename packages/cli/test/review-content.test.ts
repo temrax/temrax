@@ -230,26 +230,43 @@ test('a changed reviewed path gets a fresh round', async (t) => {
   assert.equal(p.api.requests, 2);
 });
 
-test('adding a withheld required path invalidates a released approval', async (t) => {
-  const hidden = 'hidden.ts';
-  const p = onPlatform(t, {
-    ...CONFIG,
-    security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [hidden] })) },
-    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: 'repository' }] },
-  });
+for (const rounds of [1, 2])
+  test(
+    'adding a withheld required path invalidates a released approval, limit ' + rounds,
+    async (t) => {
+      const hidden = 'hidden.ts';
+      const p = onPlatform(t, {
+        ...CONFIG,
+        security: { providerData: RELEASE.map((entry) => ({ ...entry, exclude: [hidden] })) },
+        review: {
+          ...CONFIG.review,
+          rounds,
+          required: [{ role: 'code-review', paths: 'repository' }],
+        },
+      });
 
-  const args = p.args('run');
-  assert.equal(await run(args, p.host), EXIT.passed, JSON.stringify(p.last()));
-  const digest = p.last().record.digest;
-  assert.ok(!p.verdicts()[0]!.binding.view.paths.includes(hidden));
-  p.head = p.commitOn(p.head, { [hidden]: 'two' });
-  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
-  assert.equal(p.last().plan.status, 'review');
-  assert.equal(p.last().plan.round, 2);
-  assert.ok(
-    (await decide(p)).reasons.some((r) => r.code === 'record_stale' && r.record === digest),
+      const args = p.args('run');
+      assert.equal(await run(args, p.host), EXIT.passed, JSON.stringify(p.last()));
+      const digest = p.last().record.digest;
+      assert.ok(!p.verdicts()[0]!.binding.view.paths.includes(hidden));
+      p.head = p.commitOn(p.head, { [hidden]: 'two' });
+      assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+      if (rounds === 1) {
+        assert.equal(p.last().plan.reason.code, 'rounds_exhausted');
+        const before = p.api.calls;
+        assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
+        assert.equal(p.last().reason.code, 'rounds_exhausted');
+        assert.equal(p.api.calls, before);
+        assert.equal(p.api.requests, 1);
+      } else {
+        assert.equal(p.last().plan.status, 'review');
+        assert.equal(p.last().plan.round, 2);
+      }
+      assert.ok(
+        (await decide(p)).reasons.some((r) => r.code === 'record_stale' && r.record === digest),
+      );
+    },
   );
-});
 
 test('the gate rebuilds the order and checks declarations and unreadable inputs', async (t) => {
   const order = {

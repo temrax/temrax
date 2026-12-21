@@ -15,6 +15,7 @@ import {
   type Verdict,
 } from '@temrax/schema/governance';
 import {
+  reviewHistory,
   gitGovernanceStore,
   readPublishedGovernanceStore,
   sha256,
@@ -289,4 +290,23 @@ test('a ref or tree outside the store form is broken', async (t) => {
     await assert.rejects(store.list(), refusedWith('store_broken'), label);
     await assert.rejects(store.add(verdict), refusedWith('store_broken'), label);
   }
+});
+
+test('interleaved reviews follow append order across pull requests', async (t) => {
+  const { toy, store } = world(t);
+  const expected = [];
+  for (const [pullRequest, round] of [
+    [7, 1],
+    [8, 1],
+    [7, 2],
+    [9, 1],
+  ] as const) {
+    const item = inRound(round);
+    const row = await store.add({ ...item, binding: { ...item.binding, pullRequest } });
+    expected.push(row.digest);
+  }
+  assert.deepEqual(
+    (await reviewHistory(toy, 'verdict')).map((row) => row.digest),
+    expected,
+  );
 });

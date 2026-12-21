@@ -102,7 +102,7 @@ export interface Platform {
   tip: string;
   head: string;
   /** How many requests reached the Responses API. */
-  readonly api: { requests: number; answer: string };
+  readonly api: { requests: number; calls: number; answer: string; body: string };
   /** A commit on `parent` changing `files`, in the records repository. */
   commitOn(parent: string, files: Readonly<Record<string, string>>): string;
   args(subcommand: 'run' | 'status', extra?: readonly string[]): string[];
@@ -114,7 +114,7 @@ export interface Platform {
 
 export function onPlatform(t: TestContext, config: object = CONFIG): Platform {
   const world = makeWorld(t, { config });
-  const api = { requests: 0, answer: ANSWER };
+  const api = { requests: 0, calls: 0, answer: ANSWER, body: '' };
   const state = { tip: world.base, head: world.candidate };
   const github = platform({
     read: () => ok(pullAnswer({ headRefOid: state.head, baseRef: { target: { oid: state.tip } } })),
@@ -125,12 +125,14 @@ export function onPlatform(t: TestContext, config: object = CONFIG): Platform {
     execution: () => plainExecution,
     github: () => github.runner,
     transport: async (url, init) => {
+      api.calls++;
       const body =
         typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
       if (url.endsWith('/responses/input_tokens'))
         return json({ object: 'response.input_tokens', input_tokens: 1000 });
       if (url.endsWith('/responses')) {
         api.requests += 1;
+        api.body = JSON.stringify(body);
         return json(
           response(API_MODEL, [reasoning, message(api.answer)], {
             tools: body.tools as readonly unknown[],

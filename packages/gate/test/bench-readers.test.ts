@@ -132,7 +132,7 @@ for (const kind of kinds) {
         (record) =>
           (record.schemaVersion = {
             verdict: 5,
-            'role-result': 4,
+            'role-result': 5,
             acceptance: 3,
             'gate-decision': 2,
           }[kind]),
@@ -170,3 +170,10 @@ for (const kind of kinds) {
     });
   }
 }
+
+test('readers: relabeling an older QA record cannot make a keyed role result', () => {
+  const text = damaged('role-result', (record) => {
+    record.schemaVersion = 4;
+  });
+  assert.equal(refusalOf(text, 'role-result'), 'invalid_document');
+});
