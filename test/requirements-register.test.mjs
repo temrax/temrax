@@ -24,8 +24,8 @@ const inventory = {
   NFR: [9, 5, 6],
   OBS: [20],
   PRICE: [3],
-  PROC: [15],
-  PROD: [20, 6, 7, 8, 9],
+  PROC: [16],
+  PROD: [21, 6, 7, 8, 9],
   REVIEW: [14, 12],
   ROUTER: [20],
   SEC: [8],
@@ -156,6 +156,12 @@ test('the claims table defines each claim and the four guarantee case pairs', ()
     assert.equal(row.length, head.length);
     assert.ok(row.every(Boolean));
   }
+  // These are acceptance cases in the register. Each implementation must count actual starts.
+  for (const claim of ['1', '2', '6', '12']) {
+    const evidence = cases.find(([id]) => id === claim).at(-1);
+    assert.match(evidence, /new head and unchanged inputs,[^.]+zero new starts/, claim);
+  }
+  assert.match(claimTable, /empty commit, a rebase and a disjoint base change/);
   const [pairHead, , ...pairRows] = pairs
     .split(/\r?\n/)
     .filter((line) => line.startsWith('|'))
