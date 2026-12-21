@@ -6,6 +6,7 @@ import { governanceRecordDigest, parseGovernanceRecord } from '@temrax/schema/go
 import {
   attemptSourceFor,
   gitMergeSource,
+  greenStepPlan,
   readGreenSteps,
   localGateSource,
   queueGateSourceFor,
@@ -219,6 +220,29 @@ Object.assign(verification, {
 verification.plan.basePlan = green.binding.basePlan;
 const verified = { ...telemetry, context: { delivery: green.binding.package } };
 const outcome = recordOf(verification);
+test('a verification step compares by tree, contract, environment and step across commits', () => {
+  function key(change: Record<string, string> = {}, step = green.steps[0].step) {
+    const binding = { ...green.binding, ...change };
+    const result = {
+      ...verification,
+      candidate: binding.head,
+      base: binding.base,
+      tree: binding.tree,
+    };
+    const proof = { ...green, binding, steps: [{ ...green.steps[0], step }] };
+    const plan = greenStepPlan(recordOf(result), recordOf(proof), verified);
+    assert.deepEqual(plan.gaps, []);
+    return plan.steps[0]!.key;
+  }
+  const original = key();
+  assert.equal(key({ head: 'f'.repeat(40) }), original);
+  assert.equal(key({ head: 'e'.repeat(40), base: 'd'.repeat(40) }), original);
+  assert.equal(key({ base: 'd'.repeat(40) }), original);
+  assert.notEqual(key({ tree: 'd'.repeat(40) }), original);
+  assert.notEqual(key({ profile: sha('profile') }), original);
+  assert.notEqual(key({ contract: sha('contract') }), original);
+  assert.notEqual(key({}, sha('other step')), original);
+});
 const steps = (step: object | null, proof = green, result = outcome) => {
   const evidence = new Map(step ? [[proof.steps[0].record, recordOf(step)]] : []);
   return readGreenSteps(result, recordOf(proof), evidence, verified);

@@ -74,15 +74,20 @@ export function greenStepPlan(
   proof: TelemetryRecord,
   telemetry: TelemetryContext,
 ) {
-  const steps: { digest: string; read(child: TelemetryRecord | undefined): readonly string[] }[] =
-    [];
+  const steps: {
+    digest: string;
+    key: string;
+    read(child: TelemetryRecord | undefined): readonly string[];
+  }[] = [];
   const source = recordSource('verify-step', '1', (record, frame) => {
     const result = parseVerifyResult(recordText(outcome, recordLimit));
     const green = parseVerifyRecord(recordText(record, recordLimit), 'green-record');
     checkGreen(green, result, frame.telemetry.context.delivery);
+    const { tree, contract, profile } = green.binding;
     for (const reference of green.steps) {
       steps.push({
         digest: reference.record,
+        key: sha256(JSON.stringify([tree, contract, profile, reference.step])),
         read(child) {
           if (child)
             return readTelemetryRecord(stepSource(result, reference), child, frame.telemetry);

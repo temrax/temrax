@@ -5,6 +5,8 @@ import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
 import type { VerifyResult } from '@temrax/schema/verify-result';
+import { readObserverEvent } from '@temrax/schema/observer-event';
+import type { checkCounts } from './observe-checks.ts';
 import {
   attemptSourceFor,
   greenStepPlan,
@@ -74,6 +76,8 @@ export function collectVerificationSteps(
   roots: readonly string[],
   gateDigests: ReadonlySet<string> | undefined,
   telemetry: TelemetryContext,
+  checks: ReturnType<typeof checkCounts>,
+  queue: boolean,
 ) {
   const lines: string[] = [];
   let read = 0;
@@ -110,6 +114,7 @@ export function collectVerificationSteps(
   const plans = [...proofs.values()].map((proof) => greenStepPlan(record, proof, telemetry));
   const matches = plans.filter((plan) => !plan.gaps.length);
   if (matches.length !== 1) {
+    checks.missingStep(result.run);
     if (plans.length === 1) {
       refused++;
       lines.push(...plans[0]!.gaps);
@@ -131,8 +136,13 @@ export function collectVerificationSteps(
       }
       if (child) read++;
       else refused++;
-      lines.push(...step.read(child));
+      const events = step.read(child);
+      lines.push(...events);
+      const event = events.length === 1 ? readObserverEvent(events[0]!) : null;
+      if (event?.kind === 'verification_step') checks.step(queue, step.key, event.payload);
+      else checks.missingStep(step.digest);
     } catch {
+      checks.missingStep(step.digest);
       gap(step.digest, 'invalid_record');
     }
   }

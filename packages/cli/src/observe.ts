@@ -1415,6 +1415,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       // for a later run are named here.
       routerJobRecordsAwaiting: jobRecordsAwaiting,
       verifyResultsAwaitingBinding: verifyAwaiting,
+      ...witnesses.checkReport(),
       ...(request.recordRepository === null ? {} : { recordsAwaitingBinding: witnesses.awaiting }),
       staleness,
       stalenessLine: stalenessLineOf(staleness),

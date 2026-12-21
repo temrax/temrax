@@ -28,6 +28,7 @@ import {
 
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
+import { checkCounts } from '../src/observe-checks.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
@@ -216,6 +217,11 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
     [group, group, head],
   );
   assert.equal(step.payload.run, verification.payload.run);
+  assert.equal(line.checksAtSameKey, 0);
+  assert.deepEqual(line.checkCoverage, {
+    reviewJobs: { comparable: 0, unavailable: 2, repeated: null },
+    verifySteps: { comparable: 1, unavailable: 0, repeated: 0 },
+  });
   const timing = events.filter((event) => event.source.adapter === 'verify-timing');
   assert.equal(timing.length, 2);
   for (const event of timing) {
@@ -233,6 +239,7 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
   );
   assert.equal((await collect()).line.appended, 0);
   const replay = await collect([]);
+  assert.equal(replay.line.checksAtSameKey, null);
   assert.equal(replay.delivery.gateAgreement, 'equal');
   assert.equal(delivery.process.reviewRounds, 1);
   assert.deepEqual(replay.delivery.process, delivery.process);
@@ -344,7 +351,13 @@ test('a conflict leaves the review round unresolved and its sibling source intac
 
 for (const failure of ['missing', 'damaged'] as const)
   test(failure + ' step leaves the outcome and the delivery untouched', async (t) => {
-    const { delivery, events } = await projectWithRecords(t, 'required', failure)();
+    const { delivery, events, line } = await projectWithRecords(t, 'required', failure)();
+    assert.equal(line.checksAtSameKey, null);
+    assert.deepEqual(line.checkCoverage.verifySteps, {
+      comparable: 0,
+      unavailable: 1,
+      repeated: null,
+    });
     assert.equal(delivery.state, 'checked');
     assert.equal(events.filter((event) => event.kind === 'verification_outcome').length, 1);
     assert.ok(!events.some((event) => event.kind === 'verification_step'));
@@ -352,6 +365,93 @@ for (const failure of ['missing', 'damaged'] as const)
       events.some((event) => event.kind === 'gap' && event.source.adapter === 'verify-step'),
     );
   });
+
+test('checks at one key count distinct starts across heads, even before landing', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { project, verdict } = collect;
+  const unit = { path: 'src/main.ts', base: null, candidate: sha('one') };
+  const key = {
+    judged: [unit],
+    imports: [],
+    order: sha('order'),
+    profile: sha('profile'),
+    rules: sha('rules'),
+  };
+  const records: string[] = [];
+  function record(job: string, base: string, head: string, pullRequest = 11, contentKey = key) {
+    records.push(
+      JSON.stringify({
+        ...verdict,
+        schemaVersion: 4,
+        contentKey,
+        toolRevision: '1.0.0',
+        binding: { ...verdict.binding, base: base.repeat(40), head: head.repeat(40), pullRequest },
+        job: { ...verdict.job, id: job },
+      }),
+    );
+  }
+  // Empty commit, equivalent rebase and disjoint base movement reuse the same original.
+  record('first', '1', '2');
+  record('first', '1', '3');
+  record('first', '4', '5');
+  record('first', '6', '5');
+  store(project.repository, 'verdicts', records);
+  const first = await collect();
+  assert.deepEqual(first.line.checkCoverage.reviewJobs, {
+    comparable: 1,
+    unavailable: 1,
+    repeated: 0,
+  });
+  assert.equal(first.line.checksAtSameKey, 0);
+  record('other-input', '6', '7', 11, {
+    ...key,
+    imports: [],
+    judged: [{ ...unit, candidate: sha('two') }],
+  });
+  record('second', '6', '8', 12, {
+    ...key,
+    judged: [{ candidate: unit.candidate, path: unit.path, base: null }],
+  });
+  store(project.repository, 'verdicts', records);
+  for (let pass = 0; pass < 2; pass++) {
+    const { line } = await collect();
+    assert.deepEqual(line.checkCoverage.reviewJobs, { comparable: 3, unavailable: 1, repeated: 1 });
+    assert.equal(line.checksAtSameKey, 1);
+  }
+});
+
+test('only another successful fresh step inside the same authority repeats a check', () => {
+  const counts = checkCounts();
+  const step = {
+    run: sha('run'),
+    candidate: 'a'.repeat(40),
+    step: sha('step'),
+    record: sha('record'),
+    class: 'test',
+    attempt: 1,
+    origin: 'fresh',
+    outcome: 'passed',
+    original: null,
+  } as const;
+  counts.step(false, 'same', step);
+  counts.step(false, 'same', step);
+  counts.step(true, 'same', { ...step, record: sha('queue') });
+  counts.step(false, 'same', {
+    ...step,
+    origin: 'reused',
+    record: sha('reuse'),
+    original: step.record,
+  });
+  counts.step(false, 'same', { ...step, outcome: 'failed', record: sha('retry') });
+  counts.step(false, 'different', { ...step, record: sha('changed') });
+  assert.equal(counts.report().checksAtSameKey, 0);
+  counts.step(false, 'same', { ...step, run: sha('new'), record: sha('new') });
+  assert.deepEqual(counts.report().checkCoverage.verifySteps, {
+    comparable: 4,
+    unavailable: 0,
+    repeated: 1,
+  });
+});
 
 type Project = ReturnType<typeof projectWithRecords>;
 type Reading = Awaited<ReturnType<Project>>;

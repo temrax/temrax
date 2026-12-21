@@ -22,6 +22,7 @@ import {
 } from '@temrax/telemetry';
 import type { LandedPull } from './observe-github.ts';
 import { collectVerificationSteps } from './observe-evidence.ts';
+import { checkCounts } from './observe-checks.ts';
 
 type Observation = Omit<TelemetryContext, 'context'>;
 interface RecordInput {
@@ -87,6 +88,7 @@ export interface BoundActivity {
 }
 
 interface Bindings {
+  readonly checks: ReturnType<typeof checkCounts>;
   readonly activities: BoundActivity[];
   readonly reviews: Map<string, ReviewWitness | null>;
   readonly merges: readonly DeliveryMerge[];
@@ -151,6 +153,14 @@ async function collectStore(
         continue;
       }
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
+      // Count original jobs before attribution drops earlier heads. Do not attach their
+      // costs or outcomes to a later delivery on the strength of this comparison.
+      if (
+        parsed.kind !== 'gate-decision' &&
+        binding.repository === input.recordRepository &&
+        (!bindings.accounts || parsed.team)
+      )
+        bindings.checks.review(parsed);
       const landing = landingOf(bindings.merges, binding.pullRequest);
       // A title is a lookup hint. Only a checked queue entry or pull timeline establishes H.
       if (
@@ -347,6 +357,7 @@ export async function collectRecords(
   accounts?: Set<string>,
 ) {
   const bindings: Bindings = {
+    checks: checkCounts(),
     activities: [],
     accounts,
     merges,
@@ -382,6 +393,7 @@ export async function collectRecords(
   }
   return {
     reviews: bindings.reviews,
+    checkReport: bindings.checks.report,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
     // Router results name the reviewed head, whereas verification names the landed group.
@@ -425,6 +437,8 @@ export async function collectRecords(
           input.verifyEvidence,
           bindings.greens.get(result.candidate),
           telemetry,
+          bindings.checks,
+          groups.has(result.candidate),
         );
         counts.read += evidence.read;
         counts.refused += evidence.refused;

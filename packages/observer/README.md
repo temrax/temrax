@@ -230,6 +230,22 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 - `unlistedModels` counts, by model, the usage events of a model the price catalog does not list:
   the report names them as a gap and never guesses a price.
 
+## Repeated checks
+
+The local `temrax observe` output line gives `checksAtSameKey` for the selected records in this
+collection. The target is zero. Each distinct execution after the first at the same key adds one.
+`checkCoverage.reviewJobs` and `checkCoverage.verifySteps` give comparable, unavailable and
+repeated counts. A count of repeats is `null` without comparable records. The total covers only
+the comparable portion. Missing inputs cannot establish a zero.
+
+The collector counts original review jobs across heads and pull requests of this repository
+using version 4 verdict keys, role, read profile and team or single-user authority. Earlier
+verdicts and role results without a comparable key are unavailable. Verification needs the
+matching green record and step evidence. Only fresh, successful steps count, separated by
+tree, contract, environment profile, step and local or queue execution. An unmatched green
+record counts as one unavailable run. Reused results and repeated reads add no starts.
+These figures leave delivery attribution and the journal unchanged. No keys or job IDs are printed.
+
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
 The default format is `temrax-observation-report/3`. Read `format` before interpreting a
