@@ -29,7 +29,8 @@ const env = {
   GITHUB_WORKFLOW_SHA: source,
   GITHUB_SHA: merge,
 };
-const event = (b = base, h = head, ref = 'main') =>
+const reported = '6'.repeat(40);
+const event = (b = reported, h = head, ref = 'main') =>
   JSON.stringify({ pull_request: { draft: true, base: { ref, sha: b }, head: { sha: h } } });
 const rule = 'temrax.config.json',
   product = 'packages/cli/src/example.ts',
@@ -80,7 +81,11 @@ test('a candidate cannot change the protected list or start work in the guard', 
     if (action === 'diff') assert.deepEqual(rest.slice(-3), [base, merge, '--']);
     if (action === 'merge-base') {
       assert.equal(rest[0], '--is-ancestor');
-      assert.equal(rest[2], 'refs/remotes/origin/main');
+      if (rest[1] === reported) assert.equal(rest[2], base);
+      else {
+        assert.ok(rest[1] === source || rest[1] === base);
+        assert.equal(rest[2], 'refs/remotes/origin/main');
+      }
     }
     assert.ok(action && Object.hasOwn(reads, action));
     return Buffer.from(reads[action]!);
@@ -134,9 +139,14 @@ test('a candidate cannot change the protected list or start work in the guard', 
     ['ls-tree', ['']],
     [
       'rev-list',
-      [[base], [base, head, source], [head, base], ['short', head]].map((ps) =>
-        [merge, ...ps].join(' '),
-      ),
+      [
+        [base],
+        [base, head, source],
+        [head, base],
+        [source, head],
+        [base, source],
+        ['short', head],
+      ].map((ps) => [merge, ...ps].join(' ')),
     ],
     [
       'cat-file',
@@ -157,36 +167,14 @@ test('a candidate cannot change the protected list or start work in the guard', 
   }
   assert.deepEqual(await scopeOf(env, event(), git), allowed('rule'));
 
-  // The workflow, reported base and actual parent can be three different commits.
-  const actual = '6'.repeat(40);
-  const drift = (parents: string[], failAt = -1) => {
-    let calls = 0;
-    const result = scopeOf(env, event(), (...args) => {
-      if (++calls === failAt) throw new Error('missing proof');
-      if (args[0] === 'rev-list') return Buffer.from([merge, ...parents].join(' '));
-      if (args[0] === 'merge-base' && args[2] === base) {
-        assert.deepEqual(args.slice(1), ['--is-ancestor', base, actual]);
-        return Buffer.alloc(0);
-      }
-      if (args[0] === 'ls-tree') {
-        assert.equal(args[2], actual);
-        return Buffer.from(reads['ls-tree']!);
-      }
-      if (args[0] === 'diff') {
-        assert.deepEqual(args.slice(-3), [actual, merge, '--']);
-        return Buffer.from(reads.diff!);
-      }
+  // A failed proof must never be mistaken for permission.
+  await assert.rejects(
+    scopeOf(env, event(), (...args) => {
+      if (args[0] === 'merge-base' && args[2] === reported) throw new Error('unrelated');
       return git(...args);
-    });
-    return { result, calls: () => calls };
-  };
-  const pair = [actual, head];
-  const anchor = drift(pair);
-  assert.deepEqual(await anchor.result, allowed('rule'));
-  for (let i = 1; i <= anchor.calls(); i++) await assert.rejects(drift(pair, i).result);
-  await assert.rejects(drift([actual, base]).result);
-  await assert.rejects(drift([...pair, base]).result);
-  assert.deepEqual(await drift(pair).result, allowed('rule'));
+    }),
+  );
+  assert.deepEqual(await scopeOf(env, event(), git), allowed('rule'));
 });
 
 test('the actual guard starts without installed packages and sees both names and only the proposed changes', (t) => {
@@ -341,10 +329,14 @@ test('the actual guard starts without installed packages and sees both names and
   git('update-ref', 'refs/remotes/origin/main', joined);
   const proposed = commit(combined, joined, branch);
   check(joined, branch, combined, allowed('product'), side, joined, proposed);
-  check(joined, branch, combined, allowed('product'), start, joined, proposed);
+  // Both ancestry links may pass through second parents while the workflow is newer.
+  const tip = commit(git('rev-parse', joined + '^{tree}'), moved, joined);
+  git('update-ref', 'HEAD', tip);
+  git('update-ref', 'refs/remotes/origin/main', tip);
+  check(joined, branch, combined, allowed('product'), side, tip, proposed);
   // Even a reported base on main cannot be ahead of the first parent.
-  check(moved, branch, combined, null, joined, joined);
-  check(moved, branch, combined, allowed('product'), start, joined);
+  check(moved, branch, combined, null, joined, tip);
+  check(moved, branch, combined, allowed('product'), start, tip);
 
   // Only the new first parent protects docs. The head edits a tool and that document.
   git('read-tree', original);
@@ -352,10 +344,13 @@ test('the actual guard starts without installed packages and sees both names and
   replace('docs/a.md', 'edit');
   const docHead = commit(git('write-tree'), start);
   git('read-tree', joined);
-  replace(rule, config.replace('packages/cli/src/', 'docs/a.md'));
-  const stricter = commit(git('write-tree'), joined);
+  replace(rule, config.replace('"packages/cli/src/"', '"docs/a.md","packages/cli/src/"'));
+  const stricter = commit(git('write-tree'), tip);
   git('update-ref', 'HEAD', stricter);
   git('update-ref', 'refs/remotes/origin/main', stricter);
+  replace(product, 'edit');
+  check(stricter, branch, git('write-tree'), allowed('product'), start, stricter);
+  git('read-tree', stricter);
   replace(tool, '');
   replace('docs/a.md', 'edit');
   check(stricter, docHead, git('write-tree'), mixed([tool], 'docs/a.md'), start, stricter);
