@@ -5,7 +5,14 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { actingAccount, isListedPerson, type Vcs } from '@temrax/core/vcs';
-import type { RoundBudget, RoundWork } from '@temrax/review';
+import {
+  roundBudget,
+  planRound,
+  type RoundInput,
+  type RoundPlan,
+  type RoundBudget,
+  type RoundWork,
+} from '@temrax/review';
 import { refsCollide } from '@temrax/schema/config';
 import type { RoundGrant } from '@temrax/schema/governance';
 import {
@@ -126,4 +133,41 @@ export async function recordPermission(
   } catch {
     return null;
   }
+}
+
+// Only exhaustion consults the permission store. A grant cannot start a current
+// review, relax an ordinary scope, or silently replace a lost claim.
+export async function budgetedPlan(
+  repo: GitRepository,
+  config: EffectiveConfig,
+  input: RoundInput,
+  work: RoundWork,
+  history: readonly (RoundWork & { digest: string })[],
+  dependencies: unknown,
+): Promise<{ plan: RoundPlan; exception?: RoundException }> {
+  const budget = roundBudget(work, history);
+  const ordinary = planRound({ ...input, budget });
+  if (ordinary.status !== 'blocked') return { plan: ordinary };
+  const narrow = planRound({ ...input, budget, authorized: true });
+  if (narrow.status !== 'review' || !narrow.shortCheck) return { plan: ordinary };
+  const permission = permissionFor(
+    work,
+    budget,
+    input.rounds,
+    operationSettings(config).mode === 'team',
+    dependencies,
+  );
+  const offered = await availableGrant(repo, config, permission);
+  if (!offered) return { plan: ordinary };
+  return {
+    plan: offered.grant ? narrow : ordinary,
+    exception: { ...offered, delta: budget.delta, reason: ordinary.reason },
+  };
+}
+
+export interface RoundException {
+  readonly permission: Permission;
+  readonly grant: RoundGrant | null;
+  readonly delta: readonly string[];
+  readonly reason: Extract<RoundPlan, { status: 'blocked' }>['reason'];
 }

@@ -3,6 +3,7 @@
 // record, reports it through the VCS adapter and answers under the verdict's effect level.
 // `docs/design/review-command.md` is the note.
 import { fromVersion5, fromVersion8 } from '@temrax/core/config';
+import { confirmGrant, recordPermission, type RoundException } from './review-grant.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -319,6 +320,7 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
 }
 
 interface Planned {
+  readonly exception?: RoundException;
   readonly vcs: Vcs;
   readonly pull: PullRequest;
   /** The PR's own changes during a disjoint GitHub refresh. */
@@ -968,6 +970,17 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     prompt,
     required: assigned.required,
   });
+  if (
+    planned.exception?.grant &&
+    !(await recordPermission(git(target), planned.exception.grant, 'claim'))
+  ) {
+    const answer = domainAnswer(['rounds_exhausted'], effect);
+    return out(answerExit(answer), {
+      status: 'blocked',
+      reason: planned.exception.reason,
+      ...answerSummary(answer),
+    });
+  }
   const job = await runBoundJob(host, places, settings, config, {
     head,
     operation: target.operation,
@@ -1051,10 +1064,60 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   });
 }
 
-/** `temrax review status|run`. */
+// A permission names this exact refused delta. This command can never dispatch a job.
+async function authorize(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, REVIEW_STATUS_OPTIONS);
+  const terminal = host.terminal?.();
+  if (!terminal)
+    throw new CliRefusal('terminal_required', 'review authorize requires an interactive terminal');
+  const target = pullTarget(host, options);
+  if ('appId' in target.adapter)
+    throw new CliRefusal('invalid_option', 'an app cannot authorize a review');
+  const planned = await planReview(host, placesOf(host.home), target);
+  const { exception, plan, config, vcs } = planned;
+  const out = (exit: ExitCode, fields: Record<string, unknown>) => {
+    host.write(
+      JSON.stringify({
+        command: 'review',
+        subcommand: 'authorize',
+        pullRequest: target.number,
+        exit,
+        ...fields,
+      }),
+    );
+    return exit;
+  };
+  if (!exception || exception.grant || plan?.status !== 'blocked')
+    return out(EXIT.domainBlocked, {
+      status: 'blocked',
+      reason: {
+        code:
+          plan?.status === 'blocked' || exception
+            ? 'rounds_exhausted'
+            : 'authorization_unavailable',
+      },
+    });
+  const consent = await confirmGrant(
+    terminal,
+    vcs,
+    config,
+    exception.permission,
+    target.number,
+    exception.delta,
+    host.now ?? (() => new Date()),
+  );
+  if (typeof consent === 'string')
+    return out(EXIT.domainBlocked, { status: 'blocked', reason: { code: consent } });
+  const digest = await recordPermission(git(target), consent, 'authorize');
+  if (!digest) return out(EXIT.domainBlocked, { status: 'blocked', reason: plan.reason });
+  return out(EXIT.passed, { status: 'authorized', digest });
+}
+
+/** `temrax review status|run|authorize`. */
 export async function reviewCommand(argv: readonly string[], host: Host): Promise<ExitCode> {
   const [subcommand, ...rest] = argv;
+  if (subcommand === 'authorize') return authorize(rest, host);
   if (subcommand === 'status') return status(rest, host);
   if (subcommand === 'run') return run(rest, host);
-  throw new CliRefusal('invalid_option', 'review takes the subcommand status or run');
+  throw new CliRefusal('invalid_option', 'review takes status, run or authorize');
 }

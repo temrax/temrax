@@ -234,6 +234,9 @@ test('a replacement links through either an equal base entry or two absent entri
   assert.deepEqual(changed.delta, ['withheld/']);
   assert.equal(replacement(changed).status, 'blocked');
   const added = { ...extra, digest: 'c' };
+  const unchangedAfterClaim = roundBudget({ ...extra, pullRequest: 10 }, [a, b, added]);
+  assert.equal(unchangedAfterClaim.units, 3);
+  assert.equal(replacement(unchangedAfterClaim).status, 'review');
   const onlyOther = { ...next, pullRequest: 9, judged: [other] };
   assert.equal(roundBudget(onlyOther, history).units, 1);
   assert.equal(roundBudget(onlyOther, [a, b, added]).units, 4);

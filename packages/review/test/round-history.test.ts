@@ -17,8 +17,9 @@ const original: RoundWork = {
 const first = { ...original, digest: 'first' };
 test('one unit for either judged side or a withheld item, zero for other inputs', () => {
   const [a, hidden] = original.judged;
+  const refreshed = { ...original, head: 'new', profile: 'new', dependencies: ['other'] };
   for (const [unit, delta] of [
-    [{ ...original, head: 'new', profile: 'new', dependencies: ['other'] }, []],
+    [refreshed, []],
     [{ ...original, judged: [hidden!, a!] }, []],
     [{ ...original, judged: [{ ...a!, base: 'other' }, hidden!] }, ['a']],
     [{ ...original, judged: [a!, { ...hidden!, candidate: 'two' }] }, ['hidden/']],

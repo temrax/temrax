@@ -67,7 +67,10 @@ export function planRound(input: RoundInput): RoundPlan {
     (history === undefined
       ? round
       : 1 + history.filter((head, i) => head !== (history[i + 1] ?? view.candidate)).length);
-  const exhausted = units > rounds;
+  // A new PR needs its own record even for content already assessed in an extra round.
+  const unchangedReplacement =
+    !newest && budget && budget.history.length > 0 && budget.delta.length === 0;
+  const exhausted = units > rounds && !unchangedReplacement;
   const refusal = {
     status: 'blocked',
     reason: { code: 'rounds_exhausted', detail: { rounds, round } },
