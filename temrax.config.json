@@ -408,6 +408,7 @@
           "packages/router/src/view/",
           "packages/router/src/work/",
           "packages/schema/package.json",
+          "packages/schema/review-round-grant-v1.schema.json",
           "packages/schema/review-verdict-v4.schema.json",
           "packages/schema/src/ci.ts",
           "packages/schema/src/config-secrets.ts",
@@ -489,7 +490,7 @@
         ]
       }
     ],
-    "rounds": 3,
+    "rounds": 2,
     "shortCheck": true,
     "fixLevels": ["blocker", "major"]
   },
@@ -682,6 +683,7 @@
           "packages/router/src/view/",
           "packages/router/src/work/",
           "packages/schema/package.json",
+          "packages/schema/review-round-grant-v1.schema.json",
           "packages/schema/review-verdict-v4.schema.json",
           "packages/schema/src/ci.ts",
           "packages/schema/src/config-secrets.ts",
