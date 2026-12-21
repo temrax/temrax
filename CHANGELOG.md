@@ -55,9 +55,10 @@ among them, can change between minor releases.
 
 Node.js 24.x from 24.12.0 and 26.x. Installation runs with 0.10.x releases cover Windows 11 x64
 with Smart App Control on and WSL2 x64 with Windows interop disabled. CI covers process handling on
-Windows Server 2025 and Linux x64. macOS is supported on hosted evidence and is not yet qualified: a
-scripted delivery on macOS 26 and 27 and a product check on macOS 26 and 15, all with administrator
-accounts and system integrity protection off. See the
+Windows Server 2025 and Linux x64. macOS is supported on hosted evidence from 0.10.x releases and is
+not yet qualified: a scripted delivery on macOS 26 and 27 and a product check on macOS 26 and 15, all
+with administrator accounts and system integrity protection off. No release names Windows or macOS
+qualified for normal installation before signed helpers ship. See the
 [measurements](docs/delivery/guarantees.md#installation-runs).
 
 ### Gaps
