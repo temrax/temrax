@@ -1,3 +1,13 @@
+**Agents build. Evidence decides.**
+
+Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.
+
+It verifies that tests, independent code reviews and required approvals still apply to the exact change about to merge.
+
+Works with Codex, Claude Code and Antigravity.
+
+[Installation and first pull request](https://github.com/temrax/temrax#readme) in the main README.
+
 # The `temrax` command
 
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
