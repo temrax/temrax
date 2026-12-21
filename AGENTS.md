@@ -31,9 +31,9 @@ Never read, print or copy `.env*`, key or identity files, `auth.json` or anythin
 - From clean main use [pinned launchers](docs/delivery/self-hosting.md#one-delivery)
   instead of direct commands. Run `scripts/pinned-review.ts` only when required.
   Leave minors unfixed. Allow one follow-up at most, never for wording.
-- Submit through `scripts/pinned-gate.ts` only for a ready, conflict-free head with green
-  `ci-gate` and `queue-gate`, required reviews covering that base and head, and all applicable
-  owner decisions. Every gate reason blocks. Never use `--admin`, `--auto` or `[skip ci]`.
+- Submit a ready, conflict-free head through `scripts/pinned-gate.ts` with green `ci-gate` and
+  `queue-gate`, required reviews with valid content keys for this head and all owner decisions.
+  Every gate reason blocks. Never use `--admin`, `--auto` or `[skip ci]`.
 - Watch `merge_group` directly. Diagnose drops. Check [main-audit.yml](docs/delivery/merge-queue.md#jobs)
   after merging. On failure only the repair or revert may land. Restore within 60 minutes.
 
