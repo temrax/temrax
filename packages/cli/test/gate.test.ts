@@ -113,6 +113,7 @@ test('the checkout must be a clean worktree of the repository at the head', asyn
 test('no option of either command skips a check: there is no force switch', async (t) => {
   // Adapter choices cannot supply evidence for a check.
   assert.deepEqual(Object.keys(GATE_OPTIONS).sort(), [
+    '--authors',
     '--checkout',
     '--ci',
     '--contract',

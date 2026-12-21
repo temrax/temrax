@@ -199,13 +199,15 @@ export async function actingAccount(vcs: AccountReader | undefined): Promise<str
   }
 }
 
-/** A personal attestation from v2 still counts. Only v3 can name an app. */
+/** A personal attestation from v2 still counts. Versions 3 and 4 can also name an app. */
 export function reviewAccount(record: ReviewAttestation): string | null {
   const account = record.team?.account;
   if (!account) return null;
   const kind = vcsAccountKind(account);
   if (record.schemaVersion === 2 && kind === 'person') return account;
-  return record.schemaVersion === 3 && kind !== null ? account : null;
+  return (record.schemaVersion === 3 || record.schemaVersion === 4) && kind !== null
+    ? account
+    : null;
 }
 
 export async function matchesReviewAccount(vcs: AccountReader, record: ReviewAttestation) {

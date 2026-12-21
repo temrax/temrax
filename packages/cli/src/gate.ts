@@ -71,7 +71,7 @@ import {
 } from './pull-vcs.ts';
 import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
-import { pullRequestNumber, repositoryName } from './review-input.ts';
+import { parseAuthors, utf8File, pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import { readContract, verifyMerge } from './verify.ts';
@@ -97,7 +97,12 @@ const PULL_OPTIONS = {
 export { VCS_ADAPTERS } from './pull-vcs.ts';
 
 /** The options of `temrax gate`. None of them answers for a check. */
-export const GATE_OPTIONS = { ...PULL_OPTIONS, '--green': 'value', '--checkout': 'value' } as const;
+export const GATE_OPTIONS = {
+  ...PULL_OPTIONS,
+  '--authors': 'value',
+  '--green': 'value',
+  '--checkout': 'value',
+} as const;
 
 /**
  * The options of `temrax gate --preliminary` (row M7.7a): the pull request's, without a green record
@@ -107,6 +112,7 @@ export const GATE_PRELIMINARY_OPTIONS = {
   ...PULL_OPTIONS,
   ...APP_OPTIONS,
   '--preliminary': 'flag',
+  '--authors': 'value',
 } as const;
 
 /** The options of `temrax gate accept`: no account, no answer; the approver types at a terminal. */
@@ -125,6 +131,7 @@ export const ACCEPT_QUESTION =
 
 /** The delivery the command is about: the pull request, where it lives, and its contract. */
 interface Delivery {
+  readonly authors: ReturnType<typeof parseAuthors> | undefined;
   /**
    * The repository of the records: with the local adapter its bare repository (pull requests,
    * objects and every store), with GitHub's a local repository of the platform's (objects, every
@@ -154,6 +161,10 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const contract =
     path === undefined ? repositoryHead() : readContract(hostPath(host, path, '--contract'));
   return {
+    authors:
+      options.value('--authors') === undefined
+        ? undefined
+        : parseAuthors(utf8File(hostPath(host, requiredValue(options, '--authors'), '--authors'))),
     repository: { repository, git: gitExecutable(host, options) },
     name,
     number,
@@ -284,6 +295,7 @@ async function gateInput(
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
     },
     viewOf: pairViews(host, places, delivery.repository),
+    authors: delivery.authors,
     qaOrder: delivery.qaOrder,
   };
   return { input, tree };
@@ -619,6 +631,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     green: null,
     verification: null,
     viewOf: pairViews(host, places, repository),
+    authors: delivery.authors,
     qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>

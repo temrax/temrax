@@ -1,3 +1,4 @@
+import { fixtureViews } from './support/review-views.ts';
 // Bench cases of the gate's composition for the review and gate evidence: a refusal and its
 // permitted twin for the review binding, the family rule, the single-family mode, the risk tag and
 // the omitted content, each on a real Git repository with real stores, the validity computed from
@@ -150,13 +151,13 @@ const scenarios: readonly Scenario[] = [
     expected: { decision: 'block', reasons: stale('V1'), disclosures: [], counted: [] },
   },
   {
-    name: 'bind-head-moved-no-file-change: a new head with the same files is stale as well',
+    name: 'bind-head-moved-no-file-change: a new head with the same files counts',
     setup: (context) => {
       const subject = context.delivery;
       const earlier = context.repository.commitOn(context.root, delivery, 'Earlier head');
       return { subject, records: { V1: reviewed({ base: subject.base, head: earlier }) } };
     },
-    expected: { decision: 'block', reasons: stale('V1'), disclosures: [], counted: [] },
+    expected: { decision: 'merge', reasons: none, disclosures: [], counted: ['V1'] },
   },
   {
     name: 'bind-base-moved-inside-view: a base change to a file of the view is stale',
@@ -180,7 +181,10 @@ const scenarios: readonly Scenario[] = [
         'Base moved',
       );
       const subject = place(context.repository, moved);
-      return { subject, records: { V1: reviewed({ base: context.root, head: subject.head }) } };
+      return {
+        subject,
+        records: { V1: reviewed({ base: context.root, head: context.delivery.head }) },
+      };
     },
     expected: { decision: 'merge', reasons: none, disclosures: [], counted: ['V1'] },
   },
@@ -468,7 +472,7 @@ async function world(t: TestContext, scenario: Scenario) {
     contract,
     green: null,
     verification: { evidence: localEvidenceStore(folder), journal: folder, adapter },
-    viewOf: setup.viewOf ?? (async () => ({ sha256: view.sha256, paths: [...view.paths] })),
+    viewOf: setup.viewOf ?? fixtureViews(repository.git, view),
   };
   return { repository, input, labels };
 }
@@ -479,11 +483,16 @@ describe('gate composition', { concurrency: 3 }, () => {
 
 function benchCase(scenario: Scenario) {
   test(`bench: ${scenario.name}`, async (t) => {
-    const { input, labels } = await world(t, scenario);
+    const { input, labels, repository } = await world(t, scenario);
     const answer = await judgeGate(input);
     assert.equal(answer.status, 'decided', JSON.stringify(answer));
     if (answer.status !== 'decided') return;
     const { decision } = answer;
+    const { merge, ...subject } = input.subject;
+    assert.deepEqual(decision.subject, {
+      ...subject,
+      tree: repository.run('rev-parse', merge + '^{tree}').trim(),
+    });
     assert.equal(answer.current, true);
     assert.equal(decision.effectLevel, 'required');
     assert.equal(decision.decision, 'block', 'no green record: the gate is closed');

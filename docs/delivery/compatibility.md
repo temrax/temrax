@@ -56,12 +56,12 @@ A supplied executable is never evidence of a passed probe.
 | `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
-| `review status` | Pull + App + `--git --role --operation --profile --authors` |
-| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
-| `gate` | Pull + `--contract --git --green --checkout` |
+| `review status` | Pull + App + `--git --role --operation --profile --authors --contract` |
+| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
-| `gate --preliminary` | Pull + App + `--contract --git` |
+| `gate --preliminary` | Pull + App + `--contract --git --authors` |
 | `gate queue-plan` | Workflow + `--parts --repository --remote --repository-name --pull-request --base --head --group --contract --run-id --attempt --out --git --node --gh` |
 | `gate queue-run` | Workflow + `--remote --repository-name --base --group --run --attempt --enforcing --out --gh --git --plan-digest --part-digest --history-out` |
 | `slot run` | `--config-dir --docker --cwd --lanes --exclusive --label --resource --root --delivery` |
@@ -153,7 +153,8 @@ the schema file, for example `verify-plan-approval-v3.schema.json`. Consult
 | v1, v2, v3, v4, v5, v6, v7, v8, v9 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
-| v1, v2, v3 | `result`, `review-role-result`, `review-verdict`, `verify-plan-approval` |
+| v1, v2, v3 | `result`, `review-role-result`, `verify-plan-approval` |
+| v1, v2, v3, v4 | `review-verdict` |
 | v2, v3 | `router-job-record` |
 
 A schema describes a single record. Each operation still selects the versions

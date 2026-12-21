@@ -206,8 +206,8 @@ function integerWithin(token: string, minimum: bigint, maximum: bigint): boolean
   return signed >= minimum && signed <= maximum;
 }
 
-/** Only the developer records have a third version. */
-function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 | 3 {
+/** Only verdicts have a content-key version. */
+function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 | 3 | 4 {
   if (root.type !== 'object') return 'invalid_document';
   const version = root.members.get('schemaVersion');
   if (version === undefined || version.type !== 'number') return 'invalid_document';
@@ -217,6 +217,7 @@ function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome |
   if (value.magnitude === 1n) return 1;
   const review = kind === 'verdict' || kind === 'role-result';
   if (value.magnitude === 2n && (review || kind === 'acceptance')) return 2;
+  if (value.magnitude === 4n && kind === 'verdict') return 4;
   return value.magnitude === 3n && review ? 3 : 'unsupported_version';
 }
 
@@ -388,10 +389,28 @@ const reviewParts: Readonly<Record<string, Shape>> = {
   readProfile: oneOf('strict', 'non-strict'),
 };
 
-function shapesFor(version: 1 | 2 | 3): ReadonlyMap<string, Shape> {
+const side = either(nullValue, digest);
+const units = listOf(
+  recordOf({ path: textIn((name) => isOmission('base:' + name)), base: side, candidate: side }),
+  0,
+  100000,
+);
+const v4Fields = {
+  toolRevision: textIn(
+    (s) => s.length <= 128 && /^\d+\.\d+\.\d+(?:[+-][a-zA-Z0-9.+-]+)?$/u.test(s),
+  ),
+  contentKey: recordOf({
+    judged: units,
+    imports: units,
+    order: digest,
+    rules: digest,
+    profile: digest,
+  }),
+};
+function shapesFor(version: 1 | 2 | 3 | 4): ReadonlyMap<string, Shape> {
   const account = textIn((login) => {
     if (accountForm.test(login)) return true;
-    if (version !== 3 || !login.endsWith('[bot]')) return false;
+    if (version < 3 || !login.endsWith('[bot]')) return false;
     const slug = login.slice(0, -5);
     return (
       slug.length >= 1 && slug.length <= 95 && !slug.startsWith('-') && !/[^a-z0-9-]/.test(slug)
@@ -404,8 +423,9 @@ function shapesFor(version: 1 | 2 | 3): ReadonlyMap<string, Shape> {
       recordOf({
         schemaVersion: anyValue,
         kind: oneOf('verdict'),
+        ...(version === 4 ? v4Fields : {}),
         ...reviewParts,
-        team,
+        team: version === 4 ? either(nullValue, team) : team,
         familyMode: oneOf('cross-family', 'single-family'),
         verdictLine: oneOf('VERDICT: APPROVE', 'VERDICT: REQUEST_CHANGES'),
         findings: recordOf({ blocker: count, major: count, minor: count }),
@@ -489,7 +509,7 @@ function shapesFor(version: 1 | 2 | 3): ReadonlyMap<string, Shape> {
     ],
   ]);
 }
-const shapes = { 1: shapesFor(1), 2: shapesFor(2), 3: shapesFor(3) };
+const shapes = { 1: shapesFor(1), 2: shapesFor(2), 3: shapesFor(3), 4: shapesFor(4) };
 
 // Rules, read on a plain copy once the shape holds.
 type Plain = null | boolean | string | readonly Plain[] | { readonly [key: string]: Plain };
@@ -622,6 +642,22 @@ function profileChainHolds(profile: ReviewRecord['profile']): boolean {
 function reviewRulesHold(plain: Plain): boolean {
   const record = plain as unknown as ReviewRecord;
   const { binding } = record;
+  type Unit = { path: string; base: string | null; candidate: string | null };
+  const { contentKey: key } = plain as unknown as {
+    contentKey?: { judged: Unit[]; imports: Unit[] };
+  };
+  if (key) {
+    const seen = new Set<string>();
+    for (const group of [key.judged, key.imports]) {
+      let previous = '';
+      for (const unit of group) {
+        if (unit.path <= previous || seen.has(unit.path) || !(unit.base || unit.candidate))
+          return false;
+        previous = unit.path;
+        seen.add(previous);
+      }
+    }
+  }
   return (
     oneLength(binding.base, binding.head) &&
     sortedTexts(binding.view.paths) &&

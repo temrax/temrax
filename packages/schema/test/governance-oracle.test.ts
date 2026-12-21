@@ -1,7 +1,7 @@
 // Counter-test of claim 8 for the governance records of docs/design/governance-records.md. The
-// oracle in support/governance-oracle.ts was written from that design note only, by a separate
+// original oracle in support/governance-oracle.ts was written from that design note only, by a separate
 // author who read neither the reader nor its schemas, tests or fixtures; the records below are that
-// author's own. Every case must get one outcome from the reader and the oracle, and every case also
+// author's own. The v4 additions cover the new format. Every case must get one outcome from the reader and the oracle, and every case also
 // names the outcome derived from the note, so a matrix where both agree on a wrong answer fails too.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -308,6 +308,7 @@ const versionTokens: readonly (readonly [string, Outcome])[] = [
   ['2', 'unsupported_version'],
   ['3', 'unsupported_version'],
   ['4', 'unsupported_version'],
+  ['5', 'unsupported_version'],
   ['10', 'unsupported_version'],
   ['9007199254740993', 'unsupported_version'],
   ['123456789012345678901234567890', 'unsupported_version'],
@@ -396,6 +397,31 @@ for (const kind of kinds) {
       bad,
     );
   }
+  if (kind === 'verdict') {
+    const unit = { path: 'lib/entry.ts', base: digest(1), candidate: digest(2) };
+    const contentKey = {
+      judged: [unit],
+      imports: [],
+      rules: digest(3),
+      order: digest(4),
+      profile: digest(5),
+    };
+    const fields = { schemaVersion: 4, toolRevision: '1.2.3', contentKey };
+    add('v4 with the original single-user attestation', kind, variant(doc, fields), ok);
+    add(
+      'v4 team attestation',
+      kind,
+      variant(doc, { ...fields, team: { account: 'builder[bot]' } }),
+      ok,
+    );
+    add('v4 without key', kind, variant(doc, { schemaVersion: 4, toolRevision: '1.2.3' }), bad);
+    add(
+      'v4 overlap',
+      kind,
+      variant(doc, { ...fields, contentKey: { ...contentKey, imports: [unit] } }),
+      bad,
+    );
+  }
   const v2OldShape: Outcome = kind === 'gate-decision' ? 'unsupported_version' : bad;
   if (kind !== 'gate-decision') {
     const field = kind === 'acceptance' ? 'approver' : 'team';
@@ -433,7 +459,7 @@ for (const kind of kinds) {
       variant(doc, { schemaVersion: new RawToken(token) }),
       Number(token) === 2 && expect === 'unsupported_version'
         ? v2OldShape
-        : token === '3' && review
+        : (token === '3' && review) || (token === '4' && kind === 'verdict')
           ? bad
           : expect,
     );

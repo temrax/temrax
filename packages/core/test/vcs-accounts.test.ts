@@ -8,6 +8,7 @@ import {
   isVcsAccount,
   matchesReviewAccount,
   reportReview,
+  reviewAccount,
   sameVcsAccount,
   vcsAccountKind,
 } from '@temrax/core/vcs';
@@ -95,6 +96,19 @@ test('reuse and publication require the exact developer identity allowed by the 
     );
   assert.equal(await matchesReviewAccount(vcs, { ...record, schemaVersion: 2 }), false);
   assert.equal(await matchesReviewAccount(vcs, record), true);
+  assert.equal(
+    await matchesReviewAccount(
+      { currentAccount: async () => 'builder' },
+      { schemaVersion: 4, team: { account: 'builder' } },
+    ),
+    true,
+  );
+  assert.equal(await matchesReviewAccount(vcs, { ...record, schemaVersion: 4 }), true);
+  assert.equal(await matchesReviewAccount(vcs, { schemaVersion: 4, team: null }), false);
+  assert.equal(
+    await matchesReviewAccount(vcs, { schemaVersion: 4, team: { account: 'builder[Bot]' } }),
+    false,
+  );
   await publish();
   login = 'Builder';
   assert.equal(await matchesReviewAccount(vcs, record), false);
@@ -104,4 +118,17 @@ test('reuse and publication require the exact developer identity allowed by the 
   );
   await assert.rejects(publish(), { reason: 'account_mismatch' });
   assert.equal(reports, 1);
+});
+
+test('reviewAccount returns only a valid team login for a keyed verdict', () => {
+  for (const [login, expected] of [
+    ['Alice', 'Alice'],
+    ['builder[bot]', 'builder[bot]'],
+    ['Builder[bot]', null],
+    ['writer!', null],
+  ] as const) {
+    assert.equal(reviewAccount({ schemaVersion: 4, team: { account: login } }), expected);
+  }
+  assert.equal(reviewAccount({ schemaVersion: 4, team: null }), null);
+  assert.equal(reviewAccount({ schemaVersion: 2, team: { account: 'builder[bot]' } }), null);
 });

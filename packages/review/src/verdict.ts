@@ -12,6 +12,9 @@ import {
   type GovernanceStore,
   type StoredGovernanceRecord,
 } from '@temrax/core/governance-store';
+import { findPackageJSON } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { contentKey } from './content.ts';
 import { resultText } from '@temrax/router';
 import type { ViewBinding } from '@temrax/router';
 import {
@@ -22,7 +25,7 @@ import {
   parseGovernanceRecord,
   type GovernanceRecords,
   type RoleResult,
-  type ReviewAttestation,
+  type ReviewAttestation as Attestation,
   type Verdict,
 } from '@temrax/schema/governance';
 import type { Result } from '@temrax/schema';
@@ -48,6 +51,7 @@ type FinishedJob = Extract<Result, { status: 'finished' }>;
 type FinishedReview = Extract<FinishedJob, { operation: 'review' }>;
 type FinishedReport = Extract<FinishedJob, { operation: 'qa' | 'role' }>;
 /** The parts a verdict and a role result share. */
+type ReviewAttestation = Exclude<Attestation, { schemaVersion: 4 }>;
 type ReviewParts = ReviewAttestation & Pick<Verdict, 'binding' | 'profile' | 'job' | 'readProfile'>;
 
 function refused<C extends string>(
@@ -124,7 +128,7 @@ function mismatch(assigned: Assigned, request: ViewBinding, result: FinishedJob)
 }
 
 function reviewParts(
-  input: VerdictInput,
+  input: VerdictInput | RoleResultInput,
   result: FinishedJob,
   used: Verdict['profile']['used'],
   attestation: ReviewAttestation,
@@ -173,6 +177,9 @@ function verdictOf(
 ): Verdict {
   return {
     ...reviewParts(input, result, used, attestation),
+    schemaVersion: 4,
+    contentKey: contentKey(input.content, used),
+    toolRevision: JSON.parse(readFileSync(findPackageJSON(import.meta.url)!, 'utf8')).version,
     kind: 'verdict',
     familyMode: input.assigned.familyMode,
     verdictLine: result.verdictLine,
@@ -217,7 +224,7 @@ type Written<R> = { status: 'written'; digest: string; record: R; repeated: bool
 // `operation`.
 async function writeRecord<K extends ReviewKind>(
   store: GovernanceStore<K>,
-  input: VerdictInput,
+  input: VerdictInput | RoleResultInput,
   config: EffectiveConfig,
   operation: FinishedJob['operation'],
   build: (
@@ -276,9 +283,10 @@ async function writeRecord<K extends ReviewKind>(
  */
 export async function writeVerdict(
   store: GovernanceStore<'verdict'>,
-  input: VerdictInput,
+  input: VerdictInput | RoleResultInput,
   config: EffectiveConfig,
 ): Promise<VerdictWrite> {
+  if ('operation' in input) return refused('job_not_finished');
   return writeRecord(store, input, config, 'review', (result, used, attestation) =>
     verdictOf(input, result as FinishedReview, used, attestation),
   );

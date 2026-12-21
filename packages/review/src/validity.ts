@@ -1,7 +1,5 @@
-// When a verdict still counts (REQ-REVIEW-006): only while the head and the view are unchanged and no
-// base change touches a file of the view. Otherwise the same role reviews the delta. Pure: the
-// caller reads the current state from Git and the router. `docs/design/verdict-record.md` is the
-// note.
+// Authenticate the historical view for legacy verdicts and check movement of role results.
+// Review credit itself uses the content comparison in the gate.
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import type { CurrentReview, StaleCause, Validity } from './verdict-types.ts';
 
@@ -25,12 +23,15 @@ function viewDelta(recorded: readonly string[], current: readonly string[]): str
  * delta; only the record's binding is read.
  */
 export function verdictValidity(
-  verdict: Pick<Verdict | RoleResult, 'binding'>,
+  verdict: Pick<Verdict | RoleResult, 'binding'> & { readonly kind?: 'verdict' | 'role-result' },
   current: CurrentReview,
 ): Validity {
   const { binding } = verdict;
   const reasons: StaleCause[] = [];
-  if (current.head !== binding.head)
+  if (
+    current.head !== binding.head &&
+    (verdict.kind !== 'verdict' || current.headChanges.length > 0)
+  )
     reasons.push({ code: 'head_changed', paths: sortedUnique(current.headChanges) });
   if (
     current.view.sha256 !== binding.view.sha256 ||

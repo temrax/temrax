@@ -25,6 +25,7 @@ import type { ReviewView } from '@temrax/router';
 import { providerDataOf, releaseFor, releaseRules, rulesDigest } from '@temrax/router';
 import {
   assignReview,
+  declaredFor,
   domainAnswer,
   planRound,
   readProfileStanding,
@@ -60,13 +61,14 @@ import {
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
-import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
+import { readContract } from './verify.ts';
+import { repositoryHead, changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { factsBlock, reviewFacts } from './review-input.ts';
-import { recordValidity, deriveRequired, qaResults } from '@temrax/gate';
+import { reviewContent, recordValidity, deriveRequired, qaResults } from '@temrax/gate';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
 import { personalHostPlace } from './host.ts';
@@ -113,6 +115,7 @@ const PULL_OPTIONS = {
   '--operation': 'value',
   '--profile': 'value',
   '--authors': 'value',
+  '--contract': 'value',
   ...VCS_OPTIONS,
   ...APP_OPTIONS,
 } as const;
@@ -146,6 +149,7 @@ type Recorded = Verdict | RoleResult;
  * adapter its bare repository, with GitHub's a local repository of the platform's.
  */
 interface PullTarget {
+  readonly contract: import('@temrax/schema/verify').ContractHead;
   readonly repository: string;
   readonly git: string;
   readonly name: string;
@@ -160,7 +164,10 @@ interface PullTarget {
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
   const operation = choice(options, '--operation', OPERATIONS, 'review');
   const profile = options.value('--profile');
+  const file = options.value('--contract');
   return {
+    contract:
+      file === undefined ? repositoryHead() : readContract(hostPath(host, file, '--contract')),
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
     name: repositoryName(requiredValue(options, '--repository-name')),
@@ -300,8 +307,8 @@ const git = (target: PullTarget): GitRepository => ({
   git: target.git,
 });
 
-// The role's records on the pull request, in round order; a store that cannot be read refuses.
-async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<Kind>[]> {
+// Keep declarations across roles, but plan rounds within the requested role.
+async function pullRecords(target: PullTarget) {
   const pullRequest = { repository: target.name, pullRequest: target.number };
   const read =
     kindOf(target) === 'verdict'
@@ -311,14 +318,18 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
     throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
   const records: readonly StoredGovernanceRecord<Kind>[] =
     'verdicts' in read ? read.verdicts : read.results;
-  return records.filter(
-    (stored) =>
-      stored.record.binding.assignment.role === target.role &&
-      (stored.record.kind !== 'role-result' || stored.record.operation === target.operation),
-  );
+  return {
+    all: records,
+    records: records.filter(
+      (stored) =>
+        stored.record.binding.assignment.role === target.role &&
+        (stored.record.kind !== 'role-result' || stored.record.operation === target.operation),
+    ),
+  };
 }
 
 interface Planned {
+  readonly all: readonly StoredGovernanceRecord<Kind>[];
   readonly vcs: Vcs;
   readonly pull: PullRequest;
   /** The PR's own changes during a disjoint GitHub refresh. */
@@ -354,7 +365,7 @@ async function planReview(
   }
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
-  const records = await roleRecords(target);
+  const { all, records } = await pullRecords(target);
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
@@ -367,7 +378,7 @@ async function planReview(
       deadline,
     );
   let read = await readPair(pair);
-  const planned = { vcs, pull, config, records, newest, pair, read, authored: null };
+  const planned = { vcs, pull, config, all, records, newest, pair, read, authored: null };
   if ('cause' in read) return { ...planned, plan: null, cause: read.cause };
   const settings = reviewSettings(config);
   const repository = git(target);
@@ -376,6 +387,12 @@ async function planReview(
     newest === null
       ? null
       : await recordValidity(newest.record, pull, {
+          content: {
+            config,
+            contract: target.contract,
+            authored:
+              pair.base === pull.base ? null : await changedPaths(repository, pair.base, pair.head),
+          },
           viewOf: (pair) => viewOf(pair, config),
           changes: (from, to) => changedPaths(repository, from, to),
         });
@@ -396,7 +413,8 @@ async function planReview(
   const base =
     authored !== null
       ? pull.base
-      : validity?.status === 'effective'
+      : validity?.status === 'effective' &&
+          (newest!.record.schemaVersion !== 4 || newest!.record.binding.base === pull.base)
         ? newest!.record.binding.base
         : pair.base;
   if (base !== pair.base) {
@@ -566,29 +584,40 @@ async function checkSelection(
     record &&
     ((target.profile !== null && target.profile !== record.profile.used.id) ||
       (authors &&
-        (authors.candidate !== pair.head || !sameAuthors(authors.entries, record.binding.authors))))
+        ((authors.candidate !== pair.head &&
+          (record.kind !== 'verdict' || authors.candidate !== record.binding.head)) ||
+          (record.kind !== 'verdict' && !sameAuthors(authors.entries, record.binding.authors)))))
   )
     throw new CliRefusal(
       'record_mismatch',
       'the current record has a different profile or author set',
     );
+  if (record?.kind === 'verdict') {
+    const records = planned.all
+      .map((stored) => stored.record)
+      .filter((r): r is Verdict => r.kind === 'verdict');
+    authors = { candidate: pair.head, entries: declaredFor(record, records, authors?.entries) };
+  }
   if (authors && authors.candidate !== pair.head)
     throw new CliRefusal('authors_unbound', 'the author declaration must name the current head');
-  if (target.profile === null || 'cause' in planned.read) return;
+  if ((target.profile === null && record?.kind !== 'verdict') || 'cause' in planned.read) return;
   requireReadRole(config, target.role);
   const declaration =
     authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
   if (!declaration) {
     // Without a declaration a new round can check only the role list.
     const listed = config.router.assignments.find((entry) => entry.role === target.role)?.profiles;
-    if (!listed?.includes(target.profile)) ineligible();
+    if (!target.profile || !listed?.includes(target.profile)) ineligible();
     return;
   }
   const assign = await assignmentFor(planned, target, declaration, firstRole);
   const assignment = assign(planned.read);
   if (assignment.status !== 'assigned')
     throw new CliRefusal(assignment.reason.code, 'review assignment refused');
-  const chosen = jobProfiles(assignment.eligible, target.profile)[0]!;
+  const chosen = jobProfiles(
+    assignment.eligible,
+    target.profile ?? record?.profile.used.id ?? null,
+  )[0]!;
   const used = record?.profile.used;
   if (
     used &&
@@ -1023,7 +1052,20 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   };
   const written =
     target.operation === 'review'
-      ? await writeVerdict(gitGovernanceStore(git(target), 'verdict'), input, config)
+      ? await writeVerdict(
+          gitGovernanceStore(git(target), 'verdict'),
+          {
+            ...input,
+            content: reviewContent(
+              jobRead.view,
+              config,
+              target.role,
+              target.contract,
+              planned.authored,
+            ),
+          },
+          config,
+        )
       : await writeRoleResult(
           gitGovernanceStore(git(target), 'role-result'),
           { ...input, operation: target.operation },
