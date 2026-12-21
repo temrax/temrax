@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { repositoryHead, storeContract } from '@temrax/verify';
@@ -60,4 +60,16 @@ test('delivery retries use the original result only for the matching contract', 
   assert.equal(world.last().green, original);
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), first + first);
+
+  // The second report counts only by its stored record. Without that record the tests run again.
+  const evidence = join(world.world.home, '.temrax', 'state', 'verify', 'evidence');
+  const stored = (key: string) => join(evidence, key.slice(0, 2), key);
+  const read = (key: string) => JSON.parse(readFileSync(stored(key), 'utf8'));
+  const { outputs } = read(read(original!).steps[0].record).receipt;
+  assert.equal(read(outputs).files.length, 1);
+  rmSync(stored(outputs));
+  assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
+  assert.notEqual(world.last().green, original);
+  assert.equal(starts(), first + first + first);
+  assert.equal(listings(), 3);
 });

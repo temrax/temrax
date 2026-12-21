@@ -3,6 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { adapter } from './queue-world.ts';
 import type { TestContext } from 'node:test';
+import { stackRequestDigest } from '@temrax/schema/stack-protocol';
+import { stepIdentity } from '@temrax/schema/verify';
+import type { Execution } from '@temrax/supervisor/execution';
 import { project } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
@@ -46,6 +49,12 @@ export async function setup(
                   '.gitignore': '.temrax/\nnode_modules/\n',
                   'list.mjs':
                     "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                  // Vitest writes its JSON results next to the JUnit report.
+                  'runner.mjs':
+                    "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
+                    "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
+                    "writeFileSync(json,'{}');\n" +
+                    "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
                 }
               : {}),
             'test/a.test.mjs':
@@ -124,6 +133,23 @@ export async function setup(
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
   });
   let listings = 0;
+  // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
+  // step it built, so its requests and answers exchange the two identities.
+  let built = { id: '' };
+  let counted = '';
+  const nodeStack: Execution = async (request) => {
+    const input = JSON.stringify(
+      JSON.parse(request.input, (_key, value) => {
+        if (value === counted) return built.id;
+        return value?.id === built.id ? built : value;
+      }),
+    );
+    const result = await adapter({ ...request, input });
+    const stdout = result.stdout
+      .replace(stackRequestDigest(input), stackRequestDigest(request.input))
+      .replaceAll(built.id, counted);
+    return { ...result, stdout };
+  };
   const hostFor = (rows: unknown): Host => ({
     ...world.host,
     execution: (slot) => {
@@ -136,16 +162,28 @@ export async function setup(
       }
       if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
       return async (request) => {
+        const { operation, input } = JSON.parse(request.input);
+        if (operation === 'inventory' || operation === 'evidence') return nodeStack(request);
         const result = await adapter(request);
         // The fixture has a trusted adapter that knows this one file cannot
         // affect tests. Real Node and Python stacks conservatively select all.
-        const { operation, input } = JSON.parse(request.input);
         // The Node runner has no listing. Give the counted fixture a real
         // listing command so a premature inventory lookup is observable.
         if (operation === 'steps') {
           const reply = JSON.parse(result.stdout);
           assert.equal(reply.outcome, 'answered');
           for (const entry of reply.output.steps) {
+            const junit = entry.report.path;
+            const json = junit.replace(/\.xml$/, '.results.json');
+            const args = ['runner.mjs', '--outputFile.junit=' + junit, '--outputFile.json=' + json];
+            built = { ...entry.step, id: stepIdentity(entry.step) };
+            entry.step = {
+              ...entry.step,
+              runner: 'vitest',
+              outputs: [json, junit].sort(),
+              command: { ...entry.step.command, args },
+            };
+            counted = stepIdentity(entry.step);
             entry.listing = {
               tool: 'node',
               cwd: '.',

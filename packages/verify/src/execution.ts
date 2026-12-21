@@ -1531,12 +1531,10 @@ export async function currentReceipts(
       effective.environment !== environment
     )
       return false;
-    if (step.outputs.length) {
-      const outputs = outputManifest(
-        external ? input.reports!.root : checkout.repository,
-        step.outputs,
-        report?.path ?? null,
-      );
+    // The private report folder is new and empty in every command. What a test step wrote there
+    // counts by its stored records alone, which the recorded completion requires.
+    if (step.outputs.length && !external) {
+      const outputs = outputManifest(checkout.repository, step.outputs, report?.path ?? null);
       if (outputs.includes('"outside:') || sha256(outputs) !== record.receipt?.outputs)
         return false;
     }
