@@ -9,6 +9,8 @@ in the form the architect recommended; the options considered stand under Conseq
 The owner amended the Windows helper of decisions 12, 13 and 18 on 2026-12-06; see the paragraph
 "Amendment of 2026-12-06" at the end of Consequences, before the options considered.
 
+The owner amended decisions 8 and 10 on 2026-12-21; each amendment stands in its decision.
+
 ## Context
 
 Temrax must be usable by developers on Windows, Linux and macOS. The implementation inside may differ
@@ -45,7 +47,7 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
 | Linux container (Docker, Podman) | x64, arm64 | Target as a Linux environment with the prerequisites of decision 4 | unknown |
 | macOS 26 | arm64 (Apple Silicon) | Target | Implemented. Hosted proof passed. Standard-account and desktop evidence remain open. |
 | macOS 26 | x64 (Intel) | Best effort (decision 3) | Implemented. Hosted proof passed. Full qualification remains open. |
-| macOS 15, the previous major version | arm64 | Measured before macOS qualifies (decision 8) | Previous-version measurement pending. |
+| macOS 15, the previous major version | arm64 | Measured on a hosted runner (decision 8) | The hosted check counts as the measurement. It ran with system integrity protection disabled. |
 
 2. Windows on arm64 is refused before reservation with a named reason until a later record adds
    it. The refusal also covers x64 Node under emulation: the supervisor runs no x64 helper there.
@@ -92,15 +94,20 @@ names best-effort macOS support. Record 0009 does not cover executing shipped na
    macOS qualifies, one run uses system integrity protection enabled and a standard account, and one
    measurement covers the previous major version. Where that run happens stays open: a rented Mac or
    a contributor's Mac. The hosted runners have system integrity protection disabled and an
-   administrator account.
+   administrator account. Amendment of 2026-12-21: version 1 does not wait for the run with a
+   standard account. It supports macOS on the hosted evidence without naming it qualified, and the
+   run stays an open gap to close after version 1. The hosted check counts as the measurement on
+   the previous major version.
 9. macOS keeps the claim 9 contract of decision 5. After keeper loss it can end more jobs than
    Linux can, because `crash-cleanup` follows when the kernel proves the coalition empty. That is a
    property of the mechanism, not a stronger promise.
 10. Background notices stay open until measured. Measure on a real desktop session whether macOS
     shows a notice per launchd job. If it does, choose a submission form without a persistent
-    background item before version 1. Record whether device management controls Login Items,
+    background item. Record whether device management controls Login Items,
     Gatekeeper or notifications. If it does, the observation covers only managed Macs.
     Keep [unmanaged desktop evidence](../../delivery/gaps.md#qualification) open.
+    Amendment of 2026-12-21: version 1 does not wait for this measurement or for a change that
+    follows from it. The visible notice is an open gap to close after version 1.
 
 ### Normal installation
 

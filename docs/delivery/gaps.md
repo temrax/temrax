@@ -31,20 +31,20 @@ Read these limits alongside the [guarantees](guarantees.md). The
   the distribution's settings and a restart from Windows. In one new
   distribution, Ubuntu's first-start setup stopped responding with interop
   disabled.
-- **Mac desktop.** **Open:** first launch, quarantine, process checks and an
-  installation run with a standard account and system integrity protection
-  enabled. Nobody has observed whether macOS shows a background notice for
-  supervised jobs. A client app started from the Dock may not see the shell's
+- **Mac desktop.** The run on a private Mac with a standard account and system
+  integrity protection on is still open, with first launch, quarantine and the
+  process checks there. Nobody has observed whether macOS shows a background
+  notice for supervised jobs. Version 1 does not wait for either; both are to be
+  closed after it. A client app started from the Dock may not see the shell's
   `PATH` and so not find `node` or `gh`. This is untested. The
   [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024)
   counts as the macOS 15 measurement. It used administrator accounts with system
   integrity protection disabled. The two kernel interfaces are undocumented.
   Supervision needs the user's desktop sign-in. Headless use and a remote shell
   without a desktop sign-in are refused.
-- **Managed Macs.** **Open:** which profiles the Mac of the installation run has
-  and what they limit. At the start, record device enrollment and configuration
-  payload names only. If a profile controls Login Items, Gatekeeper or
-  notifications, label the background-notice result **managed Mac only**.
+- **Managed Macs.** No run on a managed Mac exists. For the open private-Mac run,
+  record at the start device enrollment and configuration payload names only.
+  If a profile controls Login Items, Gatekeeper or notifications, label the background-notice result **managed Mac only**.
   Keep the unmanaged desktop result open until measured separately. An unknown
   policy or an empty system log cannot establish what the user saw.
 - **Client isolation.** The [Windows probes](router-evidence.md#writing-probes)
