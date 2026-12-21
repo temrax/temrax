@@ -3,7 +3,7 @@
 `@temrax/review` decides who may review what before any review job runs, above the router. It turns
 the family rule into mechanics: by default the first code review comes from a model family other
 than every author's. It then records the review's outcome as an immutable verdict and decides
-whether a verdict still counts. It reads no files and starts no process: the verdict store is passed
+whether a verdict still counts. It reads its own package version for audit. The verdict store is passed
 in. The design notes are [`docs/design/review-assignment.md`](../../docs/design/review-assignment.md)
 and [`docs/design/verdict-record.md`](../../docs/design/verdict-record.md).
 
@@ -53,9 +53,10 @@ profile is not eligible, or another verdict holds the round; the same verdict ag
 `readVerdicts(store, { repository, pullRequest })` lists a pull request's verdicts by role and
 round, and refuses the whole read when the store holds a record it did not write.
 
-`verdictValidity(verdict, current)` keeps a verdict effective only while the head and the view are
-unchanged and no base change touches a file of the view; otherwise it is `stale`, with the paths the
-same role reviews again. The store is the port of `@temrax/core/governance-store`; the entry layer
+The gate recomputes each verdict's [content key](../../docs/design/verdict-record.md#validity)
+and checks the combined author declarations. A new commit alone preserves the original
+approval. A different required path, direct import, order, rule digest or profile requires
+the same role to review the delta. The store is the port of `@temrax/core/governance-store`; the entry layer
 passes in `gitGovernanceStore` from `@temrax/verify`.
 
 ## Role results

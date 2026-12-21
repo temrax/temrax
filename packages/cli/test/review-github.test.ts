@@ -1,280 +1,33 @@
-// `temrax review --vcs github` without a helper or a client executable: GitHub answers with recorded
-// answers through the host's seam, Git's object read runs as a plain child process, and the
-// Responses API answers through a stub transport. Records and reports stay in the local records
-// repository, a working repository as Temrax's own main folder is. The initial pair is the merge
-// base of the platform's base tip and the head, then the head; the gate's validity rule judges the
-// record against the tip. Repositories, records, accounts and keys are invented.
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { judgePreliminary } from '@temrax/gate';
-import { contractHead } from '../../gate/test/support/world.ts';
-import { loadConfig } from '@temrax/core/config';
-import { releasedPaths, verdictValidity } from '@temrax/review';
-import type { ReviewView } from '@temrax/router';
-import { parseGovernanceRecord } from '@temrax/schema/governance';
-import type { Verdict } from '@temrax/schema/governance';
-import type { Execution } from '@temrax/supervisor/execution';
+import { repositoryHead } from '@temrax/verify';
 import { mergeCommit } from '@temrax/vcs-github';
-import { changedPaths, gitGovernanceStore, storeContract } from '@temrax/verify';
+import { gitGovernanceStore, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { pairViews } from '../src/gate-views.ts';
-import { readJobView } from '../src/job-run.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { json, message, reasoning, response } from '../../router/test/support/openai.ts';
+import { json, message } from '../../router/test/support/openai.ts';
 import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
-import { gitPath, KEY_NAME, makeWorld, MODEL, RELEASE } from './support/world.ts';
-import type { World } from './support/world.ts';
-
-const PULL = 7;
-const NAME = 'example-org/example-repo';
-const API_MODEL = 'gpt-6.1-sol';
-const OPENAI_KEY = 'TEMRAX_EXAMPLE_OPENAI_KEY';
-const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
-const ANSWER = 'VERDICT: APPROVE';
-
-// A version-6 configuration that sets up only review: an OpenAI reviewer over the Responses API
-// for a Claude author, whose family needs a profile of its own; both providers released.
-const CONFIG = {
-  schemaVersion: 6,
-  router: {
-    route: 'api-first',
-    assignments: [{ role: 'code-review', profiles: ['sol'] }],
-    maxBudgetUsd: 2,
-    timeoutMs: 120000,
-  },
-  models: [
-    { id: 'claude-author', provider: 'anthropic', family: 'claude', model: MODEL, effort: 'high' },
-    { id: 'sol', provider: 'openai', family: 'gpt', model: API_MODEL, effort: 'high' },
-  ],
-  credentials: {
-    names: [
-      { provider: 'anthropic', name: KEY_NAME },
-      { provider: 'openai', name: OPENAI_KEY },
-    ],
-  },
-  security: { providerData: RELEASE },
-  review: { familyPolicy: [{ role: 'code-review', policy: 'other-family' }], rounds: 2 },
-  mergeGovernance: { verdict: { effectLevel: 'required' } },
-};
-
-// Git's object read as a plain child process: no supervisor, no helper.
-const plainExecution: Execution = (command) =>
-  new Promise((resolve) => {
-    const child = spawn(command.executable, [...command.args], {
-      cwd: command.cwd,
-      env: { ...command.env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
-    const done = (started: boolean, code: number | null) =>
-      resolve({
-        started,
-        code,
-        stdout,
-        stderr,
-        aborted: false,
-        expired: false,
-        confirmedEnd: true,
-      });
-    child.on('error', () => done(false, null));
-    child.on('close', (code) => done(true, code));
-    child.stdin.end(command.input);
-  });
-
-function git(directory: string, args: readonly string[]): string {
-  return execFileSync(gitPath(), ['-C', directory, ...args], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-    },
-  }).trim();
-}
-
-interface Platform {
-  readonly world: World;
-  readonly host: Host;
-  /** The tip of the base branch the platform answers with. */
-  tip: string;
-  head: string;
-  /** How many requests reached the Responses API. */
-  readonly api: { requests: number };
-  /** A commit on `parent` changing `files`, in the records repository. */
-  commitOn(parent: string, files: Readonly<Record<string, string>>): string;
-  args(subcommand: 'run' | 'status', extra?: readonly string[]): string[];
-  last(): Record<string, any>;
-  verdicts(): Verdict[];
-  /** The gate's validity rule for a record, with the inputs the gate composes for it now. */
-  validity(record: Verdict): Promise<ReturnType<typeof verdictValidity>>;
-}
-
-function onPlatform(t: TestContext, config = CONFIG): Platform {
-  const world = makeWorld(t, { config });
-  const api = { requests: 0 };
-  const state = { tip: world.base, head: world.candidate };
-  const github = platform({
-    read: () => ok(pullAnswer({ headRefOid: state.head, baseRef: { target: { oid: state.tip } } })),
-  });
-  const host: Host = {
-    ...world.host,
-    environment: { ...world.host.environment, [OPENAI_KEY]: 'invented-openai-value-never-real' },
-    execution: () => plainExecution,
-    github: () => github.runner,
-    transport: async (url, init) => {
-      const body =
-        typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      if (url.endsWith('/responses/input_tokens'))
-        return json({ object: 'response.input_tokens', input_tokens: 1000 });
-      if (url.endsWith('/responses')) {
-        api.requests += 1;
-        return json(
-          response(API_MODEL, [reasoning, message(ANSWER)], {
-            tools: body.tools as readonly unknown[],
-            effort: 'high',
-          }),
-        );
-      }
-      return json({ error: { code: 'not_found' } }, 404);
-    },
-  };
-  const records = { repository: world.repository, git: gitPath() };
-  let count = 0;
-  // The view of a pair under the release rules of the configuration at the tip, as the gate reads.
-  const viewOf = async (base: string, head: string, provider: string): Promise<ReviewView> => {
-    const config = await loadConfig({
-      source: {
-        kind: 'base',
-        repository: world.repository,
-        commit: state.tip,
-        gitExecutable: gitPath(),
-      },
-    });
-    const read = await readJobView(
-      host,
-      placesOf(world.home),
-      { repository: world.repository, base, candidate: head, git: gitPath() },
-      config,
-      Date.now() + 60000,
-      provider,
-    );
-    if ('cause' in read) throw new Error(read.cause);
-    return read.view;
-  };
-  return {
-    world,
-    host,
-    get tip() {
-      return state.tip;
-    },
-    set tip(value: string) {
-      state.tip = value;
-    },
-    get head() {
-      return state.head;
-    },
-    set head(value: string) {
-      state.head = value;
-    },
-    api,
-    commitOn(parent, files) {
-      count += 1;
-      const branch = `moved-${count}`;
-      git(world.repository, ['branch', '--quiet', branch, parent]);
-      git(world.repository, ['checkout', '--quiet', branch]);
-      for (const [path, text] of Object.entries(files)) {
-        mkdirSync(dirname(join(world.repository, path)), { recursive: true });
-        writeFileSync(join(world.repository, path), text);
-      }
-      git(world.repository, ['add', '--all']);
-      git(world.repository, [
-        '-c',
-        'user.name=Example Author',
-        '-c',
-        'user.email=author@example.invalid',
-        'commit',
-        '--quiet',
-        '--message',
-        'another delivery',
-      ]);
-      const commit = git(world.repository, ['rev-parse', 'HEAD']);
-      git(world.repository, ['checkout', '--quiet', 'main']);
-      return commit;
-    },
-    args(subcommand, extra = []) {
-      const common = [
-        'review',
-        subcommand,
-        '--vcs',
-        'github',
-        '--gh',
-        join(world.root, 'gh-stand-in'),
-        '--repository',
-        world.repository,
-        '--repository-name',
-        NAME,
-        '--pull-request',
-        String(PULL),
-        '--role',
-        'code-review',
-        '--git',
-        gitPath(),
-      ];
-      if (subcommand === 'status') return [...common, ...extra];
-      const round = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      return [
-        ...common,
-        '--authors',
-        world.file(
-          `authors-${round}.json`,
-          JSON.stringify({
-            candidate: state.head,
-            entries: [{ kind: 'author', family: 'claude', model: MODEL }],
-          }),
-        ),
-        '--prompt-file',
-        world.file(`prompt-${round}.txt`, PROMPT),
-        '--result',
-        join(world.root, `result-${round}.json`),
-        ...extra,
-      ];
-    },
-    last: () => JSON.parse(world.lines.at(-1)!) as Record<string, any>,
-    verdicts() {
-      const ref = 'refs/temrax/verdicts';
-      if (git(world.repository, ['for-each-ref', ref]) === '') return [];
-      return git(world.repository, ['ls-tree', '--name-only', ref])
-        .split('\n')
-        .map((name) =>
-          parseGovernanceRecord(git(world.repository, ['show', `${ref}:${name}`]), 'verdict'),
-        );
-    },
-    async validity(record) {
-      const { binding } = record;
-      const view = await viewOf(binding.base, binding.head, record.profile.used.provider);
-      return verdictValidity(record, {
-        head: state.head,
-        base: state.tip,
-        view: { sha256: view.sha256, paths: releasedPaths(view) },
-        baseChanges: await changedPaths(records, binding.base, state.tip),
-        headChanges: await changedPaths(records, binding.head, state.head),
-      });
-    },
-  };
-}
-
+import { gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
+import {
+  NAME,
+  PULL,
+  CONFIG,
+  API_MODEL,
+  ANSWER,
+  plainExecution,
+  git,
+  onPlatform,
+  type Platform,
+} from './support/review-platform.ts';
 test('the gate counts the stored app verdict and a change of viewer stops its report', async (t) => {
   const config = {
     ...CONFIG,
@@ -337,7 +90,7 @@ test('the gate counts the stored app verdict and a change of viewer stops its re
   const stored = await gitGovernanceStore(records, 'verdict').list();
   assert.equal(stored.length, 1);
   const { record, digest } = stored[0]!;
-  assert.equal(record.schemaVersion, 3);
+  assert.equal(record.schemaVersion, 4);
   assert.deepEqual(record.team, { account: login });
 
   assert.equal(await run(args(), host), EXIT.passed);
@@ -366,7 +119,7 @@ async function gateJudgement(p: Platform, host: Host) {
   const records = { repository: p.world.repository, git: gitPath() };
   const contract = await storeContract(
     { ...records, ref: 'refs/temrax/contracts' },
-    contractHead({ risks: [], surfaces: [] }),
+    { ...repositoryHead(), package: 'demo' },
     [],
   );
   const merged = await mergeCommit(records, p.tip, p.head);
@@ -453,16 +206,14 @@ test('two changes to a dependency require fresh verdicts for the same head and o
     prior = current.digest;
   }
 
-  // Even a byte-identical patch on a different commit cannot reuse this refresh.
+  // The intermediate edit has no verdict. Restoring the reviewed content preserves the refresh.
   const interim = p.commitOn(p.head, { 'packages/a/src/x.ts': 'export const x = 2;\n' });
   p.head = p.commitOn(interim, {
     'packages/a/src/x.ts': "import { y } from '@temrax/b';\nexport const x = y;\n",
   });
-  const mismatch = await gateJudgement(p, p.host);
-  assert.deepEqual(mismatch.counted.verdicts, []);
-  assert.ok(mismatch.reasons.some((r) => r.code === 'record_stale' && r.record === prior));
-  assert.equal(await run(p.args('run'), p.host), EXIT.refused);
-  assert.equal(p.last().refusal, 'base_moved_in_view');
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [prior]);
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
   assert.equal(p.api.requests, 3);
 
   // Including a moved base in a new head costs the second head, even after three records.
@@ -572,8 +323,20 @@ test('team review requires CI, the attesting login at report and reuse, and an a
   assert.equal(p.last().refusal, 'account_mismatch');
   assert.equal(git(p.world.repository, ['for-each-ref', 'refs/temrax/reports']), '');
   const first = p.verdicts()[0]!;
-  assert.equal(first.schemaVersion, 3);
+  assert.equal(first.schemaVersion, 4);
   assert.deepEqual(first.team, { account: login });
+  p.head = git(p.world.repository, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=example@example.invalid',
+    'commit-tree',
+    p.head + '^{tree}',
+    '-p',
+    p.head,
+    '-m',
+    'empty',
+  ]);
   login = 'Someone-Else';
   assert.equal(await run(p.args('run'), host), EXIT.refused);
   assert.equal(p.last().refusal, 'account_mismatch');
@@ -584,8 +347,9 @@ test('team review requires CI, the attesting login at report and reuse, and an a
   assert.equal(p.api.requests, 1);
 
   // The same effective first review on a second pull request predates team attestation.
+  const { toolRevision: _revision, contentKey: _key, ...legacyRecord } = first;
   await gitGovernanceStore({ repository: p.world.repository, git: gitPath() }, 'verdict').add({
-    ...first,
+    ...legacyRecord,
     binding: { ...first.binding, pullRequest: legacy },
     schemaVersion: 1,
     team: null,
@@ -970,7 +734,7 @@ test('selection oracle: only a listed, independent profile at the base can run',
   assert.equal((await p.validity(record!)).status, 'effective');
 });
 
-test('selection oracle: a current record answers only for its actual profile and author set', async (t) => {
+test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {
   const { p, calls, check } = selection(t);
   assert.equal(await check('run', 'high', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
   const before = p.verdicts();
@@ -978,11 +742,16 @@ test('selection oracle: a current record answers only for its actual profile and
     ['high', [writer, author, writer], 'current'],
     [undefined, [writer, author], 'current'],
     ['low', [author, writer], 'record_mismatch'],
-    ['high', [author], 'record_mismatch'],
-    [undefined, [author], 'record_mismatch'],
-    ['high', [author, { ...writer, kind: 'co-author' }], 'record_mismatch'],
-    ['high', [author, { ...writer, model: 'a-different-model' }], 'record_mismatch'],
-    ['high', [author, { ...writer, family: 'gemini' }], 'record_mismatch'],
+    ['high', [author], 'current'],
+    [undefined, [author], 'current'],
+    ['high', [author, { ...writer, kind: 'co-author' }], 'current'],
+    ['high', [author, { ...writer, model: 'a-different-model' }], 'current'],
+    ['high', [author, { ...writer, family: 'gemini' }], 'author_unknown'],
+    [
+      'high',
+      [author, { ...writer, family: 'gemini', model: 'gemini-4-neon' }],
+      'profile_not_eligible',
+    ],
   ] as const) {
     for (const sub of ['status', 'run'] as const) {
       const exit = await check(sub, id, entries);
@@ -1052,7 +821,7 @@ test('selection oracle: no eligible profile and a later head are distinct decisi
 
 test('a refresh sends only visible PR paths and assigns QA only to authored changes', async (t) => {
   // The first reviewer can read both authored files. The refresh uses the same role
-  // with a narrower release. Only the unrelated base file belongs in the short delta.
+  // with a narrower release. Only the imported base file belongs in the short delta.
   const { p, config, check, prompts } = selection(t);
   const base = {
     ...config,
@@ -1070,7 +839,7 @@ test('a refresh sends only visible PR paths and assigns QA only to authored chan
     'other.ts': 'export const other = 1;\n',
   });
   p.head = p.commitOn(p.tip, {
-    'example.ts': 'export const example = 2;\n',
+    'example.ts': "import { other } from './other.ts';\nexport const example = other;\n",
     'unused/private.ts': 'export const hidden = 2;\n',
   });
   assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
@@ -1090,4 +859,72 @@ test('a refresh sends only visible PR paths and assigns QA only to authored chan
   assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
   assert.equal(brief.split('No current QA plan.').length - 1, 1);
   assert.ok(!brief.includes('qa-base'));
+});
+
+for (const team of [false, true])
+  test('role result keeps its account version in team mode: ' + team, async (t) => {
+    const p = onPlatform(
+      t,
+      team
+        ? {
+            ...CONFIG,
+            ...teamProject,
+            mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+          }
+        : CONFIG,
+    );
+    p.api.answer = 'finished\nChecks completed.';
+    const login = 'Example-Developer';
+    const host: Host = {
+      ...p.host,
+      github: (gh) => ({
+        run: async (args, input, limit) =>
+          args.some((field) => field.includes('viewer'))
+            ? { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) }
+            : p.host.github!(gh).run(args, input, limit),
+      }),
+    };
+    const args = p.args('run', [
+      '--operation',
+      'role',
+      ...(team ? ['--ci', 'github-actions'] : []),
+    ]);
+    assert.equal(await run(args, host), EXIT.passed, JSON.stringify(p.last()));
+    const stored = await gitGovernanceStore(
+      { repository: p.world.repository, git: gitPath() },
+      'role-result',
+    ).list();
+    assert.equal(stored.length, 1);
+    const result = stored[0]!.record;
+    assert.equal(result.operation, 'role');
+    assert.equal(result.schemaVersion, team ? 3 : 1);
+    assert.deepEqual(result.team, team ? { account: login } : null);
+  });
+test('after an empty commit a third family is eligible and the reviewer family is not', async (t) => {
+  const { p, check, calls } = selection(t);
+  assert.equal(await check('run', 'high', [author]), EXIT.passed);
+  const before = p.verdicts();
+  p.head = git(p.world.repository, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=example@example.invalid',
+    'commit-tree',
+    p.head + '^{tree}',
+    '-p',
+    p.head,
+    '-m',
+    'empty',
+  ]);
+  for (const sub of ['status', 'run'] as const) {
+    assert.equal(await check(sub, 'high', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    assert.equal(
+      await check(sub, 'high', [author, { ...writer, family: 'gemini', model: 'gemini-4-neon' }]),
+      EXIT.refused,
+    );
+    assert.equal(p.last().refusal, 'profile_not_eligible');
+  }
+  assert.deepEqual(p.verdicts(), before);
+  assert.deepEqual(calls, ['count HIGH', 'review HIGH']);
 });

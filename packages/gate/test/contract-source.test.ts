@@ -1,3 +1,4 @@
+import { fixtureViews } from './support/review-views.ts';
 // Where the gate reads the delivery's contract head (`docs/design/gate.md`, "The composition", step
 // 3): from the approval store, else from the contract store, both by the digest of its canonical
 // bytes. The source never changes whether the head is authorized. Before, a head stored only in the
@@ -26,7 +27,7 @@ function inputOf(repository: GateRepository, contract: string): GateInput {
     contract,
     green: null,
     verification: null,
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: fixtureViews(repository.git, reviewView),
   };
 }
 

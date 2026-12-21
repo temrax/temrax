@@ -14,6 +14,7 @@ export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decisio
 export { renderGateReport } from './report.ts';
 export { judgeGate, judgePreliminary } from './compose.ts';
 export { qaResults } from './qa.ts';
+export { reviewContent } from './review-content.ts';
 export { recordValidity } from './record-validity.ts';
 export type { PairView, RecordPair } from './record-validity.ts';
 export type { PreliminaryJudged } from './compose.ts';

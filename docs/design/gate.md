@@ -122,7 +122,7 @@ input:
 - `verify`: `{ digest, mode, contract, recheck }` or `null`: the green record's digest, its mode
   and bound contract digest, and the answer of `recheck` on the merge commit (`holds` or `stale`);
 - `verdicts` and `results`: each `{ digest, record, validity, standing }`. `validity` is the answer
-  of `verdictValidity` on the record's binding (`effective` or `stale`), or `{ status: 'unknown' }`
+  of the [content or binding check](verdict-record.md#validity) (`effective` or `stale`), or `{ status: 'unknown' }`
   when the composition could not compute it; `standing` is the answer of
   `readProfileStanding(readProfile, reviewSettings(config))` of `@temrax/review` on the record's
   read profile: `{ counts: true, disclosure }`, with `disclosure` `non-strict-read-review` or
@@ -327,12 +327,12 @@ It reads, in this order:
 5. `changedPaths(base, merge)`, the merge tree and the tree of the head.
 6. The verdicts (`readVerdicts`) and role results (`readRoleResults`) of the pull request, and every
    acceptance of the repository.
-7. For each record, `verdictValidity` against the subject's base and head with the view of the
-   record's own pair and the changes from its base and head to the subject's. The cache lasts one
-   judgement and separates pairs by the provider actually used and the operation. Changed view
-   rules give `view_changed`. Base movement is checked against the bound view's paths. A view
-   that cannot be built or a Git read that fails gives `{ status: 'unknown' }`. The standing comes
-   from `readProfileStanding`.
+7. For verdicts, compare [review content](verdict-record.md#validity) at the proposed merge.
+   Use the highest round and cite only the original digest. Combine stored declarations on
+   the same work with any current declaration supplied through `--authors`. Check current family
+   eligibility even when no paths changed. Role results still use their own pair and movement
+   checks. Cache views per pair, provider and operation. An unavailable view or Git object
+   gives unknown validity. Read confinement still comes from `readProfileStanding`.
 8. The images at the merge commit of every surface of the authorized contract head.
 
 It then judges, builds and checks the record, writes it, reads the tips again and answers

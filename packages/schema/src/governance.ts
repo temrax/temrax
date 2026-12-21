@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import roundGrantV1 from '../review-round-grant-v1.schema.json' with { type: 'json' };
+import verdictV4 from '../review-verdict-v4.schema.json' with { type: 'json' };
 import verdictV3 from '../review-verdict-v3.schema.json' with { type: 'json' };
 import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
 import verdictV1 from '../review-verdict-v1.schema.json' with { type: 'json' };
@@ -40,6 +41,7 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
       [1, compileResultSchema(verdictV1)],
       [2, compileResultSchema(verdictV2)],
       [3, compileResultSchema(verdictV3)],
+      [4, compileResultSchema(verdictV4)],
     ]),
   ],
   [
@@ -171,6 +173,15 @@ function checkProfile(profile: ReviewerProfile): void {
 function checkReviewRecord(record: Verdict | RoleResult): void {
   checkBinding(record.binding);
   checkProfile(record.profile);
+  if (record.schemaVersion === 4) {
+    const { judged, imports } = record.contentKey;
+    for (const list of [judged, imports]) {
+      invalidUnless(sortedUnique(list.map((unit) => unit.path)));
+      invalidUnless(list.every((unit) => unit.base !== null || unit.candidate !== null));
+    }
+    const paths = new Set(judged.map((unit) => unit.path));
+    invalidUnless(imports.every((unit) => !paths.has(unit.path)));
+  }
 }
 
 function checkAcceptance(acceptance: Acceptance): void {

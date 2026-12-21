@@ -104,16 +104,12 @@ test('two providers on one pair count under their own rules and only a changed r
   const outside = await judge(
     repository.commitOn(base, { 'src/b.ts': 'outside the narrow view\n' }),
   );
-  assert.deepEqual(outside.judgement.counted.verdicts, [second.digest]);
+  // Neither unchanged neighbour is imported by the new file. Even a provider that
+  // received both files keeps the original judgement. A release change below is different.
+  const both = [first.digest, second.digest].sort();
+  assert.deepEqual(outside.judgement.counted.verdicts, both);
   const inside = await judge(repository.commitOn(base, { 'src/a.ts': 'inside both views\n' }));
-  assert.deepEqual(inside.judgement.counted.verdicts, []);
-  assert.deepEqual(
-    inside.judgement.reasons
-      .filter(({ code }) => code === 'record_stale')
-      .map(({ record }) => record)
-      .sort(),
-    [first.digest, second.digest].sort(),
-  );
+  assert.deepEqual(inside.judgement.counted.verdicts, both);
   const changed = repository.commitOn(base, {
     [file]: project([full, { ...narrow, sides: full.sides }]),
   });

@@ -9,6 +9,7 @@ import {
   treeEntries,
 } from './git-objects.ts';
 import type { GitObjects } from './git-objects.ts';
+import { retainEntries } from './units.ts';
 import { importedPackages } from './imports.ts';
 import { unifiedDiff } from './line-diff.ts';
 import {
@@ -381,6 +382,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   if (input.baseOnly && (base !== candidate || !released.includes('base')))
     throw new ViewRefusal('QA requires a released base');
   const changes = input.baseOnly ? [] : changeList(sides.base, sides.candidate);
+  const original = { base: new Map(sides.base), candidate: new Map(sides.candidate) };
   if (!input.baseOnly) {
     const selected = selectViewPaths(changes, sides);
     for (const side of SIDES)
@@ -406,6 +408,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   } as const;
   const manifest = viewManifest(content);
   const view = deepFreeze({ ...content, manifest, sha256: sha256(manifest) });
+  if (!input.baseOnly) retainEntries(view, original);
   views.add(view);
   if (input.baseOnly) planningViews.add(view);
   viewRules.set(view, rules);

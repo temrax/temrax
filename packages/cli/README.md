@@ -357,8 +357,7 @@ for `role`) and plan the round:
 
 - no record: round 1, which requires every changed item of the view;
 - the newest record is effective for the pull request now: no job runs, and that record answers;
-- the newest record is stale (the head changed, the view changed, or the base moved inside the
-  view): round n + 1 by the same role, which requires the delta's view items and, unless it is the
+- the newest verdict has a changed content key or the role result is stale: round n + 1 by the same role, which requires the delta's view items and, unless it is the
   last round under `review.shortCheck`, every changed item;
 - a round above `review.rounds`: `rounds_exhausted`, without a job.
 
@@ -369,11 +368,13 @@ base and be eligible for the declared authors. Otherwise the command refuses wit
 `profile_not_eligible` before calling a provider. Without a selection the first eligible
 profile runs, with at most one fallback from its provider.
 
-To check an existing record, pass the same `--profile` and `--authors` to `status` as to
-`run`. Both commands compare the supplied profile with the one that produced the answer,
-including after a fallback. Each supplied author declaration must name the same head and set
-of author kinds, families and models. Order and repetitions do not matter. A mismatch with
-a current record returns `record_mismatch` (exit 3) without a job, report or new round.
+For an explicit verification order, pass `--contract <file>` to both review subcommands.
+Otherwise the order covers the repository. The [review key](../../docs/design/verdict-record.md#validity)
+preserves a verdict across unrelated base changes, replays and empty commits. A supplied
+profile must match the one that produced the answer, including after a fallback.
+Review combines the stored authors for that work with any supplied declaration and checks
+current family policy. The gate also accepts `--authors <file>` for the current head.
+Role results still require a matching author set.
 Before the first review, `status` needs `--authors` to check family eligibility.
 
 `run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",

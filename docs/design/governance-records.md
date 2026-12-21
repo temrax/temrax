@@ -12,6 +12,12 @@ everything its decision rests on.
 acceptance. [Bot accounts](bot-accounts.md) describes version 3 of both developer
 records. The gate decision stays at version 1.
 
+Version 4 of the verdict adds `toolRevision` and `contentKey`. The team field is null for a
+single user and follows version 3 account rules for teams. The key holds sorted, disjoint
+judged and imported unit lists, plus the rules, order and profile digests. Each unit has a
+path and two side fingerprints, at least one present. See [validity](verdict-record.md#validity)
+for comparison and legacy reconstruction. Role results retain their existing versions.
+
 ## Reader
 
 `@temrax/schema/governance` holds the types, the schemas and one exact reader,

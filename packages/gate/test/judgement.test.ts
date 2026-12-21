@@ -505,6 +505,7 @@ test('no force switch exists', () => {
     'refCollisions',
     'renderGateReport',
     'resolveQueueSubject',
+    'reviewContent',
     'snapshotRefs',
     'surfaceImages',
     'verifyArtifactName',

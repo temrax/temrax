@@ -1,3 +1,4 @@
+import { fixtureViews } from './support/review-views.ts';
 // The composition (REQ-GATE-001, -004, -008, -016, REQ-CORE-012): it reads the base configuration,
 // the contract, the verdicts, role results and acceptances from their Git stores, computes validity,
 // standing and the images, judges, writes the decision record and answers. These cases run without
@@ -71,7 +72,7 @@ function openWorld(t: TestContext, repository: GateRepository, contract: string)
     contract,
     green: null,
     verification: { evidence: localEvidenceStore(folder), journal: folder, adapter },
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: fixtureViews(repository.git, reviewView),
   };
   const verdicts = gitGovernanceStore(repository.git, 'verdict');
   const decisions = gitGovernanceStore(repository.git, 'gate-decision');

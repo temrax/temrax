@@ -6,6 +6,7 @@ import type { Assigned, SwitchChain } from './types.ts';
 
 /** What a finished review job is bound to; values between Temrax modules. */
 export interface VerdictInput {
+  readonly content: import('./content.ts').ReviewContent;
   /** Required to attest a team result. */
   readonly vcs?: AccountReader;
   /** The answer of `assignReview` the job was assigned by. */
@@ -70,7 +71,7 @@ export interface VerdictsRead {
 export type VerdictRead = VerdictsRead | VerdictRefused<VerdictReadRefusalCode>;
 
 /** What a finished QA or role job is bound to: the verdict's input and the job's operation. */
-export interface RoleResultInput extends VerdictInput {
+export interface RoleResultInput extends Omit<VerdictInput, 'content'> {
   readonly operation: 'qa' | 'role';
 }
 

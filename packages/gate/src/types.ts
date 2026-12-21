@@ -127,6 +127,7 @@ export interface Landing {
 }
 
 export interface JudgementInput {
+  readonly authors?: Verdict['binding']['authors'] | undefined;
   readonly qaOrderUnreadable?: boolean;
   readonly subject: Subject;
   /** Sorted paths the merge changes on the base: `changedPaths(base, merge commit)`. */

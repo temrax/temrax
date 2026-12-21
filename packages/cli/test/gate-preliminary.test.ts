@@ -172,7 +172,11 @@ test('a contract that is unknown or unauthorized stops; the stored, authorized o
   };
   let exit = await g.run(args(unknown));
   assert.equal(exit, EXIT.domainBlocked);
-  assert.deepEqual(codes(g.last()), [['contract_unknown', null]]);
+  // Without a contract there is no review order to compare.
+  assert.deepEqual(codes(g.last()), [
+    ['contract_unknown', null],
+    ['validity_unknown', 'review'],
+  ]);
   // Unauthorized: a second revision of the package, stored, makes the first one stale.
   const newer = parseVerifyRecord(
     JSON.stringify({ ...head(), revision: 2, previous: g.contract }),
@@ -285,4 +289,24 @@ test('under a required queue gate plain gate refuses before it judges; observing
   assert.equal(suspended.last().refusal, 'queue_gate_stage_refused');
   assert.equal(await suspended.run(preliminaryArgs(suspended)), EXIT.refused);
   assert.equal(suspended.last().refusal, 'queue_gate_stage_refused');
+});
+
+test('both gate commands combine an explicit current declaration with the stored authors', async (t) => {
+  const g = await world(t);
+  await addVerdicts(g, FIRST, SECOND);
+  const { family, model } = verdict(FIRST).profile.used;
+  const file = g.world.file(
+    'current-authors.json',
+    JSON.stringify({ candidate: g.head, entries: [{ kind: 'writer', family, model }] }),
+  );
+  const fields = ['--authors', file];
+  for (const args of [preliminaryArgs(g, fields), g.gateArgs(fields)]) {
+    assert.equal(await g.run(args), EXIT.domainBlocked, JSON.stringify(g.last()));
+    assert.ok(
+      codes(args.includes('--preliminary') ? g.last() : g.last().decision).some(
+        ([code, role]) => code === 'family_ineligible' && role === 'review',
+      ),
+      JSON.stringify(g.last()),
+    );
+  }
 });

@@ -62,11 +62,28 @@ export interface JobReference {
   readonly id: string;
   readonly result: string;
 }
-export type ReviewAttestation =
+type EarlierAttestation =
   | { readonly schemaVersion: 1; readonly team: null }
   | { readonly schemaVersion: 2 | 3; readonly team: { readonly account: string } };
 
-type ReviewRecordBase = ReviewAttestation & {
+export type ReviewAttestation =
+  | EarlierAttestation
+  | { readonly schemaVersion: 4; readonly team: { readonly account: string } | null };
+
+/** Each non-null side fingerprints a Git mode and object at this path, even when withheld. */
+export interface ReviewUnit {
+  readonly path: string;
+  readonly base: string | null;
+  readonly candidate: string | null;
+}
+export interface ReviewContentKey {
+  readonly judged: readonly ReviewUnit[];
+  readonly imports: readonly ReviewUnit[];
+  readonly rules: string;
+  readonly order: string;
+  readonly profile: string;
+}
+type ReviewRecordBase = {
   readonly binding: ReviewBinding;
   readonly profile: ReviewerProfile;
   readonly job: JobReference;
@@ -74,18 +91,28 @@ type ReviewRecordBase = ReviewAttestation & {
   readonly readProfile: ReadProfile;
 };
 /** A review verdict (REQ-REVIEW-005, -006, -008, -014); it holds counts, never finding text. */
-export type Verdict = ReviewRecordBase & {
-  readonly kind: 'verdict';
-  readonly familyMode: 'cross-family' | 'single-family';
-  readonly verdictLine: 'VERDICT: APPROVE' | 'VERDICT: REQUEST_CHANGES';
-  readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
-};
+export type Verdict = ReviewRecordBase &
+  (
+    | EarlierAttestation
+    | {
+        readonly schemaVersion: 4;
+        readonly team: { readonly account: string } | null;
+        readonly contentKey: ReviewContentKey;
+        readonly toolRevision: string;
+      }
+  ) & {
+    readonly kind: 'verdict';
+    readonly familyMode: 'cross-family' | 'single-family';
+    readonly verdictLine: 'VERDICT: APPROVE' | 'VERDICT: REQUEST_CHANGES';
+    readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
+  };
 /** The result of a QA or role job, with the domain state the router read (REQ-REVIEW-013). */
-export type RoleResult = ReviewRecordBase & {
-  readonly kind: 'role-result';
-  readonly operation: 'qa' | 'role';
-  readonly state: 'finished' | 'owner_needed' | 'blocked';
-};
+export type RoleResult = EarlierAttestation &
+  ReviewRecordBase & {
+    readonly kind: 'role-result';
+    readonly operation: 'qa' | 'role';
+    readonly state: 'finished' | 'owner_needed' | 'blocked';
+  };
 /**
  * An approver's acceptance of a state (REQ-GATE-004, -005, REQ-PROD-016). It names no model: a
  * model never writes one. `provenance` says how it was made; in version 1 only by an interactive

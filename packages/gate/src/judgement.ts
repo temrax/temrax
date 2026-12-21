@@ -7,7 +7,7 @@ import { reviewAccount } from '@temrax/core/vcs';
 import { operationSettings, fromVersion5, fromVersion8 } from '@temrax/core/config';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
-import { eligibleUse, verdictOutcome } from '@temrax/review';
+import { declaredFor, eligibleUse, verdictOutcome } from '@temrax/review';
 import type { ReviewedModel } from '@temrax/review';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { prefixCovers } from '@temrax/verify';
@@ -212,7 +212,16 @@ function judgeRole(
     else if (verdictOutcome(record, reviewSettings(config).fixLevels).outcome === 'changes')
       reasons.push(reason('changes_requested', at));
     const use = eligibleUse(
-      { role, authors: binding.authors, used: record.profile.used, firstReviews },
+      {
+        role,
+        authors: declaredFor(
+          record,
+          input.verdicts.map((v) => v.record),
+          input.authors,
+        ),
+        used: record.profile.used,
+        firstReviews,
+      },
       config,
     );
     if (use.status === 'eligible') {
