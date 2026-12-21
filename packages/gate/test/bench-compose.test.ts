@@ -483,11 +483,16 @@ describe('gate composition', { concurrency: 3 }, () => {
 
 function benchCase(scenario: Scenario) {
   test(`bench: ${scenario.name}`, async (t) => {
-    const { input, labels } = await world(t, scenario);
+    const { input, labels, repository } = await world(t, scenario);
     const answer = await judgeGate(input);
     assert.equal(answer.status, 'decided', JSON.stringify(answer));
     if (answer.status !== 'decided') return;
     const { decision } = answer;
+    const { merge, ...subject } = input.subject;
+    assert.deepEqual(decision.subject, {
+      ...subject,
+      tree: repository.run('rev-parse', merge + '^{tree}').trim(),
+    });
     assert.equal(answer.current, true);
     assert.equal(decision.effectLevel, 'required');
     assert.equal(decision.decision, 'block', 'no green record: the gate is closed');

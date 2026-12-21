@@ -5,11 +5,16 @@ import { posix } from 'node:path';
 import type { ReviewView, Side } from './view.ts';
 
 interface Entry {
+  readonly state: string;
+  readonly text: string | null;
   readonly id: string;
   readonly mode: string;
 }
 type Index = ReadonlyMap<string, string>;
-const retained = new WeakMap<ReviewView, Record<Side, Index>>();
+const retained = new WeakMap<
+  ReviewView,
+  Record<Side, { entries: Index; manifests: ReadonlyMap<string, string> }>
+>();
 
 export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<string, Entry>>) {
   const index = (entries: ReadonlyMap<string, Entry>) => {
@@ -21,7 +26,17 @@ export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<
           .update(JSON.stringify([path, entry.mode, entry.id]))
           .digest('hex'),
       );
-    return result;
+    // Keep only released manifests. Incidental context selection can vary when
+    // another path changes, but module resolution must stay the same.
+    const manifests = new Map<string, string>();
+    for (const [path, entry] of entries)
+      if (
+        entry.state === 'released' &&
+        entry.text !== null &&
+        /^packages\/[^/]+\/package\.json$/u.test(path)
+      )
+        manifests.set(path, entry.text);
+    return { entries: result, manifests };
   };
   retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
@@ -129,7 +144,7 @@ export function viewUnits(
     for (const path of selected) {
       const text = files.get(path);
       if (text === undefined) continue;
-      for (const dependency of targets(path, text, sides[side], files))
+      for (const dependency of targets(path, text, sides[side].entries, sides[side].manifests))
         if (!selected.has(dependency)) imports.add(dependency);
     }
   }
@@ -137,8 +152,8 @@ export function viewUnits(
     return [...paths]
       .sort()
       .map((path) => {
-        const base = sides.base.get(path) ?? null;
-        const candidate = changes.has(path) ? (sides.candidate.get(path) ?? null) : base;
+        const base = sides.base.entries.get(path) ?? null;
+        const candidate = changes.has(path) ? (sides.candidate.entries.get(path) ?? null) : base;
         return { path, base, candidate };
       })
       .filter((unit) => unit.base !== null || unit.candidate !== null);

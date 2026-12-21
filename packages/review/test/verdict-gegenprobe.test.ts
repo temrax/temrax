@@ -8,11 +8,24 @@ import { isDeepStrictEqual } from 'node:util';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
 import type { GovernanceStoreRefusalReason } from '@temrax/core/governance-store';
-import { resultText } from '@temrax/router';
+import { memoryObjects, type FileSpec } from '../../router/test/support/objects.ts';
+import {
+  configOf as gateConfig,
+  contractHead,
+  verdict as storedVerdict,
+} from '../../gate/test/support/world.ts';
+import { recordValidity, reviewContent } from '../../gate/src/index.ts';
+import { buildView, resultText } from '@temrax/router';
 import type { Billing, ReviewView, Switch, ViewBinding } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { GovernanceRecordRefusalCode, ReadProfile, Verdict } from '@temrax/schema/governance';
-import { assignReview, readVerdicts, verdictValidity, writeVerdict } from '../src/index.ts';
+import {
+  assignReview,
+  contentKey,
+  readVerdicts,
+  verdictValidity,
+  writeVerdict,
+} from '../src/index.ts';
 import type {
   Assigned,
   AssignmentInput,
@@ -27,6 +40,8 @@ import {
   canonicalText,
   digestOf,
   expectedRecord,
+  creditByChange,
+  expectedCredit,
   expectRead,
   expectUsedProfile,
   expectValidity,
@@ -581,7 +596,7 @@ function judgeValidity(label: string, verdict: Verdict, current: CurrentReview):
   return `${label}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(expected)}`;
 }
 
-test('verdictValidity matches the oracle on every head, view and base change', (t) => {
+test('legacy verdictValidity matches the oracle on every head, view and base change', (t) => {
   const misses: Judged[] = [];
   const reasons = new Set<string>();
   for (const shape of SHAPES)
@@ -1224,4 +1239,99 @@ test('readVerdicts matches the oracle on filters, order, round conflicts and sto
     'store_refused',
   ]);
   checkAll(misses);
+});
+
+// Keep the original pair matrix for the historical reader. Exercise the content
+// matrix through the public validity reader, on objects with independently varied IDs.
+test('270 content cases across role scopes, Git movement and readability', async () => {
+  const db = memoryObjects();
+  const code = 'src/a.ts',
+    hidden = 'src/hidden.ts',
+    dep = 'src/lib.ts';
+  const body = "import './lib.ts';";
+  const before = { [code]: 'old', [hidden]: 'first', [dep]: 'lib', 'src/b.ts': 'sibling' };
+  const rules = { exclude: [hidden], secretPatterns: [] };
+  const original = await buildView({
+    objects: db,
+    base: db.commit(before),
+    candidate: db.commit({ ...before, [code]: body, [hidden]: 'second' }),
+    security: rules,
+  });
+  const order = contractHead();
+  const reword = (id: string) =>
+    db.put('commit', Buffer.concat([db.store.get(id)!.bytes, Buffer.from('another message')]));
+  let count = 0;
+  for (const column of [1, 2, 3] as const) {
+    const role = column === 3 ? 'second-review' : 'review';
+    const config = gateConfig({
+      required: [{ role, paths: column === 2 ? 'repository' : ['src/'] }],
+    });
+    const legacy = storedVerdict({ role, base: original.base, head: original.candidate });
+    const record: Verdict = {
+      ...legacy,
+      schemaVersion: 4,
+      team: null,
+      toolRevision: '1.0.0',
+      contentKey: contentKey(reviewContent(original, config, role, order), legacy.profile.used),
+    };
+    for (const row of creditByChange) {
+      const [factor] = row;
+      const left = { ...before };
+      if (factor === 'base') left[code] = 'prior';
+      if (factor === 'neighbour') left['src/b.ts'] = 'different';
+      if (factor === 'direct import') left[dep] = 'different';
+      const right: Record<string, FileSpec> = { ...left, [code]: body, [hidden]: 'second' };
+      if (factor === 'rename') {
+        delete right[code];
+        right['src/renamed.ts'] = body;
+      }
+      if (factor === 'candidate') right[code] = 'other';
+      if (factor === 'executable') right[code] = { executable: body };
+      if (factor === 'withheld') right[hidden] = 'third';
+      if (factor === 'documentation') right['docs/help.md'] = 'new';
+      if (factor === 'test') right['test/a.test.ts'] = 'new';
+      const security = factor === 'rules' ? { ...rules, exclude: [hidden, 'unused'] } : rules;
+      const contract = { ...order };
+      if (factor === 'label') contract.package = 'relabeled';
+      if (factor === 'scope') contract.scope = ['src/'];
+      if (factor === 'criteria') contract.criteria = [];
+      const current =
+        factor === 'profile'
+          ? { ...config, models: config.models.map((m) => ({ ...m, effort: 'low' as const })) }
+          : config;
+      for (const move of ['none', 'head', 'both']) {
+        const base = move === 'both' ? reword(db.commit(left)) : db.commit(left);
+        const head = move === 'none' ? db.commit(right) : reword(db.commit(right));
+        if (move !== 'none') assert.notEqual(head, original.candidate);
+        if (move === 'both') assert.notEqual(base, original.base);
+        for (const readable of [true, false]) {
+          const result = await recordValidity(
+            record,
+            { base, head },
+            {
+              content: { config: current, contract },
+              viewOf: async (pair) => {
+                if (!readable) throw new Error('missing input');
+                const review = await buildView({
+                  objects: db,
+                  base: pair.base,
+                  candidate: pair.head,
+                  security,
+                });
+                return { sha256: review.sha256, paths: [], review };
+              },
+              changes: async () => assert.fail('an old commit is not needed'),
+            },
+          );
+          assert.equal(
+            result.status,
+            expectedCredit(row, column, readable),
+            JSON.stringify({ factor, column, move, readable }),
+          );
+          count++;
+        }
+      }
+    }
+  }
+  assert.equal(count, 270);
 });

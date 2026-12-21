@@ -440,3 +440,30 @@ export function expectRead(store: StoreFacts, query: ReviewedPullRequest): Expec
   );
   return { status: 'read', verdicts };
 }
+
+// Expected credit by change and assignment, derived from the order. No key
+// construction or digest comparison. Columns are path list, whole repository, risk.
+export const creditByChange = [
+  ['unchanged', true, true, true],
+  ['rename', false, false, false],
+  ['executable', false, false, false],
+  ['candidate', false, false, false],
+  ['base', false, false, false],
+  ['withheld', false, false, false],
+  ['direct import', false, false, false],
+  ['rules', false, false, false],
+  ['scope', false, false, false],
+  ['criteria', false, false, false],
+  ['profile', false, false, false],
+  ['label', true, true, true],
+  ['documentation', true, false, false],
+  ['test', true, false, false],
+  ['neighbour', true, true, true],
+] as const;
+export function expectedCredit(
+  row: (typeof creditByChange)[number],
+  column: 1 | 2 | 3,
+  readable: boolean,
+) {
+  return readable ? (row[column] ? 'effective' : 'stale') : 'unknown';
+}

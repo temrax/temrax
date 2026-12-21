@@ -860,3 +860,71 @@ test('a refresh sends only visible PR paths and assigns QA only to authored chan
   assert.equal(brief.split('No current QA plan.').length - 1, 1);
   assert.ok(!brief.includes('qa-base'));
 });
+
+for (const team of [false, true])
+  test('role result keeps its account version in team mode: ' + team, async (t) => {
+    const p = onPlatform(
+      t,
+      team
+        ? {
+            ...CONFIG,
+            ...teamProject,
+            mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+          }
+        : CONFIG,
+    );
+    p.api.answer = 'finished\nChecks completed.';
+    const login = 'Example-Developer';
+    const host: Host = {
+      ...p.host,
+      github: (gh) => ({
+        run: async (args, input, limit) =>
+          args.some((field) => field.includes('viewer'))
+            ? { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) }
+            : p.host.github!(gh).run(args, input, limit),
+      }),
+    };
+    const args = p.args('run', [
+      '--operation',
+      'role',
+      ...(team ? ['--ci', 'github-actions'] : []),
+    ]);
+    assert.equal(await run(args, host), EXIT.passed, JSON.stringify(p.last()));
+    const stored = await gitGovernanceStore(
+      { repository: p.world.repository, git: gitPath() },
+      'role-result',
+    ).list();
+    assert.equal(stored.length, 1);
+    const result = stored[0]!.record;
+    assert.equal(result.operation, 'role');
+    assert.equal(result.schemaVersion, team ? 3 : 1);
+    assert.deepEqual(result.team, team ? { account: login } : null);
+  });
+test('after an empty commit a third family is eligible and the reviewer family is not', async (t) => {
+  const { p, check, calls } = selection(t);
+  assert.equal(await check('run', 'high', [author]), EXIT.passed);
+  const before = p.verdicts();
+  p.head = git(p.world.repository, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=example@example.invalid',
+    'commit-tree',
+    p.head + '^{tree}',
+    '-p',
+    p.head,
+    '-m',
+    'empty',
+  ]);
+  for (const sub of ['status', 'run'] as const) {
+    assert.equal(await check(sub, 'high', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    assert.equal(
+      await check(sub, 'high', [author, { ...writer, family: 'gemini', model: 'gemini-4-neon' }]),
+      EXIT.refused,
+    );
+    assert.equal(p.last().refusal, 'profile_not_eligible');
+  }
+  assert.deepEqual(p.verdicts(), before);
+  assert.deepEqual(calls, ['count HIGH', 'review HIGH']);
+});

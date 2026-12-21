@@ -93,6 +93,17 @@ export async function recordValidity(
           throw new Error('historical review unavailable');
         original = contentKey(reviewContent(previous.review, config, role, contract), used);
       }
+      // Removing a configured profile is a known change. A replacement may
+      // review a disjoint refresh, just as after a change to an import.
+      const profile = config.models.find((model) => model.id === used.id);
+      if (!profile) {
+        const paths = original.judged.map((unit) => unit.path);
+        return {
+          status: 'stale',
+          reasons: [{ code: subject.base === base ? 'view_changed' : 'base_moved_in_view', paths }],
+          delta: { role, paths },
+        };
+      }
       const current = await sources.viewOf({
         ...pair,
         base: subject.base,
@@ -104,8 +115,6 @@ export async function recordValidity(
         current.review.candidate !== (context.merge ?? subject.head)
       )
         throw new Error('review content unavailable');
-      const profile = config.models.find((model) => model.id === used.id);
-      if (!profile) throw new Error('review profile unavailable');
       const key = contentKey(
         reviewContent(current.review, config, role, contract, context.authored),
         profile,

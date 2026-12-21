@@ -70,3 +70,56 @@ for (const [path, statement, dependency] of [
     assert.notDeepEqual(await projection('one'), await projection('two'));
   });
 }
+
+test('a root edit cannot change resolution of a test import from a workspace export', async () => {
+  const path = 'packages/a/test/check.ts';
+  const entry = 'packages/b/src/index.ts';
+  const project = {
+    [path]: 'before',
+    [entry]: 'entry',
+    'packages/b/src/unused.ts': 'other',
+    'packages/b/package.json': JSON.stringify({ exports: './src/index.ts' }),
+  };
+  const projectKey = async (extra: Record<string, string>, body = 'entry', neighbour = 'other') => {
+    const objects = memoryObjects();
+    const base = { ...project, [entry]: body, 'packages/b/src/unused.ts': neighbour };
+    const candidate = { ...base, [path]: "import '@temrax/b'", ...extra };
+    const view = await buildView({
+      objects,
+      base: objects.commit(base),
+      candidate: objects.commit(candidate),
+      security: { exclude: [], secretPatterns: [] },
+    });
+    return reviewedFiles(
+      view,
+      [path],
+      view.changes.map((c) => c.path),
+      'a'.repeat(64),
+    );
+  };
+  const key = await projectKey({});
+  assert.deepEqual(await projectKey({ 'package.json': '{}' }), key);
+  assert.deepEqual(await projectKey({}, 'entry', 'changed'), key);
+  assert.notDeepEqual(await projectKey({}, 'changed'), key);
+});
+
+test('distinct commit objects with the same pair of trees have equal content', async () => {
+  const objects = memoryObjects();
+  const base = objects.commit(before),
+    candidate = objects.commit(after);
+  const rewritten = (id: string) =>
+    objects.put(
+      'commit',
+      Buffer.concat([objects.store.get(id)!.bytes, Buffer.from('changed message')]),
+    );
+  const view = await buildView({
+    objects,
+    base: rewritten(base),
+    candidate: rewritten(candidate),
+    security: { exclude: ['hidden.txt'], secretPatterns: [] },
+  });
+  assert.notEqual(view.base, base);
+  assert.notEqual(view.candidate, candidate);
+  const paths = view.changes.map((c) => c.path);
+  assert.deepEqual(reviewedFiles(view, paths, paths, '1'.repeat(64)), await key(after));
+});

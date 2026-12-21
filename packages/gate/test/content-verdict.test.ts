@@ -28,7 +28,7 @@ test('only a path or risk assignment for the test or doc binds it', async () => 
       const changed = await pair({ [file]: 'new' });
       for (const paths of [[source], [source, check], [source, note], 'repository'] as const) {
         const config = configOf({
-          required: [{ role: 'review', paths: paths === 'repository' ? paths : [...paths].sort() }],
+          required: [{ role, paths: paths === 'repository' ? paths : [...paths].sort() }],
         });
         const before = reviewContent(initial, config, role, contract);
         const after = reviewContent(changed, config, role, contract);

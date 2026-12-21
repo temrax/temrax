@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { judgeGate } from '@temrax/gate';
+import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
 import { mergeCommit } from '@temrax/vcs-github';
 import { gitGovernanceStore, recordDigest, repositoryHead, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
@@ -22,10 +23,15 @@ async function review(
   t: TestContext,
   paths: string[] = [source],
   extra: Record<string, string> = {},
+  options: { rounds?: number; contract?: ReturnType<typeof repositoryHead> } = {},
 ) {
   const p = onPlatform(t, {
     ...CONFIG,
-    review: { ...CONFIG.review, required: [{ role: 'code-review', paths }] },
+    review: {
+      ...CONFIG.review,
+      rounds: options.rounds ?? 2,
+      required: [{ role: 'code-review', paths }],
+    },
   });
   p.tip = p.commitOn(p.world.base, {
     [source]: 'export const x = 0;\n',
@@ -33,7 +39,17 @@ async function review(
     [unrelated]: 'export const a = 1;\n',
   });
   p.head = p.commitOn(p.tip, { ...patch, ...extra });
-  assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  const contract = options.contract;
+  const declared = contract
+    ? ['--contract', p.world.file('order.json', JSON.stringify(contract))]
+    : [];
+  if (contract)
+    await storeContract(
+      { git: gitPath(), repository: p.world.repository, ref: 'refs/temrax/contracts' },
+      contract,
+      [],
+    );
+  assert.equal(await run(p.args('run', declared), p.host), EXIT.passed, JSON.stringify(p.last()));
   assert.equal(p.last().status, 'written');
   assert.equal(p.api.requests, 1);
   const read = (...args: string[]) => git(p.world.repository, args);
@@ -41,7 +57,18 @@ async function review(
   const original = tip();
   const digest = read('ls-tree', '--name-only', original);
   assert.match(digest, /^[a-f0-9]{64}$/u);
-  assert.deepEqual((await decide(p)).inputs.verdicts, [digest]);
+  assert.deepEqual(
+    (await decide(p, { contract: recordDigest(contract ?? repositoryHead()) })).inputs.verdicts,
+    [digest],
+  );
+  if (contract) {
+    assert.equal(await run(p.args('status', declared), p.host), EXIT.passed);
+    assert.equal(p.last().plan.status, 'current');
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.equal(p.last().plan.status, 'review');
+  }
+  const refs = () => read('for-each-ref', '--format=%(refname)', 'refs/temrax/');
+  const originalRefs = refs();
   const current = async () => {
     assert.equal(await run(p.args('status'), p.host), EXIT.passed);
     assert.equal(p.last().plan.status, 'current');
@@ -52,6 +79,7 @@ async function review(
     assert.equal(p.last().report.status, 'repeated');
     assert.equal(p.api.requests, 1);
     assert.equal(tip(), original);
+    assert.equal(refs(), originalRefs);
     assert.equal(p.verdicts()[0]?.schemaVersion, 4);
     assert.equal(p.verdicts().length, 1);
     const decision = await decide(p);
@@ -136,7 +164,7 @@ for (const operation of ['empty commit', 'rebase', 'merge of main'] as const) {
 
 for (const redRound of [true, false])
   test('the latest round wins after a revert, changes requested: ' + redRound, async (t) => {
-    const { p, read } = await review(t);
+    const { p, read, digest } = await review(t, [source], {}, { rounds: redRound ? 3 : 2 });
     const approved = p.head;
     p.head = p.commitOn(p.head, { [source]: 'export const x = -1;\n' });
     if (redRound) p.api.answer = 'VERDICT: REQUEST_CHANGES';
@@ -152,8 +180,21 @@ for (const redRound of [true, false])
     const decision = await decide(p);
     assert.deepEqual(decision.inputs.verdicts, []);
     assert.ok(decision.reasons.some((r) => r.record === red && r.code === 'record_stale'));
-    if (redRound)
+    assert.equal(
+      decision.reasons.some((r) => r.record === digest),
+      false,
+    );
+    if (redRound) {
       assert.ok(decision.reasons.some((r) => r.record === red && r.code === 'changes_requested'));
+      assert.equal(p.last().plan.status, 'review');
+      assert.equal(p.last().plan.round, 3);
+      p.api.answer = 'VERDICT: APPROVE';
+      assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(p.api.requests, 3);
+      assert.equal(p.last().record.round, 3);
+      assert.deepEqual((await decide(p)).inputs.verdicts, [p.last().record.digest]);
+      return;
+    }
     assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
     assert.equal(p.last().reason.code, 'rounds_exhausted');
     assert.equal(p.api.requests, 2);
@@ -176,7 +217,11 @@ test('a change to a direct import survives neither a merge nor a new head', asyn
 
 test('a changed reviewed path gets a fresh round', async (t) => {
   const { p, digest } = await review(t);
-  p.head = p.commitOn(p.head, { [source]: 'export const x = 9;\n' });
+  p.head = p.commitOn(p.head, { [source]: patch[source].replace('x = y', 'x = y + 1') });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'review');
+  assert.equal(p.last().plan.round, 2);
+  assert.deepEqual(p.last().plan.delta, [source]);
   const decision = await decide(p);
   assert.deepEqual(decision.inputs.verdicts, []);
   assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
@@ -207,10 +252,15 @@ test('adding a withheld required path invalidates a released approval', async (t
 });
 
 test('the gate rebuilds the order and checks declarations and unreadable inputs', async (t) => {
-  const { p, digest } = await review(t);
+  const order = {
+    ...repositoryHead(),
+    package: 'initial',
+    criteria: [{ id: 'original', tests: ['test/check.ts'] }],
+  };
+  const { p, digest } = await review(t, [source], {}, { contract: order });
   const git = { repository: p.world.repository, git: gitPath() };
   for (const [label, criteria] of [
-    ['label', []],
+    ['label', order.criteria],
     ['criterion', [{ id: 'works', tests: ['test/one.ts'] }]],
   ] as const) {
     const contract = await storeContract(
@@ -223,6 +273,7 @@ test('the gate rebuilds the order and checks declarations and unreadable inputs'
     else assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
   }
   const unknown = await decide(p, {
+    contract: recordDigest(order),
     viewOf: async () => {
       throw new Error('unreadable');
     },
@@ -232,6 +283,7 @@ test('the gate rebuilds the order and checks declarations and unreadable inputs'
   const { family, model } = v.profile.used;
   for (const kind of ['author', 'co-author', 'writer'] as const) {
     const answer = await decide(p, {
+      contract: recordDigest(order),
       authors: { candidate: p.head, entries: [{ kind, family, model }] },
     });
     assert.ok(answer.reasons.some((r) => r.record === digest && r.code === 'family_ineligible'));
@@ -244,9 +296,10 @@ test('the gate rebuilds the order and checks declarations and unreadable inputs'
       authors: [...v.binding.authors, { kind: 'co-author', family, model }],
     },
   });
-  assert.equal(await run(p.args('status'), p.host), EXIT.refused);
+  const again = p.world.file('same-order.json', JSON.stringify(order));
+  assert.equal(await run(p.args('status', ['--contract', again]), p.host), EXIT.refused);
   assert.equal(p.api.requests, 1);
-  const conflict = await decide(p);
+  const conflict = await decide(p, { contract: recordDigest(order) });
   assert.ok(conflict.reasons.some((r) => r.record === digest && r.code === 'family_ineligible'));
 });
 
@@ -262,6 +315,27 @@ test('identical trees in another pull request or repository carry no credit', as
     ['example-org/second', PULL],
     [NAME, PULL + 1],
   ] as const) {
+    const args = p.args('status');
+    args[args.indexOf('--pull-request') + 1] = String(pullRequest);
+    args[args.indexOf('--repository-name') + 1] = repository;
+    const other = platform({
+      read: () =>
+        ok(
+          pullAnswer({
+            number: pullRequest,
+            headRefOid: p.head,
+            baseRef: { target: { oid: p.tip } },
+          }),
+        ),
+    });
+    assert.equal(
+      await run(args, { ...p.host, github: () => other.runner }),
+      EXIT.passed,
+      JSON.stringify(p.last()),
+    );
+    assert.equal(p.last().plan.status, 'review');
+    assert.equal(p.last().plan.round, 1);
+    assert.deepEqual(p.last().records, []);
     const result = await decide(p, {
       subject: { repository, pullRequest, base: p.tip, head: p.head, merge: merged.commit },
     });
@@ -361,4 +435,25 @@ test('the gate retains an earlier author conflict only for matching work', async
   assert.ok(
     blocked.reasons.some((r) => r.code === 'family_ineligible' && r.record === latest.digest),
   );
+});
+
+test('retiring a reviewer ID stales the verdict and admits the replacement', async (t) => {
+  const { p, digest } = await review(t);
+  const config = {
+    ...CONFIG,
+    models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
+    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: [source] }] },
+  };
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+  const current = await decide(p);
+  assert.ok(
+    current.reasons.some((r) => r.code === 'record_stale' && r.record === digest),
+    JSON.stringify(current.reasons),
+  );
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().plan.round, 2);
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.api.requests, 2);
+  assert.deepEqual((await decide(p)).inputs.verdicts, [p.last().record.digest]);
 });
