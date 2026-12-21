@@ -9,6 +9,37 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.5
+
+### Packages
+
+All 25 packages move together on 2026-12-21.
+
+### Guarantees
+
+For a single user, the instructions from `init` treat a setup or delivery
+request as permission for those steps.
+Run `deliver` first and request a missing review only on `assignment_missing`
+(text rule). The CLI now explains how to select GitHub when a checkout fails
+the local adapter's bare repository check (mechanics). In `temrax/temrax`, the single-user
+gate skips review and QA for a reproducible patch version update alone.
+Any other edit retains the usual checks (mechanics).
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Process evidence covers Windows 11 and
+Server 2025 x64, Linux x64 in CI and WSL2 x64 without Windows interop.
+
+### Non-promises
+
+Client permissions and branch protections still apply. Setup instructions
+cannot grant a client more access.
+
+### Gaps
+
+The Windows client trials used 0.10.4. A full macOS delivery as a standard
+user remains unverified.
+
 ## 0.10.4
 
 Use `temrax --version` to check which version you are running. If you mistype
