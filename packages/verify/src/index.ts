@@ -86,6 +86,7 @@ export {
   blobBytes,
   fileBlob,
   changedPaths,
+  versionChange,
   commonDirectory,
   githubCheckout,
   isAncestor,

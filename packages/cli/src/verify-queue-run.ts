@@ -65,6 +65,7 @@ import {
 
 /** What V asks of `verify run`: the approval stored, the obligations it covers. */
 export interface QueueRunRequest {
+  readonly queueRepository: string;
   readonly repository: string;
   readonly git: string;
   readonly base: string;
@@ -344,6 +345,7 @@ export async function verifyQueueRun(
     // Count the cases in V's checkout: this runs candidate code.
     using reports = verificationReports();
     let planned = await planCandidate({
+      queueRepository: plan.repository,
       reportRoot: reports.open(places.root),
       host,
       candidate: target,
@@ -375,6 +377,7 @@ export async function verifyQueueRun(
       approvalDigest = recordDigest(scaffold);
     }
     const request: QueueRunRequest = {
+      queueRepository: plan.repository,
       repository: input.repository,
       git: input.git,
       base: plan.subject.base,
