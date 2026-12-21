@@ -59,22 +59,18 @@ export async function scopeOf(
   )
     throw new Error('Expected a pull request to main and a workflow from main.');
   const source = commit(env.GITHUB_WORKFLOW_SHA);
-  let base = commit(pr.base.sha);
+  const reported = commit(pr.base.sha);
   const head = commit(pr.head.sha),
     merge = commit(env.GITHUB_SHA);
   if (git('rev-parse', 'HEAD').trim() !== source) throw new Error('Wrong workflow checkout.');
+  // GitHub can rebuild the merge on main before advancing the reported PR base.
+  const parents = git('rev-list', '--parents', '-1', merge).trim().split(' ');
+  if (parents.length !== 3 || parents[0] !== merge || parents[2] !== head)
+    throw new Error('Expected a two-parent merge of the event head.');
+  const base = commit(parents[1]);
   for (const sha of new Set([source, base]))
     git('merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main');
-  const parents = git('rev-list', '--parents', '-1', merge).trim();
-  if (parents !== [merge, base, head].join(' ')) {
-    // GitHub can rebuild the merge on main before advancing the reported PR base.
-    if (
-      parents !== [merge, source, head].join(' ') ||
-      !git('rev-list', '--first-parent', source).split('\n').includes(base)
-    )
-      throw new Error('Proposed merge does not bind a protected base and the event head.');
-    base = source;
-  }
+  if (reported !== base) git('merge-base', '--is-ancestor', reported, base);
   const path = 'temrax.config.json';
   const blob = regularFileOf(git('ls-tree', '-z', base, '--', path), path);
   if (!blob) throw new Error('Missing base configuration.');
