@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeSync,
   type Stats,
@@ -27,11 +28,17 @@ import { readApproval, readStoredRecord } from './approval-store.ts';
 import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.ts';
 import {
   executePlan,
+  currentReceipts,
   type ExecutionInput,
   type ExecutionRun,
   type ObligationResult,
   type Obligation,
 } from './execution.ts';
+import { readGreenRecord } from './green-record.ts';
+import { recheck } from './recheck.ts';
+import { planBinding } from './binding.ts';
+import { planScaffold } from './plan.ts';
+import { indexJournals } from './reuse.ts';
 import { countCases } from './growth.ts';
 import { resolveCommit, treeOf } from './git.ts';
 import { JournalRefusal } from './journal.ts';
@@ -148,6 +155,87 @@ export function readGreenPointer(journal: string, run: string): string | null {
   const match = pointerForm.exec(readFileSync(file, 'latin1'));
   if (match === null) throw new JournalRefusal('invalid_journal');
   return match[1]!;
+}
+
+/** An original digest only. No new green record, approval, inventory listing or dispatch. */
+export async function deliveryGreen(
+  input: Omit<VerificationInput, 'inventory'>,
+): Promise<string | null> {
+  const { admission, execution } = input;
+  const { store, basePlan, candidate, profile, contract, base } = admission;
+  const { journal, store: evidence } = execution;
+  if (
+    candidate.repository !== execution.checkout.repository ||
+    candidate.git !== execution.checkout.git ||
+    !admission.fullSelection ||
+    admission.approval !== null ||
+    execution.reuse ||
+    execution.knownFailing ||
+    !basePlan.steps.length
+  )
+    return null;
+  try {
+    const runs = readdirSync(journal, { withFileTypes: true });
+    if (!runs.length || runs.some((run) => !run.isDirectory() || !runFolder.test(run.name)))
+      return null;
+    const head = await resolveCommit(candidate, 'HEAD');
+    if (!head) return null;
+    const tree = await treeOf(candidate, head);
+    const binding = planBinding({ head, tree, base, profile, contract, basePlan });
+    const choices = [];
+    for (const run of runs) {
+      const digest = readGreenPointer(journal, run.name);
+      if (!digest) continue;
+      const green = await readGreenRecord(evidence, digest);
+      if (
+        !green ||
+        green.run !== run.name ||
+        green.mode !== 'required' ||
+        green.approval !== green.scaffold
+      )
+        continue;
+      const original = green.binding;
+      if (
+        original.tree !== tree ||
+        original.profile !== profile ||
+        original.contract !== binding.contract ||
+        original.package !== binding.package
+      )
+        continue;
+      const plan = await readStoredRecord(store, original.basePlan, 'base-plan');
+      if (!plan || canonicalJson({ ...plan, base }) !== canonicalJson(basePlan)) continue;
+      choices.push({ green, digest });
+    }
+    if (!choices.length) return null;
+    for (const { green, digest } of choices.sort(
+      (a, b) => Date.parse(b.green.finishedAt) - Date.parse(a.green.finishedAt),
+    )) {
+      const answer = await recheck({
+        repository: candidate,
+        store,
+        evidence,
+        journal,
+        green: digest,
+        candidate: head,
+        base,
+        adapter: execution.adapter,
+        checkers: admission.checkers,
+      });
+      if (answer.outcome !== 'holds') continue;
+      const scaffold = await readStoredRecord(store, green.scaffold, 'plan-scaffold');
+      if (!scaffold) continue;
+      const { inventory } = scaffold;
+      const approval = recordDigest(planScaffold({ binding, basePlan, inventory }));
+      const current = await admitPlan({ ...admission, approval, inventory });
+      if (current.outcome !== 'admitted' || current.binding.head !== head) return null;
+      const index = await indexJournals(journal, '', evidence, store);
+      if (!index) return null;
+      if (await currentReceipts(execution, current, green.steps, index)) return digest;
+    }
+  } catch {
+    // Discovery has no authority to waive fresh verification when an input is unknown.
+  }
+  return null;
 }
 
 type PartRefusal = {

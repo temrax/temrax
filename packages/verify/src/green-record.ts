@@ -11,6 +11,7 @@ import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
   completeReceipt,
   indexJournals,
+  newerFailure,
   readReuseList,
   recordedCompletion,
   type IndexedDispatch,
@@ -60,6 +61,7 @@ export async function receiptsHold(
   input: GreenRecordSources,
   green: GreenRecord,
   steps: ReadonlySet<string>,
+  current = false,
 ): Promise<string[]> {
   const index = await indexJournals(input.journal, '', input.evidence, input.store);
   if (index === null) return green.steps.map((entry) => entry.step);
@@ -100,6 +102,7 @@ export async function receiptsHold(
       holds =
         indexed !== undefined &&
         indexed.dispatch.approval === green.approval &&
+        (!current || (indexed.step !== null && !newerFailure(indexed, indexed.step, index))) &&
         canonicalJson(indexed.dispatch.binding) === bound &&
         (await ended(indexed, entry.record, green.run, recordedCompletion));
     } else if (holds && record!.origin === 'reused') {
@@ -150,6 +153,7 @@ export type GreenRecordCheck =
 export async function checkGreenRecord(
   input: GreenRecordSources,
   digest: string,
+  current = false,
 ): Promise<GreenRecordCheck> {
   const invalid = (
     reason: Extract<GreenRecordCheck, { outcome: 'invalid' }>['reason'],
@@ -201,7 +205,12 @@ export async function checkGreenRecord(
   ];
   if (uncovered.length > 0 || new Set(named).size !== named.length)
     return invalid('uncovered_step', uncovered);
-  const broken = await receiptsHold(input, green, new Set(plan.steps.map((step) => step.id)));
+  const broken = await receiptsHold(
+    input,
+    green,
+    new Set(plan.steps.map((step) => step.id)),
+    current && full,
+  );
   if (broken.length > 0) return invalid('receipt_broken', broken);
   return { outcome: 'valid', green, approval, plan };
 }

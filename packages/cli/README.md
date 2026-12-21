@@ -108,13 +108,19 @@ configuration, conflicting settings or an edited procedure block stops setup wit
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. Use one ready pull request to the same repository's
-`main`. Include the current base in the branch, install locked tools and obtain
+`main`. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
 
-Temrax finds GitHub CLI, verifies the head and passes the green digest to the
-gate. A failed check, changed head or missing evidence stops delivery. If the
-base moves, include it and repeat the checks. If GitHub returns
+Temrax first looks for a passing run for this tree and contract in this checkout's
+Git repository. It checks the plan, receipts, tools, host and inputs, including ignored
+files. A match skips test listing and execution. Otherwise verification runs afresh.
+The gate checks the original evidence against the current pull request and merge tree.
+
+For an unprotected GitHub branch without a queue, a base advance can land without a
+local merge when it is disjoint, has no test impact and GitHub confirms the exact
+merge tree and both parents. If the base affects tests, include it and verify again.
+A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
 ## CLI protection checks

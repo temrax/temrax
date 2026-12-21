@@ -672,6 +672,17 @@ the approval store or not bound to its binding); `uncovered_step` (it does not n
 steps of the groups the approval runs, each once: a run that left a known-failing step out has no
 green record that stands); `receipt_broken` (rule 5 of the recheck, `receiptsHold`).
 
+## Finding a green delivery
+
+Before listing tests, a local full selection can look for a passed required run under the
+same common Git directory and approval ref. `deliveryGreen` compares the current tree,
+contract digest, profile and complete base plan. It admits the current obligations against
+the recorded inventory. Each original dispatch must still have a complete receipt, matching
+inputs (including ignored files), tools, host, policy and outputs. A later overlapping
+failure or an incomplete proof prevents reuse. A match returns the original digest without
+writing a new run. A miss requires fresh verification. This lookup grants no step reuse.
+The server does its own work.
+
 ## Recheck (REQ-VERIFY-009)
 
 `recheck(input)` decides whether a green record applies to a merge commit (`candidate`) on a base
@@ -696,24 +707,25 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
    decides only whether a result may stand for another run; ignored caches a first run writes move
    them); a reused one whose original's dispatch the run's reuse list does not name, or that is not
    an indexed end of the original's run with exactly the original record, passed and a complete
-   receipt (`completeReceipt`, rule 3 of reuse, as reuse required it). 3. `unbound_candidate`: the
-   candidate or base is no commit (or of another object format); `head_not_merged`: the candidate is
-   neither the green head nor a merge whose parents are exactly the green head and the base (a
-   commit on top of the green head, an empty one included, was never verified). 4.
-   `base_not_ancestor`: the green run's base is not an ancestor of the base. 5. `moved_own_path`: a
-   path the base moved by (Git's difference from the green run's base) is a changed path of the
-   plan.
-3. `tree_mismatch`: the merge commit is not the green head with exactly the moved paths taken from
+   receipt (`completeReceipt`, rule 3 of reuse, as reuse required it). When rechecking a full
+   selection a later overlapping dispatch without an intact pass also invalidates its original.
+3. `unbound_candidate` covers a missing commit or a different object format. A candidate
+   with the verified tree can have a new commit ID, including after an empty commit or replay.
+   For a different tree, `head_not_merged` applies unless the candidate has exactly two parents,
+   the current base and a commit with the verified tree.
+4. `base_not_ancestor` rejects a base outside the original base's history. `moved_own_path`
+   rejects a path changed by both the base and the plan.
+5. `tree_mismatch`: the merge commit is not the green head with exactly the moved paths taken from
    the base (it differs from the head outside the moved paths, or from the base outside the plan's
    changed paths).
-4. Without a moved path the record **holds**.
-5. `rule_path_moved`: a moved path is a rule path (`ruleKindOf`); `configuration_changed`: the
+6. Without a moved path the record **holds**.
+7. `rule_path_moved`: a moved path is a rule path (`ruleKindOf`); `configuration_changed`: the
    base's configuration bytes are not the plan's.
-6. `adapter_refused`: `layout` of the moved paths is refused, unreadable or does not name each
+8. `adapter_refused`: `layout` of the moved paths is refused, unreadable or does not name each
    once; `test_impact`: a moved path is unmapped; `adapter_refused` again for `affected`;
    `test_impact` when `affected` names any test, group or unknown path for them. Graph narrowing
    is not used here: a narrowed group was still affected.
-7. Otherwise the record **holds** (`holds` with the record and the moved paths).
+9. Otherwise the record **holds** (`holds` with the record and the moved paths).
 
 ## Marker store (REQ-VCS-007)
 

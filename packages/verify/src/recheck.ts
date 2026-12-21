@@ -113,7 +113,7 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   const keys = await untrustedConfigurationKeys(repository);
   if (keys.length > 0) return stale('unsafe_git_configuration', keys);
 
-  const checked = await checkGreenRecord(input, input.green);
+  const checked = await checkGreenRecord(input, input.green, true);
   if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
   const { green, plan } = checked;
   const { binding } = green;

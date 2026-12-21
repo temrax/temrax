@@ -771,6 +771,15 @@ async function decide(
   checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
   const team = operationSettings(configuration.config).mode === 'team';
+  if (
+    expected &&
+    (team || capabilities.queue !== 'blocked' || !vcs.fastForward) &&
+    !(await isAncestor(delivery.repository, pull.base, pull.head))
+  )
+    throw new CliRefusal(
+      'base_changed',
+      'Include the current base before delivery through this merge path.',
+    );
   if (team) {
     if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
     const path = teamMergePath(capabilities);
@@ -797,7 +806,7 @@ async function decide(
       try {
         if (
           pull.base === pull.head ||
-          !(await isAncestor(delivery.repository, pull.base, pull.head))
+          (!expected && !(await isAncestor(delivery.repository, pull.base, pull.head)))
         )
           return notLanding(out, 'non_fast_forward');
       } catch (error) {

@@ -43,6 +43,7 @@ import {
   checkGreenRecord,
   countCases,
   environmentProfileDigest,
+  deliveryGreen,
   isWorkingTreeClean,
   localAggregateRefusal,
   localEvidenceStore,
@@ -660,18 +661,20 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         const journal = await journalFolder(planned.candidate, approvalStore(planned).ref, places);
         mkdirSync(journal, { recursive: true });
         const bound = boundLaunchers(request.repository, planned.basePlan, request.tools);
-        const input = verificationInput(
-          host,
-          { ...request, enforcing },
-          planned,
-          profile,
-          plan.binding.profile,
+        const input = {
           inventory,
-          run,
-          await layoutOf(planned),
-          journal,
-          bound,
-        );
+          ...verificationWork(
+            host,
+            { ...request, enforcing },
+            planned,
+            profile,
+            plan.binding.profile,
+            run,
+            await layoutOf(planned),
+            journal,
+            bound,
+          ),
+        };
         if (plan.parts.length === 1) {
           const { green, execution, admission, result } = await verifyWithSlots(input);
           const reason =
@@ -811,18 +814,20 @@ async function aggregateCi(
           const inventory = await countInventory(host, planned, profile, places, {
             requireConfirmedEnd: true,
           });
-          const input = verificationInput(
-            host,
-            request,
-            planned,
-            profile,
-            profileDigest,
+          const input = {
             inventory,
-            runId,
-            await layoutOf(planned),
-            journal,
-            boundLaunchers(candidate.repository, plan, request.tools),
-          );
+            ...verificationWork(
+              host,
+              request,
+              planned,
+              profile,
+              profileDigest,
+              runId,
+              await layoutOf(planned),
+              journal,
+              boundLaunchers(candidate.repository, plan, request.tools),
+            ),
+          };
           const verification = await verifyWithSlots(input);
           resultFile = writeResultFile(places, verification);
           const execution = verification.execution;
@@ -920,6 +925,7 @@ export async function verifyMerge(
   base: string,
   contract: ContractHead,
   python?: string,
+  onOriginal?: (digest: string) => void,
 ): Promise<Verification | null> {
   const options = parseOptions(
     [
@@ -942,6 +948,7 @@ export async function verifyMerge(
     (verification) => {
       answer = verification;
     },
+    onOriginal,
   );
   return answer;
 }
@@ -955,6 +962,7 @@ async function verifyOperation(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
+  onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   const environment = stepEnvironment(host.platform, host.environment);
@@ -1090,6 +1098,25 @@ async function verifyOperation(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    if (onOriginal && journal && request.fullSelection) {
+      const digest = await deliveryGreen(
+        verificationWork(
+          host,
+          request,
+          planned,
+          profile,
+          profileDigest,
+          runId,
+          await layoutOf(planned),
+          journal,
+          boundLaunchers(candidate.repository, planned.basePlan, request.tools),
+        ),
+      );
+      if (digest) {
+        onOriginal(digest);
+        return EXIT.passed;
+      }
+    }
     try {
       inventory = await countInventory(host, planned, profile, places, {
         exact: request.known !== null || request.refresh !== null,
@@ -1200,18 +1227,20 @@ async function verifyOperation(
         throw error;
       }
     }
-    const input = verificationInput(
-      host,
-      { ...request, approval },
-      planned,
-      profile,
-      profileDigest,
+    const input = {
       inventory,
-      runId,
-      layout,
-      journal!,
-      bound,
-    );
+      ...verificationWork(
+        host,
+        { ...request, approval },
+        planned,
+        profile,
+        profileDigest,
+        runId,
+        layout,
+        journal!,
+        bound,
+      ),
+    };
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
@@ -1265,18 +1294,17 @@ async function verifyOperation(
   }
 }
 
-function verificationInput(
+function verificationWork(
   host: Host,
   request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'fullSelection'>,
   planned: PlannedChange,
   profile: Profile,
   profileDigest: string,
-  inventory: Awaited<ReturnType<typeof countInventory>>,
   run: string,
   layout: Awaited<ReturnType<typeof layoutOf>>,
   journal: string,
   bound: BoundLaunchers,
-): VerificationInput {
+): Omit<VerificationInput, 'inventory'> {
   const candidate = planned.candidate;
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
@@ -1297,7 +1325,6 @@ function verificationInput(
       enforcing: request.enforcing,
       checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
     },
-    inventory,
     execution: {
       run,
       obligations: obligationsOf(planned),

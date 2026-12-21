@@ -220,6 +220,13 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
     'reversed',
     'moved head',
     'third parent',
+    'one parent',
+    'foreign base',
+    'queue',
+    'protected',
+    'head advanced',
+    'lost reply',
+    'lost confirmation',
     'wrong tree',
     'stale base',
     'race',
@@ -236,6 +243,14 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
           const candidate = structuredClone(proof);
           if (fault === 'reversed') candidate.parents.nodes.reverse();
           if (fault === 'third parent') candidate.parents.totalCount = 3;
+          if (fault === 'one parent') {
+            candidate.parents.totalCount = 1;
+            candidate.parents.nodes.pop();
+          }
+          if (fault === 'foreign base') candidate.parents.nodes[0]!.oid = clash;
+          if (fault === 'queue') pullRequest.isMergeQueueEnabled = true;
+          if (fault === 'protected') defaultBranchRef.rules.totalCount = 1;
+          if (fault === 'head advanced') pullRequest.headRefOid = clash;
           if (fault === 'moved head') candidate.parents.nodes[1]!.oid = clash;
           if (fault === 'wrong tree') candidate.tree.oid = git(['rev-parse', head + '^{tree}']);
           if (fault === 'stale base') defaultBranchRef.target.oid = clash;
@@ -244,6 +259,7 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
           });
           assert.equal(selectionMismatch(MERGE_LANDING_QUERY, JSON.stringify(answer)), null);
         } else {
+          if (fault === 'lost confirmation') return { exit: 1, stdout: '' };
           defaultBranchRef.target.oid = fault === 'wrong tip' ? head : git(['rev-parse', main]);
           pullRequest.mergeCommit = { oid: fault === 'wrong merge' ? head : commit };
         }
@@ -258,20 +274,41 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
           return { exit: 1, stdout: '{}' };
         }
         git(['update-ref', main, commit, base]);
+        if (fault === 'lost reply') return { exit: 1, stdout: '' };
         return ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
       },
     });
     const answer = adapter(github.runner, local).fastForward!(request);
-    const attempted = ['none', 'race', 'wrong tip', 'wrong merge'].includes(fault);
+    const attempted = [
+      'none',
+      'race',
+      'wrong tip',
+      'wrong merge',
+      'lost reply',
+      'lost confirmation',
+    ].includes(fault);
     if (fault === 'none') {
       const result = await answer;
       assert.equal(result.outcome, 'merged');
       assert.equal(result.pull.head, head);
     } else if (attempted) await assert.rejects(answer, { reason: 'update_unconfirmed' });
-    else
-      await assert.rejects(answer, (err: { reason: string }) =>
-        ['head_mismatch', 'invalid_record', 'stale_base', 'tree_mismatch'].includes(err.reason),
-      );
+    else {
+      const reasons = {
+        'no proof': 'invalid_record',
+        reversed: 'stale_base',
+        'foreign base': 'stale_base',
+        'moved head': 'head_mismatch',
+        'third parent': 'invalid_record',
+        'one parent': 'invalid_record',
+        'wrong tree': 'tree_mismatch',
+        'stale base': 'stale_base',
+        queue: 'queue_required',
+        protected: 'queue_required',
+        'head advanced': 'head_mismatch',
+      };
+      assert.ok(Object.hasOwn(reasons, fault));
+      await assert.rejects(answer, { reason: reasons[fault as keyof typeof reasons] }, fault);
+    }
     assert.equal(github.advances().length, attempted ? 1 : 0, fault);
     assert.equal(
       git(['rev-parse', main]),
