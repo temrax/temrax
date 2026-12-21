@@ -174,6 +174,7 @@ test('the budget counts changes to judged entries independently of the sequence 
   // Each letter is the complete state of the judged entries. Each occurrence has a
   // different commit and profile. Expected counts are hand-enumerated.
   for (const [history, expected] of [
+    ['A', 1],
     ['AA', 1],
     ['AAA', 1],
     ['AB', 2],
@@ -194,7 +195,7 @@ test('the budget counts changes to judged entries independently of the sequence 
     }));
     const budget = roundBudget(entry(history.at(-1)!), records);
     assert.equal(budget.units, expected, history);
-    const newest = stale(records.length, ['new.ts']);
+    const newest = records.length ? stale(records.length, ['new.ts']) : null;
     for (const rounds of [1, 2, 3]) {
       const plan = planRound({ newest, budget, view, rounds, shortCheck: true });
       const label = history + ' with limit ' + rounds;
@@ -204,8 +205,9 @@ test('the budget counts changes to judged entries independently of the sequence 
       } else {
         assert.equal(plan.status, 'review');
         assert.equal(plan.round, history.length, label);
-        assert.equal(plan.shortCheck, expected === rounds, label);
-        assert.deepEqual(plan.scope, expected === rounds ? ['candidate:new.ts'] : CHANGED, label);
+        const short = !!newest && expected === rounds;
+        assert.equal(plan.shortCheck, short, label);
+        assert.deepEqual(plan.scope, short ? ['candidate:new.ts'] : CHANGED, label);
       }
     }
   }
@@ -245,7 +247,17 @@ test('a replacement links through either an equal base entry or two absent entri
     roundBudget({ ...onlyOther, judged: [{ ...other, candidate: 'y' }] }, [added]).units,
     2,
   );
-  assert.equal(roundBudget({ ...next, ...entry('B', 'p') }, history).units, 3);
+  assert.equal(roundBudget(entry('B', 'p'), history).units, 3);
+  const left = { ...entry('B', 'p'), digest: 'left' };
+  const right = { ...entry('C', 'q'), pullRequest: 8 };
+  assert.equal(roundBudget(right, [left]).units, 1);
+  const local = { ...work, judged: [other] };
+  const remote = { ...entry('C', 'p'), pullRequest: 8, digest: 'remote' };
+  assert.equal(roundBudget(local, [left, remote]).units, 3);
+  const localOnly = roundBudget(local, [{ ...left, legacy: true }, remote]);
+  assert.deepEqual(localOnly.history, ['left']);
+  assert.equal(localOnly.units, 2);
+  assert.ok(!localOnly.links.some((link) => roundBudget(remote, []).links.includes(link)));
   assert.equal(roundBudget({ ...entry('C', 'B'), pullRequest: 9 }, history).units, 1);
   for (const independent of [
     { ...next, repository: 'two/project' },

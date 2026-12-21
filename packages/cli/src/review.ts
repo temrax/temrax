@@ -373,6 +373,7 @@ async function pastRounds(
       operation: target.operation,
       pullRequest,
       order: content.order,
+      legacy: record.schemaVersion !== 4,
       judged: content.judged,
     });
   }
@@ -1069,6 +1070,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     required: assigned.required,
   });
   if (
+    bound.bound &&
     planned.exception?.grant &&
     !(await recordPermission(git(target), planned.exception.grant, 'claim'))
   ) {

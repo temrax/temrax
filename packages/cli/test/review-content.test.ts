@@ -253,6 +253,10 @@ for (const rounds of [1, 2])
       assert.equal(await run(p.args('status'), p.host), EXIT.passed);
       if (rounds === 1) {
         assert.equal(p.last().plan.reason.code, 'rounds_exhausted');
+        const before = p.api.calls;
+        assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
+        assert.equal(p.last().reason.code, 'rounds_exhausted');
+        assert.equal(p.api.calls, before);
         assert.equal(p.api.requests, 1);
       } else {
         assert.equal(p.last().plan.status, 'review');

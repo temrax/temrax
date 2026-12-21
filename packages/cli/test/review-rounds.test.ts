@@ -2,14 +2,19 @@
 // starts. No planner, budget or review key function computes the expected values.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { gitGovernanceStore } from '@temrax/verify';
+import { createHash } from 'node:crypto';
+import { judgeGate } from '@temrax/gate';
+import { pairViews } from '../src/gate-views.ts';
+import { placesOf } from '../src/places.ts';
+import { json } from '../../router/test/support/openai.ts';
+import { recordDigest, repositoryHead, gitGovernanceStore } from '@temrax/verify';
 import { mergeCommit } from '@temrax/vcs-github';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { ok, pullAnswer, platform } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { CONFIG, git, onPlatform } from './support/review-platform.ts';
+import { CONFIG, NAME, git, onPlatform } from './support/review-platform.ts';
 import { gitPath } from './support/world.ts';
 
 const file = 'packages/a/src/x.ts';
@@ -21,13 +26,14 @@ const edit = (n: number) => ({
 const author = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
 const ref = 'refs/temrax/review-rounds';
 
-function setup(t: TestContext, team = false) {
+function setup(t: TestContext, team = false, rounds = 2) {
   const config = {
     ...CONFIG,
     ...(team ? teamProject : {}),
     mergeGovernance: { ...CONFIG.mergeGovernance, approvers: ['toy-owner'] },
     review: {
       ...CONFIG.review,
+      rounds,
       shortCheck: false,
       required: [{ role: 'code-review', paths: [file, other] }],
     },
@@ -36,7 +42,11 @@ function setup(t: TestContext, team = false) {
   const state = {
     number: 7,
     login: 'other',
-    reply: 'toy-owner',
+    reply: 'toy-owner' as string | null,
+    asked: 0,
+    calls: 0,
+    fail: false,
+    invalidPrompt: false,
     shown: '',
     expectClaim: false,
     role: false,
@@ -64,7 +74,11 @@ function setup(t: TestContext, team = false) {
       show: (text) => {
         state.shown = text;
       },
-      ask: async () => state.reply,
+      ask: async () => {
+        assert.ok(state.shown.includes(file));
+        state.asked++;
+        return state.reply;
+      },
     }),
     github: () => ({
       run: async (args, input, limit) =>
@@ -76,8 +90,10 @@ function setup(t: TestContext, team = false) {
           : github.runner.run(args, input, limit),
     }),
     transport: async (url, init) => {
-      if (state.expectClaim && url.endsWith('/responses'))
-        assert.equal(records().filter((r) => r.claim !== null).length, 1);
+      state.calls++;
+      if (state.expectClaim) assert.equal(records().filter((r) => r.claim !== null).length, 1);
+      if (state.fail && url.endsWith('/responses'))
+        return json({ error: { type: 'server_error', message: 'Unavailable' } }, 503);
       return p.host.transport!(url, init);
     },
   };
@@ -92,6 +108,11 @@ function setup(t: TestContext, team = false) {
       ...(state.role ? ['--operation', 'role'] : []),
       ...extra,
     ]);
+    if (state.invalidPrompt && action === 'run')
+      args[args.indexOf('--prompt-file') + 1] = p.world.file(
+        'bad-request.txt',
+        'diff --git a/x b/x\n',
+      );
     args[1] = action;
     args[args.indexOf('--pull-request') + 1] = String(state.number);
     const exit = await run(args, surface);
@@ -105,9 +126,9 @@ function setup(t: TestContext, team = false) {
     assert.equal(p.api.requests, jobs);
   };
   const exhausted = async () => {
-    const starts = p.api.requests;
+    const starts = state.calls;
     assert.equal((await invoke('run', EXIT.domainBlocked)).reason.code, 'rounds_exhausted');
-    assert.equal(p.api.requests, starts);
+    assert.equal(state.calls, starts);
   };
   p.tip = p.commitOn(p.world.base, {
     [file]: 'export const x = 0;\n',
@@ -128,6 +149,16 @@ test('review counts changes across Git movements and a replacement, then spends 
   read('checkout', '--quiet', '--detach', p.tip);
   read(...author, 'cherry-pick', first);
   p.head = read('rev-parse', 'HEAD');
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  assert.equal(p.api.requests, 1);
+  p.tip = p.commitOn(p.tip, { 'elsewhere.txt': 'a second unrelated edit' });
+  const disjoint = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in disjoint);
+  p.head = disjoint.commit;
   assert.equal((await invoke('run', EXIT.passed)).status, 'current');
   assert.equal(p.api.requests, 1);
   p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 1;\n' });
@@ -210,6 +241,13 @@ test('terminal grant uses the base list and a failed start still spends it', asy
     'terminal_required',
   );
   assert.equal((await invoke('authorize', EXIT.refused, ['--yes'])).refusal, 'invalid_option');
+  assert.equal(
+    (await invoke('authorize', EXIT.refused, ['--account', 'toy-owner'])).refusal,
+    'invalid_option',
+  );
+  assert.equal(state.asked, 0);
+  state.reply = null;
+  await invoke('authorize', EXIT.domainBlocked);
   state.reply = 'head-only';
   const refusal = await invoke('authorize', EXIT.domainBlocked);
   assert.equal(refusal.reason.code, 'approver_unlisted');
@@ -217,23 +255,73 @@ test('terminal grant uses the base list and a failed start still spends it', asy
   state.reply = '';
   await invoke('authorize', EXIT.domainBlocked);
   assert.deepEqual(records(), []);
-  state.reply = 'toy-owner';
+  state.reply = '  Toy-Owner  ';
+  state.shown = '';
   await invoke('authorize', EXIT.passed);
+  const [grant] = records();
+  assert.equal(grant.account, 'Toy-Owner');
+  assert.equal(grant.provenance, 'interactive-text-rule');
+  assert.equal(grant.repository, NAME);
+  assert.equal(grant.role, 'code-review');
+  assert.equal(grant.operation, 'review');
+  assert.equal(grant.claim, null);
+  const calls = state.calls;
+  assert.equal(
+    (await invoke('run', EXIT.refused, ['--profile', 'claude-author'])).refusal,
+    'profile_not_eligible',
+  );
+  state.invalidPrompt = true;
+  const refused = await invoke('run', EXIT.jobBlocked);
+  assert.equal(refused.cause, 'request_refused', JSON.stringify(refused));
+  state.invalidPrompt = false;
+  assert.equal(state.calls, calls);
+  assert.deepEqual(records(), [grant]);
   const granted = p.head;
   p.head = p.commitOn(p.head, edit(4));
   await exhausted();
   p.head = granted;
   state.expectClaim = true;
-  p.api.answer = 'no verdict';
+  const prior = p.verdicts();
+  state.fail = true;
+  const started = state.calls;
   await invoke('run', EXIT.jobBlocked);
-  assert.equal(p.api.requests, 3);
+  assert.ok(state.calls > started);
+  assert.deepEqual(p.verdicts(), prior);
+  state.fail = false;
+  assert.equal(p.api.requests, 2);
   assert.equal(records().length, 2);
   await exhausted();
   await invoke('authorize', EXIT.domainBlocked);
   assert.equal(records().length, 2);
   read('update-ref', ref, p.head);
   await exhausted();
-  assert.equal(p.api.requests, 3);
+  assert.equal(p.api.requests, 2);
+});
+
+test('only a listed personal account can authorize the team follow-up and its red result stands', async (t) => {
+  const { p, state, records, invoke, check, exhausted } = setup(t, true, 1);
+  state.reply = 'yes';
+  await check(1, 1);
+  p.head = p.commitOn(p.head, edit(2));
+  await exhausted();
+  for (const account of ['other', 'automation[bot]']) {
+    state.login = account;
+    assert.equal((await invoke('authorize', EXIT.domainBlocked)).reason.code, 'approver_unlisted');
+    assert.deepEqual(records(), []);
+  }
+  state.login = 'Toy-Owner';
+  await invoke('authorize', EXIT.passed);
+  assert.equal(records()[0].account, state.login);
+  state.expectClaim = true;
+  p.api.answer =
+    'VERDICT: REQUEST_CHANGES\nFINDING: major | in-scope | T1 | x.ts:1 | wrong value | fix';
+  const result = await invoke('run', EXIT.domainBlocked);
+  assert.equal(result.status, 'written');
+  assert.deepEqual(result.reasons, ['changes_required']);
+  assert.equal(p.api.requests, 2);
+  const second = p.verdicts().find((v) => v.binding.assignment.round === 2);
+  assert.equal(second?.team?.account, state.login);
+  assert.equal(second?.verdictLine, 'VERDICT: REQUEST_CHANGES');
 });
 
 test('role budgets span replacements and a team grant requires the acting approver', async (t) => {
@@ -247,6 +335,20 @@ test('role budgets span replacements and a team grant requires the acting approv
   );
   const first = (await reports.list())[0]!.record;
   assert.equal(first.schemaVersion, 4);
+  const side = (commit: string) => {
+    const row = git(p.world.repository, ['ls-tree', commit, '--', file]);
+    const [mode, , id] = row.split(/[ \t]/);
+    assert.ok(mode && id);
+    return createHash('sha256')
+      .update(JSON.stringify([file, mode, id]))
+      .digest('hex');
+  };
+  assert.deepEqual(first.contentKey.judged, [
+    { path: file, base: side(p.tip), candidate: side(p.head) },
+  ]);
+  state.number = 8;
+  await check(2, 1);
+  state.number = 7;
   const { contentKey: _content, ...legacy } = first;
   await reports.add({
     ...legacy,
@@ -256,7 +358,7 @@ test('role budgets span replacements and a team grant requires the acting approv
   });
   assert.equal((await invoke('status', EXIT.passed)).records.length, 1);
   p.head = p.commitOn(p.head, edit(2));
-  await check(2, 2);
+  await check(3, 2);
   p.head = p.commitOn(p.head, edit(3));
   assert.equal((await invoke('run', EXIT.domainBlocked)).reason.code, 'rounds_exhausted');
   state.number = 8;
@@ -273,7 +375,7 @@ test('role budgets span replacements and a team grant requires the acting approv
   await invoke('authorize', EXIT.passed);
   assert.equal(records()[0].account, state.login);
   assert.equal(records()[0].provenance, 'interactive-vcs-account');
-  assert.equal(p.api.requests, 2);
+  assert.equal(p.api.requests, 3);
 });
 
 test('only the changed file is required and an unused permission cannot be replaced', async (t) => {
@@ -285,6 +387,10 @@ test('only the changed file is required and an unused permission cannot be repla
   assert.deepEqual(records(), []);
   p.head = p.commitOn(p.head, { [other]: 'export const z = 1;\n' });
   await check(1, 1);
+  assert.equal(
+    (await invoke('authorize', EXIT.domainBlocked)).reason.code,
+    'authorization_unavailable',
+  );
   p.head = p.commitOn(p.head, edit(2));
   await check(2, 2);
   p.head = p.commitOn(p.head, edit(3));
@@ -306,7 +412,41 @@ test('only the changed file is required and an unused permission cannot be repla
     assert.equal(refs(), before);
   }
   state.expectClaim = true;
+  const beforeCalls = state.calls;
+  const different = p.world.file(
+    'other-order.json',
+    JSON.stringify({
+      ...repositoryHead(),
+      package: 'different',
+      criteria: [{ id: 'other', tests: ['test/other.ts'] }],
+    }),
+  );
+  assert.equal(
+    (await invoke('run', EXIT.domainBlocked, ['--contract', different])).reason.code,
+    'rounds_exhausted',
+  );
+  assert.equal(state.calls, beforeCalls);
+  assert.equal(refs(), before);
   await check(3, 3);
+  assert.ok(
+    p.api.body.includes(
+      ['Required items of the view:', '- base:' + file, '- candidate:' + file].join('\\n'),
+    ),
+  );
+  assert.ok(!p.api.body.includes('- candidate:' + other));
+  const repo = { repository: p.world.repository, git: gitPath() };
+  const merged = await mergeCommit(repo, p.tip, p.head);
+  assert.ok('commit' in merged);
+  const answer = await judgeGate({
+    git: repo,
+    subject: { repository: NAME, pullRequest: 7, base: p.tip, head: p.head, merge: merged.commit },
+    contract: recordDigest(repositoryHead()),
+    green: null,
+    verification: null,
+    viewOf: pairViews(p.host, placesOf(p.world.home), repo),
+  });
+  assert.equal(answer.status, 'decided', JSON.stringify(answer));
+  assert.deepEqual(answer.decision.inputs.verdicts, [p.last().record.digest]);
   assert.equal(records().length, 2);
   assert.equal((await invoke('run', EXIT.passed)).status, 'current');
   assert.equal(p.api.requests, 3);
@@ -317,6 +457,21 @@ test('pre-key pairs still cost units on this PR and cannot identify another PR',
   await check(1, 1);
   p.head = p.commitOn(p.head, edit(2));
   await check(2, 2);
+  await rewriteAsLegacy(p, read);
+  p.head = read(...author, 'commit-tree', p.head + '^{tree}', '-p', p.head, '-m', 'same files');
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  p.head = p.commitOn(p.head, edit(3));
+  await exhausted();
+  assert.equal(p.api.requests, 2);
+  state.number = 8;
+  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
+  assert.equal(p.api.requests, 2);
+});
+
+async function rewriteAsLegacy(
+  p: ReturnType<typeof setup>['p'],
+  read: ReturnType<typeof setup>['read'],
+) {
   const current = p
     .verdicts()
     .sort((a, b) => a.binding.assignment.round - b.binding.assignment.round);
@@ -329,12 +484,19 @@ test('pre-key pairs still cost units on this PR and cannot identify another PR',
     const { contentKey: _key, toolRevision: _tool, ...rest } = record;
     await store.add({ ...rest, schemaVersion: 1, team: null });
   }
-  p.head = read(...author, 'commit-tree', p.head + '^{tree}', '-p', p.head, '-m', 'same files');
-  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
-  p.head = p.commitOn(p.head, edit(3));
-  await exhausted();
-  assert.equal(p.api.requests, 2);
+}
+
+test('returning to a legacy PR cannot import a charge via its reconstructed paths', async (t) => {
+  const { p, read, invoke, check, state } = setup(t);
+  await check(1, 1);
+  await rewriteAsLegacy(p, read);
   state.number = 8;
-  assert.equal((await invoke('status', EXIT.passed)).plan.round, 1);
-  assert.equal(p.api.requests, 2);
+  p.head = p.commitOn(p.tip, edit(2));
+  await check(2, 1);
+  state.number = 7;
+  p.head = p.commitOn(p.tip, { [other]: 'export const z = 3;\n' });
+  const plan = (await invoke('status', EXIT.passed)).plan;
+  assert.equal(plan.status, 'review');
+  assert.equal(plan.round, 2);
+  await check(3, 2);
 });

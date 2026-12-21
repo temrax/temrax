@@ -11,7 +11,7 @@ export interface RoundWork {
   readonly judged: readonly ReviewUnit[];
 }
 
-type Past = RoundWork & { readonly digest: string };
+type Past = RoundWork & { readonly digest: string; readonly legacy?: boolean };
 
 export interface RoundBudget {
   readonly units: number;
@@ -22,10 +22,14 @@ export interface RoundBudget {
 
 // Keep raw paths out of the grant store. A new PR shares work through its order and
 // the base side of any judged path. The original PR stays linked across edits.
-function linksOf(work: RoundWork) {
+function linksOf(work: RoundWork & { readonly legacy?: boolean }) {
   const hash = (key: unknown[]) => createHash('sha256').update(JSON.stringify(key)).digest('hex');
+  const pull = hash(['pr', work.repository, work.pullRequest]);
+  // Reconstruct old entries for charging inside their original PR only.
+  // No stored order means no path link, including for a grant.
+  if (work.legacy) return [pull];
   return [
-    hash(['pr', work.repository, work.pullRequest]),
+    pull,
     ...work.judged.map(({ path, base }) => hash(['path', work.repository, work.order, path, base])),
   ];
 }

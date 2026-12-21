@@ -13,6 +13,8 @@ import {
   governanceRefs,
   GovernanceRecordRefusal,
   parseGovernanceRecord,
+  parseRoundGrant,
+  type RoundGrant,
   type GovernanceRecordKind,
 } from '@temrax/schema/governance';
 import {
@@ -67,6 +69,40 @@ function expectAll(kind: Kind, cases: readonly [string, (record: Json) => void, 
     assert.equal(outcome(variant(kind, change), kind), expected, `${kind}: ${label}`);
 }
 
+test('a grant is a closed document with distinct links and exact version', () => {
+  const grant: RoundGrant = {
+    schemaVersion: 1,
+    kind: 'review-round-grant',
+    repository: 'org/example',
+    role: 'code-review',
+    operation: 'review',
+    order: 'a'.repeat(64),
+    links: ['b'.repeat(64), 'c'.repeat(64)],
+    subject: 'd'.repeat(64),
+    account: 'reader',
+    provenance: 'interactive-text-rule',
+    authorizedAt: '2026-12-21T12:34:56Z',
+    claim: null,
+  };
+
+  assert.deepEqual(parseRoundGrant(JSON.stringify(grant)), grant);
+  const rejected = (value: unknown, code = 'invalid_document') =>
+    assert.throws(
+      () => parseRoundGrant(JSON.stringify(value)),
+      (e) => e instanceof GovernanceRecordRefusal && e.code === code,
+    );
+  rejected({ ...grant, schemaVersion: 2 }, 'unsupported_version');
+  for (const key of Object.keys(grant)) rejected({ ...grant, [key]: undefined });
+  for (const bad of [
+    { ...grant, extra: 1 },
+    { ...grant, claim: 'bad' },
+    { ...grant, links: [] },
+    { ...grant, links: [...grant.links, ...grant.links] },
+    { ...grant, authorizedAt: '2026-12-33T12:34:56Z' },
+  ])
+    rejected(bad);
+});
+
 test('a version 4 verdict requires a canonical, unambiguous content key', () => {
   const hex = 'a'.repeat(64);
   const unit = { path: 'a.ts', base: null, candidate: hex };
@@ -81,6 +117,12 @@ test('a version 4 verdict requires a canonical, unambiguous content key', () => 
     contentKey: key,
   };
   assert.deepEqual(parseGovernanceRecord(json(role), 'role-result'), role);
+  assert.equal(outcome({ ...role, extra: true }, 'role-result'), 'invalid_document');
+  assert.equal(
+    outcome({ ...role, contentKey: { ...key, extra: true } }, 'role-result'),
+    'invalid_document',
+  );
+  assert.equal(outcome({ ...role, contentKey: undefined }, 'role-result'), 'invalid_document');
   assert.equal(outcome({ ...role, operation: 'qa' }, 'role-result'), 'invalid_document');
   assert.equal(
     outcome({ ...role, contentKey: { ...key, order: 'invalid' } }, 'role-result'),

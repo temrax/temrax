@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRoundGrant, type RoundGrant } from '@temrax/schema/governance';
+import { type RoundGrant } from '@temrax/schema/governance';
 import { findRoundGrant, writeRoundGrant, roundGrantRef } from '../src/index.ts';
 import { toyRepository } from './support/world.ts';
 
@@ -19,19 +19,6 @@ const grant: RoundGrant = {
   claim: null,
 };
 
-test('a grant is a closed document with distinct links and exact version', () => {
-  assert.deepEqual(parseRoundGrant(JSON.stringify(grant)), grant);
-  for (const bad of [
-    { ...grant, extra: 1 },
-    { ...grant, schemaVersion: 2 },
-    { ...grant, claim: 'bad' },
-    { ...grant, links: [] },
-    { ...grant, links: [...grant.links, ...grant.links] },
-    { ...grant, authorizedAt: '2026-12-33T12:34:56Z' },
-  ])
-    assert.throws(() => parseRoundGrant(JSON.stringify(bad)));
-});
-
 test('only one claim wins even if two jobs read the same fresh permission', async (t) => {
   const toy = toyRepository(t);
   assert.equal(await findRoundGrant(toy, grant.links), null);
@@ -39,11 +26,12 @@ test('only one claim wins even if two jobs read the same fresh permission', asyn
   assert.deepEqual(await findRoundGrant(toy, grant.links), grant);
   assert.deepEqual(await findRoundGrant(toy, grant.links), grant);
   await assert.rejects(writeRoundGrant(toy, { ...grant, role: 'second' }, 'claim'));
-  const race = await Promise.allSettled([
-    writeRoundGrant(toy, grant, 'claim'),
-    writeRoundGrant(toy, grant, 'claim'),
-  ]);
-  assert.deepEqual(race.map((result) => result.status).sort(), ['fulfilled', 'rejected']);
+  // Two starters observe the unclaimed permission. A different starter wins
+  // before the first writes. Admission must run even on identical stored bytes.
+  const waiting = await findRoundGrant(toy, grant.links);
+  assert.ok(waiting && waiting !== 'unavailable');
+  await writeRoundGrant(toy, grant, 'claim');
+  await assert.rejects(writeRoundGrant(toy, waiting, 'claim'), { code: 'store_conflict' });
   const files = toy.run('ls-tree', '--name-only', roundGrantRef).trim().split('\n');
   assert.equal(files.length, 2);
   const claim = JSON.parse(
