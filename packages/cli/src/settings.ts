@@ -23,7 +23,12 @@ export const CLIENT_OPTIONS: OptionSpec = {
   '--wsl-codex-home': 'value',
 };
 
-const WSL_OPTIONS = ['--wsl-distribution', '--wsl-node', '--wsl-bridge', '--wsl-slot'] as const;
+export const WSL_OPTIONS = [
+  '--wsl-distribution',
+  '--wsl-node',
+  '--wsl-bridge',
+  '--wsl-slot',
+] as const;
 const DISTRIBUTION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 export { hostPath };

@@ -22,11 +22,11 @@ The entry layer must obtain the repository and full commit from its protected ba
 
 ## Precedence
 
-| Layer | Source               | Absent value      | Supplied value                                                                                                                 |
-| ----- | -------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 1     | Packaged defaults    | Complete baseline | Route `api-first`, budget `0` USD, timeout `60000` ms, effect `observing`, empty assignments/models/credentials/security lists |
-| 3     | Trusted project text | Inherit layer 1   | Recursively merge objects; replace scalars and entire arrays                                                                   |
-| 5     | Trusted per-run text | Inherit layer 3   | Only router `route`, `assignments`, `maxBudgetUsd`, `timeoutMs` and `readConfinement` may change                               |
+| Layer | Source               | Absent value      | Supplied value                                                                                                                   |
+| ----- | -------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Packaged defaults    | Complete baseline | Route `api-first`, budget `0` USD, timeout `1800000` ms, effect `observing`, empty assignments/models/credentials/security lists |
+| 3     | Trusted project text | Inherit layer 1   | Recursively merge objects; replace scalars and entire arrays                                                                     |
+| 5     | Trusted per-run text | Inherit layer 3   | Only router `route`, `assignments`, `maxBudgetUsd`, `timeoutMs` and `readConfinement` may change                                 |
 
 Zero is a value, null is invalid, and every document requires `schemaVersion`. Layers 2 and 4 are unsupported. Every supplied layer is validated before merging, then the result is validated again. An invalid lower layer cannot disappear under an override. Final assignments must name existing model profiles; each model's optional credential name must match a configured provider/name record. Arrays are replaced, not appended. The packaged security lists are empty; fixed secret recognizers apply independently of those lists.
 
