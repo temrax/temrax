@@ -1450,6 +1450,7 @@ export async function currentReceipts(
     | 'host'
     | 'environment'
     | 'checkout'
+    | 'journal'
     | 'reports'
     | 'obligations'
   >,
@@ -1460,6 +1461,9 @@ export async function currentReceipts(
   const { checkout, store, host } = input;
   const { binding, steps } = admission;
   if (
+    isInside(checkout.repository, input.journal) ||
+    isInside(input.journal, checkout.repository) ||
+    Object.keys(input.environment).length === 0 ||
     !matchesPlan(steps, input.obligations) ||
     environmentProfileDigest(input.environment, input.tools) !== binding.profile ||
     !(await isWorkingTreeClean(checkout, binding.head))
@@ -1469,7 +1473,9 @@ export async function currentReceipts(
   const entries = await untrackedEntries(checkout, binding.head);
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));
   const policy = canonicalJson(host.policy());
-  for (const { step, report } of input.obligations) {
+  for (const { step, report, qualification } of input.obligations) {
+    if (qualification.outcome !== 'qualified' || (step.class === 'test' && report === null))
+      return false;
     const digest = originals.find((o) => o.step === step.id)?.record;
     const original = index.find(
       (o) => o.terminal?.entry === 'end' && o.terminal.recordDigest === digest,

@@ -41,6 +41,12 @@ export async function setup(
           }
         : {
             ...VERIFIED_PROJECT,
+            ...(mode === 'counted'
+              ? {
+                  'list.mjs':
+                    "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                }
+              : {}),
             'test/a.test.mjs':
               "import test from 'node:test';\n" +
               (mode === 'counted'
@@ -114,15 +120,39 @@ export async function setup(
     },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
   });
+  let listings = 0;
   const hostFor = (rows: unknown): Host => ({
     ...world.host,
     execution: (slot) => {
+      if (mode === 'counted' && basename(slot) === 'listing') {
+        const execute = world.host.execution(slot);
+        return async (request) => {
+          listings++;
+          return execute(request);
+        };
+      }
       if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
       return async (request) => {
         const result = await adapter(request);
         // The fixture has a trusted adapter that knows this one file cannot
         // affect tests. Real Node and Python stacks conservatively select all.
         const { operation, input } = JSON.parse(request.input);
+        // The Node runner has no listing. Give the counted fixture a real
+        // listing command so a premature inventory lookup is observable.
+        if (operation === 'steps') {
+          const reply = JSON.parse(result.stdout);
+          assert.equal(reply.outcome, 'answered');
+          for (const entry of reply.output.steps) {
+            entry.listing = {
+              tool: 'node',
+              cwd: '.',
+              stdout: true,
+              report: entry.report.path.replace(/\.xml$/, '.list.json'),
+              args: ['list.mjs'],
+            };
+          }
+          return { ...result, stdout: JSON.stringify(reply) };
+        }
         if (
           operation === 'affected' &&
           input.changed.length === 1 &&
@@ -159,6 +189,7 @@ export async function setup(
     target,
     row,
     hostFor,
+    listings: () => listings,
     onRead(fn: () => void) {
       hook = fn;
     },

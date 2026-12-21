@@ -107,97 +107,149 @@ for (const transition of [
   });
 }
 
-test('a stale decision, another target or an uncertain protection read cannot advance any ref', async (t) => {
-  const { local, git, fork, base, head } = records(t);
-  const request = { id: 7, base: fork, head, tree: git(['rev-parse', head + '^{tree}']) };
-  const answer = landingAnswer(fork, head);
-  const repo = answer.data.repository;
-  const github = platform({
-    read: () => assert.fail('unexpected queue read'),
-    landing: () => ok(JSON.stringify(answer)),
-  });
-  const forward = adapter(github.runner, local).fastForward!;
-  await assert.rejects(forward({ ...request, tree: git(['rev-parse', base + '^{tree}']) }), {
-    reason: 'tree_mismatch',
-  });
-  await assert.rejects(forward({ ...request, base }), { reason: 'non_fast_forward' });
-  assert.equal(github.calls.length, 0);
-  for (const [target, field, value, reason] of [
-    [repo.pullRequest, 'number', 9, 'wrong_target'],
-    [repo.pullRequest, 'headRefOid', base, 'head_mismatch'],
-    [repo.pullRequest, 'baseRefOid', base, 'stale_base'],
-    [repo.pullRequest, 'state', 'CLOSED', 'wrong_state'],
-    [repo.pullRequest, 'isDraft', true, 'wrong_state'],
-    [repo.pullRequest, 'isMergeQueueEnabled', true, 'queue_required'],
-    [repo.pullRequest, 'isCrossRepository', true, 'wrong_target'],
-    [repo.pullRequest, 'baseRefName', 'other', 'wrong_target'],
-    [repo.defaultBranchRef, 'name', 'other', 'wrong_target'],
-    [repo.defaultBranchRef, 'branchProtectionRule', { id: 'rule' }, 'queue_required'],
-    [repo.defaultBranchRef, 'refUpdateRule', { __typename: 'RefUpdateRule' }, 'queue_required'],
-    [repo.defaultBranchRef.rules, 'totalCount', 1, 'queue_required'],
-    [repo.defaultBranchRef, 'rules', null, 'invalid_record'],
-    [repo.defaultBranchRef.target, 'oid', base, 'stale_base'],
-    [answer, 'errors', [{ type: 'FORBIDDEN' }], 'invalid_record'],
-  ] as const) {
-    const original = Object.getOwnPropertyDescriptor(target, field);
-    Object.assign(target, { [field]: value });
-    await assert.rejects(forward(request), { reason }, field);
-    if (original) Object.defineProperty(target, field, original);
-    else Reflect.deleteProperty(target, field);
-  }
-  assert.equal(github.advances().length, 0);
-  assert.equal(
-    adapter(github.runner, local, undefined, { target: 'other' }).fastForward,
-    undefined,
-  );
-});
+function landingFixture(world: ReturnType<typeof records>, diverged: boolean) {
+  const { git, head, merged, fork } = world;
+  const base = diverged ? world.base : fork;
+  const tree = diverged ? merged : git(['rev-parse', head + '^{tree}']);
+  const target = diverged
+    ? git(['commit-tree', tree, '-p', base, '-p', head, '-m', 'Server merge'])
+    : head;
+  const answer = (after = false) => {
+    const reply = landingAnswer(base, head, after);
+    const repo = reply.data.repository;
+    if (after) {
+      repo.defaultBranchRef.target.oid = target;
+      repo.pullRequest.mergeCommit = { oid: target };
+    } else if (diverged) {
+      Object.assign(repo.pullRequest, {
+        potentialMergeCommit: {
+          oid: target,
+          tree: { oid: tree },
+          parents: { totalCount: 2, nodes: [{ oid: base }, { oid: head }] },
+        },
+      });
+    }
+    return reply;
+  };
+  return { request: { id: 7, base, head, tree }, answer };
+}
 
-test('a write response alone never establishes a merge or produces a second mutation', async (t) => {
-  const { local, git, fork: base, head } = records(t);
-  const tree = git(['rev-parse', head + '^{tree}']);
-  for (const field of [
-    'repository',
-    'state',
-    'commit',
-    'head',
-    'tip',
-    'rejected',
-    'ambiguous',
-    'lost response',
-    'lost read',
-  ]) {
-    const github = platform({
-      read: () => assert.fail('unexpected queue read'),
-      landing: (n) => {
-        if (n === 2 && field === 'lost read') return { exit: null, stdout: '' };
-        const answer = landingAnswer(base, head, n === 2);
-        if (n === 2) {
-          const repo = answer.data.repository;
-          if (field === 'repository') repo.id = 'R_other';
-          if (field === 'state') repo.pullRequest.state = 'OPEN';
-          if (field === 'commit') repo.pullRequest.mergeCommit!.oid = base;
-          if (field === 'head') repo.pullRequest.headRefOid = base;
-          if (field === 'tip') repo.defaultBranchRef.target.oid = base;
-        }
-        return ok(JSON.stringify(answer));
-      },
-      advance: () =>
-        field === 'lost response'
-          ? { exit: null, stdout: '' }
-          : field === 'rejected'
-            ? { exit: 1, stdout: '{}' }
-            : field === 'ambiguous'
-              ? ok('{"data":{"updateRefs":null}}')
-              : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
-    });
-    await assert.rejects(
-      adapter(github.runner, local).fastForward!({ id: 7, base, head, tree }),
-      { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
-      field,
-    );
-    assert.equal(github.advances().length, 1);
-  }
-});
+for (const diverged of [false, true]) {
+  const kind = diverged ? 'server merge' : 'fast-forward';
+  test(
+    kind + ' refuses a stale decision, another target or an uncertain protection read',
+    async (t) => {
+      const world = records(t);
+      const { local, git, clash } = world;
+      const fixture = landingFixture(world, diverged);
+      const { request } = fixture;
+      const answer = fixture.answer();
+      const repo = answer.data.repository;
+      const github = platform({
+        read: () => assert.fail('unexpected queue read'),
+        landing: () => ok(JSON.stringify(answer)),
+      });
+      const forward = adapter(github.runner, local).fastForward!;
+      if (!diverged) {
+        await assert.rejects(
+          forward({ ...request, tree: git(['rev-parse', world.base + '^{tree}']) }),
+          {
+            reason: 'tree_mismatch',
+          },
+        );
+        await assert.rejects(forward({ ...request, base: world.base }), {
+          reason: 'non_fast_forward',
+        });
+      }
+      assert.equal(github.calls.length, 0);
+      for (const [target, field, value, reason] of [
+        [repo.pullRequest, 'number', 9, 'wrong_target'],
+        [repo.pullRequest, 'headRefOid', clash, 'head_mismatch'],
+        [repo.pullRequest, 'baseRefOid', clash, 'stale_base'],
+        [repo.pullRequest, 'state', 'CLOSED', 'wrong_state'],
+        [repo.pullRequest, 'isDraft', true, 'wrong_state'],
+        [repo.pullRequest, 'isMergeQueueEnabled', true, 'queue_required'],
+        [repo.pullRequest, 'isCrossRepository', true, 'wrong_target'],
+        [repo.pullRequest, 'baseRefName', 'other', 'wrong_target'],
+        [repo.defaultBranchRef, 'name', 'other', 'wrong_target'],
+        [repo.defaultBranchRef, 'branchProtectionRule', { id: 'rule' }, 'queue_required'],
+        [repo.defaultBranchRef, 'refUpdateRule', { __typename: 'RefUpdateRule' }, 'queue_required'],
+        [repo.defaultBranchRef.rules, 'totalCount', 1, 'queue_required'],
+        [repo.defaultBranchRef, 'rules', null, 'invalid_record'],
+        [repo.defaultBranchRef.target, 'oid', clash, 'stale_base'],
+        [answer, 'errors', [{ type: 'FORBIDDEN' }], 'invalid_record'],
+      ] as const) {
+        const original = Object.getOwnPropertyDescriptor(target, field);
+        Object.assign(target, { [field]: value });
+        await assert.rejects(forward(request), { reason }, field);
+        if (original) Object.defineProperty(target, field, original);
+        else Reflect.deleteProperty(target, field);
+      }
+      assert.equal(github.advances().length, 0);
+      assert.equal(
+        adapter(github.runner, local, undefined, { target: 'other' }).fastForward,
+        undefined,
+      );
+    },
+  );
+
+  test(kind + ' needs confirmation after a single mutation', async (t) => {
+    const world = records(t);
+    const { local } = world;
+    const { request, answer: reply } = landingFixture(world, diverged);
+    const { base } = request;
+    for (const field of [
+      'repository',
+      'state',
+      'commit',
+      'head',
+      'tip',
+      'rejected',
+      'ambiguous',
+      'lost response',
+      'lost read',
+      'still open',
+    ]) {
+      let observed = 0;
+      const github = platform({
+        read: () => assert.fail('unexpected queue read'),
+        landing: (n) => {
+          if (n === 2 && field === 'lost read') return { exit: null, stdout: '' };
+          const answer = reply(n > 1);
+          if (n > 1) {
+            observed++;
+            const repo = answer.data.repository;
+            if (field === 'still open') {
+              repo.pullRequest.state = 'OPEN';
+              repo.pullRequest.mergeCommit = null;
+            }
+            if (field === 'repository') repo.id = 'R_other';
+            if (field === 'state') repo.pullRequest.state = 'OPEN';
+            if (field === 'commit') repo.pullRequest.mergeCommit!.oid = base;
+            if (field === 'head') repo.pullRequest.headRefOid = base;
+            if (field === 'tip') repo.defaultBranchRef.target.oid = base;
+          }
+          return ok(JSON.stringify(answer));
+        },
+        advance: () =>
+          field === 'lost response'
+            ? { exit: null, stdout: '' }
+            : field === 'rejected'
+              ? { exit: 1, stdout: '{}' }
+              : field === 'ambiguous'
+                ? ok('{"data":{"updateRefs":null}}')
+                : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
+      });
+      await assert.rejects(
+        adapter(github.runner, local).fastForward!(request),
+        { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
+        field,
+      );
+      if (field === 'still open') assert.equal(observed, 4);
+      assert.equal(github.advances().length, 1);
+    }
+  });
+}
 
 test('a diverged branch lands only the exact two-parent commit, with a conditional update', async (t) => {
   const { git, local, base, head, merged, clash } = records(t);

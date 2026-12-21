@@ -832,8 +832,9 @@ A store destination other than `local` is refused (`store_unsupported`).
 A run stopped before a base plan exists (the plan stage) records no verify result.
 
 **Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
-record `--green` applies to the checkout's `HEAD`, the green head itself or the merge of exactly
-that head onto `--base`, decided by `recheck` of `@temrax/verify` without execution. It opens no
+record `--green` applies to the checkout's `HEAD`. An empty commit or replay with the recorded
+tree can count. For a merge onto `--base`, the other parent must have the recorded tree and
+the merge must preserve the verified changes. The original head stays on the record. Recheck opens no
 slot, runs no listing and starts no step; the installed adapter is asked only `layout` and
 `affected` for the paths the base moved by. The rules come from `--base`; the checkout must be
 exactly `HEAD`'s tree (`dirty_tree` otherwise). Exit 0 `holds` with the moved paths, exit 1

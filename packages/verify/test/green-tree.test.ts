@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { executionWorld, ends, toyReport } from './support/execution.ts';
 import { newRun } from './support/verification.ts';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import {
   deliveryGreen,
   runVerification,
@@ -90,14 +90,14 @@ test('only the intact local run with current inputs and no newer overlapping fai
   const execution = w.input(passing(), { run: newRun() });
   const lookup = () => deliveryGreen({ admission, execution });
   assert.equal(await lookup(), null);
-  const start = async (red = false) => {
+  const start = async (red = false, grant = approval, run = newRun()) => {
     const before = w.witnessed.length;
     const result = await runVerification({
       inventory,
-      admission: { ...admission, approval },
+      admission: { ...admission, approval: grant },
       execution: w.input(
         red ? { ...passing(), beta: ends(1, toyReport({ passed: 2, failed: 1 })) } : passing(),
-        { run: newRun() },
+        { run },
       ),
     });
     if (red) {
@@ -112,6 +112,18 @@ test('only the intact local run with current inputs and no newer overlapping fai
   const inputs = join(toy.repository, '.installed');
   writeFileSync(inputs, 'a');
   const original = await start();
+  assert.ok(original);
+  const bytes = await w.store.get(original);
+  assert.ok(bytes);
+  const { head } = w.world;
+  const tree = toy.run('rev-parse', head + '^{tree}');
+  const empty = toy.run('commit-tree', tree, '-p', head, '-m', 'Equivalent commit');
+  toy.run('checkout', '--quiet', '--detach', empty);
+  assert.notEqual(toy.run('rev-parse', 'HEAD'), head);
+  assert.equal(await lookup(), original);
+  assert.equal(w.witnessed.length, 3);
+  assert.deepEqual(await w.store.get(original), bytes);
+  toy.run('checkout', '--quiet', '--detach', head);
   assert.equal(await lookup(), original);
   const tools = new Map(execution.tools);
   const node = tools.get('node')!;
@@ -122,7 +134,7 @@ test('only the intact local run with current inputs and no newer overlapping fai
   writeFileSync(inputs, 'a');
   assert.equal(await lookup(), original);
   for (const difference of [
-    { contract: { ...contract, package: 'other' } },
+    { contract: { ...contract, risks: ['another-risk'] } },
     { profile: 'f'.repeat(64) },
     { basePlan: { ...plan, adapter: { ...plan.adapter, version: 2 } } },
     { basePlan: { ...plan, steps: plan.steps.slice(1) } },
@@ -148,8 +160,11 @@ test('only the intact local run with current inputs and no newer overlapping fai
     null,
   );
   const [first, ...rest] = execution.obligations;
+
   for (const obligations of [
     rest,
+    w.obligations((step) => (step.class === 'test' ? { report: null } : {})),
+    w.obligations(() => ({ qualification: { outcome: 'blocked', reason: 'runner_unqualified' } })),
     [first!, first!, ...rest],
     [{ ...first!, step: { ...first!.step, label: 'other' } }, ...rest],
   ]) {
@@ -170,6 +185,32 @@ test('only the intact local run with current inputs and no newer overlapping fai
     null,
   );
   assert.equal(w.witnessed.length, 3);
+  // Change bytes on the same path so the same three obligations overlap.
+  const changed = toy.commit({ 'toy/src/alpha.ts': 'export const alpha = 5;\n' }, 'New bytes');
+  const otherTree = toy.run('rev-parse', 'HEAD^{tree}');
+  assert.notEqual(otherTree, tree);
+  assert.equal(await lookup(), null);
+  const revised = planScaffold({
+    binding: { ...w.admission.binding, head: changed, tree: otherTree },
+    basePlan: plan,
+    inventory: count.inventory,
+  });
+  const second = await storeFullSelection(store, { contract, basePlan: plan, scaffold: revised });
+  const run = newRun();
+  await start(false, second, run);
+  assert.equal(w.witnessed.length, 6);
+  toy.run('checkout', '--quiet', '--detach', head);
+  // The newer result cannot itself match this tree. Its pass leaves the first
+  // eligible. Stop its disposable journal just after a start to test the twin.
+  assert.equal(await lookup(), original);
+  const file = join(w.journalRoot, run, 'journal');
+  const full = readFileSync(file, 'utf8');
+  const lines = full.trimEnd().split('\n');
+  assert.equal(JSON.parse(lines[1]!).entry, 'start');
+  writeFileSync(file, lines.slice(0, 2).join('\n') + '\n');
+  assert.equal(await lookup(), null);
+  writeFileSync(file, full);
+  assert.equal(await lookup(), original);
   await start(true);
   assert.equal(await lookup(), null);
   const next = await start();

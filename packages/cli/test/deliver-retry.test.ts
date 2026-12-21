@@ -10,9 +10,10 @@ import { setup, greenDigests } from './support/delivery.ts';
 import { gitPath } from './support/world.ts';
 
 test('delivery retries use the original result only for the matching contract', async (t) => {
-  const { world, row, target, hostFor, onRead, service } = await setup(t, 'counted');
+  const { world, row, target, hostFor, onRead, service, listings } = await setup(t, 'counted');
   const host = hostFor([row]);
-  const contract = { ...repositoryHead(), package: 'OTHER' };
+  const contract = { ...repositoryHead(), risks: ['other'] };
+  assert.equal(contract.package, repositoryHead().package);
   await storeContract(
     { repository: world.work, git: gitPath(), ref: 'refs/temrax/contracts' },
     contract,
@@ -30,7 +31,8 @@ test('delivery retries use the original result only for the matching contract', 
   const other = world.last().green;
   assert.deepEqual(records(), [other]);
   const first = starts();
-  assert.ok(first.length > 0);
+  assert.equal(first, 'S');
+  assert.equal(listings(), 1);
 
   // Only the final read sees a changed base. Both attempts start on the same pair.
   const base = row.base;
@@ -42,7 +44,8 @@ test('delivery retries use the original result only for the matching contract', 
     row.base = base;
     await assert.rejects(deliverProject(host, target), { code: 'pull_changed' });
     assert.equal(service.advances().length, 0);
-    assert.equal(starts(), first + first);
+    assert.equal(starts(), 'SS');
+    assert.equal(listings(), 2);
     const results = records();
     assert.equal(results.length, 2);
     original ??= results.find((record) => record !== other);
@@ -52,6 +55,8 @@ test('delivery retries use the original result only for the matching contract', 
   onRead(() => {});
   row.base = base;
   assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'merged');
+  assert.equal(listings(), 2);
   assert.equal(world.last().green, original);
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), first + first);
