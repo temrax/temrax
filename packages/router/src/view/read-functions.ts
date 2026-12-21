@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import type { ReadFunctions } from '../providers/openai-responses-api.ts';
 import { MAX_LINE_BYTES } from './release-rules.ts';
-import { SIDES } from './view.ts';
+import { baseOnlyView, SIDES } from './view.ts';
 import type { Change, ReleasedFile, ReviewView, Side } from './view.ts';
 
 // The largest answer of one call. A longer answer stops at a whole line and ends with a visible
@@ -127,7 +127,7 @@ export function changeListLines(view: ReviewView): string[] {
   return [
     `view ${view.sha256}`,
     `base ${view.base}`,
-    `candidate ${view.candidate}`,
+    ...(baseOnlyView(view) ? [] : [`candidate ${view.candidate}`]),
     '',
     'changes:',
     ...view.changes.map(changeLine),

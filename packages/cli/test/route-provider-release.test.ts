@@ -1,6 +1,7 @@
 // Two repositories. A supplies the installation settings, B supplies the commit pair. The
 // transport records even input counts, so a refusal must leave it completely empty.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -184,6 +185,37 @@ for (const narrowed of [true, false]) {
     }
   });
 }
+
+test('standalone review binds scope to the project and withholds the excluded blob', async (t) => {
+  const { exit, line, requests } = await runRoute(t, {
+    installation: installation(both),
+    base: {
+      ...project([{ ...review, exclude: ['private.md'] }]),
+      review: { required: [{ role: 'qa-check', paths: ['example.ts'] }] },
+    },
+    operation: 'review',
+  });
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(responseRequests(requests).length, 1);
+  const body = JSON.stringify(responseRequests(requests)[0]!.body);
+  const scope = { kind: 'mixed', rule: ['temrax.config.json'], product: ['example.ts'] };
+  const omitted = {
+    path: 'private.md',
+    status: 'added',
+    base: null,
+    candidate: { withheld: 'excluded' },
+  };
+  for (const expected of [scope, omitted])
+    assert.ok(
+      body.includes(JSON.stringify(JSON.stringify(expected)).slice(1, -1)),
+      JSON.stringify(expected),
+    );
+  const id = execFileSync(gitPath(), ['hash-object', '--stdin'], {
+    encoding: 'utf8',
+    input: 'withheld-by-provider',
+  }).trim();
+  assert.ok(!JSON.stringify(requests).includes(id));
+});
 
 test('without --config-dir a missing base file leaves no release or settings for a job', async (t) => {
   const work = makeWorld(t, {

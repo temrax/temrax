@@ -66,6 +66,8 @@ import { repositoryHead, changedPaths, gitGovernanceStore, mergeBase } from '@te
 import type { GitRepository } from '@temrax/verify';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
+import { verifyEnforcing } from './enforcing.ts';
+import { factsBlock, reviewFacts } from './review-input.ts';
 import { reviewContent, recordValidity, deriveRequired, qaResults } from '@temrax/gate';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
@@ -978,13 +980,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
 
   const profiles = jobProfiles(assigned.eligible, target.profile);
-  let brief = request.prompt;
+  const facts = reviewFacts(jobRead.view, config, await verifyEnforcing(), planned.authored);
+  let brief = request.prompt + '\n\n' + factsBlock(facts);
   if (planned.authored !== null) {
-    const visible = new Set(releasedPaths(jobRead.view));
     brief +=
       '\n\nThe head is unchanged. Read the PR edits on top of the current base. ' +
       'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
-      JSON.stringify(planned.authored.filter((path) => visible.has(path)));
+      JSON.stringify(facts.changes.map(({ path }) => path));
   }
   const prompt = scopedPrompt(
     await withQa(host, target, planned, brief, profiles[0]?.provider),

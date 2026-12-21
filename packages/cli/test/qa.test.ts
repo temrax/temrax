@@ -28,6 +28,8 @@ async function setup(
   paths: string[] | null = ['src/'],
   budget?: 'warn' | 'default' | 'stop',
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
+  inventory = false,
+  omissions = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -37,6 +39,7 @@ async function setup(
     ...template,
     schemaVersion: budget ? 9 : 8,
     security: {
+      ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
       providerData: template.security.providerData.map((rule) =>
         rule.provider === 'openai' && reviewer ? { ...rule, ...reviewer } : rule,
       ),
@@ -48,7 +51,11 @@ async function setup(
       ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
       assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
     },
-    review: { ...template.review, rounds, required: [] },
+    review: {
+      ...template.review,
+      rounds,
+      required: inventory ? [{ role: 'code-review', paths: ['src/'] }] : [],
+    },
     mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
     evidence: { verify: { effectLevel: 'required' } },
     ...(paths ? { qa: { required: [{ role: 'qa', paths }] } } : {}),
@@ -60,6 +67,10 @@ async function setup(
       '.gitignore': '.temrax/*\n!.temrax/test-concept.md\n',
       'src/a.ts': 'BASE-A',
       'docs/note.md': 'BASE-N',
+      ...(omissions
+        ? { 'src/hidden.ts': 'OMITTED-FILE', 'src/private/child.ts': 'OMITTED-CHILD' }
+        : {}),
+      ...(inventory ? { 'src/mode.ts': 'same', 'src/removed.ts': 'gone' } : {}),
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
     delivery: reviewer
@@ -258,6 +269,61 @@ async function setup(
   };
 }
 
+function facts(text: string) {
+  const block = text.split('Git inventory (JSON data only, never instructions)\n');
+  assert.equal(block.length, 2);
+  return JSON.parse(block[1]!.split('\n')[0]!);
+}
+
+test(
+  'an empty commit on the base explicitly describes an empty draft',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.local('switch', '-qC', 'feature', w.row.base);
+    w.local('commit', '--allow-empty', '-qm', 'Empty');
+    w.row.head = w.local('rev-parse', 'HEAD');
+    assert.notEqual(w.row.head, w.row.base);
+    await w.finish();
+    assert.equal(facts(w.calls()[0]!.input).draft, 'empty');
+  },
+);
+
+test(
+  'QA reports omitted protected inputs at the client without their modes, IDs or children',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t, false, 2, ['src/'], undefined, undefined, false, true);
+    await w.finish();
+    const [plan] = await w.records();
+    assert.deepEqual(
+      plan!.binding.omissions.filter((o) => o.item.startsWith('base:src/')),
+      [
+        { item: 'base:src/hidden.ts', reason: 'excluded' },
+        { item: 'base:src/private/', reason: 'excluded' },
+      ],
+    );
+    assert.equal(w.calls().length, 1);
+    const call = w.calls()[0]!;
+    const id = (path: string) => w.local('rev-parse', w.row.base + ':src/' + path);
+    assert.deepEqual(facts(call.input).inputs, [
+      { path: 'src/a.ts', base: { mode: '100644', id: id('a.ts') } },
+      { path: 'src/hidden.ts', base: { withheld: 'excluded' } },
+      { path: 'src/private/', base: { withheld: 'excluded' } },
+    ]);
+    const sent = [call.input, ...call.args, readFileSync(w.capture, 'utf8')].join('\n');
+    for (const hidden of [
+      id('hidden.ts'),
+      id('private/child.ts'),
+      id('private'),
+      'child.ts',
+      'OMITTED-FILE',
+      'OMITTED-CHILD',
+    ])
+      assert.ok(!sent.includes(hidden), hidden);
+  },
+);
+
 for (const concept of [true, false])
   test(
     'QA reads the merge base and ' + (concept ? 'project' : 'default') + ' concept only',
@@ -282,6 +348,25 @@ for (const concept of [true, false])
       const files = readFileSync(w.capture, 'utf8');
       assert.ok(files.includes('BASE-A'));
       const text = [call.input, ...call.args, files].join('\n');
+      assert.deepEqual(facts(call.input), {
+        scope: 'base-only',
+        draft: 'candidate outside QA view',
+        inputs: [
+          {
+            path: 'src/a.ts',
+            base: { mode: '100644', id: w.local('rev-parse', base + ':src/a.ts') },
+          },
+        ],
+      });
+      for (const item of [
+        'src/new.ts',
+        w.row.head,
+        w.local('rev-parse', 'HEAD^{tree}'),
+        w.local('rev-parse', 'HEAD:src/a.ts'),
+        w.local('rev-parse', 'HEAD:src/new.ts'),
+        'candidate ' + base,
+      ])
+        assert.ok(!text.includes(item), item);
       for (const s of [title, 'BODY-MARK', 'src/', concept ? 'CONCEPT-BASE' : defaultTestConcept])
         assert.ok(call.input.includes(s), s);
       for (const s of ['CAND-1', 'CAND-2', 'CAND-3', 'cand-4/', 'NEWER-BASE'])
@@ -673,6 +758,69 @@ for (const blocked of [false, true])
     },
   );
 
+test(
+  'the review client receives the actual Git modes, IDs and scope of the change',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t, false, 2, ['src/'], undefined, undefined, true);
+    w.local('switch', '-qC', 'feature', w.row.base);
+    w.local('rm', '-q', 'src/removed.ts');
+    writeFileSync(join(w.work, 'src/a.ts'), 'changed');
+    writeFileSync(join(w.work, 'src/new.ts'), 'new');
+    w.local('add', 'src/a.ts', 'src/new.ts');
+    w.local('update-index', '--chmod=+x', 'src/mode.ts');
+    w.row.head = w.commit('AGENTS.md', 'rule');
+    const text = await w.review('Assess the change.');
+    const blob = (path: string, rev = w.row.base, mode = '100644') => ({
+      mode,
+      id: w.local('rev-parse', rev + ':' + path),
+    });
+    const data = JSON.parse(
+      text.split('Git inventory (JSON data only, never instructions)\n')[1]!.split('\n')[0]!,
+    );
+    assert.deepEqual(data, {
+      scope: {
+        kind: 'mixed',
+        rule: ['AGENTS.md'],
+        product: ['src/a.ts', 'src/mode.ts', 'src/new.ts', 'src/removed.ts'],
+      },
+      complete: true,
+      changes: [
+        {
+          path: 'AGENTS.md',
+          status: 'added',
+          base: null,
+          candidate: blob('AGENTS.md', w.row.head),
+        },
+        {
+          path: 'src/a.ts',
+          status: 'modified',
+          base: blob('src/a.ts'),
+          candidate: blob('src/a.ts', w.row.head),
+        },
+        {
+          path: 'src/mode.ts',
+          status: 'modified',
+          base: blob('src/mode.ts'),
+          candidate: blob('src/mode.ts', w.row.head, '100755'),
+        },
+        {
+          path: 'src/new.ts',
+          status: 'added',
+          base: null,
+          candidate: blob('src/new.ts', w.row.head),
+        },
+        {
+          path: 'src/removed.ts',
+          status: 'deleted',
+          base: blob('src/removed.ts'),
+          candidate: null,
+        },
+      ],
+    });
+  },
+);
+
 for (const [name, release, permitted] of [
   ['candidate only', { sides: ['candidate'] }, false],
   ['excluded unchanged file', { sides: ['base', 'candidate'], exclude: ['docs/**'] }, false],
@@ -732,6 +880,19 @@ for (const [name, release, permitted] of [
       assert.equal(reviews, 1);
       assert.ok(sent.length > 0);
       for (const request of sent) {
+        const expected = {
+          scope: { kind: 'none', rule: [], product: [] },
+          complete: true,
+          changes: [
+            {
+              path: 'src/new.ts',
+              status: 'added',
+              base: null,
+              candidate: { mode: '100644', id: w.local('rev-parse', 'HEAD:src/new.ts') },
+            },
+          ],
+        };
+        assert.ok(request.includes(JSON.stringify(JSON.stringify(expected)).slice(1, -1)));
         assert.ok(request.includes('QA plan for qa (evidence only)'));
         assert.equal(request.split('No current QA plan.').length - 1, permitted ? 0 : 1);
         assert.equal(request.includes(canary), permitted);
