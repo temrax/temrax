@@ -261,7 +261,9 @@ export {
   type GreenRecordSources,
 } from './green-record.ts';
 export { completeReceipt, recordedCompletion } from './reuse.ts';
+export { roundGrantRef, findRoundGrant, writeRoundGrant } from './round-grants.ts';
 export {
+  reviewHistory,
   gitGovernanceStore,
   readPublishedGovernanceStore,
   storeMessage,

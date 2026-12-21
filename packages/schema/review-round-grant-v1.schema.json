@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Review round permission and claim, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "review-round-grant"
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "role": {
+      "$ref": "#/$defs/identifier"
+    },
+    "operation": {
+      "enum": ["review", "role"]
+    },
+    "order": {
+      "$ref": "#/$defs/digest"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/digest"
+      }
+    },
+    "subject": {
+      "$ref": "#/$defs/digest"
+    },
+    "account": {
+      "$ref": "#/$defs/account"
+    },
+    "provenance": {
+      "enum": ["interactive-text-rule", "interactive-vcs-account"]
+    },
+    "authorizedAt": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "repository",
+    "role",
+    "operation",
+    "order",
+    "links",
+    "subject",
+    "account",
+    "provenance",
+    "authorizedAt",
+    "claim"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "account": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^(?=.{1,200}$)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    }
+  }
+}

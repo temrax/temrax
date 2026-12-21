@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import roundGrantV1 from '../review-round-grant-v1.schema.json' with { type: 'json' };
 import verdictV3 from '../review-verdict-v3.schema.json' with { type: 'json' };
 import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
 import verdictV1 from '../review-verdict-v1.schema.json' with { type: 'json' };
@@ -23,6 +24,7 @@ import {
   type RecordTips,
   type ReviewBinding,
   type ReviewerProfile,
+  type RoundGrant,
   type RoleResult,
   type Verdict,
 } from './governance-types.ts';
@@ -277,4 +279,17 @@ export function parseRecordTips(text: string): RecordTips {
 /** The one byte form of record tips, as of a record. */
 export function canonicalRecordTipsText(tips: RecordTips): string {
   return canonicalValue(tips);
+}
+
+const grantSchema = compileResultSchema(roundGrantV1);
+
+export function parseRoundGrant(text: string): RoundGrant {
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumRecordBytes)
+    throw new GovernanceRecordRefusal('invalid_document');
+  const document = decodeJsonText(text, maximumRecordBytes, refuse);
+  readSchemaVersion(document, [1], refuse);
+  invalidUnless(grantSchema(document));
+  const grant: RoundGrant = JSON.parse(text);
+  invalidUnless(sortedUnique(grant.links) && isUtcTimestamp(grant.authorizedAt));
+  return grant;
 }

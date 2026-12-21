@@ -27,7 +27,7 @@ import {
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
-import { blobContents, type GitRepository } from './git.ts';
+import { gitText, blobContents, type GitRepository } from './git.ts';
 import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 const broken = 'governance_store_broken';
@@ -193,4 +193,45 @@ export function gitGovernanceStore<K extends GovernanceRecordKind>(
     return { digest, repeated };
   };
   return Object.freeze({ kind, list, add });
+}
+
+/** Immutable verdict or role entries in append order. A digest sort and timestamps
+ * cannot establish which of two interleaved replacement PRs was assessed first. */
+export async function reviewHistory<K extends 'verdict' | 'role-result'>(
+  repository: GitRepository,
+  kind: K,
+): Promise<StoredGovernanceRecord<K>[]> {
+  const store = { ...repository, ref: governanceRefs[kind] };
+  try {
+    await checkStoreRef(store, broken);
+    const tip = await readStoreTip(store, broken);
+    if (tip === null) return [];
+    const entries = await readStoreEntries(store, tip, broken);
+    const rows = await readRecords(store, entries, kind);
+    const records = new Map(rows.map((row) => [row.digest, row]));
+    const commits = await gitText(store, ['rev-list', '--reverse', tip]);
+    const names = await gitText(
+      store,
+      [
+        'diff-tree',
+        '--stdin',
+        '--root',
+        '--no-renames',
+        '--no-commit-id',
+        '--name-only',
+        '--diff-filter=A',
+      ],
+      Buffer.from(commits),
+    );
+    const ordered = names.split('\n').filter(Boolean);
+    if (ordered.length !== records.size) throw new VerifyRefusal(broken);
+    return ordered.map((name) => {
+      const row = records.get(name);
+      if (!row) throw new VerifyRefusal(broken);
+      records.delete(name);
+      return row;
+    });
+  } catch (error) {
+    throw portRefusal(error);
+  }
 }

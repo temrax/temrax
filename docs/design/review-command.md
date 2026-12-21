@@ -48,25 +48,29 @@ The command numbers the rounds of each role on a pull request, per record kind, 
 - A stale record opens round n + 1 with the same role. Each record gets its own number.
   The highest number decides and duplicate numbers still conflict.
 
-`review.rounds` limits the first head and each subsequent change of head in record order.
-A return to a previous head counts again. A simultaneous move of head and base costs one head.
-A refresh on the same head costs none. Exceeding the limit gives `rounds_exhausted` without a job.
+The budget counts the first assessment and every transition in the judged entries in store
+order. Compare path, mode and object on both sides, including withheld units. Changing either
+side costs one unit. Going back costs another. A new commit or dependency alone costs none.
+`review.rounds` limits these units. The record sequence above stays local to the pull request.
 
-A follow-up takes the items of the delta paths and every changed item in the new view.
-On the last allowed head, `review.shortCheck` narrows that scope to the delta items only when
-_every_ delta path has an item in the view. If one path is hidden, the scope includes every changed
-item, so a required withheld item refuses the request. The bound prompt names the record number,
-head limit and required items.
+Keep the history for the same repository, operation and role. Follow it across pull requests
+under the same order through a shared judged path with an equal base entry (including two
+absent entries). Keep earlier links when a later edit removes a path. A replacement needs
+its own verdict but may start at the limit for unchanged entries. A new delivery against
+the landed version starts with a different base entry.
 
-The plan of a round to review names its round, its scope (sorted view items), its delta and whether
-it is a short check. The delta is the stale record's delta paths as paths, sorted and without
-duplicates, whether or not they are in the new view; it is empty in round 1. A round is a short check
-only when its scope is the delta's own view items: a review on the last allowed head under
-`review.shortCheck` with any hidden delta path is no short check, so the reviewer is never told to
-review only the fixes while the scope holds every change.
+A regular follow-up takes the items of the delta paths and every changed item in the new view.
+At the limit, `review.shortCheck` narrows that scope to the delta items only when every delta
+path has an item in the view. Otherwise retain every changed item, including withheld items.
+The plan lists its sorted scope and delta without duplicates. The first ordinary review on
+a pull request takes the full change. An effective record always answers without a job.
 
-A job that does not finish writes nothing, so its round stays free for a rerun. Two runs that take
-the same round meet the writer's `round_taken`.
+Exceeding the budget gives `rounds_exhausted` before dispatch. A listed approver may grant
+one additional check of the exact delta. The grant applies only to the chosen repository,
+order, role, operation, work and history. A claim spends it before starting the job, even on
+failure. Status never claims it. No second grant for the same work. A job that does not
+finish writes no verdict, so the ordinary record number remains available. Two runs that
+take the same sequence number meet the writer's `round_taken`.
 
 ### A reviewer that read nothing
 

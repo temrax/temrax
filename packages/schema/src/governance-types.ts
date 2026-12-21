@@ -203,3 +203,22 @@ export class GovernanceRecordRefusal extends Error {
     this.code = code;
   }
 }
+
+// Local spending permission, never an input to the publication gate.
+export interface RoundGrant {
+  readonly schemaVersion: 1;
+  readonly kind: 'review-round-grant';
+  readonly repository: string;
+  readonly role: string;
+  readonly operation: 'review' | 'role';
+  readonly order: string;
+  /** Hashed PR and path anchors, including those of earlier linked work. */
+  readonly links: readonly string[];
+  /** Digest of the exact history, change, delta and budget presented for approval. */
+  readonly subject: string;
+  readonly account: string;
+  readonly provenance: 'interactive-text-rule' | 'interactive-vcs-account';
+  readonly authorizedAt: string;
+  /** A claim repeats the permission and names its digest. */
+  readonly claim: string | null;
+}

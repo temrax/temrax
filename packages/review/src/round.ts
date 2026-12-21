@@ -1,6 +1,7 @@
 // Who reviews which round with which scope (REQ-REVIEW-006, -009): the command numbers the rounds of
 // one role on one pull request from its stored records. Pure; `docs/design/review-command.md` is the
 // note.
+import type { RoundBudget } from './budget.ts';
 import { changedItems, viewItems } from '@temrax/router';
 import type { ReviewView } from '@temrax/router';
 
@@ -16,8 +17,10 @@ export interface NewestRecord {
 export interface RoundInput {
   /** `null` when the role has no record on the pull request. */
   readonly newest: NewestRecord | null;
-  /** Heads in record order. Without a history each record counts as a separate head. */
+  /** Without a history every sequence number costs one unit. */
   readonly reviewedHeads?: readonly string[];
+  readonly budget?: RoundBudget;
+  readonly authorized?: boolean;
   /** The view of the pull request's pair now. */
   readonly view: ReviewView;
   readonly rounds: number;
@@ -49,38 +52,43 @@ const sortedUnique = (items: readonly string[]) => [...new Set(items)].sort();
 
 /**
  * Round 1 without a record; no job while the newest record is effective; round n + 1 by the same
- * role after a stale one. The first head and each transition use the limit. A follow-up takes the
- * delta items and every changed item. A short check on the last permitted head takes just
+ * role after a stale one. The first assessment and transitions cost units. A follow-up takes the
+ * delta items and every changed item. A short check on the last permitted change takes just
  * the delta items only when every delta path has an item in the view.
  */
 export function planRound(input: RoundInput): RoundPlan {
-  const { newest, view, rounds, shortCheck } = input;
-  const changed = sortedUnique(changedItems(view));
-  if (newest === null)
-    return { status: 'review', round: 1, scope: changed, delta: [], shortCheck: false };
-  if (newest.validity.status === 'effective')
+  const { newest, view, rounds, shortCheck, budget } = input;
+  if (newest?.validity.status === 'effective')
     return { status: 'current', round: newest.round, digest: newest.digest };
-  const round = newest.round + 1;
-  // A return to an earlier head is another change. Only consecutive repeats are free.
+  const round = (newest?.round ?? 0) + 1;
   const history = input.reviewedHeads;
-  const heads =
-    history === undefined
+  const units =
+    budget?.units ??
+    (history === undefined
       ? round
-      : 1 + history.filter((head, index) => head !== (history[index + 1] ?? view.candidate)).length;
-  if (heads > rounds)
-    return { status: 'blocked', reason: { code: 'rounds_exhausted', detail: { rounds, round } } };
-  const delta = sortedUnique(newest.validity.delta.paths);
+      : 1 + history.filter((head, i) => head !== (history[i + 1] ?? view.candidate)).length);
+  const exhausted = units > rounds;
+  const refusal = {
+    status: 'blocked',
+    reason: { code: 'rounds_exhausted', detail: { rounds, round } },
+  } as const;
+  if (exhausted && !input.authorized) return refusal;
+  const changed = sortedUnique(changedItems(view));
+  if (!newest && !exhausted)
+    return { status: 'review', round, scope: changed, delta: [], shortCheck: false };
+  const delta = sortedUnique(exhausted ? (budget?.delta ?? []) : newest!.validity.delta.paths);
   const items = viewItems(view);
   const deltaItems = delta.flatMap((path) =>
     (['base', 'candidate'] as const)
       .map((side) => `${side}:${path}`)
       .filter((item) => items.has(item)),
   );
-  const short =
-    shortCheck &&
-    heads === rounds &&
+  const complete =
     deltaItems.length > 0 &&
     delta.every((path) => items.has(`base:${path}`) || items.has(`candidate:${path}`));
+  // An exception can never widen silently to a full review.
+  if (exhausted && !complete) return refusal;
+  const short = exhausted || (shortCheck && units === rounds && complete);
   return {
     status: 'review',
     round,
@@ -105,11 +113,13 @@ export function scopeBlock(
     (path) => required.has(`base:${path}`) || required.has(`candidate:${path}`),
   );
   const kind =
-    plan.round === 1
-      ? 'This is the first review of the change.'
-      : plan.shortCheck
-        ? `This is a short check: review only the delta since round ${plan.round - 1}.`
-        : `The change moved since round ${plan.round - 1}; review the change again, at least the delta.`;
+    plan.round === 1 && plan.shortCheck
+      ? 'This is a short check: review only the authorized delta.'
+      : plan.round === 1
+        ? 'This is the first review of the change.'
+        : plan.shortCheck
+          ? `This is a short check: review only the delta since round ${plan.round - 1}.`
+          : `The change moved since round ${plan.round - 1}; review the change again, at least the delta.`;
   const lines = [
     '## Review scope',
     '',

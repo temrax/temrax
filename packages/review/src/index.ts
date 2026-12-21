@@ -12,6 +12,8 @@ export type {
   ReadProfileStanding,
   VerdictOutcome,
 } from './outcome.ts';
+export { roundBudget } from './budget.ts';
+export type { RoundWork, RoundBudget } from './budget.ts';
 export { planRound, scopeBlock, scopedPrompt } from './round.ts';
 export type { NewestRecord, RoundInput, RoundPlan } from './round.ts';
 export { LOCALES, recordDisclosures, renderReport } from './report.ts';

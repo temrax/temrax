@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changedItems } from '@temrax/router';
-import { planRound, scopeBlock, scopedPrompt } from '../src/index.ts';
+import { roundBudget, planRound, scopeBlock, scopedPrompt } from '../src/index.ts';
 import type { NewestRecord } from '../src/index.ts';
 import { view } from './support/world.ts';
 
@@ -157,10 +157,23 @@ test('the scope block names role, round, limit, delta and scope, and follows the
   assert.match(scopeBlock('r', middle, 3), /review the change again, at least the delta\./u);
 });
 
-test('the limit counts head changes independently of the length of the record history', () => {
-  // Each string is the complete sequence including the proposed head. The last letter
-  // always stands for the view's candidate. Expected counts are hand-enumerated.
-  for (const [history, heads] of [
+const work = {
+  repository: 'one/project',
+  role: 'reader',
+  operation: 'review',
+  order: 'order',
+  pullRequest: 7,
+  judged: [{ path: 'new.ts', base: null, candidate: 'A' }],
+} as const;
+
+function entry(candidate: string, base: string | null = null) {
+  return { ...work, judged: [{ path: 'new.ts', base, candidate }] };
+}
+
+test('the budget counts changes to judged entries independently of the sequence number', () => {
+  // Each letter is the complete state of the judged entries. Each occurrence has a
+  // different commit and profile. Expected counts are hand-enumerated.
+  for (const [history, expected] of [
     ['AA', 1],
     ['AAA', 1],
     ['AB', 2],
@@ -172,22 +185,90 @@ test('the limit counts head changes independently of the length of the record hi
     ['ABA', 3],
     ['AABBBA', 3],
   ] as const) {
-    const reviewedHeads = [...history.slice(0, -1)].map((letter) =>
-      letter === history.at(-1) ? view.candidate : letter,
-    );
-    const newest = stale(reviewedHeads.length, ['new.ts']);
+    const records = [...history.slice(0, -1)].map((letter, i) => ({
+      ...entry(letter),
+      digest: String(i),
+      head: String(i),
+      profile: String(i),
+      imports: [i],
+    }));
+    const budget = roundBudget(entry(history.at(-1)!), records);
+    assert.equal(budget.units, expected, history);
+    const newest = stale(records.length, ['new.ts']);
     for (const rounds of [1, 2, 3]) {
-      const plan = planRound({ newest, reviewedHeads, view, rounds, shortCheck: true });
+      const plan = planRound({ newest, budget, view, rounds, shortCheck: true });
       const label = history + ' with limit ' + rounds;
-      assert.equal(plan.status, heads > rounds ? 'blocked' : 'review', label);
+      assert.equal(plan.status, expected > rounds ? 'blocked' : 'review', label);
       if (plan.status === 'blocked') {
         assert.equal(plan.reason.code, 'rounds_exhausted', label);
       } else {
         assert.equal(plan.status, 'review');
         assert.equal(plan.round, history.length, label);
-        assert.equal(plan.shortCheck, heads === rounds, label);
-        assert.deepEqual(plan.scope, heads === rounds ? ['candidate:new.ts'] : CHANGED, label);
+        assert.equal(plan.shortCheck, expected === rounds, label);
+        assert.deepEqual(plan.scope, expected === rounds ? ['candidate:new.ts'] : CHANGED, label);
       }
     }
   }
+});
+
+test('a replacement links through either an equal base entry or two absent entries', () => {
+  const other = { path: 'withheld/', base: 'p', candidate: 'x' };
+  const a = { ...work, digest: 'a' };
+  const b = { ...entry('B'), digest: 'b' };
+  const next = { ...entry('B'), pullRequest: 8 };
+  const history = [a, b];
+  const replacement = (budget: ReturnType<typeof roundBudget>) =>
+    planRound({ newest: null, budget, view, rounds: 2, shortCheck: true });
+  const same = roundBudget(next, history);
+  assert.equal(same.units, 2);
+  assert.deepEqual(replacement(same), {
+    status: 'review',
+    round: 1,
+    delta: [],
+    scope: CHANGED,
+    shortCheck: false,
+  });
+  const extra = { ...next, judged: [...next.judged, other] };
+  const changed = roundBudget(extra, history);
+  assert.equal(changed.units, 3);
+  assert.deepEqual(changed.delta, ['withheld/']);
+  assert.equal(replacement(changed).status, 'blocked');
+  const added = { ...extra, digest: 'c' };
+  const onlyOther = { ...next, pullRequest: 9, judged: [other] };
+  assert.equal(roundBudget(onlyOther, history).units, 1);
+  assert.equal(roundBudget(onlyOther, [a, b, added]).units, 4);
+  assert.equal(
+    roundBudget({ ...onlyOther, judged: [{ ...other, candidate: 'y' }] }, [added]).units,
+    2,
+  );
+  assert.equal(roundBudget({ ...next, ...entry('B', 'p') }, history).units, 3);
+  assert.equal(roundBudget({ ...entry('C', 'B'), pullRequest: 9 }, history).units, 1);
+  for (const independent of [
+    { ...next, repository: 'two/project' },
+    { ...next, role: 'second' },
+    { ...next, operation: 'role' as const },
+    { ...next, order: 'different' },
+  ])
+    assert.equal(roundBudget(independent, history).units, 1);
+});
+
+test('a narrow exception takes only its delta even with regular short checks disabled', () => {
+  const budget = roundBudget(entry('C'), [
+    { ...work, digest: 'a' },
+    { ...entry('B'), digest: 'b' },
+  ]);
+  const input = { newest: stale(2, ['new.ts']), budget, view, rounds: 2, shortCheck: false };
+  assert.equal(planRound(input).status, 'blocked');
+  const plan = planRound({ ...input, authorized: true });
+  assert.deepEqual(plan, {
+    status: 'review',
+    round: 3,
+    delta: ['new.ts'],
+    scope: ['candidate:new.ts'],
+    shortCheck: true,
+  });
+  assert.equal(
+    planRound({ ...input, authorized: true, budget: { ...budget, delta: ['missing'] } }).status,
+    'blocked',
+  );
 });
