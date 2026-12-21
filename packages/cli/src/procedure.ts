@@ -1,5 +1,5 @@
 const heading = '## SHIP\n\n';
-const start = `Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
+const work = `Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
 Open a draft pull request with the package ID first in the title. For one user, the pull
 request is the order. In a team, start with the authorized contract.
 
@@ -8,7 +8,13 @@ Test a refusal and the matching valid case. For a protective function, derive th
 answer independently. Make the smallest change that satisfies the order. Run the affected
 tests. Keep credentials, private files and host paths out of changes and public messages.
 
-When ready, push the branch and mark the pull request ready. Read \`review.required\` on the
+`;
+const ready = 'When ready, push the branch and mark the pull request ready.';
+
+// Reconstruct earlier releases exactly so setup can recognize an untouched block.
+const start =
+  work +
+  `${ready} Read \`review.required\` on the
 base. For each required review, use \`temrax review run\` with a fresh read-only reviewer from
 a different family than the authors. Fix blockers and majors. Limit any follow-up to those
 fixes. List minors in the pull request. Obtain any required acceptance for this head.
@@ -52,9 +58,9 @@ For a public contract or a protective function, write the observable acceptance 
 before building. Include the refusal and its valid counterpart. Start here directly when the
 order is already clear.`;
 
-export const previousProcedure = heading + start + previous + rest;
+const previousProcedure = heading + start + previous + rest;
 
-export const singleUserProcedure =
+const originalSetup =
   heading +
   `For single-user setup, inspect the generated files. Commit and push only those files
 to an unprotected main with permission. Otherwise use normal review. Never change protections.
@@ -69,22 +75,51 @@ with trusted Temrax outside the checkout. It verifies and gates without user inp
 ` +
   rest;
 
-export const qaProcedure =
-  singleUserProcedure
-    .replace(
-      '## Owner decisions',
-      "A QA plan's expected values are the oracle.\n\n## Owner decisions",
-    )
-    .replace(
-      '## DEFINE',
-      'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.\n\n## DEFINE',
-    ) +
-  '\nIf the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.';
+function withQa(text: string) {
+  return (
+    text
+      .replace(
+        '## Owner decisions',
+        "A QA plan's expected values are the oracle.\n\n## Owner decisions",
+      )
+      .replace(
+        '## DEFINE',
+        'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.\n\n## DEFINE',
+      ) +
+    '\nIf the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.'
+  );
+}
 
-export const procedure = qaProcedure.replace(
+const qaProcedure = withQa(originalSetup);
+const npxProcedure = qaProcedure.replace(
   `run \`temrax deliver\`
 with trusted Temrax outside the checkout. It verifies and gates without user input.`,
   `run \`temrax deliver\`
 from a trusted external installation. With no local copy, use \`npx temrax deliver\`.
 Temrax verifies and gates automatically.`,
 );
+
+export const previousProcedures = [previousProcedure, originalSetup, qaProcedure, npxProcedure];
+
+const singleUserProcedure =
+  heading +
+  `A single user's setup or delivery request authorizes the corresponding steps without another question.
+For setup, inspect the generated files. Commit and push only those files to unprotected main.
+Otherwise use normal review. Never change protections.
+
+` +
+  work +
+  `${ready}
+For one user on GitHub, include current main. Install locked dependencies.
+For Python, activate a trusted external \`venv --copies\` with pytest.
+Any \`TEMRAX_PYTHON\` must name its regular interpreter file.
+From the clean head checkout root run \`temrax deliver\` from a trusted external installation.
+With no local copy, use \`npx temrax deliver\`. Delivery checks required reviews.
+Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from a different family than the authors.
+Fix blockers and majors, then retry delivery. Limit any follow-up to those fixes.
+List minors in the pull request. Obtain any required acceptance for this head.
+` +
+  rest.replace('Stop on any refusal.', 'Stop on any other refusal.');
+
+export const procedure = withQa(singleUserProcedure);

@@ -22,6 +22,38 @@ test('the shared project procedure fits 500 words, including its headings', asyn
       .split('## ' + name + '\n')[1]
       ?.split('## ')[0]
       ?.replace(/\s+/gu, ' ') ?? '';
+  const ship = section('SHIP');
+  assert.match(
+    ship,
+    /single user's setup or delivery request authorizes the corresponding steps without another question/u,
+  );
+  assert.match(
+    ship,
+    /inspect the generated files\. Commit and push only those files to unprotected main\. Otherwise use normal review\. Never change protections\./u,
+  );
+  assert.doesNotMatch(
+    ship,
+    /with permission|review status|Read `review\.required`|For each required review/iu,
+  );
+  assert.match(
+    ship,
+    /push the branch.*mark the pull request ready.*`temrax deliver` from a trusted external installation/u,
+  );
+  assert.match(
+    ship,
+    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery reports `assignment_missing` for a review role, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
+  );
+  assert.equal(ship.match(/temrax review run/gu)?.length, 1);
+  assert.ok(ship.includes('In a team, start with the authorized contract.'));
+  assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));
+  assert.equal(
+    section('Owner decisions').trim(),
+    [
+      'Ask before spending beyond the agreed budget, releasing, tagging, changing visibility or',
+      'protection stages, using an emergency path, adopting outside code or changing a licence.',
+      'Ask before adding a dependency unless its licence is clearly compatible. Never bypass checks.',
+    ].join(' '),
+  );
   assert.ok(section('SHIP').includes("A QA plan's expected values are the oracle."));
   assert.ok(
     section('SPEC').includes(
