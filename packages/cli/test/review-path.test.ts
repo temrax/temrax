@@ -14,6 +14,7 @@ import { makeWorld } from './support/world.ts';
 test('review run ends the reviewer prompt with the answer format the router reads', async (t) => {
   const p = onPlatform(t);
   assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().status, 'written');
   // The request body is JSON, so a line break in the prompt reads as `\n`.
   const sent = p.api.body.replaceAll('\\n', '\n');
   const format = sent.indexOf('## Answer format');
@@ -32,10 +33,13 @@ test('review run lists its options and names every missing one in one refusal', 
   assert.equal(await run(['review', 'run', '--help'], world.host), EXIT.passed);
   for (const option of Object.keys(REVIEW_RUN_OPTIONS))
     assert.ok(world.lines.at(-1)!.includes(option), option);
-  assert.equal(await run(['review', 'run', '--vcs', 'github'], world.host), EXIT.refused);
-  const refusal = JSON.parse(world.lines.at(-1)!) as { refusal: string; message: string };
-  assert.equal(refusal.refusal, 'missing_option');
-  for (const option of [
+  const missing = async (args: readonly string[]) => {
+    assert.equal(await run(['review', 'run', ...args], world.host), EXIT.refused);
+    const answer = JSON.parse(world.lines.at(-1)!) as { refusal: string; message: string };
+    assert.equal(answer.refusal, 'missing_option');
+    return /: ([^;]+);/u.exec(answer.message)![1]!.split(', ');
+  };
+  assert.deepEqual(await missing(['--vcs', 'github']), [
     '--repository',
     '--repository-name',
     '--pull-request',
@@ -44,8 +48,13 @@ test('review run lists its options and names every missing one in one refusal', 
     '--prompt-file',
     '--result',
     '--gh',
-  ])
-    assert.match(refusal.message, new RegExp(`${option}[,;]`, 'u'));
+  ]);
+  // An option that was given is not named.
+  const given = ['--repository', '--repository-name', '--pull-request', '--role', '--prompt-file'];
+  assert.deepEqual(await missing(given.flatMap((option) => [option, 'given'])), [
+    '--authors',
+    '--result',
+  ]);
 });
 
 test('the configuration of the review guide is accepted and requires the review', () => {

@@ -9,7 +9,7 @@
       }
     ],
     "maxBudgetUsd": 2.5,
-    "timeoutMs": 60000,
+    "timeoutMs": 1800000,
     "effectLevel": "observing"
   },
   "models": [
