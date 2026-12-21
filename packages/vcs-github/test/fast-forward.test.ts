@@ -2,7 +2,7 @@
 // already in the verified history must stop a write that names the old base.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ADVANCE_MUTATION, LANDING_QUERY } from '../src/answers.ts';
+import { ADVANCE_MUTATION, LANDING_QUERY, MERGE_LANDING_QUERY } from '../src/answers.ts';
 import { selectionMismatch } from './support/graphql-shape.ts';
 import { adapter, landingAnswer, ok, platform, records } from './support/world.ts';
 
@@ -196,5 +196,87 @@ test('a write response alone never establishes a merge or produces a second muta
       field,
     );
     assert.equal(github.advances().length, 1);
+  }
+});
+
+test('a diverged branch lands only the exact two-parent commit, with a conditional update', async (t) => {
+  const { git, local, base, head, merged, clash } = records(t);
+  const main = 'refs/heads/main';
+  const commit = git(['commit-tree', merged, '-p', base, '-p', head, '-m', 'server merge']);
+  const request = { id: 7, base, head, tree: merged };
+  const proof = {
+    oid: commit,
+    tree: { oid: git(['rev-parse', commit + '^{tree}']) },
+    parents: {
+      totalCount: 2,
+      nodes: git(['show', '-s', '--format=%P', commit])
+        .split(' ')
+        .map((oid) => ({ oid })),
+    },
+  };
+  for (const fault of [
+    'none',
+    'no proof',
+    'reversed',
+    'moved head',
+    'third parent',
+    'wrong tree',
+    'stale base',
+    'race',
+    'wrong tip',
+    'wrong merge',
+  ] as const) {
+    git(['update-ref', main, base]);
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      landing: (n) => {
+        const answer = landingAnswer(base, head, n > 1);
+        const { defaultBranchRef, pullRequest } = answer.data.repository;
+        if (n === 1) {
+          const candidate = structuredClone(proof);
+          if (fault === 'reversed') candidate.parents.nodes.reverse();
+          if (fault === 'third parent') candidate.parents.totalCount = 3;
+          if (fault === 'moved head') candidate.parents.nodes[1]!.oid = clash;
+          if (fault === 'wrong tree') candidate.tree.oid = git(['rev-parse', head + '^{tree}']);
+          if (fault === 'stale base') defaultBranchRef.target.oid = clash;
+          Object.assign(pullRequest, {
+            potentialMergeCommit: fault === 'no proof' ? null : candidate,
+          });
+          assert.equal(selectionMismatch(MERGE_LANDING_QUERY, JSON.stringify(answer)), null);
+        } else {
+          defaultBranchRef.target.oid = fault === 'wrong tip' ? head : git(['rev-parse', main]);
+          pullRequest.mergeCommit = { oid: fault === 'wrong merge' ? head : commit };
+        }
+        return ok(JSON.stringify(answer));
+      },
+      advance: (variables) => {
+        assert.equal(variables.base, base);
+        assert.equal(variables.head, commit);
+        if (fault === 'race') {
+          git(['update-ref', main, clash, base]);
+          assert.throws(() => git(['update-ref', main, commit, base]));
+          return { exit: 1, stdout: '{}' };
+        }
+        git(['update-ref', main, commit, base]);
+        return ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
+      },
+    });
+    const answer = adapter(github.runner, local).fastForward!(request);
+    const attempted = ['none', 'race', 'wrong tip', 'wrong merge'].includes(fault);
+    if (fault === 'none') {
+      const result = await answer;
+      assert.equal(result.outcome, 'merged');
+      assert.equal(result.pull.head, head);
+    } else if (attempted) await assert.rejects(answer, { reason: 'update_unconfirmed' });
+    else
+      await assert.rejects(answer, (err: { reason: string }) =>
+        ['head_mismatch', 'invalid_record', 'stale_base', 'tree_mismatch'].includes(err.reason),
+      );
+    assert.equal(github.advances().length, attempted ? 1 : 0, fault);
+    assert.equal(
+      git(['rev-parse', main]),
+      fault === 'race' ? clash : attempted ? commit : base,
+      fault,
+    );
   }
 });

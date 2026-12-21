@@ -246,14 +246,14 @@ test('a run folder without a journal leaves the journal folder unread and every 
   assert.equal((await recheck(input())).outcome, 'holds');
 });
 
-test('the candidate is the green head or its merge onto the base, never a commit on top of it', async (t) => {
+test('an equivalent head and its merge onto a documentation-only advance both hold', async (t) => {
   const { world, input, moveBase } = await greenWorld(t);
   const { toy, head, base } = world.world;
-  // An empty commit on the green head: the same tree, but never verified.
+  // An empty commit on the green head: the same verified tree.
   toy.run('checkout', '--quiet', '--detach', head);
   const empty = toy.commit({}, 'Empty on top');
   const onTop = await recheck(input({ candidate: empty, base }));
-  assert.equal(onTop.outcome === 'stale' && onTop.reason, 'head_not_merged');
+  assert.equal(onTop.outcome, 'holds');
   // The empty commit merged onto a base moved by documentation alone.
   toy.run('checkout', '--quiet', '--detach', base);
   const moved = toy.commit({ 'docs/other.md': '# Other\n' }, 'Main moves');
@@ -261,7 +261,7 @@ test('the candidate is the green head or its merge onto the base, never a commit
   const merged = toy.run('rev-parse', 'HEAD');
   toy.run('checkout', '--quiet', '--detach', head);
   const viaEmpty = await recheck(input({ candidate: merged, base: moved }));
-  assert.equal(viaEmpty.outcome === 'stale' && viaEmpty.reason, 'head_not_merged');
+  assert.equal(viaEmpty.outcome, 'holds');
   // The twin: the merge of the green head itself onto such a base holds.
   const docs = moveBase({ 'docs/other.md': '# Other\n' });
   assert.equal(
