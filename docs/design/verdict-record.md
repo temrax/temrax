@@ -126,7 +126,8 @@ assignment covers its own paths, including tests and docs where selected.
 The router fingerprints each side of a unit as SHA-256 of the UTF-8 JSON array of path,
 Git mode and object ID. An absent side is null. Withheld entries participate without putting
 their object IDs into the released view. Direct imports on either side include relative file
-references and workspace entry points. An unresolved workspace export binds the package
+references, workspace entry points and literal Python module names in the project root,
+source directory or local package. An unresolved workspace export binds the package
 source. Neighbours, incidental root context and transitive imports do not by themselves
 require another review. During a disjoint refresh, unchanged imports come from the base.
 

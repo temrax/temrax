@@ -53,3 +53,20 @@ test('an unimported neighbour is not a dependency', async () => {
     await key(after),
   );
 });
+
+for (const [path, statement, dependency] of [
+  ['src/main.py', 'from . import helper', 'src/helper.py'],
+  ['src/main.py', 'import app.helper as lib', 'src/app/helper.py'],
+  ['src/main.py', 'from app.helper import f', 'app/helper.py'],
+  ['src/main.ts', "import /* direct */ {f} from './helper.js'", 'src/helper.ts'],
+  ['src/main.ts', "export {f} from './helper.js'", 'src/helper.ts'],
+  ['src/main.ts', "const f=require('./helper.cjs')", 'src/helper.cts'],
+] as const) {
+  test('direct file identity for ' + statement, async () => {
+    const projection = (body: string) => {
+      const base = { [path]: 'before', [dependency]: body };
+      return key({ ...base, [path]: statement }, base, []);
+    };
+    assert.notDeepEqual(await projection('one'), await projection('two'));
+  });
+}

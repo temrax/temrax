@@ -26,6 +26,28 @@ export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<
   retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
 
+// Resolve literal Python imports against common source roots and package-relative
+// paths. Never load the module or follow its own imports.
+function* pythonModules(path: string, text: string) {
+  const directory = posix.dirname(path);
+  for (const line of text.replace(/\\\r?\n/gu, ' ').split(/[;\r\n]/u)) {
+    const statement = /^\s*(?:from\s+([.\w]+)\s+)?import\s+(.+)/u.exec(line);
+    if (!statement) continue;
+    const parent = statement[1] ?? '';
+    const dots = /^\.*/u.exec(parent)![0].length;
+    const module = parent.slice(dots).replaceAll('.', '/');
+    const roots = dots ? [posix.join(directory, '../'.repeat(dots - 1))] : ['.', 'src', directory];
+    for (const root of roots) {
+      const prefix = posix.join(root, module);
+      if (module) yield prefix;
+      for (const part of statement[2]!.split(',')) {
+        const name = /^\s*\(?\s*([\w.]+)/u.exec(part)?.[1];
+        if (name) yield posix.join(prefix, name.replaceAll('.', '/'));
+      }
+    }
+  }
+}
+
 // A workspace import without a file entry point selects the imported package's source.
 // Resolve explicit relative paths at file granularity, without following transitive imports.
 function targets(path: string, text: string, entries: Index, files: ReadonlyMap<string, string>) {
@@ -44,6 +66,13 @@ function targets(path: string, text: string, entries: Index, files: ReadonlyMap<
     for (const file of matches) if (entries.has(file)) paths.add(file);
     for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
       if (entries.has(dir + '/')) paths.add(dir + '/');
+  }
+  if (path.endsWith('.py')) {
+    for (const name of pythonModules(path, text)) {
+      include(name + '.py');
+      include(name + '/__init__.py');
+    }
+    return paths;
   }
   // Check both the original and comment-separated forms. A comment-like string
   // elsewhere in the file must not hide a literal import.
