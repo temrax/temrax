@@ -678,7 +678,8 @@ Before listing tests, a local full selection can look for a passed required run 
 same common Git directory and approval ref. `deliveryGreen` compares the current tree,
 contract digest, profile and complete base plan. It admits the current obligations against
 the recorded inventory. Each original dispatch must still have a recorded completion and
-matching tools, host, policy and outputs. The current inputs, including ignored files, must
+matching tools, host, policy and outputs. What a test step wrote into its private report
+folder counts by its stored records. The current inputs, including ignored files, must
 equal those recorded right after every command of the run, a failed attempt before a retry
 included. Only the run's first dispatch may have moved its inputs, for example by rewriting
 a test runner's ignored cache. If a later one did, the records cannot show that nothing
