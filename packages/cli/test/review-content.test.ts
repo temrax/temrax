@@ -457,3 +457,51 @@ test('retiring a reviewer ID stales the verdict and admits the replacement', asy
   assert.equal(p.api.requests, 2);
   assert.deepEqual((await decide(p)).inputs.verdicts, [p.last().record.digest]);
 });
+
+for (const integrated of [false, true])
+  test('retired profile and changed head, base integrated: ' + integrated, async (t) => {
+    const { p } = await review(t, ['packages/a/src/']);
+    const config = {
+      ...CONFIG,
+      models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
+      router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+      review: {
+        ...CONFIG.review,
+        shortCheck: true,
+        required: [{ role: 'code-review', paths: ['packages/a/src/'] }],
+      },
+    };
+    const extra = 'packages/a/src/extra.ts';
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+    p.head = p.commitOn(p.head, {
+      [source]: patch[source].replace('x = y', 'x = y + 1'),
+      [extra]: 'export const extra = 1;\n',
+    });
+    if (!integrated) {
+      for (const action of ['status', 'run'] as const) {
+        assert.equal(await run(p.args(action), p.host), EXIT.refused, JSON.stringify(p.last()));
+        assert.equal(p.last().refusal, 'base_moved_in_view');
+      }
+      assert.equal(p.api.requests, 1);
+      assert.equal(p.verdicts().length, 1);
+      return;
+    }
+    const merged = await mergeCommit(
+      { git: gitPath(), repository: p.world.repository },
+      p.tip,
+      p.head,
+    );
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    const plan = p.last().plan;
+    assert.equal(plan.round, 2);
+    assert.equal(plan.shortCheck, false);
+    assert.deepEqual(
+      plan.scope,
+      ['base:' + source, 'candidate:' + extra, 'candidate:' + source].sort(),
+    );
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.api.requests, 2);
+    assert.deepEqual((await decide(p)).inputs.verdicts, [p.last().record.digest]);
+  });

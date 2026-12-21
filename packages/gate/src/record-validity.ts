@@ -97,10 +97,16 @@ export async function recordValidity(
       // review a disjoint refresh, just as after a change to an import.
       const profile = config.models.find((model) => model.id === used.id);
       if (!profile) {
-        const paths = original.judged.map((unit) => unit.path);
+        // The retired profile has no current projection. Empty delta forces the
+        // full changed scope, including new files. Only an unchanged head may
+        // use the disjoint refresh exception.
+        const paths: string[] = [];
         return {
           status: 'stale',
-          reasons: [{ code: subject.base === base ? 'view_changed' : 'base_moved_in_view', paths }],
+          reasons: [
+            ...(subject.head === head ? [] : [{ code: 'head_changed' as const, paths }]),
+            { code: subject.base === base ? 'view_changed' : 'base_moved_in_view', paths },
+          ],
           delta: { role, paths },
         };
       }
