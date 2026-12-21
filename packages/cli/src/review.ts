@@ -151,6 +151,30 @@ export const REVIEW_RUN_OPTIONS = {
   '--caller-provider': 'value',
 } as const;
 
+const RUN_REQUIRED = [
+  '--repository',
+  '--repository-name',
+  '--pull-request',
+  '--role',
+  '--authors',
+  '--prompt-file',
+  '--result',
+] as const;
+
+// A verdict job's prompt ends with the grammar the router's `parseVerdict` reads: without a
+// canonical verdict line a finished review records nothing. The finding line stands without code
+// marks, because a marked one would not be counted.
+const ANSWER_FORMAT = `## Answer format
+
+Write these lines as plain text, outside any code block.
+For each finding, one line in this form:
+FINDING: <blocker|major|minor> | <file:line> | <why>
+Without a finding, this one line:
+FINDING: none
+The last line of the answer is \`VERDICT: APPROVE\` or \`VERDICT: REQUEST_CHANGES\`, with nothing
+else on it. State no verdict anywhere else.
+`;
+
 const OPERATIONS = ['review', 'role'] as const;
 const LOCALES = ['en', 'de'] as const;
 const READ_CONFINEMENTS = ['strict', 'non-strict'] as const;
@@ -964,9 +988,22 @@ async function withQa(
   return parts.join('\n\n');
 }
 
+// One refusal names every missing option, so a caller does not learn them one attempt at a time.
+function requireRunOptions(options: ParsedOptions): void {
+  const app = Object.keys(APP_OPTIONS).some((name) => options.value(name) !== undefined);
+  const gh = options.value('--vcs') === 'github' && !app ? ['--gh'] : [];
+  const missing = [...RUN_REQUIRED, ...gh].filter((name) => options.value(name) === undefined);
+  if (missing.length > 0)
+    throw new CliRefusal(
+      'missing_option',
+      `required options are missing: ${missing.join(', ')}; see temrax review run --help`,
+    );
+}
+
 // `run`: the planned round of the role; a current record answers without a job.
 async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
+  requireRunOptions(options);
   const request = runRequest(host, options);
   const settings = clientSettings(host, options);
   const { target } = request;
@@ -1060,10 +1097,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
-  const prompt = scopedPrompt(
+  const scoped = scopedPrompt(
     await withQa(host, target, planned, brief, profiles[0]?.provider),
     scopeBlock(target.role, plan, review.rounds),
   );
+  // A role call states its report state on the first line instead of a verdict.
+  const prompt = target.operation === 'review' ? scopedPrompt(scoped, ANSWER_FORMAT) : scoped;
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,

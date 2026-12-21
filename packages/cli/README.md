@@ -320,6 +320,101 @@ Use a linked branch under `codex/` or `antigravity/` respectively. Review the
 The router commits eligible changes through the project hooks. A continuation uses
 a new job and the previous conversation. The subscription charge stays unknown.
 
+## Turn on review
+
+With review on, `temrax deliver` merges a change only after a model of another family has
+reviewed it. In this example Claude Code writes and Codex reviews on your own subscription.
+Without an installed copy, write `npx temrax` for `temrax`.
+
+1. Sign in to the Codex CLI with your subscription. Then mark this machine as yours, once;
+   without the mark a subscription review is refused (`subscription_not_personal`).
+
+   ```sh
+   temrax host mark-personal --subscription openai
+   ```
+
+2. Replace `temrax.config.json` with the file below and keep the `evidence.stack` entry that
+   `init` wrote for Python. Push it to `main` before you open the pull request to be reviewed:
+   a review reads the configuration of the base commit.
+
+   ```json
+   {
+     "schemaVersion": 7,
+     "router": {
+       "route": "subscription-only",
+       "assignments": [{ "role": "review", "profiles": ["openai-review"] }]
+     },
+     "models": [
+       {
+         "id": "openai-review",
+         "provider": "openai",
+         "family": "gpt",
+         "model": "gpt-6.1-sol",
+         "effort": "xhigh"
+       },
+       {
+         "id": "claude-author",
+         "provider": "anthropic",
+         "family": "claude",
+         "model": "claude-opus-5-5",
+         "effort": "high"
+       }
+     ],
+     "security": {
+       "providerData": [
+         {
+           "provider": "openai",
+           "operations": ["review"],
+           "sides": ["base", "candidate"],
+           "attachments": false
+         }
+       ]
+     },
+     "operation": { "mode": "single-user" },
+     "evidence": { "verify": { "effectLevel": "required" } },
+     "review": {
+       "familyPolicy": [{ "role": "review", "policy": "other-family" }],
+       "required": [{ "role": "review", "paths": "repository" }]
+     },
+     "mergeGovernance": {
+       "gate": { "effectLevel": "required" },
+       "verdict": { "effectLevel": "required" }
+     }
+   }
+   ```
+
+   `models` needs a profile for the reviewer and one for the **author's** family. Without the
+   second, a review of Claude's work is refused (`author_unknown`); Temrax never calls it.
+   A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
+
+3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
+   until a review is recorded. For the review the agent writes two files outside the checkout:
+   a prompt that says what to review, and this author declaration:
+
+   ```json
+   {
+     "candidate": "<head commit>",
+     "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]
+   }
+   ```
+
+   `kind` is `author`, `co-author` or `writer`, and one entry must be `author`. `family` is that
+   of a profile in `models`; `model` is the model that wrote. After fetching `main`, the agent
+   runs the review and then `temrax deliver` again:
+
+   ```text
+   temrax review run --vcs github --gh <gh> --codex <codex>
+                --repository <checkout> --repository-name <owner/name> --pull-request <n>
+                --role review --authors <authors file> --prompt-file <prompt file>
+                --result <new file>
+   ```
+
+   Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
+   format to the prompt. Exit 1 means the reviewer asks for changes: fix, push and review again.
+
+To check before a review that a profile may review these authors, give `temrax review status`
+both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family.
+
 ## `temrax review`
 
 ```text
@@ -398,11 +493,13 @@ profile must match the one that produced the answer, including after a fallback.
 Review combines the stored authors for that work with any supplied declaration and checks
 current family policy. The gate also accepts `--authors <file>` for the current head.
 Role results still require a matching author set.
-Before the first review, `status` needs `--authors` to check family eligibility.
+Before the first review, `status` needs both `--authors` and `--profile` to check family
+eligibility.
 
 `run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",
 "model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that
-names the round and its required items to the prompt, and runs the job as `route` does. A finished
+names the round and its required items to the prompt, then for a verdict the answer format
+(`FINDING:` lines and one last `VERDICT:` line), and runs the job as `route` does. A finished
 job's record is written to `refs/temrax/verdicts` or `refs/temrax/results` and reported on the pull
 request in the language `--locale` names. A blocked job writes no record, so its round stays free.
 `--probe-record` (a new file in an existing folder, a fully qualified path) receives the probe record
