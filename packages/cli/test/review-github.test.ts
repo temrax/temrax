@@ -741,6 +741,96 @@ test('review on GitHub: main having changed a path of the view refuses before an
   assert.deepEqual(await q.validity(q.verdicts()[0]!), { status: 'effective' });
 });
 
+test('single-user review status explains the local default and reads GitHub only when selected', async (t) => {
+  const world = makeWorld(t, {
+    personal: null,
+    config: {
+      schemaVersion: 7,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    },
+  });
+  const { repository, root, home, lines, base, candidate } = world;
+  git(repository, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
+  const args = [
+    'review',
+    'status',
+    '--repository',
+    repository,
+    '--repository-name',
+    NAME,
+    '--pull-request',
+    String(PULL),
+    '--role',
+    'code-review',
+    '--git',
+    gitPath(),
+  ];
+  const github = platform({
+    read: () =>
+      ok(
+        pullAnswer({ headRefOid: candidate, baseRefOid: base, baseRef: { target: { oid: base } } }),
+      ),
+  });
+  let connections = 0;
+  let requests = 0;
+  const gh = join(root, 'gh-stand-in');
+  const host: Host = {
+    ...world.host,
+    github: (program) => {
+      connections++;
+      assert.equal(program, gh);
+      return github.runner;
+    },
+    transport: async () => {
+      requests++;
+      return assert.fail('no provider call during status');
+    },
+    execution: (slot) => {
+      assert.equal(slot, placesOf(home).gitJobDirectory);
+      return plainExecution;
+    },
+  };
+  const snapshot = () => ({
+    refs: git(repository, ['for-each-ref']),
+    status: git(repository, ['status', '--porcelain']),
+    files: world.listing(root).filter((name) => !join(root, name).startsWith(home)),
+    requests,
+  });
+  const before = snapshot();
+  assert.equal(before.status, '');
+  assert.doesNotMatch(before.refs, /refs\/temrax\//u);
+
+  assert.equal(await run(args, host), EXIT.refused);
+  assert.equal(lines.length, 1);
+  const refused = JSON.parse(lines[0]!);
+  assert.equal(refused.command, 'review');
+  assert.equal(refused.refusal, 'vcs_refused');
+  assert.match(refused.message, /local.*bare.*--vcs github.*--gh/u);
+  for (const input of [repository, NAME]) assert.ok(!refused.message.includes(input));
+  assert.equal(connections, 0);
+  assert.deepEqual(snapshot(), before);
+
+  assert.equal(
+    await run([...args, '--vcs', 'github', '--gh', gh], host),
+    EXIT.passed,
+    lines.at(-1),
+  );
+  assert.equal(lines.length, 2);
+  const status = JSON.parse(lines[1]!);
+  assert.deepEqual(
+    [status.subcommand, status.role, status.pullRequest, status.base, status.head],
+    ['status', 'code-review', PULL, base, candidate],
+  );
+  assert.deepEqual(status.records, []);
+  assert.deepEqual([status.plan.status, status.plan.round], ['review', 1]);
+  assert.equal(connections, 1);
+  assert.equal(github.calls.length, 1);
+  assert.match(github.calls[0]!.query, /^\s*query\b/u);
+  assert.deepEqual(snapshot(), before);
+});
+
 test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', async (t) => {
   const p = onPlatform(t);
   const without = p.args('status').filter((_, index, all) => all[index - 1] !== '--gh');
