@@ -17,9 +17,9 @@ import {
 import { checkPins, preflight, reconcile } from '../release-check/registry.ts';
 import type { WorkspacePackage } from '../release.ts';
 
-const version = '1.2.3';
+const version = '1.3.0';
 const sha = 'a'.repeat(40);
-const tag = 'v1.2.3-rc.1';
+const tag = 'v1.3.0-rc.1';
 const args = ['42', sha, tag, '13', '14'];
 const cut = parseCheck(['compare', ...args]).cut;
 const set: WorkspacePackage[] = [
@@ -27,13 +27,13 @@ const set: WorkspacePackage[] = [
   {
     folder: 'cli',
     directory: '',
-    manifest: { name: 'temrax', version, dependencies: { '@temrax/router': 'workspace:1.2.3' } },
+    manifest: { name: 'temrax', version, dependencies: { '@temrax/router': 'workspace:1.3.0' } },
   },
 ];
 const sha512 = (bytes: Uint8Array) =>
   'sha512-' + createHash('sha512').update(bytes).digest('base64');
 const digest = (bytes: Uint8Array) => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
-const tarballs = ['temrax-router-1.2.3.tgz', 'temrax-1.2.3.tgz'];
+const tarballs = ['temrax-router-1.3.0.tgz', 'temrax-1.3.0.tgz'];
 const entries = tarballs.map((name) => ({
   name: 'tarballs/' + name,
   bytes: Buffer.from('contents of ' + name),
@@ -112,7 +112,7 @@ const preceding = {
 function sample(id: number) {
   const candidate = id === 13;
   const filename = candidate ? 'release-candidate.yml' : 'release.yml';
-  const branch = candidate ? tag : 'v1.2.3';
+  const branch = candidate ? tag : 'v1.3.0';
   const workflow = { id: id + 30, path: '.github/workflows/' + filename, state: 'active' };
   const outcome = candidate ? success : { status: 'waiting', conclusion: null };
   const run = {
@@ -246,7 +246,7 @@ test('only the current first attempt with all five proofs and one waiting deploy
   const invalid = [
     { event: 'pull_request' },
     { id: 12 },
-    { head_branch: 'v1.2.3-rc.2' },
+    { head_branch: 'v1.3.0-rc.2' },
     { head_sha: '0'.repeat(40) },
     { path: final.run.path },
     { workflow_id: 0 },
@@ -313,7 +313,7 @@ test('the shared account must be the required reviewer without a bypass or branc
 test('a competing cut, lost push response or remote tag mismatch blocks another instruction', () => {
   const main = sha + '\trefs/heads/main';
   const rc = main + '\n' + sha + '\trefs/tags/' + tag;
-  const pair = rc + '\n' + sha + '\trefs/tags/v1.2.3';
+  const pair = rc + '\n' + sha + '\trefs/tags/v1.3.0';
   const before = parseCheck(['inspect', ...args.slice(0, 3)]).cut;
   assert.equal(checkRefs(before, main), sha);
   assert.throws(() => checkRefs(before, rc));
@@ -322,7 +322,7 @@ test('a competing cut, lost push response or remote tag mismatch blocks another 
   assert.throws(() =>
     checkRefs(
       cut,
-      pair.replace(sha + '\trefs/tags/v1.2.3-rc.1', 'b'.repeat(40) + '\trefs/tags/v1.2.3-rc.1'),
+      pair.replace(sha + '\trefs/tags/v1.3.0-rc.1', 'b'.repeat(40) + '\trefs/tags/v1.3.0-rc.1'),
     ),
   );
   const { api, records, rc: candidate } = examples();
@@ -356,7 +356,14 @@ function npmRecord(i: number, release = true) {
         '-' +
         value +
         '.tgz',
-      attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } },
+      attestations: {
+        url:
+          'https://registry.npmjs.org/-/npm/v1/attestations/' +
+          pkg.name.replace('/', '%2f') +
+          '@' +
+          value,
+        provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+      },
     },
   });
   const previous = record('1.2.2');
@@ -369,7 +376,16 @@ function npmRecord(i: number, release = true) {
 const indexOf = (url: string) => (url.endsWith('/temrax') || url.includes('/temrax/-/') ? 1 : 0);
 async function npm(url: string) {
   const i = indexOf(url);
-  if (url.endsWith('.tgz')) return new Response(entries[i]!.bytes);
+  if (url.includes('/attestations/'))
+    return Response.json({
+      attestations: [
+        {
+          predicateType: 'https://slsa.dev/provenance/v1',
+          bundle: { dsseEnvelope: { payload: 'proof' } },
+        },
+      ],
+    });
+  if (url.endsWith('.tgz')) return new Response(null);
   return Response.json(npmRecord(i));
 }
 
@@ -381,7 +397,6 @@ test('compare only reports a matching waiting pair, never a completed or superse
     npm,
     refs: () => {},
     now,
-    installation: (): never => assert.fail(),
   };
   const compare = () => observe(parseCheck(['compare', ...args]), { set, notes: '' }, reads);
   const match = await compare();
@@ -434,27 +449,67 @@ test('only reads repeat after delayed tarballs, failed connections or rate limit
     }
     return npm(url);
   };
-  const rows = await reconcile(set, artifact.packages, Infinity, read, async (ms) =>
-    delays.push(ms),
-  );
+  await reconcile(artifact.packages, Infinity, read, async (ms) => delays.push(ms));
   assert.equal(attempts, 4);
   assert.equal(delays.length, 3);
   assert(delays[2]! >= 49_000);
-  assert(rows.every((row) => !row.issue && row.downloaded === row.expected));
 });
 
-test('reconcile every package after a partial publication, wrong download or redirect', async () => {
+test('registry checks metadata and proof availability without downloading tarballs', async () => {
+  await reconcile(artifact.packages, Infinity, async (url, method) => {
+    if (url.endsWith('.tgz')) assert.equal(method, 'HEAD');
+    return npm(url);
+  });
   for (const bad of [
-    new Response('wrong'),
-    new Response(null, { status: 302 }),
-    new Response(null, { status: 404 }),
-  ]) {
-    const rows = await reconcile(set, artifact.packages, 0, async (url) =>
-      url.endsWith('.tgz') && indexOf(url) === 0 ? bad : npm(url),
-    );
-    assert(rows[0]!.issue);
-    assert.equal(rows[1]!.downloaded, rows[1]!.expected);
-  }
+    async () => new Response(null, { status: 302 }),
+    async () => new Response(null, { status: 404 }),
+    async () => Response.json(npmRecord(0, false)),
+    async () => Response.json({ ...npmRecord(0), 'dist-tags': { latest: '4.0.0' } }),
+    async () => {
+      const r = npmRecord(0);
+      r.versions[version]!.dist.integrity = 'different';
+      return Response.json(r);
+    },
+  ])
+    await assert.rejects(reconcile(artifact.packages, Date.now() + 1000, bad));
+  let late = 0;
+  const expired = () => {
+    late++;
+    return Promise.reject(new Error('expired'));
+  };
+  await assert.rejects(
+    reconcile(artifact.packages, Date.now(), expired, expired),
+    /propagation incomplete.*temrax/,
+  );
+  assert.equal(late, 0);
+  let pending = 0;
+  await reconcile(
+    artifact.packages,
+    Infinity,
+    async (url) => {
+      if (url.endsWith('/temrax') && pending++ === 0) return Response.json(npmRecord(1, false));
+      return npm(url);
+    },
+    async () => {},
+  );
+  assert.equal(pending, 2);
+  let reads = 0;
+  await assert.rejects(
+    reconcile(
+      artifact.packages,
+      Infinity,
+      async (url) => {
+        if (url.includes('attestations')) {
+          reads++;
+          return Response.json({ attestations: [] });
+        }
+        return npm(url);
+      },
+      async () => {},
+    ),
+    /propagation/,
+  );
+  assert.equal(reads, 14 * artifact.packages.length);
 });
 
 test('inspection binds the unused pair, then the proven candidate before the final tag', async () => {
@@ -465,7 +520,6 @@ test('inspection binds the unused pair, then the proven candidate before the fin
     npm: async (url: string) => Response.json(npmRecord(indexOf(url), false)),
     refs: () => {},
     now,
-    installation: (): never => assert.fail(),
   };
   const inspect = (n: number) =>
     observe(parseCheck(['inspect', ...args.slice(0, n)]), { set, notes: 'release notes' }, reads);
@@ -480,48 +534,151 @@ test('inspection binds the unused pair, then the proven candidate before the fin
   await assert.rejects(inspect(4), /missing proof/);
 });
 
-test('observation needs the exact approval, installation and completed publication', async () => {
-  const { api, records, final } = examples();
+test('only a spent patch whose deployment never ran can precede a new version', () => {
+  const { records, api, final } = examples();
+  const failed = {
+    ...final.run,
+    head_branch: 'v1.2.3',
+    status: 'completed',
+    conclusion: 'failure',
+  };
+  const jobs = final.jobs.map((job) => ({
+    ...job,
+    head_branch: failed.head_branch,
+    status: 'completed',
+    conclusion:
+      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+    steps: [],
+  }));
+  records.set(
+    'actions/workflows/release.yml/runs?event=push',
+    list('workflow_runs', [failed, preceding]),
+  );
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  records.set('actions/runs/14/attempts/1/jobs', list('jobs', jobs));
+  const inspect = (tag: string) => checkHistory(api, parseCheck(['inspect', '42', sha, tag]).cut);
+  assert.equal(inspect('v1.2.4'), '1.2.2');
+  assert.throws(() => inspect('v1.2.3'), /already used/);
+  jobs.at(-1)!.conclusion = 'failure';
+  assert.throws(() => inspect('v1.2.4'), /publication may have started/);
+  failed.run_attempt = 2;
+  assert.throws(() => inspect('v1.2.4'), /unresolved prior release/);
+});
+
+function published(pair: ReturnType<typeof examples>) {
+  const { records, final } = pair;
   Object.assign(final.run, success);
   const publish = final.jobs.at(-1)!;
   Object.assign(publish, success);
+  const result = { ...publish, id: 707, name: 'registry' };
+  records.set('actions/runs/14/attempts/1/jobs', list('jobs', [...final.jobs, result]));
   records.set('actions/runs/14/pending_deployments', []);
   records.set('actions/runs/14/approvals', [
     { environments: [env], state: 'approved', user: { id: 7 } },
   ]);
-  let installs = 0;
+  return result;
+}
+
+test('a patch binds the pure PR and actual audit, uses one tag and never reads an archive', async () => {
+  const pair = examples();
+  const { records, api, final } = pair;
+  const release = 'v1.2.3';
+  final.run.head_branch = release;
+  for (const job of final.jobs) job.head_branch = release;
+  records.set(
+    'actions/workflows/release.yml/runs?event=push&branch=' + release,
+    list('workflow_runs', [final.run]),
+  );
+  const history = 'actions/workflows/release.yml/runs?event=push';
+  records.set(history, list('workflow_runs', [preceding]));
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  const no = (): never => assert.fail('unexpected archive or registry read');
+  const direct = ['42', sha, 'v1.2.3'];
   const reads = {
     api,
-    archive: () => zip,
-    npm,
+    archive: no,
     refs: () => {},
     now,
-    installation: () => {
-      installs++;
-      return 'installed';
-    },
+    npm: async (url: string) => Response.json(npmRecord(indexOf(url), false)),
+    version: async () => '1.2.3',
   };
-  const verify = () => observe(parseCheck(['verify', ...args]), { set, notes: '' }, reads);
-  assert.equal((await verify()).status, 'VERIFIED');
-  assert.equal(installs, 1);
+  const inputs = {
+    set: set.map((p) => ({ ...p, manifest: { ...p.manifest, version: '1.2.3' } })),
+    notes: '',
+  };
+  const inspect = parseCheck(['inspect', ...direct]);
+  assert.equal((await observe(inspect, inputs, reads)).status, 'INSPECTED');
+  const altered = (path: string) =>
+    path.includes('main-audit.yml') ? list('workflow_runs', []) : api(path);
+  await assert.rejects(observe(inspect, inputs, { ...reads, api: altered }), /main audit/);
+  const wrong = (path: string) =>
+    path === 'pulls/42'
+      ? { ...(api(path) as object), merge_commit_sha: '0'.repeat(40) }
+      : api(path);
+  await assert.rejects(observe(inspect, inputs, { ...reads, api: wrong }), /merged release/);
+  const conflict = async () => Response.json(npmRecord(0, true));
+  await assert.rejects(observe(inspect, inputs, { ...reads, npm: conflict }));
   await assert.rejects(
-    observe(parseCheck(['compare', ...args]), { set, notes: '' }, reads),
-    /waiting run state/,
+    observe(parseCheck(['inspect', '42', sha, 'v1.3.1']), inputs, reads),
+    /pure patch/,
   );
-  reads.installation = () => assert.fail('install refused');
-  assert.equal((await verify()).status, 'INCOMPLETE');
-  publish.conclusion = 'failure';
-  final.run.conclusion = 'failure';
-  const result = await verify();
-  assert.equal(result.status, 'INCOMPLETE');
-  assert('rows' in result && result.rows.length === 2);
-  assert.equal(result.installation, 'not attempted');
+  await assert.rejects(
+    observe(inspect, inputs, { ...reads, version: async () => null }),
+    /pure patch/,
+  );
+  await assert.rejects(
+    observe(parseCheck(['inspect', '42', sha, 'v1.2.3-rc.1']), inputs, reads),
+    /single final tag/,
+  );
+  assert.throws(() => parseCheck(['inspect', '42', sha, 'v1.2.0']));
+  assert.throws(() => parseCheck(['compare', ...direct, '13', '14']));
+  assert.throws(() =>
+    checkRefs(inspect.cut, sha + '\trefs/heads/main\n' + sha + '\trefs/tags/v1.2.3-rc.1'),
+  );
+  records.set(history, list('workflow_runs', [final.run, preceding]));
+  const read = (action: string) =>
+    observe(parseCheck([action, ...direct, '14']), inputs, { ...reads, npm: no });
+  const wrongPatch = async (action: string) => {
+    const command = parseCheck([action, ...direct, '14']);
+    for (const version of [null, '1.2.4']) {
+      await assert.rejects(
+        observe(command, inputs, { ...reads, npm: no, version: async () => version }),
+        /pure patch/,
+      );
+    }
+    for (const prior of ['v1.1.2', 'v0.2.2', 'v1.2.4']) {
+      const different = (path: string) =>
+        path.startsWith(history + '&per_page=')
+          ? list('workflow_runs', [final.run, { ...preceding, head_branch: prior }])
+          : api(path);
+      await assert.rejects(
+        observe(command, inputs, { ...reads, api: different, npm: no }),
+        /pure patch|advance/,
+      );
+    }
+  };
+  await wrongPatch('waiting');
+  assert.equal((await read('waiting')).status, 'WAITING');
+  final.run.run_attempt = 2;
+  await assert.rejects(read('waiting'), /a patch cannot repeat/);
+  final.run.run_attempt = 1;
+  const registry = published(pair);
+  assert.equal((await read('verify')).status, 'VERIFIED');
+  await wrongPatch('verify');
+  for (const change of [
+    { conclusion: 'failure' },
+    { name: 'other' },
+    { run_id: 12 },
+    { head_sha: 'c'.repeat(40) },
+  ]) {
+    const before = { ...registry };
+    Object.assign(registry, change);
+    await assert.rejects(read('verify'));
+    Object.assign(registry, before);
+  }
   records.set('actions/runs/14/approvals', []);
-  await assert.rejects(verify(), /deployment review/);
+  await assert.rejects(read('verify'), /deployment review/);
 });
-
-// A fixed 23-name predecessor and two new optional packages. The fake publisher
-// and registry are independent of the source checkout and its current version.
 const darwin = ['@temrax/keeper-darwin-arm64', '@temrax/keeper-darwin-x64'];
 const old = [
   'temrax',
@@ -624,12 +781,16 @@ function transition() {
         npm: registry,
         refs: () => {},
         now,
-        installation: () => 'installed',
       },
     );
   function completed() {
     Object.assign(final.run, success);
-    Object.assign(final.jobs.at(-1)!, success);
+    const deployment = final.jobs.at(-1)!;
+    Object.assign(deployment, success);
+    records.set(
+      'actions/runs/14/attempts/1/jobs',
+      list('jobs', [...final.jobs, { ...deployment, id: 707, name: 'registry' }]),
+    );
     records.set('actions/runs/14/pending_deployments', []);
     records.set('actions/runs/14/approvals', [
       { environments: [env], state: 'approved', user: { id: 7 } },
@@ -658,6 +819,58 @@ test('first publication requires a matched pair and both exact manual versions b
   assert.equal('present' in matched && matched.present, 2);
   final.jobs[0]!.conclusion = 'failure';
   await assert.rejects(check('compare'), /missing proof/);
+});
+
+test('only the two approved first publications can finish without provenance', async () => {
+  const { completed, check, manifest, npm, unproven } = transition();
+  completed();
+  const first = manifest.packages.filter((pkg) => darwin.includes(pkg.name));
+  const observed: string[] = [];
+  const read = (url: string, method?: 'HEAD') => {
+    if (method === 'HEAD') observed.push(url);
+    return npm(url);
+  };
+  assert.deepEqual(await reconcile(first, Infinity, read), darwin);
+  assert.equal(observed.length, 2);
+  assert.equal((await check('verify')).status, 'VERIFIED');
+  const cli = manifest.packages.find((p) => p.name === 'temrax')!;
+  unproven.add(cli.name);
+  await assert.rejects(
+    reconcile([cli], Infinity, npm, async () => {}),
+    /incomplete.*temrax/,
+  );
+  const extra = async (url: string) => {
+    const data = await (await npm(url)).json();
+    data.versions['0.9.1'] = {};
+    return Response.json(data);
+  };
+  await assert.rejects(
+    reconcile(first, Infinity, extra, async () => {}),
+    /incomplete.*keeper/,
+  );
+});
+
+test('the macOS keeper at 0.10.1 still requires provenance as the only published version', async () => {
+  const name = '@temrax/keeper-darwin-arm64';
+  const version = '0.10.1';
+  const integrity = sha512(Buffer.from('packed ' + name));
+  const tarball =
+    'https://registry.npmjs.org/@temrax/keeper-darwin-arm64/-/keeper-darwin-arm64-0.10.1.tgz';
+  const read = async (url: string, method?: 'HEAD') => {
+    if (method === 'HEAD') {
+      assert.equal(url, tarball);
+      return new Response(null);
+    }
+    return Response.json({
+      name,
+      'dist-tags': { latest: version },
+      versions: { [version]: { name, version, dist: { integrity, tarball } } },
+    });
+  };
+  await assert.rejects(
+    reconcile([{ name, version, sha512: integrity }], Infinity, read, async () => {}),
+    { message: 'npm propagation incomplete for ' + name },
+  );
 });
 
 test('comparison refuses an unexpected existing version, publisher, pin or archive', async () => {
@@ -729,21 +942,12 @@ test('an unavailable registry or changed set cannot identify new names', async (
   await assert.rejects(preflight(workspace, '0.9.0', undefined, npm), /unproven publisher/);
 });
 
-test('verification names both hand publications, protects the other 23 and requires setup next time', async () => {
-  const { workspace, npm, completed, check, unproven } = transition();
+test('the two manual names require setup on the following release', async () => {
+  const { workspace, npm, completed, unproven } = transition();
   completed();
-  const report = await check('verify');
-  assert.equal(report.status, 'VERIFIED');
-  assert.deepEqual('manualWithoutProvenance' in report && report.manualWithoutProvenance, darwin);
-  assert.equal('provenanceListed' in report && report.provenanceListed, 23);
-  assert.ok(
-    'rows' in report &&
-      report.rows.every((row) => row.expected === row.downloaded && row.registry === row.expected),
-  );
   const next = workspace.map((p) => ({ ...p, manifest: { ...p.manifest, version: '1.0.0' } }));
   assert.deepEqual((await preflight(next, '0.10.0', undefined, npm)).setup, darwin);
   unproven.add('temrax');
-  assert.equal((await check('verify')).status, 'INCOMPLETE');
   await assert.rejects(preflight(next, '0.10.0', undefined, npm), /unproven publisher/);
 });
 
@@ -889,7 +1093,7 @@ test('a successful repeat retains the original build, proof jobs and waiting dep
   const result = await observe(
     parseCheck(['compare', ...args]),
     { set, notes: '' },
-    { api, archive: () => zip, refs: () => {}, now, npm, installation: () => assert.fail() },
+    { api, archive: () => zip, refs: () => {}, now, npm },
   );
   assert.equal(result.status, 'MATCHED');
   assert.equal(result.finalProof?.recovered, 'windows-install (26)');
@@ -1024,42 +1228,64 @@ test('the push history permits at most one second attempt in the pair', () => {
   assert.throws(() => checkHistory(api, cut), /superseded/);
 });
 
-test('verify allows one recovery across both runs, including the final read', async () => {
-  for (const first of ['candidate', 'waiting'] as const) {
+test('completion still needs the original upload on either recovered tag run', async () => {
+  for (const stage of ['candidate', 'waiting'] as const) {
     const pair = examples();
-    // Distinct original build IDs keep the two real upload receipts independent.
-    pair.rc.jobs[0]!.id = 700;
-    Object.assign(pair.final.run, success);
-    Object.assign(pair.final.jobs.at(-1)!, success);
-    pair.records.set('actions/runs/14/pending_deployments', []);
-    pair.records.set('actions/runs/14/approvals', [
-      { environments: [env], state: 'approved', user: { id: 7 } },
-    ]);
-    repeated(first, 4, 2, pair);
-    const verify = (onInstall = () => {}) =>
+    const repeatedRun = repeated(stage, 4, 2, pair);
+    if (stage === 'candidate') {
+      published(pair);
+    } else {
+      Object.assign(pair.final.run, success);
+      const publish = repeatedRun.second[5]!;
+      Object.assign(publish, success);
+      pair.records.set(
+        'actions/runs/14/attempts/2/jobs',
+        list('jobs', [...repeatedRun.second, { ...publish, id: 707, name: 'registry' }]),
+      );
+      pair.records.set('actions/runs/14/pending_deployments', []);
+      pair.records.set('actions/runs/14/approvals', [
+        { environments: [env], state: 'approved', user: { id: 7 } },
+      ]);
+    }
+    const verify = () =>
       observe(
         parseCheck(['verify', ...args]),
         { set, notes: '' },
-        {
-          api: pair.api,
-          archive: () => zip,
-          refs: () => {},
-          now,
-          npm,
-          installation: () => {
-            onInstall();
-            return 'installed';
-          },
-        },
+        { api: pair.api, archive: () => assert.fail('no second download'), refs: () => {}, now },
       );
     assert.equal((await verify()).status, 'VERIFIED');
-    const other = first === 'candidate' ? 'waiting' : 'candidate';
-    await assert.rejects(
-      verify(() => repeated(other, 4, 2, pair)),
-      /attempt changed/,
-    );
-    await assert.rejects(verify(), /more than one repeated release proof/);
+    pair.records.set(repeatedRun.receipt, 'missing upload');
+    await assert.rejects(verify(), { actual: [], expected: [digest(zip)] });
   }
+});
+
+test('the completion read also bounds attempts across both runs', async () => {
+  const pair = examples();
+  published(pair);
+  const verify = () =>
+    observe(
+      parseCheck(['verify', ...args]),
+      { set, notes: '' },
+      {
+        api: pair.api,
+        archive: () => assert.fail('no second download'),
+        refs: () => {},
+        now,
+      },
+    );
+  assert.equal((await verify()).status, 'VERIFIED');
+  pair.rc.jobs[0]!.conclusion = 'failure';
+  await assert.rejects(verify(), /missing proof/);
+  pair.rc.jobs[0]!.conclusion = 'success';
+  for (const sample of [pair.rc, pair.final]) {
+    sample.run.run_attempt = 2;
+    await assert.rejects(verify(), /attempts\/2/);
+    sample.run.run_attempt = 1;
+  }
+  pair.rc.run.run_attempt = 2;
+  pair.final.run.run_attempt = 2;
+  assert.throws(() => checkHistory(pair.api, cut), /more than one repeated release proof/);
+  await assert.rejects(verify());
 });
 
 // Independent registry examples from the two public placeholder archives.
@@ -1084,7 +1310,7 @@ function placeholder(arch: 'arm64' | 'x64') {
 
 test('only the two known npm placeholders can accompany the first keeper versions', async () => {
   for (const arch of ['arm64', 'x64'] as const) {
-    const { published, check, completed, workspace, manifest, npm } = transition();
+    const { published, check, workspace, manifest, npm } = transition();
     if (arch === 'x64') published.add(darwin[0]!);
     const stub = placeholder(arch);
     const other = placeholder(arch === 'arm64' ? 'x64' : 'arm64');
@@ -1131,17 +1357,5 @@ test('only the two known npm placeholders can accompany the first keeper version
         preflight(workspace, '0.9.0', manifest, bad, 'compare'),
         /unexpected first publication/,
       );
-    completed();
-    const verified = await check('verify', valid);
-    assert.equal(verified.status, 'VERIFIED');
-    assert.deepEqual(
-      'manualWithoutProvenance' in verified && verified.manualWithoutProvenance,
-      darwin,
-    );
-    for (const bad of invalid) {
-      const report = await check('verify', bad);
-      assert.equal(report.status, 'INCOMPLETE');
-      assert.ok('rows' in report && report.rows.find((r) => r.name === stub.name)?.issue);
-    }
   }
 });

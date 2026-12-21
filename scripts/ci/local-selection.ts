@@ -3,6 +3,7 @@ import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_proce
 import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { versionDiff } from '../../packages/verify/src/version-diff.ts';
 import { isContractTestPath, needsGitleaks } from './gate.ts';
 import {
   installedLinks,
@@ -251,7 +252,7 @@ function checkout(env: NodeJS.ProcessEnv) {
     .filter(Boolean);
   const input = entries.map(({ id }) => `${id}\n`).join('');
   const tree = committedTree(entries, gitBytes(env, ['cat-file', '--batch'], input));
-  return { head, changes, tree, plan: localPlan(changes, tree) };
+  return { head, base, changes, tree };
 }
 
 /** Include the commit and its entire tree, without parents, other refs or checkout files. */
@@ -373,7 +374,16 @@ async function main(): Promise<void> {
   const temporary = createScratchFolder();
   try {
     const env = childEnvironment(process.env, temporary);
-    const { head, changes, tree, plan } = checkout(env);
+    const { head, base, changes, tree } = checkout(env);
+    const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    if (
+      changes.includes('packages/cli/package.json') &&
+      (await versionDiff(async (args) => decode.decode(gitBytes(env, args)), base, head))
+    ) {
+      console.log('Version metadata only. The merge group owns the release checks.');
+      return;
+    }
+    const plan = localPlan(changes, tree);
     const { run, left } = planWithTools(
       changes,
       plan.left,

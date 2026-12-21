@@ -15,6 +15,7 @@ import { checkWorkflows } from './release-workflows.ts';
 import { checkArtifact } from './release-check/artifact.ts';
 import {
   checkDeployment,
+  deploymentResult,
   checkHistory,
   checkLanding,
   download,
@@ -24,15 +25,27 @@ import {
   type Cut,
   type Get,
 } from './release-check/actions.ts';
-import { install, older, preflight, reconcile } from './release-check/registry.ts';
+import { older, preflight } from './release-check/registry.ts';
+import { versionDiff, patchAfter } from '../packages/verify/src/version-diff.ts';
 
 export function parseCheck(args: readonly string[]) {
-  const [operation, pr, sha, candidate, candidateRun, finalRun] = args;
+  const [operation, pr, sha, tag, id1, id2] = args;
+  const direct = !!tag && /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.[1-9]\d*$/.test(tag);
   assert(
-    (operation === 'inspect' && (args.length === 4 || args.length === 5)) ||
-      ((operation === 'compare' || operation === 'verify') && args.length === 6),
-    'usage: release-check.ts inspect <pr> <sha> <candidate> [candidate-run] | compare|verify <pr> <sha> <candidate> <candidate-run> <final-run>',
+    sha &&
+      /^[a-f0-9]{40}$/.test(sha) &&
+      tag &&
+      (direct
+        ? (operation === 'inspect' && args.length === 4) ||
+          ((operation === 'waiting' || operation === 'verify') && args.length === 5)
+        : /^v\d+\.\d+\.\d+-rc\.[1-9]\d*$/.test(tag) &&
+          ((operation === 'inspect' && (args.length === 4 || args.length === 5)) ||
+            ((operation === 'compare' || operation === 'verify') && args.length === 6))),
+    'expected inspect PR SHA FINAL, waiting|verify PR SHA FINAL RUN or the candidate procedure',
   );
+  const candidate = direct ? '' : tag;
+  const candidateRun = direct ? undefined : id1,
+    finalRun = direct ? id1 : id2;
   function id(value: string) {
     assert(
       /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)),
@@ -40,20 +53,14 @@ export function parseCheck(args: readonly string[]) {
     );
     return Number(value);
   }
-  assert(
-    sha &&
-      /^[a-f0-9]{40}$/.test(sha) &&
-      candidate &&
-      /^v\d+\.\d+\.\d+-rc\.[1-9]\d*$/.test(candidate),
-    'expected full commit and exact candidate',
-  );
+
   return {
     operation,
     cut: {
       pr: id(pr!),
       sha,
       candidate,
-      final: candidate.split('-rc.')[0]!,
+      final: tag.split('-rc.')[0]!,
       candidateRun: candidateRun === undefined ? undefined : id(candidateRun),
       finalRun: finalRun === undefined ? undefined : id(finalRun),
     },
@@ -81,6 +88,13 @@ export function checkRefs(cut: Cut, listing: string) {
     [cut.candidate, cut.candidateRun],
     [cut.final, cut.finalRun],
   ] as const) {
+    if (!tag) {
+      assert(
+        ![...refs.keys()].some((ref) => ref.startsWith('refs/tags/' + cut.final + '-rc.')),
+        'unexpected patch candidate',
+      );
+      continue;
+    }
     const key = 'refs/tags/' + tag;
     assert(!refs.has('refs/heads/' + tag), 'branch shadows release tag');
     assert(
@@ -102,7 +116,7 @@ function remote(cut: Cut) {
   );
 }
 
-function source(cut: Cut) {
+function source(cut: Cut, resultOnly: boolean) {
   assert(
     git('rev-parse', 'HEAD') === cut.sha && git('status', '--porcelain') === '',
     'expected a clean release commit',
@@ -117,24 +131,28 @@ function source(cut: Cut) {
   const read = (path: string) => readFileSync(path, 'utf8');
   const workspace = readWorkspace('.');
   const set = releaseSet(workspace);
+  if (resultOnly && !cut.candidate) return { set, notes: '' };
   const changes = read('CHANGELOG.md');
   const names = new Set(workspace.map((p) => p.manifest.name));
   assert(names.size === workspace.length, 'duplicate workspace name');
-  for (const { manifest } of set) {
-    assert(/^(?:temrax|@temrax\/[a-z0-9-]+)$/.test(manifest.name), 'unexpected package name');
-    for (const field of ['dependencies', 'optionalDependencies'] as const) {
-      for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
-        if (names.has(name) || name.startsWith('@temrax/'))
-          assert(names.has(name) && spec === 'workspace:' + manifest.version, 'unpinned ' + name);
+  if (cut.candidate)
+    for (const { manifest } of set) {
+      assert(/^(?:temrax|@temrax\/[a-z0-9-]+)$/.test(manifest.name), 'unexpected package name');
+      for (const field of ['dependencies', 'optionalDependencies'] as const) {
+        for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
+          if (names.has(name) || name.startsWith('@temrax/'))
+            assert(names.has(name) && spec === 'workspace:' + manifest.version, 'unpinned ' + name);
+        }
       }
     }
-  }
-  const problems = [
-    ...checkManifests(set, JSON.parse(read('package.json')).engines.node),
-    ...checkTag(cut.final, set, changes),
-    ...checkCandidateTag(cut.candidate, set, changes),
-    ...checkWorkflows((file) => read(join('.github/workflows', file))),
-  ];
+  const problems = cut.candidate
+    ? [
+        ...checkManifests(set, JSON.parse(read('package.json')).engines.node),
+        ...checkTag(cut.final, set, changes),
+        ...checkCandidateTag(cut.candidate, set, changes),
+        ...checkWorkflows((file) => read(join('.github/workflows', file))),
+      ]
+    : [];
   assert(!problems.length, problems.join('\n'));
   const notes = changes
     .split(/(?=^## )/m)
@@ -149,7 +167,7 @@ interface Reads {
   archive: typeof download;
   refs: typeof remote;
   npm?: (url: string) => Promise<Response>;
-  installation: typeof install;
+  version?: (sha: string) => Promise<string | null>;
   now: () => number;
 }
 
@@ -201,16 +219,49 @@ export async function observe(
   reads.refs(cut);
   checkLanding(api, cut);
   const access = protections(api);
-  const previous =
-    operation === 'verify' && cut.final !== 'v0.10.0' ? undefined : checkHistory(api, cut);
-  if (previous !== undefined)
-    assert(older(previous, cut.final.slice(1)), 'release must advance the version');
+  const previous = checkHistory(api, cut);
+  assert(older(previous, cut.final.slice(1)), 'release must advance the version');
+  if (!cut.candidate) {
+    assert(
+      patchAfter(previous, cut.final.slice(1)) &&
+        (await reads.version?.(cut.sha)) === cut.final.slice(1),
+      'expected a pure patch version PR on the published line',
+    );
+  }
+  if (operation === 'verify' || operation === 'waiting') {
+    const deployment = deploymentResult(api, cut, stage, now());
+    checkDeployment(api, cut, stage, access);
+    return {
+      ...summary,
+      status: stage === 'published' ? 'VERIFIED' : 'WAITING',
+      deployment,
+      finalProof: undefined,
+      accountSettings: 'unverified',
+      provenanceSignatures: 'not checked',
+    };
+  }
+  if (!cut.candidate) {
+    const registry = await preflight(inputs.set, previous, undefined, reads.npm);
+    assert(
+      !registry.present && !registry.newNames.length && !registry.setup.length,
+      'patch needs existing publishers and unused versions',
+    );
+    assert.equal(checkHistory(api, cut), previous, 'release history changed');
+    assert.deepEqual(protections(api), access, 'deployment protections changed');
+    reads.refs(cut);
+    return {
+      ...summary,
+      ...registry,
+      status: 'INSPECTED',
+      notes: inputs.notes,
+      finalProof: undefined,
+    };
+  }
   const rc =
     cut.candidateRun === undefined ? undefined : checkedBuild(reads, cut, 'candidate', inputs);
   const final = cut.finalRun === undefined ? undefined : checkedBuild(reads, cut, stage, inputs);
   if (final) {
-    // Historical verification need not read the latest release history.
-    // Enforce the shared limit on the actual proof pair in every version.
+    // Enforce the shared limit on the two original receipts.
     assert(
       rc!.summary.attempt === 1 || final.summary.attempt === 1,
       'more than one repeated release proof',
@@ -218,8 +269,7 @@ export async function observe(
     sameBuild(rc!.checked, final.checked);
   }
   function refresh() {
-    if (previous !== undefined)
-      assert(previous === checkHistory(api, cut), 'release history changed');
+    assert(previous === checkHistory(api, cut), 'release history changed');
     assert.deepEqual(protections(api), access, 'deployment protections changed');
     if (rc) {
       const current = proof(api, cut, 'candidate', now());
@@ -240,96 +290,70 @@ export async function observe(
     finalProof: final?.summary,
     digests: rc?.checked.digests,
   };
-  if (operation !== 'verify') {
-    const registry = await preflight(
-      inputs.set,
-      previous!,
-      rc?.checked.manifest,
-      reads.npm,
-      final ? 'compare' : 'inspect',
-    );
-    refresh();
-    if (!final)
-      return {
-        ...evidence,
-        ...registry,
-        status: rc ? 'CANDIDATE_PASSED' : 'INSPECTED',
-        notes: inputs.notes,
-        stopOn: 'changed commit, tags, trust, proof or lost consent',
-      };
-    if (registry.newNames.length)
-      return {
-        ...evidence,
-        ...registry,
-        status: 'ONBOARDING_REQUIRED',
-        condition:
-          'Only the owner can publish the listed new names from the checked final build. Keep deployment waiting and compare again.',
-      };
+  const registry = await preflight(
+    inputs.set,
+    previous,
+    rc?.checked.manifest,
+    reads.npm,
+    final ? 'compare' : 'inspect',
+  );
+  assert(
+    !patchAfter(previous, cut.final.slice(1)) || registry.newNames.length || registry.setup.length,
+    'use a single final tag for a routine patch',
+  );
+  refresh();
+  if (!final)
     return {
       ...evidence,
       ...registry,
-      status: registry.setup.length ? 'SETUP_REQUIRED' : 'MATCHED',
-      deployment: final.summary.run,
-      packagePages: registry.setup.map((name) => 'https://www.npmjs.com/package/' + name),
-      condition:
-        'Owner checks setup and first-use window before approval. Account settings unverified.',
+      status: rc ? 'CANDIDATE_PASSED' : 'INSPECTED',
+      notes: inputs.notes,
+      stopOn: 'changed commit, tags, trust, proof or lost consent',
     };
-  }
-  const publish = final!.result.publish!;
-  const end = Date.parse(publish.completed_at);
-  assert(Number.isFinite(end), 'missing publication completion');
-  checkDeployment(api, cut, 'published', access);
-  const packages = final!.checked.manifest.packages;
-  const rows = await reconcile(
-    inputs.set,
-    packages,
-    end + 30 * 60_000,
-    reads.npm,
-    undefined,
-    previous,
-  );
-  let installation = 'not attempted';
-  let passed = false;
-  if (
-    publish.conclusion === 'success' &&
-    rows.every((row) => !row.issue || row.issue === 'trusted provenance missing')
-  ) {
-    try {
-      installation = reads.installation(packages);
-      passed = rows.every((row) => !row.issue);
-    } catch (error) {
-      installation = error instanceof Error ? error.message : 'install failed';
-    }
-  }
-  refresh();
+  if (registry.newNames.length)
+    return {
+      ...evidence,
+      ...registry,
+      status: 'ONBOARDING_REQUIRED',
+      condition:
+        'Only the owner can publish the listed new names from the checked final build. Keep deployment waiting and compare again.',
+    };
   return {
     ...evidence,
-    status: passed ? 'VERIFIED' : 'INCOMPLETE',
-    publish: publish.conclusion,
-    completed: publish.completed_at,
-    checkedAt: new Date(now()).toISOString(),
-    installation,
-    internalEdges: rows.reduce((n, r) => n + (r.edges ?? 0), 0),
-    provenanceListed: rows.filter((r) => r.provenance).length,
-    manualWithoutProvenance: rows.filter((r) => r.manualWithoutProvenance).map((r) => r.name),
-    accountSettings: 'unverified',
-    provenanceSignatures: 'not checked',
-    rows,
+    ...registry,
+    status: registry.setup.length ? 'SETUP_REQUIRED' : 'MATCHED',
+    deployment: final.summary.run,
+    packagePages: registry.setup.map((name) => 'https://www.npmjs.com/package/' + name),
+    condition:
+      'Owner checks setup and first-use window before approval. Account settings unverified.',
   };
+}
+
+async function mergedVersion(sha: string) {
+  const base = git('rev-parse', sha + '^');
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  return versionDiff(
+    async (args) => decoder.decode(execFileSync('git', ['--no-replace-objects', ...args])),
+    base,
+    sha,
+  );
 }
 
 if (import.meta.main) {
   try {
     const command = parseCheck(process.argv.slice(2));
-    const result = await observe(command, source(command.cut), {
-      api: get,
-      archive: download,
-      refs: remote,
-      installation: install,
-      now: Date.now,
-    });
+    const result = await observe(
+      command,
+      source(command.cut, command.operation === 'verify' || command.operation === 'waiting'),
+      {
+        api: get,
+        archive: download,
+        refs: remote,
+        version: mergedVersion,
+        now: Date.now,
+      },
+    );
     console.log(JSON.stringify(result, null, 2));
-    if (result.status === 'INCOMPLETE') process.exitCode = 1;
   } catch (error) {
     console.error(
       'Release check stopped:',

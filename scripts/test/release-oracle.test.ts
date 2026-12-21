@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  checkWorkflows,
   checkCandidateWorkflow,
   checkReleaseWorkflow,
   sharedJobProblems,
@@ -861,6 +862,30 @@ interface MutationRow {
   readonly accepted: boolean;
 }
 
+test('the final workflow must deny publication for every missing proof or missing protection', () => {
+  const ci = readFileSync(join(repositoryRoot, '.github/workflows/ci.yml'), 'utf8');
+  const check = (file: string) =>
+    checkWorkflows((name) =>
+      name === 'release.yml' ? file : name === 'release-candidate.yml' ? candidateYml : ci,
+    );
+  assert.deepEqual(check(releaseYml), []);
+  const needs = '    needs: [build, suite, windows-install]';
+  for (const [before, after] of [
+    [needs, '    needs: [suite, windows-install]'],
+    [needs, '    needs: [build, windows-install]'],
+    [needs, '    needs: [build, suite]'],
+    [needs, '    if: always()\n' + needs],
+    ['    environment: npm-release', '    environment: preview'],
+    ['    environment: npm-release', ''],
+    ['  suite:\n', '  suite:\n    continue-on-error: true\n'],
+    ['    needs: [build, publish]', '    needs: [build]'],
+  ] as const) {
+    const bad = mutate(releaseYml, before, after);
+    assert.ok(checkReleaseWorkflow(bad).length, after);
+    assert.ok(check(bad).length, after);
+  }
+});
+
 const BUILD_HEAD =
   '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n    outputs:\n';
 
@@ -915,8 +940,8 @@ const releaseRows: readonly MutationRow[] = [
   },
   {
     why: 'a secret is referenced',
-    from: '      - name: Check the workflows\n        run: node scripts/release.ts check-workflows\n',
-    to: '      - name: Check the workflows\n        env:\n          TOKEN: ${{ secrets.INVENTED_TOKEN }}\n        run: node scripts/release.ts check-workflows\n',
+    from: '      - name: Verify the checked-out commit\n        shell: bash\n',
+    to: '      - name: Verify the checked-out commit\n        env:\n          TOKEN: ${{ secrets.INVENTED_TOKEN }}\n        shell: bash\n',
     accepted: false,
   },
   {
@@ -993,8 +1018,8 @@ const candidateWorkflowRows: readonly MutationRow[] = [
     accepted: false,
   },
   {
-    why: 'the draft condition of build removed',
-    from: "    if: github.event_name == 'push' || !github.event.pull_request.draft\n",
+    why: 'the draft condition of scope removed',
+    from: "    if: github.event_name == 'pull_request' && !github.event.pull_request.draft\n",
     to: '',
     accepted: false,
   },
@@ -1042,8 +1067,8 @@ const candidateWorkflowRows: readonly MutationRow[] = [
   },
   {
     why: 'a comment line added',
-    from: 'jobs:\n  build:\n',
-    to: 'jobs:\n  # An invented note for readers.\n  build:\n',
+    from: 'jobs:\n  scope:\n',
+    to: 'jobs:\n  # An invented note for readers.\n  scope:\n',
     accepted: true,
   },
 ];
