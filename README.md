@@ -91,8 +91,10 @@ The [release evidence][environments] distinguishes process supervision from a co
 
 macOS needs a logged-in desktop and two undocumented kernel interfaces. The
 hosted process checks used administrator accounts with system integrity
-protection disabled. The keeper had no quarantine attribute. **Open:** a full
-delivery under a standard account with protection enabled.
+protection disabled. The keeper had no quarantine attribute. A
+[hosted delivery][installs] merged a pull request on macOS 26 and on macOS 27
+under the same kind of account. The run on a private Mac with a standard account and
+protection enabled is still open.
 
 ### Review channels
 

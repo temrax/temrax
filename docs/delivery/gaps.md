@@ -5,14 +5,16 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 ## Qualification
 
-- **Fresh installation.** The [installation runs](guarantees.md#installation-runs)
-  cover two desktop apps on Windows 11 and one command-line client on WSL2, on
-  earlier releases. **Open:** the macOS 26 run with a standard account. The
-  Windows runs used an existing account and measure an upgrade. No installation
-  run used native Linux or a command-line client on Windows. Cost per verified
-  delivery was not recorded. For other hosts, record the same measures and
-  compare the delivered result with the original order. Right after a release,
-  npm may not yet serve every package. Retry after a few minutes.
+- **Fresh installation.** The [installation
+  runs](guarantees.md#installation-runs) cover two desktop apps on Windows 11
+  and one command-line client on WSL2, on earlier releases, and one scripted
+  delivery on hosted macOS runners. The run on a private Mac with a standard
+  account is still open. The Windows runs used an existing account and measure
+  an upgrade. No installation run used native Linux or a command-line client on
+  Windows. Cost per verified delivery was not recorded. For other hosts, record
+  the same measures and compare the delivered result with the original order.
+  Right after a release, npm may not yet serve every package. Retry after a few
+  minutes.
 - **Client prompts.** Answering a client's prompts counts as user time. The
   Antigravity CLI asks before a push, before marking a pull request ready and
   before running Temrax, and documents no project file that allows only those
@@ -36,12 +38,14 @@ Read these limits alongside the [guarantees](guarantees.md). The
   process checks there. Nobody has observed whether macOS shows a background
   notice for supervised jobs. Version 1 does not wait for either; both are to be
   closed after it. A client app started from the Dock may not see the shell's
-  `PATH` and so not find `node` or `gh`. This is untested. The
-  [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024)
-  counts as the macOS 15 measurement. It used administrator accounts with system
-  integrity protection disabled. The two kernel interfaces are undocumented.
-  Supervision needs the user's desktop sign-in. Headless use and a remote shell
-  without a desktop sign-in are refused.
+  `PATH` and so not find `node` or `gh`. This is untested. The hosted delivery
+  used no agent, so a client's sandbox and approvals on macOS are unobserved.
+  The [hosted product
+  run](https://github.com/temrax/temrax/actions/runs/50499293024) counts as the
+  macOS 15 measurement. It used administrator accounts with system integrity
+  protection disabled. The two kernel interfaces are undocumented. Supervision
+  needs the user's desktop sign-in. Headless use and a remote shell without a
+  desktop sign-in are refused.
 - **Managed Macs.** No run on a managed Mac exists. For the open private-Mac run,
   record at the start device enrollment and configuration payload names only.
   If a profile controls Login Items, Gatekeeper or notifications, label the background-notice result **managed Mac only**.
@@ -77,9 +81,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no
   project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
-- **Turning review on.** Setup does not turn it on. The one run on the user path
-  used a Windows host that already had its personal-host mark and a qualified
-  reviewer client. A first-time setup is untested.
+- **Turning review on.** Setup does not turn it on; [these
+  steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
+  user path used a Windows host that already had its personal-host mark and a
+  qualified reviewer client. A first-time setup is untested.
 
 ## Verification and local trust
 
@@ -140,6 +145,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - An unknown command reports `unknown_command` and points to `temrax --help`.
   The message does not name the word it did not recognize.
+- `init` and `deliver` look for GitHub CLI only in its default Windows folder
+  and, elsewhere, in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+  Another installation, such as one from MacPorts, is refused as `missing_gh`.
 - `temrax review status` needs the checkout, pull request number, repository name
   and role. In a GitHub checkout it also needs `--vcs github` and the absolute
   path of `gh`. Without `--profile` it does not check the reviewer's family.

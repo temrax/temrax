@@ -86,15 +86,15 @@ defines the required evidence. The [qualification gaps](gaps.md#qualification) r
 | Windows x64 | [Job Object](windows-job-containment.md), kill on last handle close | Windows 11 and Server 2025 process evidence and a packaged [install check](releasing.md#windows-install-proof). Two [installation runs](#installation-runs) passed with Smart App Control on. Local application control policy matters. |
 | Linux x64 and arm64 | [Subreaper](posix-job-containment.md), static packaged keeper | x64 process evidence in CI. Native arm64 and container qualification remain open. Helper loss leaves the end unconfirmed. |
 | WSL2 x64 | Linux mechanism with Windows interop disabled | Recorded supervision, a [launcher probe](router-evidence.md) and two [installation runs](#installation-runs). This cannot qualify native Linux. |
-| macOS | One launchd job per coalition in a logged-in desktop | [Hosted proof](macos-process-proof.md) on macOS 26 and a [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024) on macOS 26 and 15, both with administrator accounts and system integrity protection off. The hosted run counts as the macOS 15 measurement. Version 1 supports macOS on this hosted evidence. The run on a private Mac with a standard account and system integrity protection on is still open. Apple Silicon is the target and Intel is best effort. Neither is qualified. |
+| macOS | One launchd job per coalition in a logged-in desktop | [Hosted proof](macos-process-proof.md) on macOS 26, a [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024) on macOS 26 and 15 and a [hosted delivery](#installation-runs) on macOS 26 and 27, all with administrator accounts and system integrity protection off. The product run counts as the macOS 15 measurement. Version 1 supports macOS on this hosted evidence. The run on a private Mac with a standard account and system integrity protection on is still open. Apple Silicon is the target and Intel is best effort. Neither is qualified. |
 
 ## Installation runs
 
 Each run installed a published release from npm into an existing GitHub project
 on its unprotected `main`. The project held a small Node or Python fixture with
-one failing behavior. The user ran `npx temrax init`, opened the project in the
-client and gave it one task: commit the setup, fix the bug, add a test and
-deliver the change.
+one failing behavior. In the four runs with a user, the user ran
+`npx temrax init`, opened the project in the client and gave it one task: commit
+the setup, fix the bug, add a test and deliver the change.
 
 The targets were at most three typed commands, under five minutes of user time
 and a first green merge within 30 minutes. A run also fails if the agent gets
@@ -111,13 +111,12 @@ the first Temrax command to GitHub's merge time.
 | Windows 11 x64, Smart App Control on | Codex, desktop app | 0.10.4 | 2 | 4 min 30 s | 4 min 29 s | 25 s | 9 | Passed |
 | WSL2 x64, interop disabled | Antigravity CLI | 0.10.1 | 3 | 6 min 38 s | 15 min 21 s | 2 min 40 s | 8 | Failed: user time |
 | WSL2 x64, interop disabled, Python | Antigravity CLI | 0.10.1 | 3 | 1 min 51 s | 9 min 8 s | 1 min 55 s | 4 | Passed |
-| macOS 26, Apple Silicon, standard account, system integrity protection on | Codex CLI | **Open** | **Open** | **Open** | **Open** | **Open** | **Open** | **Open** |
+| macOS 26.7 and 27.0, Apple Silicon, hosted runners | None: a script | 0.10.6 | Not measured | Not measured | 31 s and 22 s | Not measured | Not measured | Merged |
 
-In every run so far the user copied no value and added no flag, the merged commit
-was the commit Temrax had verified, and no agent worked around a Temrax refusal.
-Without the macOS run, the medians are 6 min 48 s to the first green merge,
-3 min 17 s of user time and 1 min 15 s from ready to merge. **Open:** the
-medians with the macOS run.
+In every run the merged commit was the commit Temrax had verified. In the four
+runs with a user, the user copied no value and added no flag, and no agent worked
+around a Temrax refusal. Their medians are 6 min 48 s to the first green merge,
+3 min 17 s of user time and 1 min 15 s from ready to merge.
 
 - The Windows runs used an existing account with earlier Temrax state, a
   signed-in GitHub CLI and the user's own client settings. They measure an
@@ -125,8 +124,13 @@ medians with the macOS run.
 - Interventions include answers to [client prompts](gaps.md#qualification).
 - The Python run reused the first WSL2 environment. It skipped the npm prompt and
   the client's first-start screens, which had taken 30 s.
-- **Open:** how the macOS run reached the Mac, its device management and any
-  limit that follows from it.
+- The macOS runners are virtual machines with an administrator account and
+  system integrity protection off. No user or client took part: a script made the
+  change, the pull request was opened from another computer and `npx --yes`
+  skipped npm's question. Setup and delivery worked, and no target was measured.
+  The merge times run from `init` and include the wait for the pull request. The
+  run on a private Mac with a standard account and system integrity protection on
+  is still open.
 - Earlier releases failed these runs on Vitest 5 listings, reports inside the
   checkout, a shared temporary folder on Windows, Git's line ending conversion on
   Windows and a missing `--version`. The [release notes](../../CHANGELOG.md)
@@ -139,8 +143,8 @@ medians with the macOS run.
   Delivery without a verdict and a reviewer of the author's family were both
   refused. The user had to reply once, because the review hit the 60 s job limit
   and missed the answer format. `temrax review run` now adds the format and the
-  default limit is 30 minutes. The [CLI manual](../../packages/cli/README.md)
-  describes how to turn review on.
+  default limit is 30 minutes. [Turn on review](../../packages/cli/README.md#turn-on-review)
+  describes the steps.
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified
