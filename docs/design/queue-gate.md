@@ -40,9 +40,21 @@ stand in for the required run.
 
 ## The pull request stage
 
-On a ready head G checks the target branch, source from main and static validity of
-the proposed successor. P and V skip. For admission the latest matching run needs a
-successful G, with all other jobs successful or skipped. A skipped draft gives no pass.
+The independent [PR scope job](../../scripts/queue-gate/pr.ts) runs on opening,
+reopening, marking ready and each push, including drafts. It checks out the
+workflow source from main. It reads the proposed merge only as Git data, binds
+both parents and compares it with its first parent with rename detection off.
+The second parent must be the event head. The first must be reachable
+from main and equal to or descended from the reported base. This lets
+GitHub refresh a merge before it updates the reported base. The actual
+first parent supplies the review rules. The workflow supplies the enforcing paths.
+The same classifier as local planning and the queue rejects mixed changes.
+Unreadable inputs fail the job. This comparison starts no suite, build or review.
+
+On a ready head G also checks the target branch, source from main and static
+validity of the proposed successor. P and V skip. A failed scope job blocks the
+required run even if G succeeds. On a draft G skips, so a scope result alone
+cannot admit the head. The queue judges its actual group independently.
 
 The [static check](../../scripts/queue-gate/v5/would-run.ts) reads the proposed files as
 Git objects. It checks both triggers, jobs, dependencies, action commits, the launcher

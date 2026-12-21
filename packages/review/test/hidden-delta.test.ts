@@ -83,6 +83,25 @@ for (const [name, addedPath, label] of [
     assert.ok(
       views.second.omissions.some((entry) => entry.item === label && entry.reason === 'redacted'),
     );
+    const authorized = planRound({
+      newest: null,
+      view: views.second,
+      rounds: 2,
+      shortCheck: false,
+      authorized: true,
+      budget: {
+        units: 3,
+        history: ['first', 'second'],
+        links: [],
+        delta: [label.slice('candidate:'.length)],
+      },
+    });
+    if (authorized.status !== 'review') throw new Error('expected the authorized delta');
+    assert.deepEqual(authorized.scope, [label]);
+    assert.throws(
+      () => bind(views.second, authorized),
+      (error: unknown) => error instanceof RouterRefusal && error.code === 'view_incomplete',
+    );
     const plan = secondPlan(views.second, ['src/a.ts', addedPath]);
     if (plan.status !== 'review') throw new Error('expected a review round');
     assert.equal(plan.round, 2);

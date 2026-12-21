@@ -71,9 +71,9 @@ export interface VerdictsRead {
 export type VerdictRead = VerdictsRead | VerdictRefused<VerdictReadRefusalCode>;
 
 /** What a finished QA or role job is bound to: the verdict's input and the job's operation. */
-export interface RoleResultInput extends Omit<VerdictInput, 'content'> {
-  readonly operation: 'qa' | 'role';
-}
+export type RoleResultInput =
+  | (VerdictInput & { readonly operation: 'role' })
+  | (Omit<VerdictInput, 'content'> & { readonly operation: 'qa' });
 
 export interface RoleResultWritten {
   readonly status: 'written';

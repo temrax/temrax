@@ -32,7 +32,7 @@ export function contentKey(
   return { ...content, profile };
 }
 
-function changedUnits(before: readonly ReviewUnit[], after: readonly ReviewUnit[]) {
+export function changedUnits(before: readonly ReviewUnit[], after: readonly ReviewUnit[]) {
   const prior = new Map(before.map((unit) => [unit.path, unit]));
   const changes = new Set<string>();
   for (const unit of after) {

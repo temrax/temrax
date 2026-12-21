@@ -358,14 +358,31 @@ a path of that pair's view since the merge base, no record of the pair could cou
 both subcommands exit 3 with `base_moved_in_view` before any job: merge the base branch first.
 `status` names the reviewed pair's base as `reviewBase`.
 
-Both subcommands read the role's records on the pull request (verdicts for `review`, role results
+The commands read the role's records on the pull request (verdicts for `review`, role results
 for `role`) and plan the round:
 
 - no record: round 1, which requires every changed item of the view;
 - the newest record is effective for the pull request now: no job runs, and that record answers;
 - the newest verdict has a changed content key or the role result is stale: round n + 1 by the same role, which requires the delta's view items and, unless it is the
   last round under `review.shortCheck`, every changed item;
-- a round above `review.rounds`: `rounds_exhausted`, without a job.
+- a change above the budget gives `rounds_exhausted` before dispatch.
+
+The number on the report is the sequence for that role and operation in this pull request.
+The first assessment costs one unit of `review.rounds`. Each change to the judged entries
+costs another unit, including a return to an earlier state. Empty commits and dependency-only
+refreshes cost none. A replacement pull request keeps the history through a shared judged
+path with the same base entry under the same order. It needs its own assessment, even for
+unchanged content. The limit does not prevent that assessment.
+
+After `rounds_exhausted`, a listed approver can run `temrax review authorize` with the same
+target and role options as `status`. Read the proposed delta and confirm at the terminal. In
+team mode the acting personal account must be listed. In single-user mode type your listed
+account. An empty response cancels. A successful confirmation records one permission in
+`refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
+Use `review run` with the same inputs for the additional check. The first claim spends the
+permission before dispatch, including if the job fails. A changed delta, a new history or
+a second use stays blocked. Only one exception is available across linked pull requests.
+`status` never spends it.
 
 `status` writes the plan, the role's records and the newest record's answer, and runs no job.
 

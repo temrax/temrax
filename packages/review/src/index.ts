@@ -5,7 +5,13 @@ export { checkUsedProfile } from './used-profile.ts';
 export { eligibleUse } from './use.ts';
 export type { IneligibleCause, RecordedUse, UseEligibility } from './use.ts';
 export { MAX_AUTHORS } from './input.ts';
-export { readRoleResults, readVerdicts, writeRoleResult, writeVerdict } from './verdict.ts';
+export {
+  recordsForPull,
+  readRoleResults,
+  readVerdicts,
+  writeRoleResult,
+  writeVerdict,
+} from './verdict.ts';
 export { verdictValidity } from './validity.ts';
 export { domainAnswer, readProfileStanding, recordReasons, verdictOutcome } from './outcome.ts';
 export type {
@@ -14,6 +20,8 @@ export type {
   ReadProfileStanding,
   VerdictOutcome,
 } from './outcome.ts';
+export { roundBudget } from './budget.ts';
+export type { RoundWork, RoundBudget } from './budget.ts';
 export { planRound, scopeBlock, scopedPrompt } from './round.ts';
 export type { NewestRecord, RoundInput, RoundPlan } from './round.ts';
 export { LOCALES, recordDisclosures, renderReport } from './report.ts';

@@ -107,7 +107,15 @@ export type Verdict = ReviewRecordBase &
     readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
   };
 /** The result of a QA or role job, with the domain state the router read (REQ-REVIEW-013). */
-export type RoleResult = EarlierAttestation &
+export type RoleResult = (
+  | EarlierAttestation
+  | {
+      readonly schemaVersion: 4;
+      readonly team: { readonly account: string } | null;
+      readonly contentKey: ReviewContentKey;
+      readonly operation: 'role';
+    }
+) &
   ReviewRecordBase & {
     readonly kind: 'role-result';
     readonly operation: 'qa' | 'role';
@@ -229,4 +237,23 @@ export class GovernanceRecordRefusal extends Error {
     this.name = 'GovernanceRecordRefusal';
     this.code = code;
   }
+}
+
+// Local spending permission, never an input to the publication gate.
+export interface RoundGrant {
+  readonly schemaVersion: 1;
+  readonly kind: 'review-round-grant';
+  readonly repository: string;
+  readonly role: string;
+  readonly operation: 'review' | 'role';
+  readonly order: string;
+  /** Hashed PR and path anchors, including those of earlier linked work. */
+  readonly links: readonly string[];
+  /** Digest of the exact history, change, delta and budget presented for approval. */
+  readonly subject: string;
+  readonly account: string;
+  readonly provenance: 'interactive-text-rule' | 'interactive-vcs-account';
+  readonly authorizedAt: string;
+  /** A claim repeats the permission and names its digest. */
+  readonly claim: string | null;
 }

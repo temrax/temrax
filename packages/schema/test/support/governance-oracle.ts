@@ -206,7 +206,7 @@ function integerWithin(token: string, minimum: bigint, maximum: bigint): boolean
   return signed >= minimum && signed <= maximum;
 }
 
-/** Only verdicts have a content-key version. */
+/** Verdicts and role reports have a keyed version. QA stays on the previous versions. */
 function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome | 1 | 2 | 3 | 4 {
   if (root.type !== 'object') return 'invalid_document';
   const version = root.members.get('schemaVersion');
@@ -217,7 +217,7 @@ function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome |
   if (value.magnitude === 1n) return 1;
   const review = kind === 'verdict' || kind === 'role-result';
   if (value.magnitude === 2n && (review || kind === 'acceptance')) return 2;
-  if (value.magnitude === 4n && kind === 'verdict') return 4;
+  if (value.magnitude === 4n && review) return 4;
   return value.magnitude === 3n && review ? 3 : 'unsupported_version';
 }
 
@@ -437,8 +437,9 @@ function shapesFor(version: 1 | 2 | 3 | 4): ReadonlyMap<string, Shape> {
         schemaVersion: anyValue,
         kind: oneOf('role-result'),
         ...reviewParts,
-        team,
-        operation: oneOf('qa', 'role'),
+        ...(version === 4 ? { contentKey: v4Fields.contentKey } : {}),
+        team: version === 4 ? either(nullValue, team) : team,
+        operation: version === 4 ? oneOf('role') : oneOf('qa', 'role'),
         state: oneOf('finished', 'owner_needed', 'blocked'),
       }),
     ],

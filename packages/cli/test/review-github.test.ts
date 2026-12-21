@@ -862,44 +862,48 @@ test('a refresh sends only visible PR paths and assigns QA only to authored chan
 });
 
 for (const team of [false, true])
-  test('role result keeps its account version in team mode: ' + team, async (t) => {
-    const p = onPlatform(
-      t,
-      team
-        ? {
-            ...CONFIG,
-            ...teamProject,
-            mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
-          }
-        : CONFIG,
-    );
-    p.api.answer = 'finished\nChecks completed.';
-    const login = 'Example-Developer';
-    const host: Host = {
-      ...p.host,
-      github: (gh) => ({
-        run: async (args, input, limit) =>
-          args.some((field) => field.includes('viewer'))
-            ? { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) }
-            : p.host.github!(gh).run(args, input, limit),
-      }),
-    };
-    const args = p.args('run', [
-      '--operation',
-      'role',
-      ...(team ? ['--ci', 'github-actions'] : []),
-    ]);
-    assert.equal(await run(args, host), EXIT.passed, JSON.stringify(p.last()));
-    const stored = await gitGovernanceStore(
-      { repository: p.world.repository, git: gitPath() },
-      'role-result',
-    ).list();
-    assert.equal(stored.length, 1);
-    const result = stored[0]!.record;
-    assert.equal(result.operation, 'role');
-    assert.equal(result.schemaVersion, team ? 3 : 1);
-    assert.deepEqual(result.team, team ? { account: login } : null);
-  });
+  test(
+    'role result stores charged entries and retains the acting account, team: ' + team,
+    async (t) => {
+      const p = onPlatform(
+        t,
+        team
+          ? {
+              ...CONFIG,
+              ...teamProject,
+              mergeGovernance: { ...CONFIG.mergeGovernance, ...teamProject.mergeGovernance },
+            }
+          : CONFIG,
+      );
+      p.api.answer = 'finished\nChecks completed.';
+      const login = 'Example-Developer';
+      const host: Host = {
+        ...p.host,
+        github: (gh) => ({
+          run: async (args, input, limit) =>
+            args.some((field) => field.includes('viewer'))
+              ? { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { viewer: { login } } })) }
+              : p.host.github!(gh).run(args, input, limit),
+        }),
+      };
+      const args = p.args('run', [
+        '--operation',
+        'role',
+        ...(team ? ['--ci', 'github-actions'] : []),
+      ]);
+      assert.equal(await run(args, host), EXIT.passed, JSON.stringify(p.last()));
+      const stored = await gitGovernanceStore(
+        { repository: p.world.repository, git: gitPath() },
+        'role-result',
+      ).list();
+      assert.equal(stored.length, 1);
+      const result = stored[0]!.record;
+      assert.equal(result.operation, 'role');
+      assert.equal(result.schemaVersion, 4);
+      assert.ok(result.contentKey.judged.length > 0);
+      assert.deepEqual(result.team, team ? { account: login } : null);
+    },
+  );
 test('after an empty commit a third family is eligible and the reviewer family is not', async (t) => {
   const { p, check, calls } = selection(t);
   assert.equal(await check('run', 'high', [author]), EXIT.passed);
