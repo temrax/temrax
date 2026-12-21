@@ -10,7 +10,7 @@ Temrax is still before 1.0. The [acceptance standard](docs/architecture/adr/0015
 
 ## Installation
 
-These instructions use [Temrax 0.10.4][release]. For an earlier installation,
+These instructions use [Temrax 0.10.5][release]. For an earlier installation,
 follow the instructions for [0.10.3](https://github.com/temrax/temrax/blob/v0.10.3/README.md#installation),
 [0.10.2](https://github.com/temrax/temrax/blob/v0.10.2/README.md#installation),
 [0.10.1](https://github.com/temrax/temrax/blob/v0.10.1/README.md#installation),
@@ -27,7 +27,7 @@ This example uses Vitest, an npm version 3 lockfile and an unprotected default
 branch you can update. Run
 
 ```sh
-npx temrax@0.10.4 init
+npx temrax@0.10.5 init
 ```
 
 Check the package name and version at the npm prompt. Setup detects the stack
@@ -42,7 +42,7 @@ check fails, run [doctor][doctor]. Temrax checks the launcher in a private
 work folder under `~/.temrax/state/tmp`. If the check reports other accounts
 can write there, inspect the folder permissions before retrying.
 
-For help without starting a delivery, use `npx temrax@0.10.4 deliver --help`.
+For help without starting a delivery, use `npx temrax@0.10.5 deliver --help`.
 
 Open the project in your client and give it a task such as
 “Check the setup and push those files to main. Then fix the empty-cart total,
@@ -51,7 +51,7 @@ test it and deliver the change. Stop if a check refuses the delivery.”
 The agent installs locked dependencies in a clean checkout, obtains any required
 reviews and runs [`temrax deliver`](packages/cli/README.md#temrax-deliver)
 from a trusted installation outside the project. It can use
-`npx temrax@0.10.4 deliver` when the project has no local copy.
+`npx temrax@0.10.5 deliver` when the project has no local copy.
 Temrax finds the ready pull request, verifies the pushed commit and passes the
 result to the gate. A moved base requires a fresh check. On `update_unconfirmed`,
 inspect GitHub before writing again.
@@ -76,7 +76,7 @@ and [the CLI manual][cli] for team delivery and diagnostics.
 
 The [release evidence][environments] distinguishes process supervision from a complete installation. Check the [remaining gaps][gaps] before choosing a host.
 
-| Runtime or platform                               | Evidence available for 0.10.4                                                                                                                                                |
+| Runtime or platform                               | Evidence available for 0.10.5                                                                                                                                                |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Node.js](packages/cli/package.json)              | [24.x from 24.12.0 and 26.x][environments]                                                                                                                                   |
 | Windows x64                                       | Supervision on Windows 11 and Server 2025. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full qualification open][gaps].          |
@@ -132,7 +132,7 @@ Single-user deliveries take their scope from the repository and their order from
 | Component                                     | What the evidence shows                                                                                                                                                                                                      |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                 |
-| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.10.4](CHANGELOG.md#packages). |
+| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.10.5](CHANGELOG.md#packages). |
 | Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                  |
 | Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                             |
 
@@ -153,7 +153,7 @@ The [product requirements](docs/requirements/prod.md) exclude these guarantees f
 - Compliance with rules expressed only in text
 - Superiority over other methods
 
-[release]: CHANGELOG.md#0104
+[release]: CHANGELOG.md#0105
 [environments]: CHANGELOG.md#qualified-environments
 [gaps]: CHANGELOG.md#gaps
 [cli]: packages/cli/README.md
