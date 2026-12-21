@@ -117,28 +117,31 @@ the pin gives `view_changed`. Each pending pull request needs one fresh review.
 
 ## Validity
 
-`verdictValidity(verdict, current)` is pure. `current` holds:
+A version 4 verdict records the original pair for audit. To decide whether it counts,
+review and gate use the same content comparison. The gate reads the current base and proposed
+merge, under the release for the actual provider. It derives the role's changed paths from
+the base configuration. Repository and risk assignments cover the entire change. A path
+assignment covers its own paths, including tests and docs where selected.
 
-- `head` and `base`: the pull request's head and base now;
-- `view`: `{ sha256, paths }` of the router's view of the verdict's own pair (`binding.base`,
-  `binding.head`), built again under the release rules in force now. The view of the current pair
-  would not do: a view hash covers its base commit, so it changes with every base move;
-- `baseChanges` and `headChanges`: the sorted paths whose entries differ between `binding.base` and
-  `base`, and between `binding.head` and `head` (`changedPaths` of `verify` gives them).
+The router fingerprints each side of a unit as SHA-256 of the UTF-8 JSON array of path,
+Git mode and object ID. An absent side is null. Withheld entries participate without putting
+their object IDs into the released view. Direct imports on either side include relative file
+references and workspace entry points. An unresolved workspace export binds the package
+source. Neighbours, incidental root context and transitive imports do not by themselves
+require another review. During a disjoint refresh, unchanged imports come from the base.
 
-A verdict is stale for each of these reasons, in this order, each with its delta:
+The key includes those sorted lists, the release rule digest, the canonical contract head
+digest excluding the package label, and the actual reviewer profile (ID, provider, family,
+model and effort). A change in any component makes the verdict stale. The delta names the
+affected paths for the same role. An empty commit, a replay and a merge of unrelated base
+changes keep the same original record. The repository and pull request must still match.
+The highest round decides even after a revert.
 
-- `head_changed`: `head` differs from `binding.head`; the delta is `headChanges`.
-- `view_changed` applies when the rebuilt hash or sorted path list differs from `binding.view`.
-  The delta is the symmetric difference of the two path lists, or every path of the current view
-  when the lists are equal.
-- `base_moved_in_view`: `base` differs from `binding.base` and `baseChanges` meets
-  `binding.view.paths`; the delta is that intersection. A base move outside the view, such as a
-  change to a withheld item or a file the move adds, keeps the verdict effective.
-
-The answer is `{ status: 'effective' }` or `{ status: 'stale', reasons, delta: { role, paths } }`, with
-`paths` the sorted union of the deltas: the same role reviews those paths on the new pair. Its round
-and scope are the review command's.
+For versions 1 to 3, first rebuild the original pair and authenticate the full recorded
+manifest and paths under the current release rules. Project that pair under the same order
+and role as the current pair. A different historical view is stale. Missing inputs give
+unknown validity and block credit. Version 4 needs only its stored key and the current
+projection. Role results keep their existing pair and view checks.
 
 ## Trust boundaries
 

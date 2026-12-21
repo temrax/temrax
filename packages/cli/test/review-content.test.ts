@@ -240,6 +240,65 @@ test('the gate rebuilds the order and checks declarations and unreadable inputs'
       authors: [...v.binding.authors, { kind: 'co-author', family, model }],
     },
   });
+  assert.equal(await run(p.args('status'), p.host), EXIT.refused);
+  assert.equal(p.api.requests, 1);
   const conflict = await decide(p);
   assert.ok(conflict.reasons.some((r) => r.record === digest && r.code === 'family_ineligible'));
+});
+
+test('identical trees in another pull request or repository carry no credit', async (t) => {
+  const { p } = await review(t);
+  const merged = await mergeCommit(
+    { git: gitPath(), repository: p.world.repository },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  for (const [repository, pullRequest] of [
+    ['example-org/second', PULL],
+    [NAME, PULL + 1],
+  ] as const) {
+    const result = await decide(p, {
+      subject: { repository, pullRequest, base: p.tip, head: p.head, merge: merged.commit },
+    });
+    assert.deepEqual(result.inputs.verdicts, []);
+    assert.ok(
+      result.reasons.some((reason) => reason.code === 'assignment_missing'),
+      JSON.stringify(result.reasons),
+    );
+  }
+});
+
+test('a legacy verdict needs its original pair as well as matching current content', async (t) => {
+  const { p, read } = await review(t);
+  const recorded = p.verdicts()[0]!;
+  assert.equal(recorded.schemaVersion, 4);
+  const { toolRevision: _version, contentKey: _key, ...old } = recorded;
+  const store = gitGovernanceStore({ repository: p.world.repository, git: gitPath() }, 'verdict');
+  const legacy = (round: number, head: string) =>
+    store.add({
+      ...old,
+      schemaVersion: 1,
+      team: null,
+      binding: { ...old.binding, head, assignment: { ...old.binding.assignment, round } },
+    });
+  const original = await legacy(2, p.head);
+  p.head = read(...author, 'commit-tree', p.head + '^{tree}', '-p', p.head, '-m', 'same files');
+  const counted = await decide(p);
+  assert.deepEqual(counted.inputs.verdicts, [original.digest], JSON.stringify(counted.reasons));
+  const thin = await decide(p, { viewOf: async () => old.binding.view });
+  assert.deepEqual(thin.inputs.verdicts, []);
+  assert.ok(
+    thin.reasons.some((r) => r.record === original.digest && r.code === 'validity_unknown'),
+  );
+  p.head = p.commitOn(p.head, { [source]: 'export const x=7;' });
+  const stale = await decide(p);
+  assert.deepEqual(stale.inputs.verdicts, []);
+  assert.ok(stale.reasons.some((r) => r.record === original.digest && r.code === 'record_stale'));
+  const missing = await legacy(3, 'e'.repeat(p.head.length));
+  const unavailable = await decide(p);
+  assert.deepEqual(unavailable.inputs.verdicts, []);
+  assert.ok(
+    unavailable.reasons.some((r) => r.record === missing.digest && r.code === 'validity_unknown'),
+  );
 });

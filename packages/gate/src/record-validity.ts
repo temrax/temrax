@@ -89,27 +89,31 @@ export async function recordValidity(
           headChanges: [],
         });
         if (checked.status === 'stale') return checked;
-        if (previous.review)
-          original = contentKey(reviewContent(previous.review, config, role, contract), used);
+        if (!previous.review || previous.review.base !== base || previous.review.candidate !== head)
+          throw new Error('historical review unavailable');
+        original = contentKey(reviewContent(previous.review, config, role, contract), used);
       }
-      if (original) {
-        const current = await sources.viewOf({
-          ...pair,
-          base: subject.base,
-          head: context.merge ?? subject.head,
-        });
-        if (!current.review) throw new Error('review content unavailable');
-        const profile = config.models.find((model) => model.id === used.id);
-        if (!profile) throw new Error('review profile unavailable');
-        const key = contentKey(
-          reviewContent(current.review, config, role, contract, context.authored),
-          profile,
-        );
-        return compareContent(role, original, key, {
-          headMoved: subject.head !== head,
-          baseMoved: subject.base !== base,
-        });
-      }
+      const current = await sources.viewOf({
+        ...pair,
+        base: subject.base,
+        head: context.merge ?? subject.head,
+      });
+      if (
+        !current.review ||
+        current.review.base !== subject.base ||
+        current.review.candidate !== (context.merge ?? subject.head)
+      )
+        throw new Error('review content unavailable');
+      const profile = config.models.find((model) => model.id === used.id);
+      if (!profile) throw new Error('review profile unavailable');
+      const key = contentKey(
+        reviewContent(current.review, config, role, contract, context.authored),
+        profile,
+      );
+      return compareContent(role, original, key, {
+        headMoved: subject.head !== head,
+        baseMoved: subject.base !== base,
+      });
     }
     if (record.schemaVersion === 4) throw new Error('review content unavailable');
     const view = await sources.viewOf({

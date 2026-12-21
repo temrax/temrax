@@ -22,9 +22,12 @@ export function reviewContent(
     paths === 'repository' ||
     (review.second.role === role && contract.risks.some((tag) => review.second.tags.includes(tag)));
   const changes = view.changes.map((change) => change.path);
+  const changed = new Set(authored);
   const selected = authored
-    ? changes.filter((path) =>
-        authored.some((item) => item === path || (path.endsWith('/') && item.startsWith(path))),
+    ? changes.filter(
+        (path) =>
+          changed.has(path) ||
+          (path.endsWith('/') && authored.some((item) => item.startsWith(path))),
       )
     : changes;
   const judged = all

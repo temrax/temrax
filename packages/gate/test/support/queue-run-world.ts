@@ -1,3 +1,4 @@
+import { fixtureViews } from './review-views.ts';
 // The gate in the merge queue run (`docs/design/queue-gate.md`, "The queue run of temrax gate"): the
 // group commit Q bound to its current queue entry and the head H, Q's tree the merge of H onto B,
 // and the judgement from the published records with the local gate's composition. The platform, the
@@ -142,7 +143,7 @@ export async function queueWorld(t: TestContext, options: WorldOptions = {}) {
       calls.listRecords += 1;
       return tipsOf(repository.git, refs);
     },
-    viewOf: async () => ({ sha256: reviewView.sha256, paths: [...reviewView.paths] }),
+    viewOf: fixtureViews(repository.git, reviewView),
     ...seams,
   });
   const verdicts = gitGovernanceStore(repository.git, 'verdict');

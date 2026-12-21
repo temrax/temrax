@@ -34,17 +34,22 @@ function targets(path: string, text: string, entries: Index, files: ReadonlyMap<
     const name = posix.normalize(target);
     const matches = [
       name,
-      ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json'].flatMap((ext) => [
+      ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json'].flatMap((ext) => [
         name + ext,
         name + '/index' + ext,
       ]),
     ];
     if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
+    if (name.endsWith('.mjs') || name.endsWith('.cjs')) matches.push(name.slice(0, -2) + 'ts');
     for (const file of matches) if (entries.has(file)) paths.add(file);
     for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
       if (entries.has(dir + '/')) paths.add(dir + '/');
   }
-  for (const [, specifier] of text.matchAll(
+  // Check both the original and comment-separated forms. A comment-like string
+  // elsewhere in the file must not hide a literal import.
+  const clean = text.replace(/\/\*[\s\S]*?\*\//gu, ' ');
+  const source = clean === text ? text : text + '\n' + clean;
+  for (const [, specifier] of source.matchAll(
     /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu,
   )) {
     if (!specifier) continue;

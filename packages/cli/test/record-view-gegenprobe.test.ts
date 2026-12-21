@@ -45,7 +45,10 @@ for (const [rules, candidate, movement, expected] of cases) {
       },
       {
         viewOf: (pair) => viewOf(pair, current),
-        changes: async (from, to) => (from === to ? [] : [from === base ? movement : 'added']),
+        changes: async (from, to) =>
+          from === to || (from === head && candidate === 'empty')
+            ? []
+            : [from === base ? movement : 'added'],
       },
     );
     const actual =

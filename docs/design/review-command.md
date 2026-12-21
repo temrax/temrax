@@ -42,7 +42,7 @@ REQ-REVIEW-008 are partial. A project setting cannot redefine what counts as app
 The command numbers the rounds of each role on a pull request, per record kind, from its store:
 
 - No record of the role: round 1, whose scope is the changed items of the view.
-- The newest record of the role is effective for the pull request now (`verdictValidity`): no job
+- The newest record of the role is effective for the pull request now ([content validity](verdict-record.md#validity)): no job
   runs. The command answers `current` with that record's outcome, so a rerun on the same pair never
   opens a round.
 - A stale record opens round n + 1 with the same role. Each record gets its own number.
@@ -201,6 +201,11 @@ repository of `vcs-local`), `--pull-request`, `--repository-name` (`owner/name`)
 `--probe-record`, `--operation`, `--first-role`, `--locale`, `--route`, `--read-confinement` and the client options of
 `route`.
 
+For verdicts, supply the verification contract with `--contract <file>` on both subcommands.
+The default is the repository-wide single-user order. A current verdict reuses the original
+digest. Combine its authors, stored declarations for the same work and any supplied authors
+before checking family policy. Selecting a different reviewer profile still refuses.
+
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
@@ -230,7 +235,7 @@ The platform's base is the tip of the base branch now, which the head need not c
 queue does not ask for it. The initial pair is the merge base of the tip and the head,
 then the head, which is exactly what the pull request introduces. The view, the assignment, the job
 and the record's binding use that pair. Validity is judged as the gate judges it, against the tip
-and the head, so a record stays effective while the base branch changes no path of its view.
+and the head. Unrelated base changes leave the verdict effective.
 
 Both subcommands first check the newest record under the [provider release](config-v6-provider-data.md)
 at the tip. A change outside that record's view leaves it effective even when the global planning

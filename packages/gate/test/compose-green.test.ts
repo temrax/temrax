@@ -1,3 +1,4 @@
+import { fixtureViews } from './support/review-views.ts';
 // The composition on a green record (REQ-GATE-001, -008): a real verify run of verify's toy world,
 // with a version-5 base configuration and an authorized version-2 contract head, so the gate can
 // open. The recheck runs on the merge commit; a newer block outranks the older approval; the
@@ -94,7 +95,7 @@ async function greenWorld(
     contract,
     green: verification.green!,
     verification: { evidence: world.store, journal: world.journalRoot, adapter },
-    viewOf: async () => boundView,
+    viewOf: fixtureViews(git, boundView),
   };
   const verdicts = gitGovernanceStore(git, 'verdict');
   return {
