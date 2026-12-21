@@ -1,6 +1,6 @@
 {
   "name": "@temrax/telemetry",
-  "version": "0.10.5",
+  "version": "0.10.6",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -21,8 +21,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.5",
-    "@temrax/schema": "workspace:0.10.5"
+    "@temrax/core": "workspace:0.10.6",
+    "@temrax/schema": "workspace:0.10.6"
   },
   "publishConfig": {
     "access": "public",

@@ -26,16 +26,16 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.10.5",
+    "@temrax/core": "workspace:0.10.6",
     "@temrax/suite-format": "workspace:0.0.0",
-    "@temrax/vcs-local": "workspace:0.10.5"
+    "@temrax/vcs-local": "workspace:0.10.6"
   },
   "devDependencies": {
-    "@temrax/resources": "workspace:0.10.5",
-    "@temrax/runner-pytest": "workspace:0.10.5",
-    "@temrax/schema": "workspace:0.10.5",
-    "@temrax/stack-python": "workspace:0.10.5",
-    "@temrax/supervisor": "workspace:0.10.5",
-    "@temrax/verify": "workspace:0.10.5"
+    "@temrax/resources": "workspace:0.10.6",
+    "@temrax/runner-pytest": "workspace:0.10.6",
+    "@temrax/schema": "workspace:0.10.6",
+    "@temrax/stack-python": "workspace:0.10.6",
+    "@temrax/supervisor": "workspace:0.10.6",
+    "@temrax/verify": "workspace:0.10.6"
   }
 }

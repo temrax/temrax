@@ -9,6 +9,40 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 0.10.6
+
+### Packages
+
+All 25 packages move together on 2026-12-21.
+
+### Guarantees
+
+In the same repository, `deliver` can skip test discovery and execution
+when a passing run covers the same tree and contract and its plan, inputs,
+environment and receipts still match. An unrelated base advance can land
+on unprotected GitHub main without a queue if it has no test impact and
+GitHub confirms the exact merge tree and parents (mechanics).
+
+Reviews remain valid across commits with unchanged review inputs. Rounds
+count changes to the reviewed files. A listed approver can authorize one
+extra check after the limit. Planning rejects mixed rule and product
+changes early (mechanics).
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Process evidence covers Windows 11 and
+Server 2025 x64, Linux x64 in CI and WSL2 x64 without Windows interop.
+
+### Non-promises
+
+The server verifies independently. Publication still checks the exact base,
+head and proposed merge tree.
+
+### Gaps
+
+The Windows client trials used 0.10.4. A full macOS delivery as a standard
+user remains unverified.
+
 ## 0.10.5
 
 ### Packages
