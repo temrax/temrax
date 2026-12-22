@@ -49,16 +49,22 @@ export function roleRuns(
       group.push(event);
       results.set(key, group);
     }
-    if ((event.kind === 'time_span' || event.kind === 'review_outcome') && event.context.role)
-      roles.add(event.context.role);
+    if (event.kind === 'time_span' && event.context.role) roles.add(event.context.role);
   }
+  // One result is one run, however many records name it. What they disagree about stays open.
   for (const group of results.values()) {
-    const client = unique(group.map((event) => event.context.client));
-    for (const event of group) {
-      if (event.schemaVersion !== 2 || !event.payload.profile) continue;
-      const { model, effort } = event.payload.profile;
-      add({ role: event.context.role ?? null, client, model, effort });
-    }
+    const role = unique(group.map((event) => event.context.role));
+    if (role !== null) roles.add(role);
+    const profiles = group.flatMap((event) =>
+      event.schemaVersion === 2 && event.payload.profile ? [event.payload.profile] : [],
+    );
+    if (profiles.length > 0)
+      add({
+        role,
+        client: unique(group.map((event) => event.context.client)),
+        model: unique(profiles.map((profile) => profile.model)),
+        effort: unique(profiles.map((profile) => profile.effort)),
+      });
   }
   for (const event of events) {
     if (event.kind !== 'usage' || event.source.adapter === 'router-job-record') continue;
