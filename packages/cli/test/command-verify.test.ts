@@ -41,6 +41,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
   const green = await commandWorld(t, GREEN, own).verify();
   assert.equal(green.exit, EXIT.passed, JSON.stringify(green.line));
   assert.equal(green.line.outcome, 'passed');
+  assert.equal(green.line.imageChecks, 0);
   assert.match(green.line.green, /^[0-9a-f]{64}$/u);
   assert.deepEqual(green.line.obligations[0].cases, { total: 1, passed: 1, failed: 0, skipped: 0 });
   assert.deepEqual(green.line.commands, [

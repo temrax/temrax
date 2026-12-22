@@ -71,6 +71,7 @@ test('each command describes its own syntax without touching the host', async (t
     deliver: 'ready',
     roles: '--json',
     qa: 'open',
+    image: '--image',
     route: '--role',
     doctor: '--git',
     observe: 'hook',

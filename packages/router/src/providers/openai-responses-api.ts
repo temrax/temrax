@@ -248,7 +248,16 @@ async function runResponses(
 
   // Every response reads the bound request, the router's instructions and the read functions, and
   // each earlier output item and function result: the request below holds nothing else.
-  const input: unknown[] = [{ type: 'message', role: 'user', content: request.prompt }];
+  const content = request.pictures
+    ? [
+        { type: 'input_text', text: request.prompt },
+        ...request.pictures.map((picture) => ({
+          type: 'input_image',
+          image_url: `data:${picture.type};base64,${picture.base64}`,
+        })),
+      ]
+    : request.prompt;
+  const input: unknown[] = [{ type: 'message', role: 'user', content }];
   const shape = () => ({
     model: request.model,
     instructions: INSTRUCTIONS,
