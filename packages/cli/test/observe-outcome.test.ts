@@ -648,7 +648,7 @@ function sessionElsewhere(
   const [question, line] = lines;
   const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
     const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
-    const prompt = { ...JSON.parse(question!), sessionId: session, timestamp: asked };
+    const prompt = { ...JSON.parse(question!), sessionId: session, cwd: folder, timestamp: asked };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: session,
@@ -1356,7 +1356,7 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
   put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
 
   const named = join(world.home, '.gemini', 'antigravity-cli', 'brain', worker!);
-  const option = ['--antigravity-conversation', named];
+  const option = ['observe', '--antigravity-conversation', named];
   const { line } = await typed(t, world, repository, {}, option);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
