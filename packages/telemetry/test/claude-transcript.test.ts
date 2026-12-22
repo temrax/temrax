@@ -258,6 +258,7 @@ test('the reading names the members measured on recorded lines; none of them is 
       attributionPlugin: 'example-plugin',
       closesQuietTurn: false,
       isApiErrorMessage: false,
+      entrypointInherited: true,
     };
     widened[index].message = {
       ...widened[index].message,

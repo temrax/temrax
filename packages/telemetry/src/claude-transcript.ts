@@ -32,6 +32,7 @@ const lineCountFree = new Set([
   'attributionPlugin',
   'closesQuietTurn',
   'isApiErrorMessage',
+  'entrypointInherited',
 ]);
 const messageCountFree = new Set(['safeguard_results']);
 const lineKeys = new Set([
