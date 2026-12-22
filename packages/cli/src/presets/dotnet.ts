@@ -80,6 +80,7 @@ function declarations(text: string) {
     if (name === 'packagereference') {
       const include = element.attributes.get('Include')?.toLowerCase();
       if (include) {
+        if (include === 'tunit') throw new Unclear('TUnit');
         if (
           conditional &&
           (testPackages.has(include) || include === 'microsoft.testing.extensions.trxreport')

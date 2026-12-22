@@ -66,6 +66,30 @@ test('a C# pass cannot stand in for F# or Visual Basic tests in the same solutio
   assert.ok(typeof unsupported === 'string' && unsupported.includes('tests/B/B.fsproj'));
 });
 
+test('a second test project gets a command or a named refusal before setup writes files', async (t) => {
+  const files = { 'App.sln': '', 'tests/A/A.csproj': project('xunit') };
+  const settings = await initialize(t, { ...files, 'tests/B/B.fsproj': project('xunit') });
+  const { commands } = JSON.parse(settings).evidence.stack;
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0].args[1], './tests/A/A.csproj');
+  assert.equal(commands[1].args[1], './tests/B/B.fsproj');
+
+  const { root, host, lines } = makeHost(t);
+  const folder = makeRepository(root, {
+    ...files,
+    'tests/B/B.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="TUnit" /></ItemGroup></Project>',
+  });
+  assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+  const answer = JSON.parse(lines.at(-1)!);
+  assert.equal(answer.refusal, 'stack_unsupported');
+  assert.ok(answer.message.includes('tests/B/B.csproj'));
+  assert.match(answer.message, /TUnit/u);
+  assert.ok(!existsSync(join(folder, 'temrax.config.json')));
+  assert.ok(!existsSync(join(folder, 'AGENTS.md')));
+});
+
 test('each target needs a separate report, including targets from shared properties', async (t) => {
   const multi = project('xunit').replace(
     '<TargetFramework>net10.0</TargetFramework>',
