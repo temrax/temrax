@@ -263,6 +263,10 @@ Verification refuses these names, compared without case:
   whether a root adapter stays. When an earlier setup already uses the Node or Python adapter and
   another covered technology is present, setup keeps that adapter and lists the other technology
   under `notCovered`.
+- A project of its own in `test` or `tests`, or one folder below, is not set up, because it can be a
+  fixture. When it has tests, setup names it as `passedOver` with the options that add its command:
+  at most five, and the number of the others as `morePassedOver`. Browser tests with their own
+  `package.json` are an example. The only CMake project of a repository is set up there.
 - A project that already has test commands keeps them.
 - For everything else the caller names the command:
 

@@ -134,7 +134,9 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
-`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
+`notCovered` names that technology. `passedOver` names a project of its own in `test` or `tests` that
+setup leaves out, with the options that add it. Delete `temrax.config.json` before you run setup
+again with every test command. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 When a project that setup accepts cannot be verified as it stands, setup still writes its files and
