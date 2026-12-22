@@ -1,11 +1,18 @@
-import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { join, posix, win32 } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RouterJobRecord, ReviewTiming } from '@temrax/schema/router-job-record';
 import type { Host } from './host.ts';
-import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
+import {
+  JOB_RECORD_FILE,
+  jobRecord,
+  jobRecordPath,
+  jobRecordText,
+  resultDigest,
+  writeJobRecord,
+} from './job-record.ts';
 import type { DenyEvidence } from './job-run.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import type { JobProbeEntry } from './qualification.ts';
@@ -45,10 +52,26 @@ export function resultExit(result: Result | WorkResult): ExitCode {
   return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
 }
 
+// Keeps the result and its job record below the private state folder, where `temrax observe` finds
+// them without an option. A copy that cannot be written is a warning, never a different result.
+function keepResult(results: string, job: string, result: string, record: string) {
+  const folder = join(results, job);
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    writeFileSync(join(folder, JOB_RECORD_FILE), record, { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(folder, 'result.json'), result, { flag: 'wx', mode: 0o600 });
+    return [];
+  } catch {
+    return [{ code: 'result_not_kept' as const, folder }];
+  }
+}
+
 // Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
-// the result. `route` and `review run` share it, so both give one form. It answers the file, or null
-// when the record could not be written; the job's result and exit stay as they are (claim 7).
+// the result, and keeps both in `results`. `route` and `review run` share it, so both give one form.
+// It answers the file, or null when the record could not be written; the job's result and exit stay
+// as they are (claim 7).
 export function writeJobRecordOf(
+  results: string,
   jobId: string,
   resultFile: string,
   resultText: string,
@@ -62,7 +85,11 @@ export function writeJobRecordOf(
     readonly job: Pick<JobResult, 'attempts' | 'switches' | 'requests'> | null | undefined;
   },
   readConfinement: ReadConfinement,
-): { readonly file: string | null; readonly record: RouterJobRecord } {
+): {
+  readonly file: string | null;
+  readonly record: RouterJobRecord;
+  readonly warnings: ReturnType<typeof keepResult>;
+} {
   // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
   const record = jobRecord({
     job: jobId,
@@ -109,15 +136,12 @@ export function writeJobRecordOf(
       // Like the job record, additional evidence may never replace a file or change the verdict.
     }
   }
+  const written = job.timing
+    ? { schemaVersion: 3 as const, kind: 'router-job-record' as const, record, timing: job.timing }
+    : record;
   return {
-    file: writeJobRecord(
-      file,
-      job.timing
-        ? { schemaVersion: 3, kind: 'router-job-record', record, timing: job.timing }
-        : record,
-    )
-      ? file
-      : null,
+    file: writeJobRecord(file, written) ? file : null,
     record,
+    warnings: keepResult(results, jobId, resultText, jobRecordText(written)),
   };
 }

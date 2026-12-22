@@ -303,6 +303,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   const written = writeJobRecordOf(
+    places.routerResults,
     result.job,
     request.resultFile,
     resultText,
@@ -310,9 +311,10 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     { probes, probeExceptions, deny, job, timing },
     codexJob.confinement.kind,
   );
+  const warnings = [...(job?.warnings ?? []), ...written.warnings];
   host.write(
     JSON.stringify({
-      ...(job?.warnings ? { warnings: job.warnings } : {}),
+      ...(warnings.length ? { warnings } : {}),
       ...summary(
         result,
         request,

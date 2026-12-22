@@ -141,7 +141,7 @@ async function execute(
   const { resultFile, answerFile, agy, ...request } = input;
   if (!fromVersion7(project))
     throw new CliRefusal('role_unassigned', 'this project version has no eligible work roles');
-  const { state } = placesOf(host.home);
+  const { state, routerResults } = placesOf(host.home);
   createPrivateFolder(state, host.platform, host.environment);
   const job = randomUUID();
   const { result, text, directory, profile, reason } = await runWork(
@@ -162,6 +162,7 @@ async function execute(
   const file = resultFile ?? join(directory, 'result.json');
   const written = writeResultFile(file, result);
   const record = writeJobRecordOf(
+    routerResults,
     job,
     file,
     written,
@@ -183,6 +184,7 @@ async function execute(
     JSON.stringify({
       command: 'route',
       exit,
+      ...(record.warnings.length ? { warnings: record.warnings } : {}),
       job,
       status: result.status,
       reportState: result.reportState,

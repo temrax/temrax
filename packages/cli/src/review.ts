@@ -1008,19 +1008,21 @@ function writeEvidence(
 // record that cannot be written changes neither the store nor the exit. A round without a job (a
 // current record, a blocked plan or assignment, a plan that could not be made) writes none.
 function writeProbeRecord(
+  results: string,
   request: RunRequest,
   job: JobRun,
   resultText: string,
   readConfinement: ReadConfinement,
-): string | null {
+) {
   return writeJobRecordOf(
+    results,
     job.result.job,
     request.resultFile,
     resultText,
     request.probeRecordFile,
     job,
     readConfinement,
-  ).file;
+  );
 }
 
 // QA reads the base tree, including unchanged files outside the review's own view.
@@ -1263,6 +1265,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   });
   const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
   const probeRecord = writeProbeRecord(
+    places.routerResults,
     request,
     job,
     resultText,
@@ -1270,12 +1273,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   );
   // The job's files, and its deny paths that did not exist, by role: the output line is the only
   // place for them when no probe record is asked for.
+  const warnings = [...(job.job?.warnings ?? []), ...probeRecord.warnings];
   const files = {
     result: request.resultFile,
     answer: answerWritten ? request.answerFile : null,
-    probeRecord,
+    probeRecord: probeRecord.file,
     deny: job.deny,
-    ...(job.job?.warnings ? { warnings: job.job.warnings } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined)
     return out(EXIT.jobBlocked, {

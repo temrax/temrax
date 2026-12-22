@@ -12,6 +12,12 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
+import {
+  API_MODEL,
+  git as gitIn,
+  onPlatform,
+  PULL as REVIEWED,
+} from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
 import { makeWorld, MODEL, type World } from './support/world.ts';
 
@@ -185,6 +191,81 @@ test('typed in the project folder, observe needs no option and ends with the cos
 
   const outside = await typed(t, world, world.root);
   assert.deepEqual([outside.exit, outside.line.refusal], [EXIT.refused, 'missing_option']);
+});
+
+/** One reviewed pull request whose own commit is on the main line, with its stored decision. */
+async function reviewed(t: TestContext) {
+  const p = onPlatform(t);
+  const { repository, base, candidate: head } = p.world;
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+  const line = p.last();
+  const tree = gitIn(repository, ['rev-parse', `${head}^{tree}`]);
+  const subject = { repository: 'toy-org/toy-repo', pullRequest: REVIEWED, base, head, tree };
+  store(repository, 'decisions', [decisionText('tests + review', subject)]);
+  gitIn(repository, ['update-ref', 'refs/remotes/origin/main', head]);
+  return { p, line, repository, own: placesOf(p.world.home).routerResults };
+}
+
+test('the cost of a review counts without an option, once, and never for another project', async (t) => {
+  const { p, line, repository, own } = await reviewed(t);
+  assert.equal(line.warnings, undefined);
+  const [job, ...more] = readdirSync(own);
+  assert.deepEqual(more, []);
+  const kept = readFileSync(join(own, job!, 'result.json'), 'utf8');
+  assert.equal(kept, readFileSync(line.result, 'utf8'));
+  // The user's projects share this folder. This repository does not know the other candidate.
+  const other = JSON.parse(kept);
+  other.binding.candidate = 'e'.repeat(40);
+  put(join(own, 'other', 'result.json'), JSON.stringify(other));
+  const record = JSON.parse(readFileSync(join(own, job!, 'job-record.json'), 'utf8'));
+  (record.record ?? record).result = digest('f');
+  put(join(own, 'other', 'job-record.json'), JSON.stringify(record));
+
+  const first = await typed(t, p.world, repository);
+  assert.equal(first.exit, EXIT.passed);
+  const [place] = readdirSync(join(placesOf(p.world.home).state, 'observation'));
+  const store = join(placesOf(p.world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(
+    readFileSync(join(store, first.line.reportJson), 'utf8'),
+  );
+  // The stand-in used 1,000 input and 200 output tokens, listed at 2 and 10 USD per million.
+  const listed = (1000 * 2 + 200 * 10) / 1e6;
+  const [delivery, ...others] = report.deliveries;
+  assert.deepEqual([delivery?.delivery, others], [String(REVIEWED), []]);
+  assert.deepEqual(delivery?.process.roles, [
+    { role: null, client: 'router', model: API_MODEL, effort: 'high' },
+  ]);
+  const { perDelivery, total } = report.figures.costPerCheckedDelivery;
+  assert.equal(total.valued, 1);
+  assert.equal(Number(perDelivery?.maxUsd).toFixed(4), listed.toFixed(4));
+  const read = report.run!.sources.filter((source) => source.adapter.startsWith('router-'));
+  assert.deepEqual(
+    read.map((source) => [source.adapter, source.read]),
+    [
+      ['router-job-record', 1],
+      ['router-result', 1],
+    ],
+  );
+  assert.equal(report.run!.routerResultsAwaitingBinding, 0);
+
+  // The same folder named by the host adds nothing.
+  const again = await typed(t, p.world, repository, {
+    TEMRAX_OBS_OBSERVATION_ROUTER_RESULTS: own,
+    TEMRAX_OBS_OBSERVATION_ROUTER_JOB_RECORDS: own,
+  });
+  assert.deepEqual([again.line.appended, again.sentence], [0, first.sentence]);
+});
+
+test('a review whose result cannot be kept ends as before and says so', async (t) => {
+  const p = onPlatform(t);
+  const { state, routerResults } = placesOf(p.world.home);
+  put(join(state, 'router'), 'A file in place of the folder');
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  const line = p.last();
+  assert.deepEqual([line.status, line.outcome], ['written', 'approve']);
+  const { job } = JSON.parse(readFileSync(line.result, 'utf8'));
+  assert.deepEqual(line.warnings, [{ code: 'result_not_kept', folder: join(routerResults, job) }]);
+  assert.equal(p.verdicts().length, 1);
 });
 
 test('an unknown cost is named with its reason, never 0', async (t) => {

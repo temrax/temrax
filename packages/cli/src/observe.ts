@@ -187,8 +187,8 @@ interface ObserveRequest {
   readonly routerResults: readonly string[];
   readonly routerJobRecords: readonly string[];
   readonly verifyResults: readonly string[];
-  /** The verify results come from the folder that all projects of this user share. */
-  readonly sharedResults: boolean;
+  /** The folders among these that all projects of this user share. */
+  readonly shared: ReadonlySet<string>;
   readonly verifyEvidence: readonly string[];
   readonly queueRuns: readonly string[];
   readonly recordRepository: string | null;
@@ -316,7 +316,7 @@ async function observeRequest(
   prefix: string,
 ): Promise<ObserveRequest> {
   const { repository } = base;
-  const { state } = placesOf(realHome(host.home));
+  const { state, routerResults: ownRuns } = placesOf(realHome(host.home));
   // The host's root holds the project the host works for. A project found from the current folder
   // never writes into it.
   const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
@@ -358,19 +358,25 @@ async function observeRequest(
     ...(sessions === undefined ? [] : [resolve(hostPath(host, sessions, '--codex-sessions'))]),
   ];
   const projectFolders = folderList(host, options, '--project-folder', `${prefix}PROJECT_FOLDERS`);
-  const routerResults = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
-  const routerJobRecords = folderList(
+  const namedRuns = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
+  const namedJobRecords = folderList(
     host,
     options,
     '--router-job-records',
     `${prefix}ROUTER_JOB_RECORDS`,
   );
   const namedResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
-  // `temrax deliver` and `temrax verify run` keep every result here.
-  const ownResults = join(state, 'verify', 'results');
-  const sharedResults =
-    namedResults.length === 0 && rootState(host.platform, ownResults) !== 'absent';
-  const verifyResults = sharedResults ? [ownResults] : namedResults;
+  // Without a named folder, the one where `temrax` itself keeps every result of that kind.
+  const shared = new Set<string>();
+  const ownOr = (named: readonly string[], own: string) => {
+    if (named.length > 0 || rootState(host.platform, own) === 'absent') return named;
+    shared.add(own);
+    return [own];
+  };
+  const verifyResults = ownOr(namedResults, join(state, 'verify', 'results'));
+  const routerResults = ownOr(namedRuns, ownRuns);
+  // A job record belongs to its result, so the own ones are read only with the own results.
+  const routerJobRecords = shared.has(ownRuns) ? ownOr(namedJobRecords, ownRuns) : namedJobRecords;
   const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const recordRepository =
@@ -405,7 +411,7 @@ async function observeRequest(
     routerResults,
     routerJobRecords,
     verifyResults,
-    sharedResults,
+    shared,
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -418,8 +424,8 @@ async function observeRequest(
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
     ...projectFolders.map((path) => [path, '--project-folder']),
-    ...routerResults.map((path) => [path, '--router-results']),
-    ...routerJobRecords.map((path) => [path, '--router-job-records']),
+    ...namedRuns.map((path) => [path, '--router-results']),
+    ...namedJobRecords.map((path) => [path, '--router-job-records']),
     ...namedResults.map((path) => [path, '--verify-results']),
     ...verifyEvidence.map((path) => [path, '--verify-evidence']),
     ...queueRuns.map((path) => [path, '--queue-runs']),
@@ -845,7 +851,7 @@ async function readResults(
     }
   }
   const verify = kind.adapter === verifyResultSource.adapter;
-  if (verify && request.sharedResults) {
+  if (kind.roots.some((root) => request.shared.has(root))) {
     // A result of another project is neither read nor waited for: this repository knows its
     // candidate neither as a commit nor from a decision.
     const known = await knownCommits(
@@ -918,6 +924,7 @@ interface JobRecordFile {
   // The record as its schema reads it, or null for a record of another version or form.
   readonly job: RouterJobRecord | null;
   readonly timing: ReviewTiming | null;
+  readonly shared: boolean;
 }
 
 // Router job records below the given roots, by exact file name; a link or a file the record reader
@@ -945,7 +952,6 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
         counts.refused += 1;
         continue;
       }
-      counts.read += 1;
       let timing: ReviewTiming | null = null;
       let job: RouterJobRecord | null;
       try {
@@ -963,7 +969,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
           throw error;
         job = null;
       }
-      files.push({ record, job, timing, path: found.path });
+      files.push({ record, job, timing, path: found.path, shared: request.shared.has(root) });
     }
   }
   return files;
@@ -992,7 +998,10 @@ function readJobRecords(
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): number {
   let awaiting = 0;
-  for (const { record, job, timing, path } of files) {
+  for (const { record, job, timing, path, shared } of files) {
+    // As for the results: nothing of another project is read or waited for.
+    if (shared && !places.has(job?.result ?? '')) continue;
+    tally(collected, routerJobRecordSource.adapter).read += 1;
     let context = {};
     if (job !== null && job.result !== null) {
       const place = places.get(job.result);

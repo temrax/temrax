@@ -1059,9 +1059,13 @@ option replaces its variable. These variables lie in the observation prefix, whi
 keeps out of its evidence. Without an option and a variable the repository is the checkout around the
 current folder. Its data then stands in the project's own place named above, even when the host sets
 `ROOT`, since that store belongs to the repository the host names. The verify results are those in
-`<home>/.temrax/state/verify/results` whose candidate this repository knows. Results of other projects
-in that folder are neither read nor counted. Outside a checkout the call is refused before anything is
-read or written (`missing_option`). `observe emit` still needs the repository and the root.
+`<home>/.temrax/state/verify/results` whose candidate this repository knows. The router results and their
+job records are those in `<home>/.temrax/state/router/results`, where `temrax review run` and
+`temrax route` keep a copy of each, so the cost of a review counts without an option. Results of other
+projects in these folders are neither read nor counted. A copy that cannot be written is named in
+the output as the warning `result_not_kept` and changes neither the result nor the exit code. Outside a
+checkout the call is refused before anything is read or written (`missing_option`). `observe emit` still
+needs the repository and the root.
 
 1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
    (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
