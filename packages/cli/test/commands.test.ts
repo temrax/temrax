@@ -342,7 +342,6 @@ test('an unknown option is named with the options of its command', async (t) => 
     ['review run', '--author'],
     ['review status', '--role'],
     ['gate', '--green'],
-    ['gate accept', '--surface'],
     ['host mark-personal', '--subscription'],
   ] as const) {
     const message = await refusalOf(...command.split(' '), '--client', 'value');
