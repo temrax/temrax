@@ -6,8 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
-import { indexPath } from '../src/commands/judge.ts';
-import { watchCommands } from '../src/commands/answer.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   command,
@@ -15,11 +14,11 @@ import {
   configuration,
   FAILED,
   PASSED,
-  runOnce,
   suite,
   type Files,
   type ToolPlan,
 } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 const GREEN = plan({ write: { 'target/a.xml': PASSED } });
@@ -232,29 +231,29 @@ test(
   },
 );
 
-test('a process that outlives its command is named', async (t) => {
-  const left = await runOnce(t, command(), {
-    'plan.json': JSON.stringify({ write: { 'target/a.xml': PASSED }, leave: true }),
-  });
-  assert.equal(left.exit, 0);
-  assert.ok(existsSync(join(left.reports, indexPath('tests'))));
-  const shown: string[] = [];
-  const waiting = Promise.withResolvers<void>();
-  using watch = watchCommands(
-    left.reports,
-    [{ name: 'tests', format: 'junit-xml' }],
-    (line) => {
-      shown.push(line);
-      waiting.resolve();
-    },
-    undefined,
-    50,
+test('a process that outlives its command is named while the step waits for it', async (t) => {
+  const file = join(makeHost(t).root, 'left.txt');
+  const world = commandWorld(
+    t,
+    plan({ write: { 'target/a.xml': PASSED }, leave: file }),
+    configuration([command()]),
   );
-  const keep = setTimeout(() => waiting.reject(new Error('No process was named')), 60_000);
-  await waiting.promise.finally(() => clearTimeout(keep));
-  const [entry] = watch.answer().commands!;
-  const running = entry!.stillRunning.filter(({ name }) => /^node/u.test(name));
-  for (const { pid } of running) process.kill(pid);
-  assert.equal(running.length, 1, JSON.stringify(entry));
-  assert.match(shown[0]!, new RegExp(`"tests" has ended, but .*process ${running[0]!.pid}`, 'u'));
+  const shown: string[] = [];
+  const left = () => Number(readFileSync(file, 'utf8'));
+  const output: Host['output'] = (stream, bytes) => {
+    const text = Buffer.from(bytes).toString();
+    if (stream !== 'stderr' || !text.includes('has ended')) return;
+    shown.push(text);
+    // Only the process this test started; the step ends with it.
+    process.kill(left());
+  };
+  const { exit, line } = await world.verify({}, { output });
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(shown.length, 1);
+  assert.match(
+    shown[0]!,
+    new RegExp(`"tests" has ended, but .*node.* \\(process ${left()}\\)`, 'u'),
+  );
+  const named = line.commands[0].stillRunning.find(({ pid }: { pid: number }) => pid === left());
+  assert.match(named.name, /^node/u);
 });

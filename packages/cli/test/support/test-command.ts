@@ -30,8 +30,8 @@ export interface ToolPlan {
   readonly exit?: number;
   /** A file outside the checkout that gets one line per run. */
   readonly witness?: string;
-  /** Whether it leaves a process behind. */
-  readonly leave?: boolean;
+  /** It leaves a process behind and writes its number to this file outside the checkout. */
+  readonly leave?: string;
 }
 
 export const TOOL = `import { spawn } from 'node:child_process';
@@ -47,11 +47,12 @@ for (const [name, text] of Object.entries(plan.write ?? {})) {
 if (plan.print) process.stdout.write(plan.print);
 if (plan.witness)
   appendFileSync(plan.witness, JSON.stringify([file, process.env.JAVA_HOME ?? null]) + '\\n');
-if (plan.leave)
-  spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], {
-    detached: true,
-    stdio: 'ignore',
-  }).unref();
+if (plan.leave) {
+  const args = ['-e', 'setTimeout(() => {}, 120000)'];
+  const left = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+  left.unref();
+  writeFileSync(plan.leave, String(left.pid));
+}
 process.exitCode = plan.exit ?? 0;
 `;
 
@@ -161,10 +162,10 @@ export function commandWorld(t: TestContext, files: Files, config: unknown, chan
     repository,
     base,
     head,
-    async verify(environment: Readonly<Record<string, string>> = {}) {
+    async verify(environment: Readonly<Record<string, string>> = {}, own: Partial<Host> = {}) {
       const exit = await run(
         ['verify', 'run', '--repository', repository, '--base', base, '--git', gitPath()],
-        { ...host, environment: { ...host.environment, ...environment } },
+        { ...host, ...own, environment: { ...host.environment, ...environment } },
       );
       return { exit, line: JSON.parse(world.lines.at(-1)!) as Record<string, any> };
     },

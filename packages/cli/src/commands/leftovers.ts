@@ -2,8 +2,8 @@
 // has ended, so a compiler or build daemon holds it until the runtime limit; the user has to see
 // which one. Asked only while a step waits, so a normal run costs nothing.
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { ReportIndex } from './judge.ts';
 
 export interface ListedProcess {
@@ -14,15 +14,31 @@ export interface ListedProcess {
   readonly startedAt: number | null;
 }
 
+/** The file a process runs. A program may give itself a title that says nothing to the user. */
+function programOf(pid: string, title: string): string {
+  try {
+    return basename(readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/u, ''));
+  } catch {
+    return title;
+  }
+}
+
 function linuxProcesses(): ListedProcess[] {
   return readdirSync('/proc').flatMap((entry) => {
     if (!/^[0-9]+$/u.test(entry)) return [];
     try {
       const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
-      const name = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
       const [state, parent] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       if (state === 'Z') return [];
-      return [{ pid: Number(entry), parent: Number(parent), name, startedAt: null }];
+      const title = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+      return [
+        {
+          pid: Number(entry),
+          parent: Number(parent),
+          name: programOf(entry, title),
+          startedAt: null,
+        },
+      ];
     } catch {
       return [];
     }

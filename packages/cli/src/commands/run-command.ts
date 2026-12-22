@@ -159,9 +159,9 @@ export async function runCommand(
       size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
     });
-  if (output !== null) add(STDOUT_REPORT, readFileSync(join(copies, '0')));
   // A file two entries match is copied, read and counted once.
   const found = new Map<string, string>();
+  if (output !== null) found.set(STDOUT_REPORT, join(copies, '0'));
   for (const { files } of places) {
     const [base, prefix] = files.startsWith(RUN_FOLDER) ? [fresh, RUN_FOLDER] : [folder, ''];
     for (const path of findFiles(base, files.slice(prefix.length)))
@@ -171,7 +171,8 @@ export async function runCommand(
     try {
       if (lstatSync(file).size > MAXIMUM_REPORT) throw new Error('larger than 64 MiB');
       const bytes = readFileSync(file);
-      writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
+      if (path !== STDOUT_REPORT)
+        writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
       add(path, bytes);
     } catch (error) {
       problems.push(`The report "${path}" cannot be read: ${(error as Error).message}.`);
