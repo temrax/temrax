@@ -18,7 +18,9 @@ A root module runs without `-C`. Go selects the workspace and the
 [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep
 the workspace members in the checkout. A module outside the checkout has no
 test command. Check the configured commands when adding or moving modules.
-If a module has no tracked tests, setup names it. To select modules yourself,
+Setup lists modules without tracked tests in `notCovered` and continues with
+the other modules. If a configured module loses all its tests, verification
+blocks until the tests or the configuration change. To select modules yourself,
 repeat the following options for each command in the project.
 
 ```sh

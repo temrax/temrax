@@ -50,7 +50,9 @@ export function commands(project: PresetProject): PresetAnswer {
       reports: 'stdout',
     });
   }
-  if (untested.length)
-    return `No tracked Go tests in ${untested.map((folder) => '"' + folder + '"').join(', ')}. To select modules explicitly, name each command with --test-command, --test-format go-json and --test-reports stdout.`;
-  return { commands, environment: commands.length ? environment : [] };
+  return {
+    commands,
+    environment: commands.length ? environment : [],
+    ...(untested.length ? { withoutTests: untested } : {}),
+  };
 }

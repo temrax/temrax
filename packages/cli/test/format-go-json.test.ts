@@ -4,8 +4,7 @@ import test from 'node:test';
 import { goJson } from '../src/commands/formats/go-json.ts';
 import { UnreadableReport } from '../src/commands/formats/types.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands } from '../src/presets/go.ts';
-import { commandWorld, configuration } from './support/test-command.ts';
+import { command, commandWorld, configuration } from './support/test-command.ts';
 
 // Go 1.27.5, go test -json -count=1. TestSum/adds runs in parallel and
 // compares 2 + 2 with 4 (pass) or 3 (fail). TestSum/pending always skips.
@@ -115,18 +114,15 @@ test('a passing package cannot hide a truncated, malformed or contradictory even
 });
 
 test('every Go module needs its own fresh stream with a pass, even on exit zero', async (t) => {
-  const answer = commands({
-    paths: ['a/go.mod', 'a/sum_test.go', 'b/go.mod', 'b/sum_test.go', 'go.work'],
-    read: () => null,
-  });
-  if (typeof answer === 'string') assert.fail(answer);
   const config = configuration(
-    answer.commands.map((entry) => ({
-      ...entry,
-      tool: 'node',
-      args: ['tool.mjs', entry.name, '{reports}'],
-    })),
-    [...answer.environment],
+    ['go-1', 'go-2'].map((name) =>
+      command({
+        name,
+        args: ['tool.mjs', name, '{reports}'],
+        format: 'go-json',
+        reports: 'stdout',
+      }),
+    ),
   );
   const skipped = start + run + line('skip', 'TestSum') + finish;
   for (const [stream, reason] of [

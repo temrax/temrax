@@ -232,19 +232,25 @@ export function recognizedCommands(
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
-  const withoutTests = found.flatMap(({ project, answer }) =>
-    (typeof answer === 'string' ? [] : (answer.withoutTests ?? [])).map((folder) => ({
-      technology: project.preset.title,
-      folder: posix.join(project.folder, folder),
-    })),
-  );
   const others =
     adapter === null
       ? []
-      : [...refused, ...covered]
-          .filter(({ project }) => project.preset.title !== own[adapter])
-          .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
-  const notCovered = [...others, ...withoutTests];
+      : [...refused, ...covered].filter(({ project }) => project.preset.title !== own[adapter]);
+  const notCovered = others.map(({ project }) => ({
+    technology: project.preset.title,
+    folder: project.folder,
+  }));
+  const withoutTests: NotCovered[] = [];
+  for (const item of found) {
+    const { project, answer } = item;
+    if (typeof answer === 'string') continue;
+    for (const path of answer.withoutTests ?? []) {
+      const folder = { technology: project.preset.title, folder: posix.join(project.folder, path) };
+      withoutTests.push(folder);
+      // A retained adapter already lists the entire project when it skips its commands.
+      if (!others.includes(item)) notCovered.push(folder);
+    }
+  }
   if (adapter !== null && (others.length === 0 || refused.length > 0))
     return { setup: null, notCovered };
   if (refused.length > 0)
@@ -284,7 +290,12 @@ export function recognizedCommands(
       'stack_unsupported',
       `Found ${commands.length} projects, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${HOW}`,
     );
-  return { setup: { commands, environment: [...environment], withoutTests }, notCovered };
+  const setup = {
+    commands,
+    environment: [...environment],
+    ...(withoutTests.length ? { withoutTests } : {}),
+  };
+  return { setup, notCovered };
 }
 
 export const noProject = () =>
