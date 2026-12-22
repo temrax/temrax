@@ -6,22 +6,21 @@ Read these limits alongside the [guarantees](guarantees.md). The
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML or TRX.
+  [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
   [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX.
   The whole suite then runs for every change. `temrax init` recognizes Java,
-  Kotlin, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
-  so it asks for the command. No real project of these languages is qualified.
+  Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
+  refuse and ask for the command.
 - **Project test commands in a merge queue.** A merge queue refuses their plan
   as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
   failed cases of a red command but does not show its output.
-- **Jest, Yarn and Bun.** None of them is supported today. See the
+- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
+  automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops the delivery. A project with only a
-  Yarn or Bun lockfile is refused when it has a TypeScript configuration or
-  requires a build, format check or lint. A plain JavaScript project that uses
-  `node --test` passes these checks, but no Yarn or Bun project is qualified.
-  For a project with only Node, `temrax init` reads neither the test script nor
-  the lockfile, so setup can succeed first.
+  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
+  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
+  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
+  checks, but no Yarn or Bun project is qualified yet.
 
 ## Qualification
 
@@ -92,6 +91,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Identity and configuration.** The author model declaration can use an
   unrecognized alias in single-family mode. The core library accepts assignment
   overrides that the CLI does not forward. Keep control of the host and its settings.
+- **Team cost.** A team report does not yet show a QA run, or a stored review whose
+  result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
   at the merge base. It does not rebuild the plan under today's provider release
   or reject omitted base files. Replan after restricting access. Keep QA inputs

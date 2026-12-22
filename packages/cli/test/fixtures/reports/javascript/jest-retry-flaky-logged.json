@@ -1,0 +1,138 @@
+{
+  "numFailedTestSuites": 0,
+  "numFailedTests": 0,
+  "numPassedTestSuites": 2,
+  "numPassedTests": 5,
+  "numPendingTestSuites": 0,
+  "numPendingTests": 0,
+  "numRuntimeErrorTestSuites": 0,
+  "numTodoTests": 0,
+  "numTotalTestSuites": 2,
+  "numTotalTests": 5,
+  "openHandles": [],
+  "snapshot": {
+    "added": 0,
+    "didUpdate": false,
+    "failure": false,
+    "filesAdded": 0,
+    "filesRemoved": 0,
+    "filesRemovedList": [],
+    "filesUnmatched": 0,
+    "filesUpdated": 0,
+    "matched": 0,
+    "total": 0,
+    "unchecked": 0,
+    "uncheckedKeysByFile": [],
+    "unmatched": 0,
+    "updated": 0
+  },
+  "startTime": 1797939563993,
+  "success": true,
+  "testResults": [
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "flaky with logErrors",
+          "invocations": 2,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [
+            "    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2\n    Received: 1\n\n      1 | jest.retryTimes(2, { logErrorsBeforeRetry: true });\n      2 | let n = 0;\n    > 3 | test('flaky with logErrors', () => { n += 1; expect(n).toBe(2); });\n        |                                                        ^\n      4 |\n\n      at Object.<anonymous> (src/invoice.test.ts:3:56)\n"
+          ],
+          "retryReasons": [
+            "Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 1\n    at Object.<anonymous> (/w/packages/billing/src/invoice.test.ts:3:56)\n    at Promise.finally.completed (/w/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at _runTestInContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)\n    at runTestWithContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:996:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1008:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at run (/w/node_modules/jest-circus/build/jestAdapterInit.js:789:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/runner.js:111:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/testWorker.js:247:16)\n    at runTest (/w/node_modules/jest-runner/build/testWorker.js:315:7)\n    at Object.worker (/w/node_modules/jest-runner/build/testWorker.js:479:12)"
+          ],
+          "status": "passed",
+          "title": "flaky with logErrors",
+          "startAt": 1797939564947
+        }
+      ],
+      "endTime": 1797939564955,
+      "message": "",
+      "name": "/w/packages/billing/src/invoice.test.ts",
+      "startTime": 1797939564302,
+      "status": "passed",
+      "summary": ""
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 2,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount calculates standard VAT",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "calculates standard VAT",
+          "startAt": 1797939564959
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rounds net 105 at 19% to 20",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rounds net 105 at 19% to 20",
+          "startAt": 1797939564962
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rounds net 0 at 19% to 0",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rounds net 0 at 19% to 0",
+          "startAt": 1797939564962
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 4,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rejects negative net amounts",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rejects negative net amounts",
+          "startAt": 1797939564962
+        }
+      ],
+      "endTime": 1797939564967,
+      "message": "",
+      "name": "/w/packages/tax/src/vat.test.ts",
+      "startTime": 1797939564310,
+      "status": "passed",
+      "summary": ""
+    }
+  ],
+  "wasInterrupted": false
+}
