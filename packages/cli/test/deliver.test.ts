@@ -3,21 +3,18 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   mkdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
-import { cliBaseEnvironment } from '../src/providers.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -396,57 +393,12 @@ test('a second clone cannot use the first journal even with the same approvals a
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
-  const resolved = (path: string) => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return resolve(path);
-    }
-  };
   // Nobody sees an exception of the callback, so it only notes what it got.
   const started: { written: string; command: string }[] = [];
-  let environment: Readonly<Record<string, string | undefined>> = {};
-  const outside = mkdtempSync(join(world.world.root, 'tools-'));
-  const withoutDrive = outside.slice(parse(outside).root.length - 1);
-  const temporary = process.platform === 'win32' ? 'TMP' : 'TMPDIR';
-  const variables = {
-    TEMRAX_OBS_REPOSITORY: 'other',
-    TEMRAX_OBS_OBSERVATION_ROOT: 'other',
-    // These make a program load code.
-    NODE_OPTIONS: `--require=${join(world.work, 'collector.cjs')}`,
-    LD_PRELOAD: join(world.work, 'collector.so'),
-    GIT_SSH_COMMAND: join(world.work, 'ssh'),
-    // A configuration or a home of the project would do the same, by its full path or by a relative
-    // one, and also when its name begins like the way out of a folder.
-    GH_CONFIG_DIR: join(world.work, '..config', 'gh'),
-    SSL_CERT_DIR: 'certificates',
-    XDG_CONFIG_HOME: '.config',
-    XDG_DATA_HOME: join(world.work, 'data'),
-    DBUS_SESSION_BUS_ADDRESS: `unixexec:path=${join(world.work, 'bus')}`,
-    [temporary]: withoutDrive,
-    HOMEDRIVE: parse(world.work).root.slice(0, 2),
-    HOMEPATH: world.work.slice(parse(world.work).root.length - 1),
-  };
-  // These lead to the user's sign-in and to the network.
-  const connection = {
-    GH_TOKEN: 'example-token',
-    SSH_AUTH_SOCK: join(world.world.root, 'agent'),
-    https_proxy: 'http://127.0.0.1:9',
-    TEMRAX_OBS_OBSERVATION_VERIFY_RESULTS: join(world.world.root, 'results'),
-  };
-  const { PATH, Path = PATH, ...plain } = world.host.environment;
-  // As `npx` does, a folder of the project comes first.
-  const untrusted = [world.work, '.', '', join(world.world.root, 'absent')];
-  const path = [...untrusted, withoutDrive, Path].join(delimiter);
-  const host = (background: Host['background']): Host => ({
-    ...hostFor([row]),
-    environment: { ...plain, ...variables, ...connection, PATH: path },
-    background,
-  });
-  const note: Host['background'] = (argv, inherited) => {
+  const host = (background: Host['background']): Host => ({ ...hostFor([row]), background });
+  const note: Host['background'] = (argv) => {
     const { outcome } = JSON.parse(world.world.lines.at(-1)!);
     started.push({ written: outcome, command: argv.join(' ') });
-    environment = inherited;
   };
   // A refusal is no decision.
   await assert.rejects(deliverProject({ ...hostFor([]), background: note }, target), {
@@ -457,28 +409,8 @@ test('a decided delivery starts one collection in the background and does not de
   const line = JSON.parse(world.world.lines.at(-1)!);
   const { git: program } = target.repo;
   const command = `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
-  // The decision was written before.
+  // The decision was written before. What the run inherits has tests of its own (collection.test.ts).
   assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
-  // The store the host names belongs to another project, and no folder of this one holds a program.
-  const { PATH: inherited, ...rest } = environment;
-  const { HOMEDRIVE: _, HOMEPATH: __, ...base } = cliBaseEnvironment(process.platform, plain);
-  const checked = ([name, value]: [string, string]) => [
-    name,
-    isAbsolute(value) ? resolved(value) : value,
-  ];
-  assert.deepEqual(rest, {
-    ...Object.fromEntries(Object.entries(base).map(checked)),
-    // Without its drive a path means another folder wherever the program runs.
-    [temporary]: resolved(outside),
-    ...connection,
-    NoDefaultCurrentDirectoryInExePath: '1',
-  });
-  const [first, second, ...others] = inherited!.split(delimiter);
-  assert.deepEqual([first, second], [dirname(program), resolved(outside)]);
-  assert.deepEqual(
-    others.filter((folder) => untrusted.includes(folder)),
-    [],
-  );
   const failing = host(() => {
     throw new Error('no process can start');
   });
