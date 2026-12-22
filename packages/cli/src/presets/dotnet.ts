@@ -16,10 +16,11 @@ export const markers = [
   'Directory.Build.props',
 ];
 
-// Test projects often live under tests/ without a solution above them. Use
-// the same exclusions when locating a project and when scanning its children.
+// Use the same exclusions for project markers and for a solution's children.
 export const projectPath = (path: string) =>
-  !/(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules)\//iu.test(path);
+  !/(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules|third_party|testdata|__tests__|docs)\//iu.test(
+    path,
+  );
 
 const environment = [
   'DOTNET_ROOT',
@@ -62,10 +63,15 @@ const properties = new Set([
 const testPackages = new Set([
   'microsoft.net.test.sdk',
   'mstest',
+  'mstest.testframework',
+  'xunit',
   'xunit.runner.visualstudio',
+  'nunit',
   'nunit3testadapter',
   'mstest.testadapter',
   'xunit.v3',
+  'xunit.v3.mtp-v1',
+  'xunit.v3.mtp-v2',
 ]);
 
 // readXml keeps the structure and attributes. Read scalar values only for
@@ -83,9 +89,9 @@ function declarations(text: string) {
     const name = element.name.toLowerCase();
     conditional ||= element.attributes.has('Condition') || name === 'choose';
     if (name === 'packagereference') {
-      const include = element.attributes.get('Include')?.toLowerCase();
+      const include = element.attributes.get('Include')?.trim().toLowerCase();
       if (include) {
-        if (include === 'tunit') throw new Unclear('TUnit');
+        if (include === 'tunit' || include.startsWith('tunit.')) throw new Unclear('TUnit');
         if (
           conditional &&
           (testPackages.has(include) || include === 'microsoft.testing.extensions.trxreport')

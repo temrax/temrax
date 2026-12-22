@@ -40,7 +40,9 @@ summary or unsupported result such as nested test results makes a report unreada
 
 ## Discovery limits
 
-Setup finds test projects under `tests/` even without a solution file. It also
+With a .NET marker outside test folders, setup also finds projects under
+`test/` and `tests/` even without a solution file. This keeps test fixtures
+in other stacks from introducing a .NET requirement on their own. Setup also
 checks projects outside a solution's membership. It looks for test SDKs,
 test adapters or `IsTestProject` and literal
 `TargetFramework` or `TargetFrameworks` values, including declarations in nearby
@@ -50,9 +52,10 @@ configurations stay in place. The limit is 32 commands across the repository.
 
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.
-If a project references TUnit, setup names the project and asks for an
-explicit command. Setup skips projects under `bin`, `obj`, `node_modules`,
-`vendor`, `fixtures`, `example`, `examples`, `sample` and `samples`.
+If a project references TUnit or a TUnit component, setup names the project
+and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`,
+`vendor`, `fixtures`, `example`, `examples`, `sample`, `samples`, `third_party`,
+`testdata`, `__tests__` and `docs`.
 
 Setup reads `global.json` in the detected project folder. Keep the runner
 selection there. A malformed file, unknown `test.runner`, missing native TRX

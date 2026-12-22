@@ -6,6 +6,7 @@ import { run } from '../src/cli.ts';
 import { projectFiles, recognizedCommands } from '../src/commands/setup.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands } from '../src/presets/dotnet.ts';
+import { findProjects } from '../src/presets/index.ts';
 import { makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -90,6 +91,58 @@ test('a second test project gets a command or a named refusal before setup write
   assert.ok(!existsSync(join(folder, 'AGENTS.md')));
 });
 
+test('split framework packages cannot disappear beside a passing project', () => {
+  const sdk = (...packages: string[]) =>
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup>' +
+    packages.map((name) => `<PackageReference Include="${name}"/>`).join('') +
+    '</ItemGroup></Project>';
+  const first = { 'tests/A.csproj': project('xunit') };
+  for (const references of [
+    ['TUnit.Engine', 'TUnit.Assertions'],
+    ['TUnit.Engine'],
+    ['tunit.core'],
+    ['TUnit.Assertions'],
+  ]) {
+    const result = setup({ ...first, 'tests/B.csproj': sdk(...references) });
+    assert.ok(typeof result === 'string' && /B\.csproj.*TUnit/u.test(result));
+  }
+  for (const name of [
+    'xunit',
+    'NUnit',
+    'MSTest.TestFramework',
+    'xunit.v3.mtp-v1',
+    'xunit.v3.mtp-v2',
+  ]) {
+    const projects = { ...first, 'tests/B.csproj': sdk(name) };
+    assert.equal(configured(projects).commands.length, 2);
+  }
+  for (const name of ['xunit.v3.mtp-v1', 'xunit.v3.mtp-v2']) {
+    const result = setup({ 'global.json': native, 'tests/B.csproj': sdk(name) });
+    assert.ok(typeof result === 'string' && /B\.csproj.*TrxReport/u.test(result));
+    const accepted = configured({
+      'global.json': native,
+      'tests/B.csproj': sdk(name, 'Microsoft.Testing.Extensions.TrxReport'),
+    });
+    assert.equal(accepted.commands.length, 1);
+    assert.ok(accepted.commands[0]!.args?.includes('--report-trx'));
+  }
+});
+
+test('SDK fixtures in another stack do not introduce a .NET project', async (t) => {
+  const fixtures = Object.fromEntries(
+    ['testdata', 'third_party', 'docs', '__tests__', 'test', 'tests'].map((folder) => [
+      `pkg/nuget/${folder}/Demo.csproj`,
+      project('xunit'),
+    ]),
+  );
+  assert.deepEqual(
+    findProjects(['go.mod', ...Object.keys(fixtures)]).map(({ preset }) => preset.title),
+    ['Go'],
+  );
+  const node = { 'package.json': '{}' };
+  assert.equal(await initialize(t, { ...node, ...fixtures }), await initialize(t, node));
+});
+
 test('without a solution a test folder still contributes its own SDK project', async (t) => {
   const files = {
     'src/A.Tests/A.csproj': project('xunit'),
@@ -116,10 +169,14 @@ test('SDK discovery skips the documented copies with and without a solution', as
     'examples',
     'sample',
     'samples',
+    'third_party',
+    'testdata',
+    '__tests__',
+    'docs',
   ];
   const files = {
     ...Object.fromEntries(folders.map((folder) => [folder + '/Copy.fsproj', project('nunit')])),
-    'tests/A.csproj': project('xunit'),
+    'src/A.csproj': project('xunit'),
   };
   for (const tree of [files, { ...files, 'App.sln': '' }]) {
     const { commands } = JSON.parse(await initialize(t, tree)).evidence.stack;
