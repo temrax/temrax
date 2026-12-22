@@ -243,11 +243,11 @@ test('a blocked or linked staging folder leaves neither a partial marker nor a d
 // Keep the worktrees registered once. Two refs expose the history immediately
 // before and after the second landing. Each test writes to its own observation root.
 const firstLanding = 'refs/heads/first-landing';
+// The synthetic session works at `at`, so both deliveries land after it.
+const landings = ['2030-01-04T01:00:00Z', '2030-01-04T02:00:00Z'] as const;
 function projectHistory() {
-  const { repository, worktree } = observed(world, {
-    schemaVersion: 2,
-    observation: { predicate: 'merged-router-approval' },
-  });
+  const config = { schemaVersion: 2, observation: { predicate: 'merged-router-approval' } };
+  const { repository, worktree } = observed(world, config, {}, false, landings[0]);
   // The recorded responses occur during the synthetic session, after both Git worktrees exist.
   const projects = join(world.home, '.claude', 'projects');
   const transcript = join(
@@ -261,8 +261,9 @@ function projectHistory() {
   );
   const second = join(world.root, 'wt-toy-two');
   git(repository, at, 'branch', 'first-landing', 'main');
-  git(repository, at, 'merge', '--squash', '--quiet', 'toy/two');
-  git(repository, at, 'commit', '--quiet', '--no-gpg-sign', '-m', `TOY.2 Second delivery (#${12})`);
+  git(repository, landings[1], 'merge', '--squash', '--quiet', 'toy/two');
+  const landing = ['--quiet', '--no-gpg-sign', '-m', 'TOY.2 Second delivery (#12)'];
+  git(repository, landings[1], 'commit', ...landing);
   return { repository, worktree, second };
 }
 
@@ -394,10 +395,16 @@ test('a late marker leaves the file end and hook visit intact and discloses one 
   await mark(20, worktree, 'SessionEnd');
   const closed = await collect();
   assert.equal(closed.windows.length, 4);
+  // The rollout's window has no end in the journal. It counts up to the landing.
+  const rollout = closed.entries.find(
+    ({ event }) =>
+      event.source.adapter === 'git-work-window' &&
+      event.context.session !== closed.windows[0]!.context.session,
+  )!.event;
+  const [first, , , last] = closed.windows.map((edge) => Date.parse(edge.occurredAt!));
   assert.equal(
     closed.report.deliveries[0]!.time.secondsByPhase.delivery,
-    (Date.parse(closed.windows[3]!.occurredAt!) - Date.parse(closed.windows[0]!.occurredAt!)) /
-      1000,
+    (last! - first! + Date.parse(landings[0]) - Date.parse(rollout.occurredAt!)) / 1000,
   );
 });
 

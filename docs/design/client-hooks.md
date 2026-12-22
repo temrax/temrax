@@ -35,8 +35,8 @@ The collector never looks up a folder from a stored marker or transcript.
 ## Marks of the commands
 
 A hook marks a client's time. A session mark says for which commit a session worked, and needs no
-hook. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start. The client
-names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+hook of a client. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start, and
+the Git hook `post-commit` of this repository leaves one for each commit. The client names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
@@ -72,6 +72,9 @@ the next mark. This is an estimate, because such a session often works on severa
 
 **A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
 so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
+
+**The collection.** `temrax deliver` starts one after each decision, also after one that blocks, and none
+after a refusal. The configuration of the base decides whether it does.
 
 These windows replace every other placement of the session from the first mark on. The landings that
 the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a

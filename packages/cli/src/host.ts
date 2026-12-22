@@ -135,19 +135,24 @@ function processTerminal(): Terminal | null {
   };
 }
 
-// The home folder is the working folder, so the project's own folder can be deleted meanwhile.
-const startAlone: NonNullable<Host['background']> = (argv, environment) => {
-  const entry = fileURLToPath(new URL(`./main${extname(import.meta.url)}`, import.meta.url));
-  const child = spawn(process.execPath, [entry, ...argv], {
-    cwd: homedir(),
-    env: { ...environment },
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  child.on('error', () => {});
-  child.unref();
-};
+/**
+ * Starts a program of Node and forgets it. The home folder is the working folder, so the project's own
+ * folder can be deleted meanwhile.
+ */
+export const startAlone =
+  (entry: string): NonNullable<Host['background']> =>
+  (argv, environment) => {
+    const child = spawn(process.execPath, [entry, ...argv], {
+      cwd: homedir(),
+      env: { ...environment },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {});
+    child.unref();
+  };
+const MAIN = fileURLToPath(new URL(`./main${extname(import.meta.url)}`, import.meta.url));
 
 export function processHost(): Host {
   return {
@@ -164,6 +169,6 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
-    background: startAlone,
+    background: startAlone(MAIN),
   };
 }

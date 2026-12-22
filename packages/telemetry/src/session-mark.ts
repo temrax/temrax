@@ -132,11 +132,13 @@ const keysOf = {
   ],
 } as const;
 
-/** Reads a mark in one of its closed forms. */
-export function parseMark(record: TelemetryRecord): SessionMark | JobMark {
+/** Reads a mark in one of its closed forms. `null` is a mark of a version that is not known here. */
+export function parseMark(record: TelemetryRecord): SessionMark | JobMark | null {
   const { document } = readJsonObject(record, MARK_BYTES);
   const form = `${String(document.kind)} ${String(document.schemaVersion)}`;
   const keys = Object.hasOwn(keysOf, form) ? keysOf[form as keyof typeof keysOf] : null;
+  const isMark = document.kind === 'session-mark' || document.kind === 'job-mark';
+  if (keys === null && isMark && Number.isSafeInteger(document.schemaVersion)) return null;
   if (
     keys === null ||
     Object.keys(document).length !== keys.length + 2 ||

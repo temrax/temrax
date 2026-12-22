@@ -132,8 +132,9 @@ writes a test command for each. For any other project name the command and its r
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
 
-The result then lists the `commands`. `notCovered` names a technology in the repository that
-no test of the setup covers. See [project test commands](../../docs/design/test-commands.md)
+The result then lists the `commands`. A refusal from any technology stops setup before writing
+files; when an earlier setup keeps its root adapter alongside another covered technology,
+`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 Run it again to check the installation or to add files that a newer version installs.
@@ -1044,9 +1045,10 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 ```
 
 - **A verified outcome** is a change on the main line for which everything the project requires was
-  green. `temrax deliver` stores that decision on this computer. A review counts only where the project
-  requires one, and the sentence names the level. After a delivery run `git fetch` first, since
-  `observe` reads `refs/remotes/origin/main` and uses no network.
+  green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
+  queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
+  the project requires one, and the sentence names the level where the records show it. After a
+  delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a

@@ -76,4 +76,21 @@ test('claim 7: the name of the calling session never changes a verify run', asyn
   ] as const)
     await markCaller({ ...world.host, home, environment }, argv);
   assert.deepEqual(marksOf(home), []);
+
+  // Each command that shows work leaves one mark, and none of them fails with a broken store.
+  const folder = ['--repository', world.repository];
+  const commands = [['verify', 'run'], ['review', 'run'], ['qa'], ['deliver']];
+  for (const [minute, command] of commands.entries()) {
+    const now = () => new Date(Date.UTC(2030, 0, 2, 3, minute));
+    const host = { ...world.host, environment: named, now };
+    const healthy = join(world.root, 'home-healthy');
+    await markCaller({ ...host, home: healthy }, [...command, ...folder]);
+    assert.equal(marksOf(healthy).length, 2 + minute, command.join(' '));
+    const broken = join(world.root, 'home-broken-store');
+    await markCaller({ ...host, home: broken }, [...command, ...folder]);
+    assert.equal(
+      readFileSync(placesOf(broken).sessionMarks, 'utf8'),
+      'A file in place of the folder',
+    );
+  }
 });

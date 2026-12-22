@@ -38,6 +38,7 @@ import {
 import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
+import { withQueueDecisions } from './queue-decisions.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
 import { COST_PARTS, copyHistory } from './report-input.ts';
@@ -851,6 +852,10 @@ const CALLED: ReadonlySet<string> = new Set(['advisor', 'helper']);
 export interface UsageMeasurement {
   readonly delivery?: string;
   readonly role?: string;
+  /** The part of the delivery's cost it counts in, `null` when it is none of them. */
+  readonly part?: CostPart | null;
+  /** The digest of the review result this call belongs to. */
+  readonly result?: string;
   readonly valuation: Valuation | 'superseded';
 }
 
@@ -869,18 +874,19 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
 ): Analysis {
-  const facts = readList(
+  const given = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
     'deliveries',
   );
-  if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
+  if (new Set(given.map((item) => item.delivery)).size !== given.length)
     throw new TypeError('each delivery may appear once');
   const { events, windows, architect, refused, duplicates, conflicting } = analysisEvents(
     input.journalLines,
     undefined,
-    input.singleUser === true ? facts : [],
+    input.singleUser === true ? given : [],
   );
+  const facts = withQueueDecisions(given, events);
   const units = new Map(attributedUnits(input.attribution));
   const history = observedHistory(
     copyHistory(input.history === undefined ? [] : input.history),
@@ -1012,6 +1018,7 @@ export function analyze(
         measurements?.set(event.eventId, {
           delivery: deliveryOf(event),
           role: roleOf(event),
+          result: attempts.get(event.eventId)?.result,
           valuation: 'superseded',
         });
         superseded += 1;
@@ -1031,7 +1038,13 @@ export function analyze(
     const cut = cutOf(event);
     if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
     const delivery = deliveryOf(event);
-    measurements?.set(event.eventId, { delivery, role: roleOf(event), valuation });
+    measurements?.set(event.eventId, {
+      delivery,
+      role: roleOf(event),
+      part,
+      result: attempts.get(event.eventId)?.result,
+      valuation,
+    });
     if (delivery === undefined) {
       unattributed.push(valuation);
       continue;

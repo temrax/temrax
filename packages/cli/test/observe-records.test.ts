@@ -10,6 +10,7 @@ import {
   collect as drain,
   compareGateDecisions,
   createInbox,
+  defaultPredicate,
   fileDestination,
   journalLines,
   readJournal,
@@ -180,11 +181,21 @@ function projectWithRecords(
       fileDestination(streamLayout(project.store, { namespace: 'observation' }, 'operational')),
     );
     assert.deepEqual([journal.invalid, journal.outOfChain], [0, 0]);
+    const events = journal.entries.map((item) => item.event);
     return {
       line,
       delivery: report.deliveries[0]!,
-      events: journal.entries.map((item) => item.event),
+      events,
+      /** What the single records show, without the queue's decision about Q. */
+      single() {
+        const { delivery } = report.deliveries[0]!;
+        const committed = new Date(git(repository, null, 'log', '-1', '--format=%cI', group));
+        const landed = { delivery, commit: group, tree, pullRequest: 11 };
+        const merges = [{ ...landed, mergedAt: committed.toISOString() }];
+        return defaultPredicate.judge({ delivery, merges }, events);
+      },
       sources: report.run!.sources,
+      placed: report.run!.sessions.placed,
       awaiting: report.run!.routerResultsAwaitingBinding,
       group,
       head,
@@ -247,8 +258,9 @@ test('Q keeps its own candidate and binds through the queue entry to H and the l
 test('a marked result at Q binds but supplies neither a verification outcome nor a step', async (t) => {
   const collect = projectWithRecords(t, 'required');
   collect.world.file('results/verify-result.json', '\uFEFF' + JSON.stringify(collect.result));
-  const { line, delivery, events } = await collect();
-  assert.deepEqual([line.verifyResultsAwaitingBinding, delivery.state], [0, 'not_checked']);
+  const { line, delivery, events, single } = await collect();
+  assert.deepEqual([line.verifyResultsAwaitingBinding, single().checked], [0, false]);
+  assert.equal(delivery.state, 'checked');
   const records = events.filter((event) =>
     ['verify-result', 'verify-step'].includes(event.source.adapter),
   );
@@ -280,13 +292,13 @@ test('a marked result at Q with the wrong tree keeps the original file digest in
   assert.equal(gap?.eventId, eventsOf([expected])[0]!.eventId);
 });
 
-test('the observing writer leaves the gate unknown and the same delivery unchecked', async (t) => {
-  const { delivery, events } = await projectWithRecords(t, 'observing')();
+test('the observing writer leaves the gate unknown, so its result alone checks nothing', async (t) => {
+  const { single, events } = await projectWithRecords(t, 'observing')();
   const verification = events.find((event) => event.kind === 'verification_outcome');
   assert.ok(verification?.schemaVersion === 2);
   assert.deepEqual(
-    [verification.payload.mode, verification.payload.gateValid, delivery.state],
-    ['observing', null, 'not_checked'],
+    [verification.payload.mode, verification.payload.gateValid, single().checked],
+    ['observing', null, false],
   );
 });
 
@@ -302,10 +314,14 @@ test('a changed queue entry cannot bind the candidate even though its commit lan
 });
 
 test('a result at Q still has to name the landed tree', async (t) => {
-  const { delivery, line, events } = await projectWithRecords(t, 'required', 'other-tree')();
+  const { delivery, line, events, single } = await projectWithRecords(
+    t,
+    'required',
+    'other-tree',
+  )();
   assert.deepEqual(
-    [line.verifyResultsAwaitingBinding, delivery.gateAgreement, delivery.state],
-    [1, 'equal', 'not_checked'],
+    [line.verifyResultsAwaitingBinding, delivery.gateAgreement, single().checked],
+    [1, 'equal', false],
   );
   assert.ok(
     events.some(
@@ -360,8 +376,8 @@ test('the gap of an older Temrax retires with its own record, and that of anothe
 });
 
 test('a conflict leaves the review round unresolved and its sibling source intact', async (t) => {
-  const { delivery, events } = await projectWithRecords(t, 'required', 'conflict')();
-  assert.equal(delivery.state, 'not_checked');
+  const { single, events } = await projectWithRecords(t, 'required', 'conflict')();
+  assert.equal(single().checked, false);
   assert.ok(
     !events.some(
       (event) => event.kind === 'review_outcome' && event.payload.operation === 'review',
@@ -462,6 +478,36 @@ test('a queue head places router costs exactly once after a squash on a newer ba
     assert.deepEqual(usage, [['TOY.1', 4000]]);
     assert.deepEqual(costs, [['TOY.1', 0.0123]]);
   }
+});
+
+test('a session binds through the queue record when main moved before the landing', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  // The landed tree is not the tree of the head, and no decision record is stored.
+  const without = await collect([]);
+  const withQueue = await collect(collect.options.slice(0, 4));
+  assert.deepEqual([without.placed, withQueue.placed], [0, 2]);
+  assert.ok(withQueue.delivery.cost.valued > without.delivery.cost.valued);
+});
+
+test('a session that held only a commit below the queue head stays without a delivery', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { world, project, subject, options } = collect;
+  const identity = ['-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid'];
+  const tree = `${subject.head}^{tree}`;
+  const commit = [...identity, 'commit-tree', tree, '-p', subject.head, '-m', 'Later work'];
+  const head = git(project.repository, null, ...commit);
+  const read = (name: string) => JSON.parse(readFileSync(join(world.root, 'queue', name), 'utf8'));
+  const [entry, gate] = [read('queue-run.json'), read('decision.json')];
+  gate.subject.head = head;
+  entry.head = head;
+  for (const view of [entry.entry.first, entry.entry.last]) view.entry.head = head;
+  const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
+  entry.decision.digest = governanceRecordDigest(decision);
+  world.file('queue/queue-run.json', JSON.stringify(entry));
+  world.file('queue/decision.json', JSON.stringify(gate));
+  const { placed, events } = await collect(options.slice(0, 4));
+  assert.ok(events.some((event) => event.kind === 'gate_decision'));
+  assert.equal(placed, 0);
 });
 
 test('a queue head does not place a work result on the same commit', async (t) => {
@@ -586,8 +632,7 @@ for (const mismatch of ['head', 'pull'] as const) {
     else verdict.binding.pullRequest = 12;
     store(project.repository, 'verdicts', [JSON.stringify(verdict)]);
     const reading = await collect();
-    assert.equal(reading.delivery.state, 'not_checked');
-    assert.deepEqual(reading.delivery.reasons, ['review_missing']);
+    assert.deepEqual(reading.single(), { checked: false, reasons: ['review_missing'] });
     assert.ok(
       !reading.events.some(
         (event) => event.kind === 'review_outcome' && event.payload.operation === 'review',
