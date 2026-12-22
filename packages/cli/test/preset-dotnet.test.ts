@@ -445,6 +445,220 @@ test('init configures both tracked test projects without starting the SDK or eva
   assert.match(settings, /\.\/tests\/Tax\.csproj/u);
 });
 
+test('Framework targets require Windows and get separate VSTest reports beside a modern target', () => {
+  for (const target of ['net462', 'net47', 'net471', 'net472', 'net48', 'net481']) {
+    const files = {
+      'Sale.csproj': project('xunit').replace(
+        '<TargetFramework>net10.0</TargetFramework>',
+        '<TargetFrameworks>' + target + ';net8.0</TargetFrameworks>',
+      ),
+    };
+    if (process.platform !== 'win32') {
+      const refusal = setup(files);
+      assert.ok(
+        typeof refusal === 'string' &&
+          refusal.includes('Sale.csproj') &&
+          refusal.includes('Windows'),
+      );
+      continue;
+    }
+    const { commands } = configured(files);
+    assert.equal(commands.length, 2);
+    const expected = [target, 'net8.0'];
+    for (const [index, command] of commands.entries()) {
+      assert.equal(command.tool, 'dotnet');
+      assert.equal(command.format, 'trx');
+      assert.deepEqual(command.args, [
+        'test',
+        './Sale.csproj',
+        '-f',
+        expected[index],
+        '--no-restore',
+        '--disable-build-servers',
+        '--results-directory',
+        '{reports}',
+        '--logger',
+        'trx;LogFileName=' + command.name + '.trx',
+      ]);
+      assert.deepEqual(command.reports, [{ files: '{reports}/' + command.name + '.trx' }]);
+    }
+    assert.notEqual(commands[0]!.name, commands[1]!.name);
+  }
+});
+
+test('Framework setup only selects supported VSTest targets', () => {
+  for (const target of ['net40', 'net461', 'net480', 'net489', 'net48-windows']) {
+    const refusal = setup({ 'Old.csproj': project('xunit').replace('net10.0', target) });
+    assert.ok(typeof refusal === 'string' && refusal.includes('Old.csproj'));
+  }
+  const nativeProject = project('xunit')
+    .replace('net10.0', 'net48')
+    .replace(
+      '</ItemGroup>',
+      '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup>',
+    );
+  const refused = setup({ 'global.json': native, 'Native.csproj': nativeProject });
+  assert.ok(
+    typeof refused === 'string' && refused.includes('Native.csproj') && refused.includes('VSTest'),
+  );
+  if (process.platform === 'win32') {
+    const files = { 'Tax.csproj': project('mstest').replace('net10.0', 'net48') };
+    assert.equal(configured(files).commands[0]!.args?.[3], 'net48');
+  }
+});
+
+test('classic test assemblies and packages are named beside a working project', () => {
+  const classic = (items: string) =>
+    '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">' +
+    '<PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion></PropertyGroup>' +
+    '<ItemGroup>' +
+    items +
+    '</ItemGroup></Project>';
+  const files = {
+    'App.csproj': project('xunit'),
+    'Old/Library.csproj': classic('<Reference Include="System" />'),
+  };
+  assert.equal(configured(files).commands.length, 1);
+  for (const include of [
+    'nunit.framework, Version=3.4.1.0',
+    'xunit.core',
+    'Microsoft.VisualStudio.QualityTools.UnitTestFramework',
+    'Microsoft.VisualStudio.TestPlatform.TestFramework',
+  ]) {
+    const refusal = setup({
+      ...files,
+      'Tests/Old.csproj': classic('<Reference Include="' + include + '" />'),
+    });
+    assert.ok(
+      typeof refusal === 'string' &&
+        refusal.includes('Tests/Old.csproj') &&
+        refusal.includes('./test-framework.cmd'),
+    );
+  }
+  for (const id of ['NUnit', 'MSTest.TestFramework', 'xunit']) {
+    const refusal = setup({
+      ...files,
+      'Tests/Old.csproj': classic(''),
+      'Tests/packages.config': '<packages><package id="' + id + '" version="1.0" /></packages>',
+    });
+    assert.ok(typeof refusal === 'string' && refusal.includes('Tests/Old.csproj'));
+  }
+});
+
+test('classic refusal beside Node gives a working explicit setup line for a tracked wrapper', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = makeRepository(root, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'test/sum.test.js': '',
+    'old/Legacy.csproj': '<Project><ItemGroup><Reference Include="xunit" /></ItemGroup></Project>',
+    'test-framework.cmd': '@exit /b 1',
+  });
+  assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+  const refusal = JSON.parse(lines.at(-1)!);
+  assert.equal(refusal.refusal, 'stack_unsupported');
+  assert.match(refusal.message, /Legacy\.csproj/u);
+  const command = './test-framework.cmd {reports}';
+  const reports = '{reports}/tests.trx';
+  assert.ok(
+    refusal.message.includes(
+      'temrax init --test-command "' +
+        command +
+        '" --test-format trx --test-reports "' +
+        reports +
+        '"',
+    ),
+  );
+  assert.equal(existsSync(join(folder, 'temrax.config.json')), false);
+  assert.equal(
+    await run(
+      [
+        'init',
+        '--repository',
+        folder,
+        '--test-command',
+        command,
+        '--test-format',
+        'trx',
+        '--test-reports',
+        reports,
+      ],
+      host,
+    ),
+    0,
+  );
+  const entry = JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8')).evidence.stack
+    .commands[0];
+  assert.equal(entry.tool, './test-framework.cmd');
+  assert.deepEqual(entry.wrapper, ['test-framework.cmd']);
+  assert.deepEqual(entry.args, ['{reports}']);
+  assert.deepEqual(entry.reports, [{ files: reports }]);
+});
+
+test('project targets override shared defaults even when the same value appears twice', () => {
+  for (const target of ['net8.0', 'net10.0']) {
+    const files = {
+      'tests/Directory.Build.props':
+        '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+      'tests/Shop/Shop.csproj': project('xunit').replace('net10.0', target),
+    };
+    assert.equal(configured(files).commands[0]!.args?.[3], target);
+  }
+});
+
+test('a conditional test flag in shared props names its source and the affected test project', () => {
+  const files = {
+    'Directory.Build.props':
+      '<Project><PropertyGroup><IsTestProject Condition="check">true</IsTestProject></PropertyGroup></Project>',
+    'AppHost/AppHost.csproj': library,
+  };
+  assert.equal(configured(files).commands.length, 0);
+  const refusal = setup({ ...files, 'test/Shop.Test.csproj': project('xunit') });
+  assert.ok(typeof refusal === 'string');
+  assert.match(refusal, /Shop\.Test\.csproj.*Directory\.Build\.props.*IsTestProject/u);
+  assert.doesNotMatch(refusal, /AppHost/u);
+  const override = project('xunit').replace(
+    '<PropertyGroup>',
+    '<PropertyGroup><IsTestProject>true</IsTestProject>',
+  );
+  assert.equal(configured({ ...files, 'test/Shop.Test.csproj': override }).commands.length, 1);
+});
+
+test('a literal parent import supplies a target to tests but a packable NUnit helper is a library', () => {
+  const sdk = (extra: string) =>
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="NUnit"/></ItemGroup>' +
+    extra +
+    '</Project>';
+  const pack = '<PropertyGroup><IsPackable>true</IsPackable></PropertyGroup>';
+  const testSdk = '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup>';
+  const files = {
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>',
+    'tests/Common/Common.csproj': sdk(pack),
+    'tests/Suite/Suite.csproj': sdk(pack + testSdk),
+  };
+  for (const args of [
+    'Directory.Build.props, $(MSBuildThisFileDirectory)..',
+    "'Directory.Build.props', '$(MSBuildThisFileDirectory)../'",
+  ]) {
+    const properties =
+      '<Project><Import Project="$([MSBuild]::GetPathOfFileAbove(' +
+      args +
+      '))"/><PropertyGroup><IsPackable>false</IsPackable></PropertyGroup></Project>';
+    const answer = configured({ ...files, 'tests/Directory.Build.props': properties });
+    assert.equal(answer.commands.length, 1);
+    assert.deepEqual(answer.commands[0]!.args?.slice(1, 4), [
+      './tests/Suite/Suite.csproj',
+      '-f',
+      'net11.0',
+    ]);
+  }
+  const refusal = setup({
+    ...files,
+    'tests/Directory.Build.props': '<Project><Import Project="$(Unknown)" /></Project>',
+  });
+  assert.ok(typeof refusal === 'string' && refusal.includes('Suite.csproj'));
+});
+
 test('untracked tests and a stray solution leave standard setup byte-identical', async (t) => {
   for (const [files, python] of [
     [{ 'package.json': '{}' }, false],
