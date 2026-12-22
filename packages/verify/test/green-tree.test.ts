@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { executionWorld, ends, toyAdapter, toyReport, type Script } from './support/execution.ts';
 import { newRun } from './support/verification.ts';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
   deliveryGreen,
   indexJournals,
@@ -284,6 +284,7 @@ async function cachedRun(
     cache,
     installed,
     moved,
+    journal: join(w.journalRoot, index[0]!.run, 'journal'),
     /** The toy adapter rejects any inventory call, so an answer also shows that none was made. */
     async lookup() {
       const green = await deliveryGreen({ admission, execution: input() });
@@ -292,6 +293,64 @@ async function cachedRun(
     },
   };
 }
+
+const commands = ['alpha', 'beta'].map((name) => ({
+  group: 'toy-' + name,
+  steps: [testStep('toy/test/' + name + '.test.ts', { runner: 'command', inputs: 'repository' })],
+}));
+
+test('two project commands can each change the cache only in a complete run', async (t) => {
+  const run = await cachedRun(
+    t,
+    (file, start) => {
+      writeFileSync(start === 0 ? file : join(dirname(file), '.installed'), 'new');
+    },
+    { groups: commands },
+  );
+  assert.equal(run.moved.length, 2);
+  assert.equal(await run.lookup(), run.green);
+  const journal = readFileSync(run.journal, 'utf8');
+  const lines = journal.trimEnd().split('\n');
+  assert.equal(JSON.parse(lines.at(-1)!).entry, 'end');
+  writeFileSync(run.journal, lines.slice(0, -1).join('\n') + '\n');
+  assert.equal(await run.lookup(), null);
+  writeFileSync(run.journal, journal);
+  assert.equal(await run.lookup(), run.green);
+});
+
+test(
+  'a missing link target during the handoff cannot support later delivery',
+  {
+    skip: process.platform === 'win32' && 'file links need a privilege on Windows',
+  },
+  async (t) => {
+    const run = await cachedRun(
+      t,
+      (file, start) => {
+        rmSync(file);
+        if (start === 0) symlinkSync('absent', file);
+        else writeFileSync(file, 'finished');
+      },
+      { groups: commands },
+    );
+    assert.equal(readFileSync(run.cache, 'utf8'), 'finished');
+    assert.equal(await run.lookup(), null);
+  },
+);
+
+test('a command cannot hide a change between writers by restoring the final bytes', async (t) => {
+  let gap = false;
+  const run = await cachedRun(t, (file) => writeFileSync(file, 'saved'), {
+    groups: commands,
+    between(file) {
+      if (!gap) writeFileSync(file, 'outside');
+      gap = true;
+    },
+  });
+  assert.equal(run.moved.length, 2);
+  assert.equal(readFileSync(run.cache, 'utf8'), 'saved');
+  assert.equal(await run.lookup(), null);
+});
 
 test('a run that rewrote an ignored cache counts until another ignored file changes', async (t) => {
   const run = await cachedRun(t, (cache) => writeFileSync(cache, 'rewritten'), {
