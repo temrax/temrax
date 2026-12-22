@@ -175,13 +175,91 @@ test('the command and listing run the whole suite as Vitest selects it, no retry
   assert.deepEqual(runner.listing(obligation!, '.temrax/reports/vitest.list.json'), {
     tool: 'node',
     // The listing keeps the configuration's own root and comes on stdout; the run binds the root.
-    args: [launcher, 'list', '--json', '--allowOnly=false'],
+    args: [launcher, 'list', '--json', '--allowOnly=false', '--staticParse=false'],
     cwd: '.',
     report: '.temrax/reports/vitest.list.json',
     stdout: true,
   });
   assert.equal(runner.reportsOnStdout, false);
   assert.equal(stepDraftIsCanonical(step(['src/a.test.ts'])), true);
+});
+
+const listingFile = '.temrax/reports/vitest.list.json';
+const installed = (version: string, folder = 'node_modules/vitest') => ({
+  [`${folder}/package.json`]: JSON.stringify({
+    name: 'vitest',
+    version,
+    bin: { vitest: './vitest.mjs' },
+  }),
+  [`${folder}/vitest.mjs`]: '',
+});
+
+test('the listing loads the test files in every version, by the option from 4.1.0 on', (t) => {
+  const argsFor = (version: string) => {
+    const runner = vitestRunner({ root: project(t, toy(installed(version))) });
+    return runner.listing(runner.obligations(['src/a.test.ts'])[0]!, listingFile)!.args.slice(1);
+  };
+  const before = ['list', '--json', '--allowOnly=false'];
+  for (const version of ['3.2.4', '4.0.18', '4.1.0-beta.3'])
+    assert.deepEqual(argsFor(version), before, version);
+  for (const version of ['4.1.0', '4.1.12', '4.2.0-beta.1', '5.0.0-rc.1', '5.1.2', '10.0.0'])
+    assert.deepEqual(argsFor(version), [...before, '--staticParse=false'], version);
+  // No version is neither an old one nor a new one.
+  for (const version of ['', 'latest', '5', '5.1'])
+    assert.deepEqual(vitestRunner({ root: project(t, toy(installed(version))) }).tests(), {
+      outcome: 'unknown',
+      reason: 'version_unread',
+    });
+});
+
+test('with a lockfile the version is the one the member resolves, hoisted or its own', (t) => {
+  const argsFor = (packages: Readonly<Record<string, string>>) => {
+    const root = project(t, {
+      'package.json': '{"workspaces":["packages/a"]}',
+      'packages/a/package.json': manifest,
+      'packages/a/one.test.ts': '',
+      ...packages,
+    });
+    const runner = vitestRunner({ root, tool: () => 'pkg-vitest' });
+    const [obligation] = runner.obligations(['packages/a/one.test.ts']);
+    return runner.listing(obligation!, `packages/a/${listingFile}`)!.args;
+  };
+  const own = 'packages/a/node_modules/vitest';
+  const before = ['list', '--json', '--allowOnly=false'];
+  const after = [...before, '--staticParse=false'];
+  assert.deepEqual(argsFor(installed('5.1.2')), after);
+  assert.deepEqual(argsFor({ ...installed('5.1.2'), ...installed('3.2.4', own) }), before);
+  assert.deepEqual(argsFor({ ...installed('3.2.4'), ...installed('5.1.2', own) }), after);
+  // A plan before the installation: the CLI starts no tool that is not installed.
+  assert.deepEqual(argsFor({}), before);
+});
+
+test('a listed template never stands for the cases of the report', (t) => {
+  const root = project(t, toy());
+  const files = {
+    'src/a.test.ts': [
+      ['case 0', 'passed'],
+      ['case 1', 'passed'],
+    ],
+  } as const;
+  const evidence = (...names: string[]) =>
+    read(root, {
+      step: step(['src/a.test.ts']),
+      listing: listing(
+        root,
+        names.map((name) => ['src/a.test.ts', name] as const),
+      ),
+      report: junit(files),
+      outputs: [jsonResults(root, files)],
+    });
+  assert.deepEqual(evidence('case 0', 'case 1').cases, {
+    total: 2,
+    passed: 2,
+    failed: 0,
+    skipped: 0,
+  });
+  assert.throws(() => evidence('case %s'), { code: 'listing_mismatch' });
+  assert.throws(() => evidence('case %s', 'case %s'), { code: 'listing_mismatch' });
 });
 
 test('the runner qualifies only the step it builds', (t) => {

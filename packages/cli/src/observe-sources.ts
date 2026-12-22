@@ -21,6 +21,8 @@ export interface ResultReading {
   readonly candidate: string | null;
   readonly sources: readonly [TelemetrySource, ...TelemetrySource[]];
   readonly review?: { job: string; base: string; head: string; attempts: number } | undefined;
+  /** The job of a QA plan. Its candidate is the merge base, so only its stored record places it. */
+  readonly qa?: string;
   readonly work?: ReturnType<typeof workResultBinding>;
 }
 
@@ -92,7 +94,9 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
       const result = parseResult(textOf(record));
       const known = input.covered.get(digest);
       return {
-        candidate: result.binding?.candidate ?? null,
+        ...(result.operation === 'qa'
+          ? { candidate: null, qa: result.job }
+          : { candidate: result.binding?.candidate ?? null }),
         review:
           result.operation === 'review' && result.status === 'finished' && result.binding
             ? {

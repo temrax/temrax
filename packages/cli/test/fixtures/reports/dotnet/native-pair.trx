@@ -1,0 +1,51 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="7337fd3f-21b6-4695-9ec6-16e2b0edb850" name="@runner 2026-12-22 16:11:27.4771972" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-22T16:11:27.2619794Z" queuing="2026-12-22T16:11:27.2619794Z" start="2026-12-22T16:11:27.2619794Z" finish="2026-12-22T16:11:27.4776528Z" />
+  <TestSettings name="default" id="29d7578b-9e2f-4d7f-b323-5f02fbc5f7c0">
+    <Deployment runDeploymentRoot="_runner_2026-12-22_16_11_27.4771972" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="17f33a55-45cc-4b4a-ae23-92bcd91b6d2e" testId="122663bc-ebd3-8bed-ac60-01dae2a23061" testName="IncludesTax" computerName="runner" duration="00:00:00.0187214" startTime="2026-12-22T16:11:27.3440490+00:00" endTime="2026-12-22T16:11:27.3756577+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Failed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="17f33a55-45cc-4b4a-ae23-92bcd91b6d2e">
+      <Output>
+        <ErrorInfo>
+          <Message>Assertion failed. Expected values to be equal.
+
+expected: 121
+actual:   120
+
+Assert.AreEqual(121, new Invoice(100).Gross)</Message>
+          <StackTrace>   at Receipt.IncludesTax() in /demo/receipt/Tests.cs:line 3
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="2dd564de-ce44-40ad-b7cb-9653d972a69d" testId="1daffb74-2e26-83f9-820a-02f877d8b438" testName="Net" computerName="runner" duration="00:00:00.0003923" startTime="2026-12-22T16:11:27.3795220+00:00" endTime="2026-12-22T16:11:27.3829951+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Passed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="2dd564de-ce44-40ad-b7cb-9653d972a69d" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="IncludesTax" storage="/demo/receipt/bin/debug/net10.0/receipts.dll" id="122663bc-ebd3-8bed-ac60-01dae2a23061">
+      <Execution id="17f33a55-45cc-4b4a-ae23-92bcd91b6d2e" />
+      <TestMethod codeBase="/demo/receipt/bin/Debug/net10.0/Receipts.dll" adapterTypeName="executor://MSTest.Sdk/4.3.3" className="Receipt" name="IncludesTax" />
+    </UnitTest>
+    <UnitTest name="Net" storage="/demo/receipt/bin/debug/net10.0/receipts.dll" id="1daffb74-2e26-83f9-820a-02f877d8b438">
+      <Execution id="2dd564de-ce44-40ad-b7cb-9653d972a69d" />
+      <TestMethod codeBase="/demo/receipt/bin/Debug/net10.0/Receipts.dll" adapterTypeName="executor://MSTest.Sdk/4.3.3" className="Receipt" name="Net" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="122663bc-ebd3-8bed-ac60-01dae2a23061" executionId="17f33a55-45cc-4b4a-ae23-92bcd91b6d2e" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestEntry testId="1daffb74-2e26-83f9-820a-02f877d8b438" executionId="2dd564de-ce44-40ad-b7cb-9653d972a69d" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="2" executed="2" passed="1" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <RunInfos>
+      <RunInfo computerName="runner" outcome="Error" timestamp="2026-12-22T16:11:27.4839271">
+        <Text>Exit code indicates failure: '2'. Please refer to https://aka.ms/testingplatform/exitcodes for more information.</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

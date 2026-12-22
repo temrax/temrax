@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, join, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
 import {
@@ -52,6 +52,7 @@ import {
   streamLayout,
   writeReport,
   createInbox,
+  githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -101,7 +102,7 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { reviewTimes, timingGap } from './observe-timing.ts';
+import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
@@ -116,7 +117,13 @@ import {
   type ResultKind,
   type ResultReading,
 } from './observe-sources.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { createPrivateFolder, placesOf, realHome } from './places.ts';
+import {
+  namesProject,
+  PROJECT_FILE,
+  projectIdentity,
+  type ProjectIdentity,
+} from './project-identity.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -189,9 +196,13 @@ interface ObserveRequest {
   readonly verifyResults: readonly string[];
   /** The verify results come from the folder that all projects of this user share. */
   readonly sharedResults: boolean;
+  /** Where `temrax` keeps the router results of all projects, however the call names it. */
+  readonly keptRuns: string;
+  readonly project: ProjectIdentity;
   readonly verifyEvidence: readonly string[];
   readonly queueRuns: readonly string[];
   readonly recordRepository: string | null;
+  readonly recordsNamed: boolean;
   readonly expected: readonly string[];
 }
 
@@ -282,15 +293,6 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
   return base;
 }
 
-// The home folder by its real name, so the command's own folders below it are reached without a link.
-function realHome(home: string): string {
-  try {
-    return realpathSync.native(home);
-  } catch {
-    return home;
-  }
-}
-
 // Where the observation data of a project stands when the call names no root: below the user's own
 // state, one place for all worktrees of the project.
 async function ownRoot(host: Host, state: string, repository: string): Promise<string> {
@@ -316,7 +318,7 @@ async function observeRequest(
   prefix: string,
 ): Promise<ObserveRequest> {
   const { repository } = base;
-  const { state } = placesOf(realHome(host.home));
+  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   // The host's root holds the project the host works for. A project found from the current folder
   // never writes into it.
   const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
@@ -358,23 +360,27 @@ async function observeRequest(
     ...(sessions === undefined ? [] : [resolve(hostPath(host, sessions, '--codex-sessions'))]),
   ];
   const projectFolders = folderList(host, options, '--project-folder', `${prefix}PROJECT_FOLDERS`);
-  const routerResults = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
-  const routerJobRecords = folderList(
+  const namedRuns = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
+  const namedJobRecords = folderList(
     host,
     options,
     '--router-job-records',
     `${prefix}ROUTER_JOB_RECORDS`,
   );
   const namedResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
-  // `temrax deliver` and `temrax verify run` keep every result here.
-  const ownResults = join(state, 'verify', 'results');
-  const sharedResults =
-    namedResults.length === 0 && rootState(host.platform, ownResults) !== 'absent';
-  const verifyResults = sharedResults ? [ownResults] : namedResults;
+  // Without a named folder, the one where `temrax` itself keeps every result of that kind.
+  const ownOr = (named: readonly string[], own: string) =>
+    named.length > 0 || rootState(host.platform, own) === 'absent' ? named : [own];
+  const verifyResults = ownOr(namedResults, join(state, 'verify', 'results'));
+  const routerResults = ownOr(namedRuns, keptRuns);
+  // A job record belongs to its result, so the kept ones are read only with the kept results.
+  const readsKept = routerResults.some((path) => below(host.platform, keptRuns, path));
+  const routerJobRecords = readsKept ? ownOr(namedJobRecords, keptRuns) : namedJobRecords;
   const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
-  const recordRepository =
-    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`] ?? null;
+  const namedRecords =
+    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
+  const recordRepository = namedRecords ?? (await githubOrigin(repository));
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -405,10 +411,13 @@ async function observeRequest(
     routerResults,
     routerJobRecords,
     verifyResults,
-    sharedResults,
+    sharedResults: namedResults.length === 0,
+    keptRuns,
+    project: await projectIdentity(host.platform, repository, namedRecords),
     verifyEvidence,
     queueRuns,
     recordRepository,
+    recordsNamed: namedRecords !== undefined,
     expected,
   };
   for (const [path, name] of [
@@ -418,8 +427,8 @@ async function observeRequest(
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
     ...projectFolders.map((path) => [path, '--project-folder']),
-    ...routerResults.map((path) => [path, '--router-results']),
-    ...routerJobRecords.map((path) => [path, '--router-job-records']),
+    ...namedRuns.map((path) => [path, '--router-results']),
+    ...namedJobRecords.map((path) => [path, '--router-job-records']),
     ...namedResults.map((path) => [path, '--verify-results']),
     ...verifyEvidence.map((path) => [path, '--verify-evidence']),
     ...queueRuns.map((path) => [path, '--queue-runs']),
@@ -491,6 +500,39 @@ async function observeSettings(
         `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
       );
     throw error;
+  }
+}
+
+/** Whether `path` is `folder` or lies in it, by the path rules of the platform. */
+function below(platform: NodeJS.Platform, folder: string, path: string): boolean {
+  const [outer, inner] = [folder, path].map((name) => folderKey(platform, name));
+  const separator = platform === 'win32' ? '\\' : '/';
+  return !!outer && !!inner && (inner + separator).startsWith(outer + separator);
+}
+
+/**
+ * The entries below a folder of results or job records. In the folder that all projects share only
+ * the jobs of this project are seen, whichever way the call names it: nothing else there is read,
+ * counted or waited for.
+ */
+function* projectFiles(
+  { platform, keptRuns, project }: ObserveRequest,
+  root: string,
+  test: (name: string) => boolean,
+) {
+  for (const found of entriesBelow(root, test)) {
+    const shared = below(platform, keptRuns, found.path);
+    if (!shared || found.path === root || isOwn(dirname(found.path), project))
+      yield { ...found, shared };
+  }
+}
+
+function isOwn(folder: string, project: ProjectIdentity): boolean {
+  try {
+    const { bytes } = readRecordFile(folder, join(folder, PROJECT_FILE), 1024);
+    return namesProject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), project);
+  } catch {
+    return false;
   }
 }
 
@@ -800,7 +842,8 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<
   string,
-  { readonly delivery: string | null; review?: ResultReading['review'] } | 'awaiting'
+  | ({ readonly delivery: string | null } & Partial<Pick<ResultReading, 'review' | 'qa'>>)
+  | 'awaiting'
 >;
 
 // A candidate awaiting its delivery is counted and retried later. A work job can
@@ -819,14 +862,16 @@ async function readResults(
     record: { bytes: Uint8Array };
     digest: string;
     path: string;
+    shared: boolean;
   })[] = [];
+  const verify = kind.adapter === verifyResultSource.adapter;
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
     if (rootState(request.platform, root) !== 'folder') {
       counts.refused += 1;
       continue;
     }
-    for (const found of entriesBelow(root, (name) => name === kind.file)) {
+    for (const found of projectFiles(request, root, (name) => name === kind.file)) {
       if (found.kind === 'refused') {
         counts.refused += 1;
         continue;
@@ -841,21 +886,24 @@ async function readResults(
       }
       const digest = sha256(record.bytes);
       const reading = kind.inspect(candidateRecord(record), digest);
-      records.push({ record, digest, ...reading, path: found.path });
+      const shared = verify ? request.sharedResults : found.shared;
+      records.push({ record, digest, ...reading, path: found.path, shared });
     }
   }
-  const verify = kind.adapter === verifyResultSource.adapter;
-  if (verify && request.sharedResults) {
-    // A result of another project is neither read nor waited for: this repository knows its
-    // candidate neither as a commit nor from a decision.
+  if (records.some(({ shared }) => shared)) {
+    // Of a shared folder only what this repository knows is taken: a candidate as a commit or from
+    // a decision, a QA plan from its stored record.
     const known = await knownCommits(
       request.repository,
       records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
     );
     records = records.filter(
-      ({ candidate }) =>
-        candidate !== null &&
-        [known, commits.decided, commits.landed].some((held) => held.has(candidate)),
+      ({ shared, candidate, digest, qa }) =>
+        !shared ||
+        (qa === undefined
+          ? candidate !== null &&
+            [known, commits.decided, commits.landed].some((held) => held.has(candidate))
+          : witnesses.plans.has(digest)),
     );
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
@@ -872,11 +920,11 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, path } of records) {
+  for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     const resolved =
       candidate === null
-        ? null
+        ? (witnesses.plans.get(digest)?.delivery ?? null)
         : (bound.get(candidate) ??
           commits.landed.get(candidate) ??
           (verify
@@ -886,13 +934,13 @@ async function readResults(
               : witnesses.routerDelivery(candidate)));
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
-    if (candidate !== null && resolved === null) {
+    if ((candidate !== null || qa !== undefined) && resolved === null) {
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
       if (!work) continue;
     } else {
-      places.set(digest, { delivery, review });
+      places.set(digest, { delivery, review, qa });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
@@ -918,6 +966,7 @@ interface JobRecordFile {
   // The record as its schema reads it, or null for a record of another version or form.
   readonly job: RouterJobRecord | null;
   readonly timing: ReviewTiming | null;
+  readonly shared: boolean;
 }
 
 // Router job records below the given roots, by exact file name; a link or a file the record reader
@@ -932,7 +981,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
       counts.refused += 1;
       continue;
     }
-    for (const found of entriesBelow(root, (name) => JOB_RECORD_FILES.has(name))) {
+    for (const found of projectFiles(request, root, (name) => JOB_RECORD_FILES.has(name))) {
       if (found.kind === 'refused') {
         counts.refused += 1;
         continue;
@@ -945,7 +994,6 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
         counts.refused += 1;
         continue;
       }
-      counts.read += 1;
       let timing: ReviewTiming | null = null;
       let job: RouterJobRecord | null;
       try {
@@ -963,7 +1011,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
           throw error;
         job = null;
       }
-      files.push({ record, job, timing, path: found.path });
+      files.push({ record, job, timing, path: found.path, shared: found.shared });
     }
   }
   return files;
@@ -992,7 +1040,10 @@ function readJobRecords(
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): number {
   let awaiting = 0;
-  for (const { record, job, timing, path } of files) {
+  for (const { record, job, timing, path, shared } of files) {
+    // As for the results: nothing of another project is read or waited for.
+    if (shared && !places.has(job?.result ?? '')) continue;
+    tally(collected, routerJobRecordSource.adapter).read += 1;
     let context = {};
     if (job !== null && job.result !== null) {
       const place = places.get(job.result);
@@ -1018,6 +1069,13 @@ function readJobRecords(
           else if (timing)
             collected.lines.push(...reviewTimes(input, job.result, timing, result.attempts));
           else collected.lines.push(timingGap(input, 'review-timing', job.result, 'missing_time'));
+        }
+        if (place.qa !== undefined) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (place.qa !== job.job)
+            collected.lines.push(timingGap(input, 'qa-timing', job.result, 'invalid_record'));
+          else if (timing) collected.lines.push(...qaTimes(input, job.result, timing));
+          else collected.lines.push(timingGap(input, 'qa-timing', job.result, 'missing_time'));
         }
       }
     }
