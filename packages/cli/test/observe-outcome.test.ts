@@ -372,7 +372,9 @@ test('naming the folder of the kept results gives the same as naming nothing', a
     report.deliveries,
     report.run,
   ];
-  const unnamed = facts(await collected());
+  const plain = await collected();
+  assert.deepEqual(plain.counts, [1, 0, 1]);
+  const unnamed = facts(plain);
   const both = (folder: string) => ['--router-results', folder, '--router-job-records', folder];
   const spellings = [
     ['--router-results', own],
