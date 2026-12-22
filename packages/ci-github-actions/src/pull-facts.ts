@@ -32,7 +32,7 @@ const timelineQuery = `query($owner: String!, $name: String!, $number: Int!) {
           ... on ReadyForReviewEvent { createdAt }
           ... on ConvertToDraftEvent { createdAt }
           ... on AddedToMergeQueueEvent { createdAt }
-          ... on RemovedFromMergeQueueEvent { createdAt }
+          ... on RemovedFromMergeQueueEvent { createdAt reason }
         }
       }
     }
@@ -48,7 +48,8 @@ export interface PullTarget {
 const invalid = () => new CiRefusal('invalid_response');
 
 // The timeline is chronological. A removal closes only its own entry. The one entry still open
-// at merge belongs to the landed group. A return to draft cancels an earlier ready time.
+// at merge belongs to the landed group, and GitHub closes it with the reason "merged". A return to
+// draft cancels an earlier ready time.
 function transitions(nodes: unknown, opened: string, merged: string) {
   if (!Array.isArray(nodes) || nodes.length > pageSize) throw invalid();
   const queue: { entered: string; removed: string | null }[] = [];
@@ -73,6 +74,7 @@ function transitions(nodes: unknown, opened: string, merged: string) {
         break;
       case 'RemovedFromMergeQueueEvent':
         if (entered === null) throw invalid();
+        if (node.reason === 'merged') break;
         queue.push({ entered, removed: at });
         entered = null;
         break;
@@ -164,12 +166,46 @@ function namesPull(links: unknown, number: number): boolean {
   });
 }
 
+/**
+ * The end of a run is the end of its last job. The listing holds only the last update. Without a
+ * complete answer the run keeps that estimate.
+ */
+async function lastJobEnd(
+  { get }: ReturnType<typeof repositoryApi>,
+  run: { readonly id: string; readonly attempt: string },
+): Promise<string | null> {
+  try {
+    const document = await get(
+      `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=${pageSize}`,
+    );
+    const ends = readPage(document, 'jobs', (value) => {
+      if (!isObject(value) || String(count(value, 'run_id', 1)) !== run.id) throw invalid();
+      return value.conclusion === 'skipped' ? null : time(value, 'completed_at');
+    });
+    return (
+      ends
+        .filter((end) => end !== null)
+        .sort()
+        .at(-1) ?? null
+    );
+  } catch (error) {
+    if (error instanceof CiRefusal) return null;
+    throw error;
+  }
+}
+
 /** One complete listing of the last attempt of each workflow at the specified head. */
 export async function readPullRunTimes(
   target: PullTarget,
   runner: GhRunner,
   subject:
-    { readonly event: 'pull_request'; readonly head: string } | { readonly event: 'merge_group' },
+    | {
+        readonly event: 'pull_request';
+        readonly head: string;
+        /** The life of the pull request. A run names no pull request once it is merged. */
+        readonly during?: { readonly opened: string; readonly merged: string };
+      }
+    | { readonly event: 'merge_group' },
 ) {
   const { repository, pullRequest } = target;
   const { event } = subject;
@@ -180,11 +216,13 @@ export async function readPullRunTimes(
     !forms.commit.test(head)
   )
     throw new CiRefusal('invalid_request');
-  const document = await repositoryApi(repository, runner).get(
+  const during = subject.event === 'pull_request' ? subject.during : undefined;
+  const api = repositoryApi(repository, runner);
+  const document = await api.get(
     `/actions/runs?event=${event}&head_sha=${head}&per_page=${pageSize}`,
   );
   const seen = new Set<string>();
-  return readPage(document, 'workflow_runs', (value) => {
+  const listed = readPage(document, 'workflow_runs', (value) => {
     const run = readRun(value);
     if (
       !isObject(value) ||
@@ -197,8 +235,14 @@ export async function readPullRunTimes(
     seen.add(run.id);
     const identity = { id: run.id, attempt: String(run.attempt) };
     // A group run has no pull request list. Its binding is the landed commit itself.
-    if (event === 'pull_request' && !namesPull(value.pull_requests, pullRequest))
-      return { ...identity, unbound: true };
+    if (event === 'pull_request' && !namesPull(value.pull_requests, pullRequest)) {
+      // The head is checked above. A pull request with the same head had its runs in its own time.
+      const unnamed = Array.isArray(value.pull_requests) && value.pull_requests.length === 0;
+      const start =
+        during && unnamed && value.run_started_at != null ? time(value, 'run_started_at') : null;
+      if (start === null || start < during!.opened || start > during!.merged)
+        return { ...identity, unbound: true };
+    }
     const complete = run.status === 'completed' && run.conclusion !== 'skipped';
     return {
       ...identity,
@@ -208,4 +252,11 @@ export async function readPullRunTimes(
       updatedAt: complete && value.updated_at != null ? time(value, 'updated_at') : null,
     };
   });
+  const runs: typeof listed = [];
+  for (const run of listed) {
+    const open = !('unbound' in run) && run.start !== null && run.completedAt === null;
+    const end = open ? await lastJobEnd(api, run) : null;
+    runs.push(open && end !== null && end >= run.start! ? { ...run, completedAt: end } : run);
+  }
+  return runs;
 }
