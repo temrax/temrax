@@ -7,20 +7,22 @@ import { COMMAND_STACK } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { composeStack } from './stacks.ts';
-import { suiteProblem } from './suite-problem.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { stepEnvironment } from './verify-plan.ts';
 
 /** The packages of the planned test tools that are not installed in the checkout at `root`. */
 function uninstalled(root: string): string[] {
   const stack = composeStack('node', root);
   const request = { protocol: 'temrax-stack', version: 1, tree: '0'.repeat(40) } as const;
+  const described = stack.answer({ ...request, operation: 'describe', input: {} });
+  const checks = described.outcome === 'answered' ? described.output.fixed : [];
   const affected = stack.answer({ ...request, operation: 'affected', input: { changed: [] } });
   if (affected.outcome !== 'answered') return [];
   const { groups } = affected.output;
   const steps = stack.answer({ ...request, operation: 'steps', input: { groups } });
   if (steps.outcome !== 'answered') return [];
-  const tools = steps.output.steps
-    .map(({ step }) => step.command.tool)
+  const tools = [...checks, ...steps.output.steps.map(({ step }) => step)]
+    .map(({ command }) => command.tool)
     .filter((tool) => tool.startsWith('pkg-'));
   return bindLaunchers(root, tools).flatMap(({ outcome, identity }) =>
     outcome === 'bound' || identity === null ? [] : [identity.package],
@@ -43,6 +45,9 @@ export function setupHint(
   }
   const problem = suiteProblem(stack === 'python' ? 'python' : 'node', root);
   if (problem) return problem.hint;
-  const tools = stack === 'python' ? [] : uninstalled(root);
+  if (stack === 'python') return null;
+  const unread = checkProblem(root, []);
+  if (unread) return unread.hint;
+  const tools = uninstalled(root);
   return tools.length > 0 ? cures.notInstalled(tools) : null;
 }

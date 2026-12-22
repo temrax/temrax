@@ -105,6 +105,11 @@ test('setup names what keeps the project from being verified and still sets it u
   };
   const manifest = { scripts: { test: 'vitest run' }, devDependencies: { vitest: '4.1.10' } };
   const packages = { '': manifest, 'node_modules/vitest': locked };
+  const typed = { scripts: { test: 'node --test' }, devDependencies: { typescript: '6.0.2' } };
+  const compiler = {
+    ...{ ...locked, version: '6.0.2', bin: { tsc: 'bin/tsc' } },
+    resolved: 'https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz',
+  };
   const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
   const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
   const rows: [string, Files, string[], string | undefined][] = [
@@ -126,6 +131,32 @@ test('setup names what keeps the project from being verified and still sets it u
       [],
       cures.notInstalled(['vitest']),
     ],
+    [
+      'a test tool without a lockfile that nobody installed',
+      { 'package.json': JSON.stringify(manifest), 'src/sum.test.js': '' },
+      [],
+      cures.notFound(['vitest']),
+    ],
+    [
+      'a type check whose compiler no lockfile names',
+      { ...NODE, 'tsconfig.json': '{}' },
+      [],
+      cures.checksUnread('launcher_unknown', 'pnpm-lock.yaml'),
+    ],
+    [
+      'a type check whose compiler is not installed',
+      {
+        ...NODE,
+        'package.json': JSON.stringify(typed),
+        'package-lock.json': JSON.stringify({
+          lockfileVersion: 3,
+          packages: { '': typed, 'node_modules/typescript': compiler },
+        }),
+        'tsconfig.json': '{}',
+      },
+      [],
+      cures.notInstalled(['typescript']),
+    ],
     ['a Python test', PYTHON, [], undefined],
     ['no Python test', { 'pyproject.toml': '' }, [], cures.noPythonTest],
     ['a command on PATH', {}, make('git version'), undefined],
@@ -137,6 +168,8 @@ test('setup names what keeps the project from being verified and still sets it u
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.hint, hint, label);
     assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
+    // Run again it finds its own files and says the same.
+    assert.equal((await world.init()).answer.hint, hint, label);
   }
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.
@@ -572,6 +605,15 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
+  // Setup refuses while the file is there, so the way out begins with it.
+  assert.match(
+    world.shown.join('\n'),
+    /does not test Python .* delete temrax\.config\.json and run/u,
+  );
+  const name = ['--test-command', 'git version', '--test-reports', 'out/*.xml'];
+  assert.equal((await world.init(...name)).answer.refusal, 'init_conflict');
+  rmSync(join(world.folder, 'temrax.config.json'));
+  assert.equal((await world.init(...name)).answer.stack, 'command');
   // A refused second technology is never swallowed by a root Node or Python adapter.
   for (const [label, rootFiles] of [
     ['Node plus refused second technology', NODE],
@@ -749,11 +791,21 @@ test('the CMake project of a library of headers is found in its test folder', as
     return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
   };
   assert.deepEqual(await commandsOf(library), [['ctest', 'test']]);
+  const plural = { 'include/shop.hpp': '', 'tests/CMakeLists.txt': TESTS };
+  assert.deepEqual(await commandsOf(plural), [['ctest', 'tests']]);
   const both = [
     ['ctest', 'test'],
     ['javascript', undefined],
   ];
   assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  // With a project above it the folder belongs to that one.
+  const above = 'project(shop CXX)\nenable_testing()\nadd_subdirectory(test)\n';
+  assert.deepEqual(await commandsOf({ ...library, 'CMakeLists.txt': above }), [
+    ['ctest', undefined],
+  ]);
+  // One in an example is a project elsewhere as well.
+  const example = { ...NODE, ...library, 'examples/CMakeLists.txt': TESTS };
+  assert.equal(await commandsOf(example), undefined);
   // A file without a test there changes nothing.
   const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
   assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);

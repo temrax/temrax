@@ -180,6 +180,25 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.deepEqual([w.line().reason, w.line().hint], ['dirty_tree', cures.untracked(['.kotlin/'])]);
   rmSync(left, { recursive: true });
+  // Five names are enough to find the cause.
+  const six = ['1', '2', '3', '4', '5', '6'].map((name) => join(w.repository, `left-${name}`));
+  for (const file of six) writeFileSync(file, '');
+  assert.equal(await verify(), EXIT.domainBlocked);
+  assert.match(
+    w.line().hint,
+    /: "left-1", "left-2", "left-3", "left-4", "left-5" and 1 more\. Remove it, or add it to \.gitignore/u,
+  );
+  for (const file of six) rmSync(file);
+  // A change of a tracked file is no entry beside the commit.
+  const manifest = join(w.repository, 'package.json');
+  const committed = readFileSync(manifest);
+  writeFileSync(manifest, `${committed.toString()} `);
+  assert.equal(await verify(), EXIT.domainBlocked);
+  assert.equal(
+    w.line().hint,
+    'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+  );
+  writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
   assert.equal(w.line().hint, undefined);
   for (const [path, named] of [

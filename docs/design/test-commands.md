@@ -124,7 +124,9 @@ names what the user has to know, at most 20 entries of each kind:
 - `problems`: a report that is missing or unreadable, with the folder and the way out. After a
   command that failed, a module without a report has the exit code there instead: the build may
   never have reached its tests.
-- `stillRunning`: the processes that were alive ten seconds after the command had ended
+- `stillRunning`: the processes the step still waited for ten seconds after its command had ended. Only
+  what belongs to the step is named: on Windows by its job object, on Linux below the supervisor's
+  helper, on macOS by the process group, which a daemon can leave.
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
 
 A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
@@ -148,8 +150,7 @@ Temrax therefore keeps the output of a command that ended red or blocked, or tha
   `<home>/.temrax/state/verify/results/<run>/`. That is the private state of the user, never the
   checkout.
 - It holds at most the last mebibyte of the output. When earlier bytes are missing, the first line
-  says how many. When standard output is the report itself, the file holds the last mebibyte of each
-  stream, standard output first.
+  says how many. When standard output is the report itself, it comes first and the rest after it.
 - A second attempt replaces the output of the first. A command that printed nothing has no file.
 - A green command leaves no file. While any command runs, its whole output lies in the private
   report folder of the run, which Temrax deletes at the end.

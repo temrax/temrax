@@ -34,6 +34,7 @@ export async function setup(
   inventory = false,
   omissions = false,
   unlimited?: 'subscription-only' | 'api-first',
+  unassigned = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -55,7 +56,10 @@ export async function setup(
       // As a user writes it who never heard of the field.
       ...(unlimited ? { route: unlimited, maxBudgetUsd: undefined } : {}),
       ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
-      assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
+      assignments: [
+        ...template.router.assignments,
+        ...(unassigned ? [] : [{ role: 'qa', profiles: ['claude-review'] }]),
+      ],
     },
     review: {
       ...template.review,
@@ -165,10 +169,11 @@ export async function setup(
     syncBuiltinESMExports();
   });
   const last = () => JSON.parse(world.lines.at(-1)!);
-  const invoke = async (...args: string[]) => {
-    const exit = await run(args, host);
+  const invokeOn = async (seams: Partial<typeof w.host>, ...args: string[]) => {
+    const exit = await run(args, { ...host, ...seams });
     return { exit, line: last() };
   };
+  const invoke = (...args: string[]) => invokeOn({}, ...args);
   const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'role-result');
   const records = async () =>
     [...(await store.list())]
@@ -260,6 +265,7 @@ export async function setup(
     local,
     commit,
     invoke,
+    invokeOn,
     judge,
     reviewCall,
     review: async (prompt: string) => (await reviewCall(prompt, 'VERDICT: APPROVE')).input,

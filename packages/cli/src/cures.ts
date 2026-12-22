@@ -3,6 +3,7 @@
 // "What a stopped run says"). A sentence decides nothing.
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import type { CommandAnswer } from './commands/answer.ts';
+import type { RedStep } from './red-steps.ts';
 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit and run Temrax again.';
@@ -24,6 +25,14 @@ export const cures = {
     'Temrax found no test: add a test file that pytest finds, such as tests/test_example.py.',
   notInstalled: (tools: readonly string[]) =>
     `The test tool ${tools.join(', ')} is not installed in this checkout: install the locked dependencies of the project, such as with "npm ci".`,
+  notFound: (tools: readonly string[]) =>
+    `Temrax cannot find the test tool ${tools.join(', ')}: install the dependencies of the project. If it has a package-lock.json or pnpm-lock.yaml, that file has to name the tool as well.`,
+  checksUnread: (reason: string, target: string | null) => {
+    const what = target === null ? reason : `${reason} at "${target}"`;
+    return /_unavailable$|^launcher_unknown$/u.test(reason)
+      ? `Temrax cannot tell which tool checks this project (${what}): declare the tool in package.json, such as "typescript" for a tsconfig.json, and commit a package-lock.json or pnpm-lock.yaml that names it.`
+      : `Temrax cannot read the checks of this project (${what}): correct what is named there, ${OWN_COMMAND}`;
+  },
   notOnPath: (tool: string) => `Install "${tool}" and make sure that PATH names its folder.`,
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
@@ -37,6 +46,8 @@ export const cures = {
     return `The checkout holds what is neither committed nor ignored: ${names.join(', ')}${more}. Remove it, or add it to .gitignore and commit that. Git status does not show an empty folder.`;
   },
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
+  redStep: (steps: readonly string[]) =>
+    `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
   otherHost: (host: string) =>
     `Temrax works with repositories on github.com. This one is on ${host}.`,
@@ -45,6 +56,7 @@ export const cures = {
   reviewMissing: (role: string) =>
     `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
+  silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
 
 /**
@@ -70,11 +82,32 @@ export function gateCure(decision: {
   return review === undefined ? null : cures.reviewMissing(review.role);
 }
 
+/** Why the base commit gives no verification, for the stops of `readBase`; `null` for any other. */
+export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
+  switch (stop) {
+    case 'configuration_refused':
+      return detail['code'] === 'source_unavailable'
+        ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
+        : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
+    case 'base_unresolved':
+      return 'This repository has no commit with the ID given to --base. Fetch the base and pass its full ID.';
+    case 'unsafe_git_configuration':
+      return `The Git configuration of this repository can start other programs. Remove these settings: ${String(detail['keys'])}.`;
+    case 'adapter_unknown':
+    case 'checks_unsupported':
+    case 'store_unsupported':
+      return `The temrax.config.json of the base commit asks for something this version of Temrax does not know (${stop}). Correct it on the default branch first, or install the version it was written for.`;
+    default:
+      return null;
+  }
+}
+
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
 export function runCure(
   reason: string | null,
   uninstalled: readonly string[],
   commands: readonly CommandAnswer[] | undefined,
+  failures: readonly RedStep[] = [],
 ): string | null {
   switch (reason) {
     case 'inventory_missing':
@@ -84,10 +117,14 @@ export function runCure(
     case 'no_results':
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
-      if (commands === undefined) return cures.redTest;
-      return commands.some(({ failed }) => failed.length > 0)
-        ? cures.redTestOfCommand
-        : cures.redCommand;
+      if (commands === undefined)
+        return failures.some(({ details }) => details !== undefined)
+          ? cures.redTest
+          : cures.redStep(failures.map(({ step }) => step));
+      if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      return commands.some(({ output }) => output !== undefined)
+        ? cures.redCommand
+        : cures.silentCommand;
     default:
       return null;
   }

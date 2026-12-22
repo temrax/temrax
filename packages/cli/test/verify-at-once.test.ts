@@ -5,12 +5,20 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { git } from './support/gate-world.ts';
@@ -67,16 +75,18 @@ function project(t: TestContext) {
     for (const end = Date.now() + 120_000; !done(); await delay(50))
       assert.ok(Date.now() < end, `${what}: ${witness().join(', ')}`);
   };
-  const argv = (folder: string) => [
-    ...['verify', 'run', '--repository', folder, '--base', base, '--git', gitPath()],
+  const argv = (folder: string, operation = 'run', ...more: readonly string[]) => [
+    ...['verify', operation, '--repository', folder, '--base', base, '--git', gitPath(), ...more],
   ];
-  const verify = async (folder: string) => {
+  const verify = (folder: string, ...rest: readonly string[]) => verifyOn({}, folder, ...rest);
+  const verifyOn = async (seams: Partial<Host>, folder: string, ...rest: readonly string[]) => {
     const lines: string[] = [];
-    const exit = await run(argv(folder), { ...host, write: (line) => lines.push(line) });
+    const write = (line: string) => void lines.push(line);
+    const exit = await run(argv(folder, ...rest), { ...host, write, ...seams });
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
   return {
-    ...{ root, home, worktree, witness, until, argv, verify },
+    ...{ root, home, worktree, witness, until, argv, verify, verifyOn },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -108,12 +118,24 @@ test('a second verification of one checkout stops at once and leaves the first o
   const { folder } = p.worktree('only');
   const first = p.verify(folder);
   await p.until(() => p.begun('only'), 'the first test begins');
-  const second = await p.verify(folder);
-  assert.deepEqual([second.exit, second.answer.refusal], [EXIT.refused, 'checkout_busy']);
-  assert.equal(
-    second.answer.message,
-    'Another Temrax verification is running in this checkout. Start again when it has ended.',
-  );
+  const link = join(p.root, 'link');
+  symlinkSync(folder, link, 'junction');
+  // Whatever it would do, and by whatever name. Nothing of it starts.
+  const execution = () => assert.fail('started a job beside the first one');
+  for (const [operation, at, more] of [
+    ['run', link, []],
+    ['run', folder, []],
+    ['run', join(folder, 'test'), []],
+    ['plan', folder, []],
+    ['recheck', folder, ['--green', 'a'.repeat(64)]],
+  ] as const) {
+    const { exit, answer } = await p.verifyOn({ execution }, at, operation, ...more);
+    assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'checkout_busy'], operation);
+    assert.equal(
+      answer.message,
+      'Another Temrax verification is running in this checkout. Start again when it has ended.',
+    );
+  }
   p.letGo();
   assert.equal((await first).answer.outcome, 'passed');
   assert.equal(p.witness().length, 2);
@@ -150,7 +172,8 @@ test('a test that outlives its Temrax keeps its checkout until it has ended', as
 
   // Nobody has to tidy up. The supervisor needs a moment to confirm the end.
   let after = await p.verify(folder);
-  for (const end = Date.now() + 30_000; after.answer.refusal && Date.now() < end; await delay(200))
+  const busy = () => after.answer.refusal === 'checkout_busy';
+  for (const end = Date.now() + 30_000; busy() && Date.now() < end; await delay(200))
     after = await p.verify(folder);
   assert.equal(after.answer.outcome, 'passed', JSON.stringify(after.answer));
   assert.deepEqual(p.jobs(), ['owners']);

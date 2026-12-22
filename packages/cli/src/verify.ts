@@ -73,12 +73,12 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
-import { notedSlots, ownCheckout } from './checkout-owner.ts';
+import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { cures, runCure, untrackedCure } from './cures.ts';
+import { baseCure, cures, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -615,6 +615,7 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
+  const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
   const cure =
     // A command that leaves files behind makes its own plan stale.
@@ -626,10 +627,11 @@ async function causeView(
             .filter(({ outcome }) => outcome !== 'bound')
             .map((entry) => entry.package ?? entry.tool),
           answer.commands,
+          red.failures,
         );
   return {
     ...(cure === null ? {} : { hint: cure }),
-    ...(await redSteps(verification, basePlan.steps, places.evidence)),
+    ...red,
     ...answer,
   };
 }
@@ -781,7 +783,10 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
-        throw new CliRefusal(error.stop, 'the verification base was refused');
+        throw new CliRefusal(
+          error.stop,
+          baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+        );
       if (error instanceof VerifyRefusal)
         throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
       throw error;
@@ -1088,8 +1093,14 @@ async function verifyOperation(
     const refusal = base && localAggregateRefusal(base.config);
     if (refusal) return blockedAggregate(host, request, refusal.reason);
   }
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment === null)
+    throw new CliRefusal(
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
+    );
   const operate = (places: OwnedPlaces) =>
-    operateIn(places, host, request, merge, onVerification, onOriginal);
+    operateIn(places, environment, host, request, merge, onVerification, onOriginal);
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
 }
 
@@ -1116,6 +1127,7 @@ function blockedAggregate(
 /** The operation in a checkout this process owns, from its first job to its last. */
 async function operateIn(
   places: OwnedPlaces,
+  environment: Profile['environment'],
   host: Host,
   request: VerifyRequest,
   merge: PredictedMerge | null,
@@ -1123,12 +1135,6 @@ async function operateIn(
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
   let profile: Profile = { environment, tools: request.tools };
   using reports = verificationReports();
   const head = { command: 'verify', operation };
@@ -1384,8 +1390,11 @@ async function operateIn(
         bound,
       ),
     };
-    using commands = watchCommands(planned.reportRoot!, configured, (line) =>
-      host.output('stderr', Buffer.from(`${line}\n`)),
+    using commands = watchCommands(
+      planned.reportRoot!,
+      configured,
+      (line) => host.output('stderr', Buffer.from(`${line}\n`)),
+      () => runningStep(places),
     );
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,

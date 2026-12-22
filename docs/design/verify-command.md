@@ -78,37 +78,44 @@ run and the queue run, and the gate for the checkout it judges in.
 - **Its owner.** `verify/jobs/owners` holds one record for all checkouts, guarded like the slot state.
   A second verification of the same checkout is refused at once with `checkout_busy` and exit 3. An
   owner leaves the record itself or once the supervisor proves that its process ended, never by time.
-- **The same checkout** is the same real path or the same folder on the disk. So a link, another
-  spelling, a moved checkout and a new one at the old place all count.
+- **The same checkout** is the same real path or the same folder on the disk, taken at the top of the
+  work tree. So a link, another spelling, a folder below it, a moved checkout and a new one at the
+  old place all count.
 - **Its jobs.** The adapter and the listing run in `verify/jobs/<checkout>-<run>/adapter` and
   `listing`. A job without a confirmed end blocks every later verification of its checkout with
   `end_unconfirmed`, which names the folder (claim 9). It does not block another checkout. A job that
   still works after its verification ended blocks with `checkout_busy` until it has ended.
 - **Its steps.** A step runs in a load slot and its job lies there. Before it starts, the verification
   notes it as an empty folder `step-<acquisition>-<state folder>` beside its own jobs. So a test that
-  outlives its Temrax holds the checkout until it has ended, and nobody has to tidy up. Moving the
-  note away lets the checkout go. The slot keeps its own rules.
+  outlives its Temrax holds the checkout until it has ended, and nobody has to tidy up. The note goes
+  when the slot has let the step go. Moving it away lets the checkout go. The slot keeps its own
+  rules: a step without a confirmed end keeps its load slot, for every checkout.
 - **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
   removes the folders of ended verifications, whatever became of their checkouts. So only a folder
-  that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`.
+  that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`. On Windows it only
+  counts the folders, since looking into one there would end its job. The refusal names the folder on
+  every system.
 - **Before the folders were divided** all checkouts shared `verify/jobs/adapter` and
-  `verify/jobs/listing`. A job without a confirmed end there may belong to any checkout, so it still
-  blocks all of them.
+  `verify/jobs/listing`. A job there may belong to any checkout, so it blocks all of them: a running
+  one with `checkout_busy`, one without a confirmed end with `end_unconfirmed`.
 - **Not seen:** a verification by another user or with another home folder, such as one in Windows and
-  one in WSL, and one by an older Temrax that knows no owner.
+  one in WSL, and one by an older Temrax while it runs its steps, since that knows no owner. `temrax
+doctor` with a repository asks its stack adapter without owning the checkout.
 
 **What a stopped run says.** The answer of `run` names the cause and the next step. `temrax deliver`
 passes the same fields on, with the `stage` at which verification stopped:
 
 - `reason` and, for a stop before the run, `detail`. When the adapter finds no tests to plan,
-  `detail.runners` names each runner that cannot read the project and why.
+  `detail.runners` names each runner that cannot read the project and why. When admission refuses the
+  start, `deliver` gives its reason, which `run` has under `admission.reason`.
 - `failures`: for each red step of a Node or Python project the names of the first failed tests, at
   most 20, and in `details` the path of the stored report with their messages. A Playwright report is
-  named without the names of its tests. A project with [test commands](test-commands.md) has the same
+  named without the names of its tests. A step without a test report, such as the type check, is named
+  alone, and `hint` says to run its tool. A project with [test commands](test-commands.md) has the same
   in `commands`.
 - `hint`: one sentence with the cure, for the stops a new project meets first. These are a checkout
   without a change against the base (`no_change`), a test script Temrax cannot read, no test found, a
-  test tool that is not installed, tests that cannot be listed, no usable report, no result and a red
+  tool that is not installed or that no lockfile names, tests that cannot be listed, no usable report, no result and a red
   test. A stop before the run has it as `detail.hint`.
   For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
   entries that are neither committed nor ignored. An empty folder that a build tool left is one of

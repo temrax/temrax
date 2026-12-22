@@ -13,6 +13,8 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute } from 'node:path';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -39,7 +41,7 @@ import {
   reportsInCheckout,
   type CommandSetup,
 } from './commands/setup.ts';
-import { COMMAND_STACK } from './commands/settings.ts';
+import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
@@ -350,7 +352,9 @@ export async function init(argv: readonly string[], host: Host) {
   }
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
-  const hint = setupHint(host, root, stack, commands);
+  // Commands that are there already stay out of the answer, but their programs count.
+  const planned = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const hint = setupHint(host, root, stack, planned);
   host.write(
     JSON.stringify({
       command: 'init',

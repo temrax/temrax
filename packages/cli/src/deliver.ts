@@ -24,6 +24,7 @@ import { cures, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
+import { baseCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -204,6 +205,7 @@ async function decide(
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
     // Fetching the base again does not cure what it says about test commands.
     if (
@@ -214,13 +216,16 @@ async function decide(
         error.stop,
         `The configuration on ${pull.main} cannot be used: ${JSON.stringify(error.detail)}`,
       );
+    // A base that is not here yet has the sentence below. Every other stop names its own cause.
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
+      unusable = baseCure(error.stop, error.detail);
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base || base === head)
     throw new CliRefusal(
       'base_changed',
-      'Fetch the current base, include it in this branch and verify again.',
+      unusable ?? 'Fetch the current base, include it in this branch and verify again.',
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||

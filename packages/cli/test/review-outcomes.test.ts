@@ -123,8 +123,8 @@ test(
   async (t) => {
     const answer = [
       'VERDICT: REQUEST_CHANGES',
-      'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
       '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+      'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
       'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
     ].join('\n');
     const pull = await setup(t, answer, { effectLevel: 'observing' });
@@ -137,9 +137,10 @@ test(
     assert.deepEqual(line.findings, { blocker: 1, major: 0, minor: 2 });
     assert.deepEqual(
       (line.findingLines as { line: string }[]).map((finding) => finding.line),
+      // In the order of the answer, not of their weight.
       [
-        'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
         '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+        'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
         'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
       ],
     );
@@ -148,6 +149,14 @@ test(
     const report = reportOf(pull, (line.record as { digest: string }).digest);
     assert.ok(report.includes('- Effect level: observing; would block\n'));
     assert.ok(report.includes('- Findings: Blocker 1, Major 0, Minor 2 ('));
+    // Asked again, the answer has them from this report, the worst first.
+    assert.equal(await run(pull.args('run'), pull.world.host), EXIT.passed);
+    const again = pull.lastLine().findingLines as { severity: string }[];
+    assert.deepEqual(
+      again.map(({ severity }) => severity),
+      ['blocker', 'minor', 'minor'],
+    );
+    assert.equal(reviewCalls(pull.stub).length, 1);
   },
 );
 

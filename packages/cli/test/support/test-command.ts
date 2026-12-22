@@ -27,6 +27,8 @@ export interface ToolPlan {
   /** Files it writes, relative to its folder or below `{reports}/`. */
   readonly write?: Readonly<Record<string, string>>;
   readonly print?: string;
+  /** The same for its error output. */
+  readonly complain?: string;
   /** A file that gets the further arguments as they arrived. */
   readonly args?: string;
   readonly exit?: number;
@@ -50,6 +52,7 @@ for (const [name, text] of Object.entries(plan.write ?? {})) {
 }
 if (plan.args) writeFileSync(plan.args, JSON.stringify(process.argv.slice(3)));
 if (plan.print) process.stdout.write(plan.print);
+if (plan.complain) process.stderr.write(plan.complain);
 if (plan.witness)
   appendFileSync(plan.witness, JSON.stringify([file, process.env.JAVA_HOME ?? null]) + '\\n');
 if (plan.leave) {

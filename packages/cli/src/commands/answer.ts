@@ -21,7 +21,7 @@ import {
   readIndex,
   type ReportIndex,
 } from './judge.ts';
-import { leftoversOf, listProcesses, type ListedProcess } from './leftovers.ts';
+import { leftoversOf, listProcesses, type ListedProcess, type RunningStep } from './leftovers.ts';
 
 const SHOWN = 20;
 const WAIT_MS = 10_000;
@@ -52,23 +52,22 @@ function indexOf(root: string, name: string): ReportIndex | null {
   return bytes === null ? null : readIndex(bytes, name);
 }
 
-/** The end of a file in the private report folder, reached without a link; empty when missing. */
-function endOf(root: string, path: string): Buffer {
+/** The end of a file in the private report folder, reached without a link, and the whole size. */
+function endOf(root: string, path: string): { readonly end: Buffer; readonly size: number } {
+  const none = { end: Buffer.alloc(0), size: 0 };
   const file = join(root, ...path.split('/'));
   let descriptor: number;
   try {
-    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return Buffer.alloc(0);
+    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return none;
     descriptor = openSync(file, 'r');
   } catch {
-    return Buffer.alloc(0);
+    return none;
   }
   try {
     const { size } = fstatSync(descriptor);
     const start = Math.max(0, size - KEPT_BYTES);
     const bytes = Buffer.alloc(size - start);
-    const end = bytes.subarray(0, readSync(descriptor, bytes, 0, bytes.length, start));
-    if (start === 0) return end;
-    return Buffer.concat([Buffer.from(`[${start} earlier bytes are left out]\n`), end]);
+    return { end: bytes.subarray(0, readSync(descriptor, bytes, 0, bytes.length, start)), size };
   } finally {
     closeSync(descriptor);
   }
@@ -84,14 +83,17 @@ function keepOutput(
   try {
     // Standard output that is the report itself lies beside the rest. An interrupted run has no
     // index that says so.
-    const printed = Buffer.concat([
+    const streams = [
       ...(index === null || index.expected === 'stdout' ? [endOf(root, copyPath(name, 0))] : []),
       endOf(root, outputPath(name)),
-    ]);
+    ];
+    const printed = Buffer.concat(streams.map(({ end }) => end)).subarray(-KEPT_BYTES);
     if (printed.length === 0) return undefined;
+    const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
+    const notice = left > 0 ? `[${left} earlier bytes are left out]\n` : '';
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const file = join(folder, `output-${name}.log`);
-    writeFileSync(file, printed, { flag: 'wx', mode: 0o600 });
+    writeFileSync(file, Buffer.concat([Buffer.from(notice), printed]), { flag: 'wx', mode: 0o600 });
     return file;
   } catch {
     return undefined;
@@ -111,12 +113,14 @@ export function watchCommands(
   root: string,
   commands: readonly AdapterCommand[],
   show: (line: string) => void,
+  /** The step that runs now. A command whose step has ended left nothing that anybody waits for. */
+  step: () => RunningStep | null,
   processes: () => Promise<readonly ListedProcess[]> = listProcesses,
   waitMs: number = WAIT_MS,
 ): CommandWatch {
   // Every other project: no timer and nothing in the answer.
   if (commands.length === 0) return { [Symbol.dispose]: () => undefined, answer: () => ({}) };
-  const running = new Map<string, readonly ListedProcess[]>();
+  const waitedFor = new Map<string, readonly ListedProcess[]>();
   const asked = new Set<string>();
   let busy = false;
   const look = async () => {
@@ -129,8 +133,10 @@ export function watchCommands(
         if (index?.process.command == null || asked.has(key)) continue;
         if (Date.now() < index.process.endedAt + waitMs) continue;
         asked.add(key);
-        const left = leftoversOf(index, await processes()).slice(0, SHOWN);
-        running.set(name, left);
+        const running = step();
+        if (running?.root !== index.process.runner) continue;
+        const left = leftoversOf(index.process, running, await processes()).slice(0, SHOWN);
+        waitedFor.set(name, left);
         if (left.length > 0)
           show(
             `The command "${name}" has ended, but ${left
@@ -168,7 +174,7 @@ export function watchCommands(
             failed: shown(failed),
             flaky: shown(flaky),
             problems: shown(problems),
-            stillRunning: (running.get(name) ?? []).map((entry) => ({
+            stillRunning: (waitedFor.get(name) ?? []).map((entry) => ({
               name: entry.name,
               pid: entry.pid,
             })),

@@ -23,9 +23,16 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileSlotBackend, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
-import { hostSupervisor, identityProbe, terminalStates } from '@temrax/supervisor/host';
+import {
+  hostSupervisor,
+  identityProbe,
+  jobProcesses,
+  terminalStates,
+} from '@temrax/supervisor/host';
+import type { RunningStep } from './commands/leftovers.ts';
 import type { Host } from './host.ts';
 import { live } from './native-slot.ts';
 import { CliRefusal } from './outcome.ts';
@@ -61,9 +68,17 @@ const nameOf = ({ path, folder, run }: Checkout & { readonly run: string }) =>
 const same = (left: Checkout, right: Checkout) =>
   left.path === right.path || left.folder === right.folder;
 
+/** The top of the work tree that holds `folder`: a job started below it works in the same files. */
+function topOf(folder: string): string {
+  for (let at = folder; ; at = dirname(at)) {
+    if (!isGone(join(at, '.git'))) return at;
+    if (dirname(at) === at) return folder;
+  }
+}
+
 function checkoutOf(repository: string): Checkout {
   try {
-    const path = realpathSync.native(repository);
+    const path = topOf(realpathSync.native(repository));
     const { dev, ino } = statSync(path, { bigint: true });
     return { path: short(path), folder: short(`${dev}:${ino}`) };
   } catch {
@@ -71,6 +86,11 @@ function checkoutOf(repository: string): Checkout {
     return { path: short(repository), folder: short(repository) };
   }
 }
+
+const LOOKS = 5;
+const AGAIN_MS = 200;
+/** The runs of this process that are over. One that could not leave the record owns nothing. */
+const over = new Set<string>();
 
 const field = /^[0-9a-f]{16}$/u;
 /** The record exactly as this module writes it. Anything else is no record to act on. */
@@ -115,8 +135,15 @@ function recordsOf(jobDirectory: string): string {
 
 /** The job directories in the folder of one verification. */
 function jobsIn(folder: string): readonly string[] {
-  if (isGone(folder)) return [];
-  return readdirSync(folder)
+  let names: readonly string[];
+  try {
+    names = readdirSync(folder);
+  } catch (error) {
+    // Another verification can move it away at any moment.
+    if (isGone(folder)) return [];
+    throw error;
+  }
+  return names
     .filter((name) => VERIFY_JOBS.some((job) => job === name) || STEP.test(name))
     .map((name) => join(folder, name));
 }
@@ -137,6 +164,15 @@ function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
   // job has ended. So a missing one holds nothing any more.
   return isGone(records) ? 'nothing' : 'unconfirmed';
 }
+
+/** As `leftIn`, but records that are changing at this moment get time to say what became of it. */
+async function settled(jobDirectory: string): Promise<ReturnType<typeof leftIn>> {
+  for (let look = 1; ; look += 1) {
+    const left = leftIn(jobDirectory);
+    if (left !== 'unconfirmed' || look === LOOKS) return left;
+    await delay(AGAIN_MS);
+  }
+}
 const isDone = (folder: string) => jobsIn(folder).every((job) => leftIn(job) === 'nothing');
 
 function discard(jobRoot: string, name: string): void {
@@ -150,25 +186,27 @@ function discard(jobRoot: string, name: string): void {
 }
 
 /** Refuses while an earlier verification of this checkout left a job without a confirmed end. */
-function checkEarlierJobs(jobRoot: string, own: Owner): void {
-  const refuse = (jobDirectory: string) => {
-    const left = leftIn(jobDirectory);
-    if (left === 'running')
-      throw new CliRefusal(
-        'checkout_busy',
-        'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.',
-      );
+async function checkEarlierJobs(jobRoot: string, own: Owner): Promise<void> {
+  const refuse = async (jobDirectory: string, running: string) => {
+    const left = await settled(jobDirectory);
+    if (left === 'running') throw new CliRefusal('checkout_busy', running);
     if (left === 'unconfirmed') throw unconfirmed(jobDirectory);
   };
   for (const name of readdirSync(jobRoot)) {
     const [, path, folder, run] = ownFolder.exec(name) ?? [];
     if (run !== undefined && run !== own.run && same({ path: path!, folder: folder! }, own))
-      for (const job of jobsIn(join(jobRoot, name))) refuse(job);
+      for (const job of jobsIn(join(jobRoot, name)))
+        await refuse(
+          job,
+          'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.',
+        );
   }
-  // Up to 1.0 all checkouts shared these two. What such a job left may belong to this checkout.
-  // A running one belongs to an older Temrax beside this one, which knows no owner.
+  // Up to 1.0 all checkouts shared these two. A job there may belong to this checkout.
   for (const job of VERIFY_JOBS)
-    if (leftIn(join(jobRoot, job)) === 'unconfirmed') throw unconfirmed(join(jobRoot, job));
+    await refuse(
+      join(jobRoot, job),
+      'An older version of Temrax verifies on this computer and does not say in which checkout. Start again when it has ended.',
+    );
 }
 
 const unconfirmed = (jobDirectory: string) =>
@@ -197,7 +235,9 @@ export async function ownCheckout<T>(
   const change = async (next: (living: readonly Owner[]) => readonly Owner[]) => {
     for (;;) {
       const text = await record.read();
-      const living = ownersOf(text).filter((owner) => identity.state(owner) !== 'ended');
+      const living = ownersOf(text).filter(
+        (owner) => !over.has(owner.run) && identity.state(owner) !== 'ended',
+      );
       if (await record.compareAndSet(text, recordOf(next(living)))) return living;
     }
   };
@@ -218,13 +258,13 @@ export async function ownCheckout<T>(
     if (error instanceof SlotRefusal)
       throw new CliRefusal(
         error.code,
-        'Temrax cannot read which verifications are running. Run temrax doctor.',
+        `Temrax cannot read which verifications are running (${error.code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
       );
     throw error;
   }
 
   try {
-    checkEarlierJobs(jobRoot, own!);
+    await checkEarlierJobs(jobRoot, own!);
     return await run({ ...places, jobs: join(jobRoot, nameOf(own!)) });
   } finally {
     await leave();
@@ -232,6 +272,7 @@ export async function ownCheckout<T>(
 
   /** Lets the checkout go and removes every folder nobody needs. The result stands whatever fails. */
   async function leave(): Promise<void> {
+    over.add(own.run);
     try {
       if (isDone(join(jobRoot, nameOf(own)))) discard(jobRoot, nameOf(own));
       // An owner enters the record before its folder exists. So a folder seen before the record is
@@ -246,7 +287,7 @@ export async function ownCheckout<T>(
           discard(jobRoot, name);
       }
     } catch {
-      // The next verification finds this process ended and tidies up in its place.
+      // The next verification takes this one out of the record and tidies up in its place.
     }
   }
 }
@@ -256,15 +297,42 @@ export const notedSlots = (slots: Slots, { jobs }: OwnedPlaces, stateDir: string
   ...slots,
   async acquire(request, options) {
     const hold = await slots.acquire(request, options);
+    const note = join(jobs, `step-${hold.acquisition}-${stateDir}`);
     try {
-      mkdirSync(join(jobs, `step-${hold.acquisition}-${stateDir}`), { recursive: true });
+      mkdirSync(note, { recursive: true });
     } catch (error) {
       await hold.release();
       throw error;
     }
-    return hold;
+    return {
+      ...hold,
+      async release() {
+        await hold.release();
+        // The slot lets a step go only after its confirmed end. What it cannot remove of the records
+        // then proves nothing any more, so the note must not point at it.
+        try {
+          rmSync(note, { recursive: true, force: true, maxRetries: 2 });
+        } catch {
+          // Mostly the records are gone as well, and then the note says nothing.
+        }
+      },
+    };
   },
 });
+
+/** The step this verification runs now, or `null`. It runs one at a time. */
+export function runningStep({ jobs }: OwnedPlaces): RunningStep | null {
+  for (const job of jobsIn(jobs).filter((path) => STEP.test(basename(path))))
+    try {
+      const ticket = hostSupervisor.recover(recordsOf(job));
+      const state = ticket && hostSupervisor.inspect(ticket);
+      if (state?.state === 'running' && state.root)
+        return { root: state.root.pid, processes: () => jobProcesses(ticket!) };
+    } catch {
+      // Its slot let it go in between.
+    }
+  return null;
+}
 
 /**
  * Every job directory of verifications there is, those of versions up to 1.0 included, with the

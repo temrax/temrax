@@ -153,7 +153,8 @@ for the other options and the rules.
 
 When a project that setup accepts cannot be verified as it stands, setup still writes its files and
 says so at once. `hint` then holds one sentence with the cure, for a test script Temrax cannot read,
-a project without a test, a test tool that is not installed or a command that is not on PATH.
+a project without a test, a test tool or compiler that is not installed or that no lockfile names, or
+a command that is not on PATH.
 
 Run it again to check the installation or to add files that a newer version installs.
 Identical files stay unchanged. An instruction block from an earlier version stays as it is.
@@ -189,8 +190,8 @@ The gate checks the original evidence against the current pull request and merge
 When verification stops the delivery, the answer says where, why and what to do next:
 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
-- `failures`: the first failed tests of each red step by name and in `details` the file with their
-  messages
+- `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
+  the file with their messages. A type check, a build, a format check and a lint have neither.
 - `commands`: the same for a project with its own test commands. `output` names the file with what a
   red or blocked command printed, such as the errors of the compiler.
 - `hint` or `detail.hint`: one sentence with the cure
@@ -272,7 +273,8 @@ its usual location. A project can supply `.temrax/test-concept.md` at the merge 
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. `message` names the reason of a run
-that was refused, such as a missing client. Without `router.maxBudgetUsd` no paid API call starts,
+that was refused, such as a missing client, or that stopped because the client did not pass its read
+check. Without `router.maxBudgetUsd` no paid API call starts,
 and the message names the field. The subscription needs none.
 With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
@@ -821,8 +823,9 @@ authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 a
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
-line, the number of `findings`, the `findingLines` with `severity` and text (null when the report
-of an earlier review is not in this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
+line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
+answer (for an earlier review those of its report, the worst first, and null when the report is not in
+this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
 `reasons`, `wouldBlock`, `report`, `result`, `answer` and, after a job, `probeRecord` (the file, or
 null without the option).
 
@@ -950,7 +953,7 @@ recovery of the next start. The slot state of `temrax slot` is inspected on ever
 record is read through the slots package's own reader (which holds the state lock for the read, as
 every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
 Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
-reap` decides them. `doctor` never changes a host or distribution setting.
+reap` decides them. Only a step that `temrax verify` noted counts under `jobs.verify`. `doctor` never changes a host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,

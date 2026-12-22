@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  mkdirSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { existsSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
@@ -91,6 +82,13 @@ test('a project with its own test command goes into the merge queue of main, and
     [[], ['keeps']],
   );
   assert.deepEqual([red.service.enqueues(), red.service.advances()], [[], []]);
+  // What the command printed stays on this computer, and the answer says where.
+  const { output } = stopped.commands[1];
+  assert.equal(readFileSync(output, 'utf8'), 'PRINTED-MARK');
+  const sent = JSON.stringify(red.service.calls);
+  assert.ok(!sent.includes('PRINTED-MARK') && !sent.includes('output-'), sent);
+  assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
+  assert.equal(stopped.hint, cures.redTestOfCommand);
 });
 
 test('a delivery lands on the default branch GitHub reports, whatever its name', async (t) => {
@@ -192,7 +190,10 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
         { ...hostFor(rows), execution: () => assert.fail('unexpected execution') },
         target,
       ),
-      { code: 'pull_refused' },
+      {
+        code: 'pull_refused',
+        message: rows[0]?.head === world.base ? /another commit/u : /make exactly one .* ready/u,
+      },
     );
   }
   // Only a pull request that fits in everything else is said to show another commit.
@@ -222,6 +223,30 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
 });
 
+test('a base without a setup is sent to init and not to another fetch', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
+  git(world.work, ['rm', '--quiet', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
+  const base = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  const stop = (at: string, message: RegExp) =>
+    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+      code: 'base_changed',
+      message,
+    });
+  await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
+  // One that cannot be used is corrected there. One that is not here yet is fetched.
+  git(world.work, ['switch', '--quiet', 'bare']);
+  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
+  git(world.work, ['add', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
+  const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  await stop(unusable, /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u);
+  await stop('a'.repeat(40), /^Fetch the current base/u);
+});
+
 for (const mode of ['red', 'observing', 'moved'] as const) {
   test('delivery refuses ' + mode + ' without a platform update', async (t) => {
     const { service, target, row, hostFor } = await setup(t, mode);
@@ -238,54 +263,6 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
     assert.equal(collections, mode === 'red' ? 1 : 0);
   });
 }
-
-test('a stopped delivery says where, why and what to do next', async (t) => {
-  const stopped = async (mode: 'red' | 'unread' | 'untested') => {
-    const { world, service, target, row, hostFor } = await setup(t, mode);
-    assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
-    // What the answer names stays here: no failed test and no place on this computer goes to GitHub.
-    const sent = JSON.stringify(service.calls);
-    assert.ok(!sent.includes('fails') && !sent.includes('results'), sent);
-    return world.last();
-  };
-  const { failures, ...red } = await stopped('red');
-  assert.deepEqual(red, {
-    ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
-    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
-  });
-  assert.equal(failures.length, 1);
-  assert.deepEqual(failures[0].failed, ['fails']);
-  assert.ok(isAbsolute(failures[0].details));
-  // The stored report holds the message the test gave.
-  assert.match(readFileSync(failures[0].details, 'utf8'), /Error: failed/u);
-
-  const unread = await stopped('unread');
-  assert.deepEqual([unread.stage, unread.reason], ['plan', 'adapter_refused']);
-  assert.deepEqual(unread.detail.runners, [{ runner: 'node', reason: 'script_unread' }]);
-  assert.equal(unread.detail.hint, cures.scriptUnread);
-  const untested = await stopped('untested');
-  assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
-  assert.deepEqual(untested.detail.runners, []);
-  assert.equal(untested.detail.hint, cures.noNodeTest);
-});
-
-test('a delivery names what holds its checkout, sends nothing, and lands once it is free', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t);
-  const deliver = () => deliverProject(hostFor([row]), target);
-  const jobs = await ownCheckout(world.host, world.work, async (places) => {
-    await assert.rejects(deliver(), { code: 'checkout_busy', message: /Start again when it has/u });
-    // A job of this verification leaves records that prove no end.
-    mkdirSync(join(places.jobs, 'listing', 'generation-1'), { recursive: true });
-    return places.jobs;
-  });
-  await assert.rejects(deliver(), { code: 'end_unconfirmed', message: /without a confirmed end/u });
-  assert.deepEqual(service.advances(), []);
-  rmSync(jobs, { recursive: true });
-  assert.equal(await deliver(), EXIT.passed);
-  assert.equal(service.advances().length, 1);
-  // The delivery verified and judged in more than one checkout. Nothing of them stays.
-  assert.deepEqual(readdirSync(dirname(jobs)), ['owners']);
-});
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'python');

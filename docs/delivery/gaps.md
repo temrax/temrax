@@ -26,8 +26,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
   requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases of a red
-  command but does not show its output.
+- **Output of a red test command.** The answer names the failed cases and the file with what the
+  command printed. It does not show the text itself, and Temrax never deletes that file.
 - Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the

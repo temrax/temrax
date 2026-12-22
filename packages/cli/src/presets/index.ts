@@ -108,11 +108,10 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
   const own = paths.filter((path) => !passedOver.test(path));
   return presets.flatMap((preset) => {
     let files = markersOf(preset, own);
-    if (files.length === 0 && preset.onlyInTests)
-      files = markersOf(
-        preset,
-        paths.filter((path) => inTests.test(path)),
-      );
+    if (files.length === 0 && preset.onlyInTests) {
+      const all = markersOf(preset, paths);
+      if (all.every((path) => inTests.test(path))) files = all;
+    }
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.

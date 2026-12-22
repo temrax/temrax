@@ -36,6 +36,7 @@ const commandProject = (failing = false): Files => ({
         write: { [`{reports}/${name}.xml`]: failing && name === 'slow' ? FAILED : PASSED },
         witness: '../starts',
         exit: failing && name === 'slow' ? 1 : 0,
+        ...(failing && name === 'slow' ? { print: 'PRINTED-MARK' } : {}),
       }),
     ]),
   ),

@@ -878,13 +878,12 @@ function reportBody(
   });
 }
 
-/** The findings of a verdict as its report lists them, `null` when this report does not have them. */
+/** The findings of a verdict from its answer or its report, `null` when that does not have them. */
 function reportedFindings(record: Recorded, text: string | null) {
   if (record.kind !== 'verdict') return {};
   const { blocker, major, minor } = record.findings;
-  // The report puts every line of the answer into a list item of its own.
-  const found = findingLines(text?.replace(/^- /gmu, '') ?? null);
-  return { findingLines: found.length === blocker + major + minor ? found : null };
+  const found = text === null ? null : findingLines(text);
+  return { findingLines: found?.length === blocker + major + minor ? found : null };
 }
 
 function ineligible(): never {
@@ -1506,7 +1505,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
       status: 'current',
       ...recordSummary(stored.digest, stored.record, config),
-      ...reportedFindings(stored.record, kept),
+      // The report puts every line of the answer into a list item of its own, the worst first.
+      ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
       ...answerSummary(answer),
       report: reported,
       ...next(answer),
@@ -1671,7 +1671,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     status: 'written',
     repeated: written.repeated,
     ...recordSummary(written.digest, record, config),
-    ...reportedFindings(record, body),
+    ...reportedFindings(record, job.text),
     ...answerSummary(answer),
     report: reported,
     ...files,
