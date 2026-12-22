@@ -8,11 +8,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
+import type { AmountView, ObservationReport } from '@temrax/observer';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
@@ -313,25 +314,48 @@ test('folders that the call names replace the kept results', async (t) => {
   );
 });
 
-test('a QA record without a kept result adds its role to the change and no amount', async (t) => {
+test('a QA record without a kept result adds its role to the change and leaves its cost open', async (t) => {
   const { repository, subject, collected } = await reviewed(t);
   const [before] = (await collected()).report.deliveries;
+  assert.equal(before!.coverage.complete, true);
   const { base } = subject;
   const plan = fixtureObject('role-result-v1.json');
   Object.assign(plan.binding, { repository: REVIEWED_IN, pullRequest: REVIEWED, base, head: base });
   store(repository, 'results', [JSON.stringify(plan)]);
-  const [change, ...others] = (await collected()).report.deliveries;
+  const { report, sentence } = await collected();
+  const [change, ...others] = report.deliveries;
   assert.deepEqual(others, []);
   const { model, effort } = plan.profile.used;
   assert.deepEqual(change!.process.roles, [
     ...before!.process.roles!,
     { role: plan.binding.assignment.role, client: null, model, effort },
   ]);
-  assert.deepEqual([change!.cost, change!.costByPart], [before!.cost, before!.costByPart]);
-  assert.deepEqual(
-    [change!.costByPart.qa?.state, change!.costByPart.qa?.maxUsd],
-    ['unknown', null],
-  );
+  const amounts = ({ valued, minUsd, maxUsd }: AmountView) => [valued, minUsd, maxUsd];
+  assert.deepEqual(amounts(change!.cost), amounts(before!.cost));
+  const { qa } = change!.costByPart;
+  assert.deepEqual([qa!.state, ...amounts(qa!)], ['unknown', 0, null, null]);
+  for (const cost of [qa!, change!.cost]) assert.deepEqual(cost.gaps, { missing_usage: 1 });
+  assert.equal(change!.coverage.complete, false);
+  assert.equal(report.figures.costPerCheckedDelivery.state, 'partial');
+  assert.ok(sentence?.endsWith('; part of the usage has no known price or no token counts)'));
+});
+
+test('the cost of a review is open while its result is missing, and known once it is there', async (t) => {
+  const { p, repository, own } = await reviewed(t);
+  const elsewhere = join(p.world.root, 'elsewhere');
+  const { state } = placesOf(p.world.home);
+  async function review() {
+    const { line } = await typed(t, p.world, repository);
+    const [project] = readdirSync(join(state, 'observation'));
+    const file = join(state, 'observation', project!, line.reportJson);
+    const [change] = (JSON.parse(readFileSync(file, 'utf8')) as ObservationReport).deliveries;
+    const { valued, gaps } = change!.costByPart.review!;
+    return [valued, gaps, change!.coverage.complete];
+  }
+  renameSync(own, elsewhere);
+  assert.deepEqual(await review(), [0, { missing_usage: 1 }, false]);
+  renameSync(elsewhere, own);
+  assert.deepEqual(await review(), [1, {}, true]);
 });
 
 test('an earlier decision that blocked another head leaves the review at its change', async (t) => {

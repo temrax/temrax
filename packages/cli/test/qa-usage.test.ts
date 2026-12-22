@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -282,16 +282,23 @@ test(
 );
 
 test(
-  'a QA run without a kept result still shows its role, and its cost is unknown',
+  'a QA run without a kept result still shows its role, and its cost is unknown until the result is there',
   compiledToyOptions(),
   async (t) => {
-    const { observe, results } = await delivered(t, (w) => w.finish());
-    rmSync(results, { recursive: true });
+    const { w, observe, results } = await delivered(t, (w) => w.finish());
+    const elsewhere = join(w.world.root, 'elsewhere');
+    renameSync(results, elsewhere);
     const { change } = await observe();
     assert.deepEqual(change.process.roles, [
       { role: 'qa', client: null, model: MODEL, effort: 'high' },
     ]);
-    const { state, minUsd, maxUsd } = change.costByPart.qa!;
+    const { state, minUsd, maxUsd, gaps } = change.costByPart.qa!;
     assert.deepEqual([state, minUsd, maxUsd], ['unknown', null, null]);
+    assert.deepEqual(gaps, { missing_usage: 1 });
+
+    renameSync(elsewhere, results);
+    const { qa } = (await observe()).change.costByPart;
+    // Its probe and its plan, 0.000035 USD each.
+    assert.deepEqual([qa!.valued, Number(qa!.maxUsd).toFixed(5), qa!.gaps], [2, '0.00007', {}]);
   },
 );
