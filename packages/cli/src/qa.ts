@@ -108,6 +108,14 @@ function client(host: Host, repository: string) {
 
 class SequenceTaken extends Error {}
 
+/** What the job record says of a run that was refused before a job began. */
+const notStarted = {
+  probes: [],
+  probeExceptions: [],
+  deny: { leftOut: [], missing: [] },
+  job: null,
+} as const;
+
 // The existing assignment number is a per-role write sequence, independent of review rounds.
 // Publish the body first. A reader can never see a successful result before its report.
 export async function storeQa(git: GitRepository, candidate: RoleResult, body: string) {
@@ -224,18 +232,17 @@ async function plan(
   const state =
     result.status === 'finished' && 'reportState' in result ? result.reportState : 'blocked';
   const text = resultText(result);
-  // A job that ran can have cost something, also when it was blocked.
-  const kept = job
-    ? writeJobRecordOf(
-        await keeperFor(host, repo, repository),
-        head.job,
-        null,
-        text,
-        null,
-        job,
-        config.router.readConfinement ?? routerReadDefaults.readConfinement,
-      ).warnings
-    : [];
+  // A job that ran can have cost something, also when it was blocked. One that was refused before
+  // its first call has a result without an attempt, which says that it cost nothing.
+  const kept = writeJobRecordOf(
+    await keeperFor(host, repo, repository),
+    head.job,
+    null,
+    text,
+    null,
+    job ?? notStarted,
+    config.router.readConfinement ?? routerReadDefaults.readConfinement,
+  ).warnings;
   const body = result.status === 'finished' && job?.text ? job.text : 'blocked';
   const view = read && 'view' in read ? read.view : null;
   const account =
