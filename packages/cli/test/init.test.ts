@@ -129,8 +129,6 @@ test('setup accepts the same instructions before and after Markdown formatting',
   }
 });
 
-const missing = { throwIfNoEntry: false } as const;
-
 test('init refuses foreign settings or a changed block before writing anything', async (t) => {
   for (const [name, text] of [
     ['temrax.config.json', '{"schemaVersion":5}'],
@@ -148,7 +146,9 @@ test('init refuses foreign settings or a changed block before writing anything',
     assert.equal(p.answer().refusal, 'init_conflict');
     assert.equal(p.read(name), text);
     assert.deepEqual(
-      [...files, '.agents/skills'].filter((f) => lstatSync(p.path(f), missing)?.isFile()),
+      [...files, '.agents/skills'].filter(
+        (f) => existsSync(p.path(f)) && lstatSync(p.path(f)).isFile(),
+      ),
       [name],
     );
     // The same project without the foreign file is set up.
