@@ -1,0 +1,222 @@
+// `temrax init` for projects with test commands (`docs/design/test-commands.md`, "Setup"): what the
+// presets and the options write, what is refused before a file is written, and that a project with
+// only Node or only Python keeps its configuration byte for byte.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll, writeFiles, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
+
+function project(t: TestContext, files: Files) {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, files);
+  const read = () => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+  return {
+    folder,
+    read,
+    stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
+    async init(...options: string[]) {
+      const exit = await run(['init', '--repository', folder, ...options], host);
+      return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+    untouched: () =>
+      ['AGENTS.md', 'CLAUDE.md', '.claude'].every((name) => !existsSync(join(folder, name))),
+  };
+}
+
+const NODE: Files = {
+  'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+  'test/sum.test.js': '',
+};
+const PYTHON: Files = { 'pyproject.toml': '[project]\nname = "toy"\n', 'tests/test_sum.py': '' };
+const moved = (folder: string, files: Files) =>
+  Object.fromEntries(Object.entries(files).map(([name, text]) => [`${folder}/${name}`, text]));
+
+const nodeCommand = {
+  name: 'javascript',
+  tool: 'node',
+  args: [
+    '--test-reporter=junit',
+    '--test-reporter-destination={reports}/node.xml',
+    '--test',
+    'test/**/*.test.js',
+  ],
+  format: 'junit-xml',
+  reports: [{ files: '{reports}/node.xml' }],
+};
+const pythonCommand = {
+  name: 'python',
+  tool: 'python',
+  args: ['-m', 'pytest', '-p', 'no:cacheprovider', '--junitxml={reports}/pytest.xml'],
+  format: 'junit-xml',
+  reports: [{ files: '{reports}/pytest.xml' }],
+};
+
+test('a repository with Node and Python tests gets a command for each', async (t) => {
+  for (const [files, commands] of [
+    [{ ...NODE, ...PYTHON }, [nodeCommand, pythonCommand]],
+    [
+      { ...moved('web', NODE), ...moved('service', PYTHON) },
+      [
+        { ...nodeCommand, cwd: 'web' },
+        { ...pythonCommand, cwd: 'service' },
+      ],
+    ],
+  ] as const) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(JSON.parse(world.read()).schemaVersion, 10);
+    assert.deepEqual(world.stack(), { adapter: 'command', commands });
+    assert.equal(answer.stack, 'command');
+    assert.deepEqual(answer.commands, commands);
+    // Setup again only checks the installation.
+    assert.deepEqual((await world.init()).answer.changed, []);
+  }
+});
+
+test('the caller names commands, folders, reports and variables', async (t) => {
+  const world = project(t, {
+    Makefile: 'test:\n',
+    'api/mvnw': '',
+    'api/.mvn/wrapper/a.properties': '',
+  });
+  const { exit, answer } = await world.init(
+    ...['--test-command', 'make "test all" OUT={reports}', '--test-reports', '{reports}/*.xml'],
+    ...['--test-folder', '.', '--test-environment', 'JAVA_HOME'],
+    ...['--test-command', "./mvnw --batch-mode 'verify'", '--test-reports', 'target/*.xml'],
+    ...['--test-folder', 'api', '--test-environment', 'MAVEN_OPTS'],
+  );
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(world.stack(), {
+    adapter: 'command',
+    commands: [
+      {
+        name: 'make',
+        tool: 'make',
+        args: ['test all', 'OUT={reports}'],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/*.xml' }],
+      },
+      {
+        name: 'mvnw',
+        cwd: 'api',
+        tool: './mvnw',
+        wrapper: ['api/mvnw', 'api/.mvn/wrapper/'],
+        args: ['--batch-mode', 'verify'],
+        format: 'junit-xml',
+        reports: [{ files: 'target/*.xml' }],
+      },
+    ],
+    environment: ['JAVA_HOME', 'MAVEN_OPTS'],
+  });
+  const settings = world.read();
+  assert.equal((await world.init()).exit, EXIT.passed);
+  assert.equal(world.read(), settings);
+});
+
+const JAVA: Files = { 'pom.xml': '<project/>' };
+const MAVEN = ['--test-command', 'mvn verify', '--test-reports', 'target/surefire-reports/*.xml'];
+
+test('a technology without a preset is refused with the options that set it up', async (t) => {
+  const world = project(t, JAVA);
+  const refused = await world.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Java.*--test-command.*--test-reports/u);
+  assert.ok(world.untouched());
+  assert.equal((await world.init(...MAVEN)).exit, EXIT.passed);
+  assert.equal(world.stack().commands![0]!.tool, 'mvn');
+});
+
+test('setup refuses what verification would refuse, before it writes a file', async (t) => {
+  const world = project(t, JAVA);
+  const rows: [string[], RegExp][] = [
+    [['--test-command', 'mvn verify'], /--test-reports once/u],
+    [['--test-reports', 'target/*.xml'], /needs --test-command/u],
+    [
+      ['--test-command', 'mvn verify && rm x', '--test-reports', 'target/*.xml'],
+      /without a shell/u,
+    ],
+    [['--test-command', 'tools/mvn verify', '--test-reports', 'target/*.xml'], /on PATH/u],
+    [['--test-command', './mvnw verify', '--test-reports', 'target/*.xml'], /tracks no "mvnw"/u],
+    [['--test-command', 'mvn verify', '--test-reports', '../*.xml'], /below that folder/u],
+    [[...MAVEN, '--test-format', 'other'], /no reader/u],
+    [[...MAVEN, '--test-environment', 'NPM_TOKEN'], /credential/u],
+  ];
+  for (const [options, message] of rows) {
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.refused, JSON.stringify(options));
+    assert.match(answer.message, message);
+    assert.ok(world.untouched() && !existsSync(join(world.folder, 'temrax.config.json')));
+  }
+});
+
+test('a checkout with nothing to recognize or nothing to test is refused', async (t) => {
+  for (const files of [{ 'notes.txt': '' }, moved('web', { 'package.json': '{}' })]) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.match(answer.message, /--test-command/u);
+    assert.ok(world.untouched());
+  }
+});
+
+// The exact files `temrax init` wrote before test commands existed.
+const before = (stack: string) => `{
+  "schemaVersion": 7,
+  "operation": {
+    "mode": "single-user"
+  },
+  "evidence": {
+    "verify": {
+      "effectLevel": "required"
+    }${stack}
+  },
+  "mergeGovernance": {
+    "gate": {
+      "effectLevel": "required"
+    }
+  }
+}
+`;
+const NODE_BEFORE = before('');
+const PYTHON_BEFORE = before(',\n    "stack": {\n      "adapter": "python"\n    }');
+
+test('a project with only Node or only Python is set up as before', async (t) => {
+  for (const [files, settings, stack] of [
+    [NODE, NODE_BEFORE, 'node'],
+    [PYTHON, PYTHON_BEFORE, 'python'],
+  ] as const) {
+    const world = project(t, files);
+    assert.equal((await world.init()).exit, EXIT.passed);
+    assert.equal(world.read(), settings);
+    const again = await world.init();
+    assert.equal(again.exit, EXIT.passed);
+    assert.equal(again.answer.stack, stack);
+    assert.deepEqual(again.answer.changed, []);
+  }
+});
+
+test('a project set up earlier keeps its adapter, and setup names what it leaves out', async (t) => {
+  const world = project(t, { ...NODE, ...moved('service', PYTHON) });
+  writeFiles(world.folder, { 'temrax.config.json': NODE_BEFORE });
+  const { exit, answer } = await world.init();
+  assert.equal(exit, EXIT.passed);
+  assert.equal(world.read(), NODE_BEFORE);
+  assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
+  // A technology without a preset does not take the adapter away either.
+  const other = project(t, { ...NODE, 'ios/Gemfile': '' });
+  assert.deepEqual((await other.init()).answer.notCovered, [{ technology: 'Ruby', folder: 'ios' }]);
+  assert.equal(other.read(), NODE_BEFORE);
+});
