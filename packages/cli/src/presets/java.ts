@@ -65,6 +65,9 @@ const gradle = {
     '--no-build-cache',
     // As for Maven: no compiler process may outlive the build.
     '-Pkotlin.compiler.execution.strategy=in-process',
+    // Kotlin leaves an empty `.kotlin/sessions` in the project. Git does not show it, and the next
+    // run would find a changed checkout.
+    '-Pkotlin.project.persistent.dir=build/kotlin-project',
     'check',
   ],
   reports: [
