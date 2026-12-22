@@ -30,6 +30,6 @@ Revisit the thresholds after the first measurements. They are five PRs in agreem
 
 Delivery packages decide the configuration field, the pre-npm pin mechanism, where to store observation results, and how to represent replay of merged PR pairs.
 
-The protected base selects the review paths. Follow the [delivery rules](../../../AGENTS.md#delivery)
+The protected base selects the review paths. Follow the [delivery rules](../../../AGENTS.md#project-delivery)
 for reviewer independence, fixes and counter-tests. An emergency or stage change still
 requires a separate owner decision. The thresholds of decision 7 remain in force.

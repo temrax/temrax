@@ -17,7 +17,13 @@ import { commandWorld, commitAll, writeFiles, type Files } from './support/test-
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
-  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const { root, host: plain, lines } = makeHost(t);
+  const terminal = () => ({
+    show: (text: string) => void shown.push(text),
+    ask: async () => assert.fail('setup never prompts'),
+  });
+  const host = { ...plain, terminal };
   const folder = join(root, 'project');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
@@ -26,6 +32,7 @@ function project(t: TestContext, files: Files) {
   return {
     folder,
     read,
+    shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
@@ -103,6 +110,71 @@ test('the configuration for Node and Python can be planned', async (t) => {
   assert.equal(line['outcome'], 'planned');
 });
 
+test('setup names untested folders once, relative to the project that owns them', () => {
+  const project = (folder: string, names: string[], withoutTests: string[], title = 'Example') => ({
+    folder,
+    preset: {
+      title,
+      markers: [],
+      commands: () => ({
+        commands: names.map((name) => ({
+          name,
+          tool: 'test',
+          format: 'go-json',
+          reports: 'stdout' as const,
+        })),
+        environment: [],
+        withoutTests,
+      }),
+    } satisfies Preset,
+  });
+  const api = project('services/api', ['unit', 'integration'], ['internal/db', 'cmd/tool']);
+  const root = project('.', ['root'], ['scripts']);
+  const empty = project('libs/old', [], ['pkg']);
+  const all = recognizedCommands('.', [], null, [api, root, empty]);
+  assert.deepEqual(
+    all.setup?.commands.map(({ name, cwd }) => [name, cwd]),
+    [
+      ['unit', 'services/api'],
+      ['integration', 'services/api'],
+      ['root', undefined],
+    ],
+  );
+  assert.deepEqual(all.setup?.withoutTests?.map(({ folder }) => folder).sort(), [
+    'libs/old/pkg',
+    'scripts',
+    'services/api/cmd/tool',
+    'services/api/internal/db',
+  ]);
+  assert.deepEqual(all.notCovered, all.setup?.withoutTests);
+
+  const node = project('.', [], [], 'JavaScript');
+  const service = project('service', ['check'], ['legacy', 'old']);
+  const mixed = recognizedCommands('.', [], 'node', [node, service]);
+  assert.deepEqual(mixed.setup?.withoutTests, [
+    { technology: 'Example', folder: 'service/legacy' },
+    { technology: 'Example', folder: 'service/old' },
+  ]);
+  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'service' }]);
+  assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
+    setup: null,
+    notCovered: [{ technology: 'Example', folder: 'libs/old/pkg' }],
+  });
+  assert.throws(() => recognizedCommands('.', [], null, [project('svc/api', [], ['pkg'])]), {
+    code: 'stack_unknown',
+    message: /no test in "svc\/api\/pkg"/u,
+  });
+
+  const declined = {
+    folder: 'b',
+    preset: { title: 'Third', markers: [], commands: () => 'Name its test command.' },
+  };
+  assert.throws(() => recognizedCommands('.', [], 'node', [node, api, declined]), {
+    code: 'stack_unsupported',
+    message: 'Found Third in "b". Name its test command.',
+  });
+});
+
 test('setup places the commands of each preset and joins their variables', () => {
   const preset = (title: string, answer: PresetAnswer): Preset => ({
     ...{ title, markers: [] },
@@ -121,6 +193,7 @@ test('setup places the commands of each preset and joins their variables', () =>
   const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
   const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
   const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.equal(Object.hasOwn(setup!, 'withoutTests'), false);
   assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
   assert.deepEqual(
     setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),
@@ -371,6 +444,34 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
     assert.match(answer.message, /--test-command/u);
     assert.ok(world.untouched());
   }
+});
+
+test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
+  const off = '<project><properties><skipTests>true</skipTests></properties></project>';
+  const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
+  const notRun = {
+    ...{ technology: 'Java or Kotlin', folder: 'e2e', file: 'e2e/pom.xml' },
+    reason: 'sets <skipTests>true</skipTests>',
+  };
+  const text =
+    'Java or Kotlin tests in "e2e" do not run: "e2e/pom.xml" sets <skipTests>true</skipTests>.';
+  // Below a build that runs, and beside another technology.
+  for (const files of [java('<project/>'), { ...NODE, ...PYTHON }]) {
+    const world = project(t, { ...files, ...moved('e2e', java(off)) });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(answer.notRun, [notRun]);
+    assert.ok(world.shown.join('\n').split('\n').includes(text), world.shown.join('\n'));
+  }
+  const alone = project(t, moved('e2e', java(off)));
+  const refused = await alone.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unknown');
+  assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.ok(alone.untouched());
+  const running = project(t, java('<project/>'));
+  assert.equal((await running.init()).answer.notRun, undefined);
+  assert.ok(!running.shown.join('\n').includes('do not run'));
 });
 
 // The exact files `temrax init` wrote before test commands existed.
