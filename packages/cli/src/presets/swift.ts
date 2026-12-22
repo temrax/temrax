@@ -55,19 +55,10 @@ function xcodeTestProjects({
   return found;
 }
 
-const XCODE_REFUSAL =
-  'This is an Xcode project with test targets. Temrax configures Swift packages (Package.swift) automatically, not Xcode projects. ' +
-  'Run `xcodebuild test` with a JUnit XML converter and pass --test-command and --test-reports.';
-
 export function commands(project: PresetProject): PresetAnswer {
   const { paths } = project;
   const hasPackage = paths.includes('Package.swift');
   const xcodeTests = xcodeTestProjects(project);
-
-  if (!hasPackage) {
-    if (xcodeTests.length > 0) return XCODE_REFUSAL;
-    return { commands: [], environment: [] };
-  }
 
   const notRun: NotRun[] = xcodeTests.map(({ folder, file }) => ({
     folder,
@@ -76,6 +67,8 @@ export function commands(project: PresetProject): PresetAnswer {
       'has Xcode test targets that swift test does not run (Xcode projects need xcodebuild on macOS)',
   }));
   const left = notRun.length > 0 ? { notRun } : {};
+
+  if (!hasPackage) return { commands: [], environment: [], ...left };
 
   if (!hasSwiftTestTarget(project) && !paths.some((path) => swiftTestFile.test(path)))
     return { commands: [], environment: [], ...left };

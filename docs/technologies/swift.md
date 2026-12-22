@@ -25,11 +25,14 @@ Why these arguments matter:
 
 Xcode projects (`*.xcodeproj`, `*.xcworkspace`, `xcodebuild`) are not configured automatically:
 
-- A standalone Xcode project whose `project.pbxproj` declares unit-test or UI-test targets is
-  refused by `temrax init` with an explanation pointing to `--test-command` and `--test-reports`.
-- When a Swift package also tracks an `.xcodeproj` with test targets alongside `Package.swift`,
-  `temrax init` configures `swift test` for the package and names the Xcode project under `notRun`.
-- An `.xcodeproj` without test targets (such as a thin app launcher) does not block setup.
+- Any `.xcodeproj` whose `project.pbxproj` declares unit-test or UI-test targets is named under
+  `notRun` rather than blocking other languages in the same repository (such as a React Native,
+  Capacitor or Flutter app with an `ios/` folder, or a Swift package alongside an `.xcodeproj`).
+- When an Xcode project is the only project with tests in the repository, `temrax init` stops and
+  reports that `notRun` reason so you can configure `xcodebuild` with `--test-command` and
+  `--test-reports`.
+- An `.xcodeproj` without test targets (such as a thin app launcher) produces no entry and does not
+  block setup.
 
 ## What counts and limits
 

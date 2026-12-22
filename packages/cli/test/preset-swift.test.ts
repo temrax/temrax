@@ -29,12 +29,6 @@ function commandOf(files: Files) {
   return { ...answer.commands[0]!, environment: answer.environment, notRun: answer.notRun };
 }
 
-function refusalOf(files: Files): string {
-  const answer = commands(project(files));
-  assert.ok(typeof answer === 'string', 'expected a refusal');
-  return answer;
-}
-
 const swiftPackage: Files = {
   'Package.swift':
     'let package = Package(name: "Ledger", targets: [.target(name: "Billing"), .testTarget(name: "BillingTests", dependencies: ["Billing"])])',
@@ -62,15 +56,34 @@ test('Swift package configures --parallel --xunit-output covering XCTest and Swi
   for (const arg of command.args!) assert.doesNotMatch(arg, /["%!^&|<>]/u);
 });
 
-test('standalone Xcode project with tests is refused, while app-only Xcode launcher is ignored', () => {
-  assert.match(
-    refusalOf({ 'project.pbxproj': XCODE_UNIT_PBX }),
-    /Xcode project.*xcodebuild.*--test-command.*--test-reports/u,
-  );
+test('standalone Xcode project with tests is named under notRun, while app-only Xcode launcher is ignored', async (t) => {
+  assert.deepEqual(commands(project({ 'project.pbxproj': XCODE_UNIT_PBX })), {
+    commands: [],
+    environment: [],
+    notRun: [
+      {
+        folder: '.',
+        file: 'project.pbxproj',
+        reason:
+          'has Xcode test targets that swift test does not run (Xcode projects need xcodebuild on macOS)',
+      },
+    ],
+  });
   assert.deepEqual(commands(project({ 'project.pbxproj': XCODE_APP_ONLY_PBX })), {
     commands: [],
     environment: [],
   });
+  // When nothing else is left in the repository, `temrax init` stops and names the Xcode project.
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'xcode-only');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, { 'App.xcodeproj/project.pbxproj': XCODE_UNIT_PBX });
+  const exit = await run(['init', '--repository', folder], host);
+  assert.equal(exit, EXIT.refused);
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unknown');
+  assert.match(answer.message, /App\.xcodeproj.*xcodebuild/u);
 });
 
 test('Swift package alongside Xcode test project configures swift test and names Xcode in notRun', () => {
@@ -99,9 +112,9 @@ test('Swift package without tests returns no commands', () => {
   assert.deepEqual(commands(project(noTests)), { commands: [], environment: [] });
 });
 
-test('mixed repository: green Node root plus standalone Xcode test project refuses instead of silent skip', async (t) => {
+test('React Native layout: green Node root plus ios/ Xcode test project configures Node and names Xcode in notRun', async (t) => {
   const { root, host, lines } = makeHost(t);
-  const folder = join(root, 'mixed');
+  const folder = join(root, 'react-native-ios');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
   commitAll(folder, {
@@ -110,10 +123,19 @@ test('mixed repository: green Node root plus standalone Xcode test project refus
     'ios/App.xcodeproj/project.pbxproj': XCODE_UNIT_PBX,
   });
   const exit = await run(['init', '--repository', folder], host);
-  assert.equal(exit, EXIT.refused);
-  const answer = JSON.parse(lines.at(-1)!);
-  assert.equal(answer.refusal, 'stack_unsupported');
-  assert.match(answer.message, /Swift in "ios\/App\.xcodeproj".*Xcode project/u);
+  assert.equal(exit, EXIT.passed);
+  const answer = JSON.parse(lines.at(-1)!) as {
+    notRun?: readonly { technology: string; folder: string; file: string; reason: string }[];
+  };
+  assert.deepEqual(answer.notRun, [
+    {
+      technology: 'Swift',
+      folder: 'ios/App.xcodeproj',
+      file: 'ios/App.xcodeproj/project.pbxproj',
+      reason:
+        'has Xcode test targets that swift test does not run (Xcode projects need xcodebuild on macOS)',
+    },
+  ]);
 });
 
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'swift');
