@@ -3,7 +3,7 @@ import { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import { isUtcTimestamp, recordText, TelemetryRecordRefusal } from './record.ts';
 import { attemptLines, routerResultSource } from './router-result.ts';
-import { antigravityConversationPseudonym } from './session-mark.ts';
+import { antigravityConversationPseudonym, workJobPseudonym } from './session-mark.ts';
 
 const adapter = 'router-work-result';
 const adapterVersion = 1;
@@ -16,7 +16,7 @@ export function workResultBinding(record: TelemetryRecord) {
     head: binding.head,
     delivery: binding.delivery,
     job,
-    run: pseudonym('work-job', job),
+    run: workJobPseudonym(job),
     // The result counts this conversation already. Its own file names it differently.
     conversation:
       conversation !== null && attempts[0].channel !== 'codex-cli'
@@ -80,7 +80,7 @@ export function workResultSourceFor(times: WorkTimes | null): VersionedTelemetry
         conversation,
         binding,
       } = readWork(record);
-      const run = pseudonym('work-job', job);
+      const run = workJobPseudonym(job);
       const frame: RecordFrame = {
         schemaVersion: 2,
         adapter,

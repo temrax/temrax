@@ -612,6 +612,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
   git(repository, null, 'remote', 'set-url', 'origin', origin);
+  // A variable of a surrounding Git call would send the fetch to another repository.
+  process.env.GIT_DIR = join(world.root, 'nowhere.git');
+  t.after(() => delete process.env.GIT_DIR);
   assert.equal(await collected(), 1);
 });
 

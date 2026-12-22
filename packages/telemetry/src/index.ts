@@ -44,6 +44,7 @@ export {
   type JobMark,
   type MarkClient,
   type SessionMark,
+  workJobPseudonym,
 } from './session-mark.ts';
 export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';

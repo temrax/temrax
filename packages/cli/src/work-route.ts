@@ -10,7 +10,6 @@ import {
   workGitExecutable,
   writeResultFile,
 } from '@temrax/router';
-import { workResultBinding } from '@temrax/telemetry';
 import { commonDirectory, resolveCommit, VerifyRefusal } from '@temrax/verify';
 import { personalHostPlace, type Host } from './host.ts';
 import { jobRecordPath } from './job-record.ts';
@@ -180,7 +179,7 @@ async function execute(
     },
     'strict',
   );
-  markJob(host, workResultBinding({ bytes: Buffer.from(written) }).run, request.role);
+  markJob(host, job, request.role);
   if (answerFile && text !== null) writeFileSync(answerFile, text, { flag: 'wx', mode: 0o600 });
   const exit = resultExit(result);
   host.write(
