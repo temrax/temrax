@@ -11,7 +11,7 @@ A client reads the project's instructions and invokes the CLI. An execution adap
 ## Decision
 
 1. Keep agents in their own desktop, CLI or cloud sessions.
-2. Install the shared instructions in `AGENTS.md` through `temrax init`. Keep client-specific imports and restrictions in the files that client reads.
+2. Install the shared instructions in `AGENTS.md` through `temrax init`. Keep client-specific imports, restrictions and copies of the shared commands in the files that client reads.
 3. Record the client, surface and version with each run. Determine capabilities from observed behavior. A version is descriptive.
 4. Report a missing capability and its effect on the run.
 5. Use stock clients. Disclose when ending a turn or waking on a child message depends on a text rule.

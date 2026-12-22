@@ -4,7 +4,7 @@
 | ID | Requirement | Priority | Release and phase | Acceptance | Architecture |
 | --- | --- | --- | --- | --- | --- |
 | REQ-PROC-001 | Provide one English delivery procedure and a starter configuration for a single user. | Must | V1 · P5 | Inspect a new project for the procedure and the single-user preset. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
-| REQ-PROC-002 | Use `temrax init` to install the procedure in the project. | Must | V1 · P5 | Run it twice. The second run must leave every file byte for byte unchanged. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-PROC-002 | Use `temrax init` to install the procedure and its commands in the project. An older block stays as it is and setup reports how to renew it. | Must | V1 · P5 | Run it twice. The second run must leave every file byte for byte unchanged. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
 | REQ-PROC-003 | Have `temrax doctor` report whether the project contains the procedure block. | Must | V1 · P5 | Removing the block changes the report and does not block the project. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
 | REQ-PROC-004 | Keep the procedure inside a marked block of `AGENTS.md`. Leave project instructions outside it intact. | Must | V1 · P5 | Initialize a project that already has instructions. Compare all text outside the block. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
 | REQ-PROC-005 | Withdrawn. The project chooses its role names. | Withdrawn | Withdrawn | The identifier remains reserved. | [0003](../architecture/adr/0003-client-and-execution-adapters.md) |
