@@ -5,7 +5,13 @@ import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { reviewOnly } from './review.ts';
@@ -108,6 +114,7 @@ export async function setup(
       ),
     landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer('main', row.base)),
   });
   let platformCalls = 0;
   const host: typeof w.host = {

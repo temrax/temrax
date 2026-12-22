@@ -541,8 +541,8 @@ temrax observe emit --kind amendment --cut plan-3 --subject late_question --clas
 The command reads the same `--repository`, `--main`, `--config-dir`, `--root` and `--stream` as collection.
 The repository can come from `TEMRAX_OBS_REPOSITORY`, the root from the configured namespace's
 `ROOT` variable. The root must be outside all checkouts. The CLI reads settings from
-the selected Git commit (default `refs/remotes/origin/main`) unless given an explicit
-configuration directory. It samples the clock once and writes one event through the
+the selected Git commit unless given an explicit configuration directory. The default is the
+branch that `refs/remotes/origin/HEAD` names, or `refs/remotes/origin/main` without that record. It samples the clock once and writes one event through the
 filtered inbox without taking the journal lock, reading client files or running collection.
 The next ordinary collection
 appends the event and reports it. Only the collector writes the journal.

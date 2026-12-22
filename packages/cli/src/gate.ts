@@ -176,13 +176,14 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
 }
 
 // The pull request as the adapter holds it now.
-function readPull(host: Host, delivery: Delivery) {
+function readPull(host: Host, delivery: Delivery, main?: string) {
   return readAdapterPull(
     host,
     delivery.adapter,
     delivery.repository,
     delivery.name,
     delivery.number,
+    main,
   );
 }
 
@@ -677,7 +678,8 @@ export async function preliminaryOutcome(
   return { answer, exit };
 }
 
-type ExpectedPull = { number: number; base: string; head: string };
+/** `main` is the default branch the delivery was bound to before it was verified. */
+type ExpectedPull = { number: number; base: string; head: string; main: string };
 
 /** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
 export function gateVerified(
@@ -736,7 +738,7 @@ async function decide(
           git: source.repository.git,
         }
       : null;
-  const { vcs, pull, capabilities } = await readPull(host, source);
+  const { vcs, pull, capabilities } = await readPull(host, source, expected?.main);
   const delivery: GateDelivery = {
     ...source,
     qaOrder: orderReader(host, source.adapter, source.name, vcs),

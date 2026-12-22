@@ -96,8 +96,9 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
-`main`. Setup checks for a project it can test, access to the GitHub project
-and a working process launcher before it writes. The explicit directory form
+default branch. Temrax takes the name of that branch from GitHub, for example `main`,
+`master` or `develop`. Setup checks for a project it can test, access to the GitHub
+project and a working process launcher before it writes. The explicit directory form
 `temrax init --repository <absolute-directory>` omits those preflight checks.
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
@@ -129,9 +130,16 @@ configuration, conflicting settings or an edited procedure block stops setup wit
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. Use one ready pull request to the same repository's
-`main`. Fetch the current base, install locked tools and obtain
+default branch. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
+
+Temrax reads the name of the default branch from GitHub before it looks at the pull
+request. A pull request to another branch stops with `pull_refused`. If the repository's
+default branch is renamed or replaced during the delivery, the delivery stops with
+`wrong_target` and merges nothing. Start it again to use the new branch. A name may
+hold 1 to 255 ASCII letters, digits, `.`, `_`, `-` and `/`. Any other name stops setup and
+delivery with `branch_unsupported`.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
@@ -160,7 +168,7 @@ folder. Live jobs retain their protection until their end is confirmed.
 ## `temrax qa`
 
 Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
-One open pull request to the same GitHub repository's main branch identifies the order.
+One open pull request to the same GitHub repository's default branch identifies the order.
 A ready pull request can also receive a new plan. Fetch both commits first.
 
 Use configuration 8 with `qa.required`, for example
@@ -357,7 +365,7 @@ Without an installed copy, write `npx temrax` for `temrax`.
    ```
 
 2. Replace `temrax.config.json` with the file below and keep the `evidence.stack` entry that
-   `init` wrote for Python. Push it to `main` before you open the pull request to be reviewed:
+   `init` wrote for Python. Push it to the default branch before you open the pull request to be reviewed:
    a review reads the configuration of the base commit.
 
    ```json
@@ -422,7 +430,7 @@ Without an installed copy, write `npx temrax` for `temrax`.
    ```
 
    `kind` is `author`, `co-author` or `writer`, and one entry must be `author`. `family` is that
-   of a profile in `models`; `model` is the model that wrote. After fetching `main`, the agent
+   of a profile in `models`; `model` is the model that wrote. After fetching the default branch, the agent
    runs the review and then `temrax deliver` again:
 
    ```text
@@ -591,7 +599,7 @@ commit of the tip of the base branch and the head, computed there and never push
 adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
 `merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
 Without a queue a single user with `gh` can land a ready PR from the same repository on its
-unprotected default branch `main`. The head must include the current base and match the checked
+unprotected default branch. The head must include the current base and match the checked
 tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
 `update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
@@ -699,7 +707,7 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                                                                                                                                 |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                              |
 | `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default `main`. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
+| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default branch. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
@@ -1018,7 +1026,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **A verified outcome** is a change on the main line for which everything the project requires was
   green. `temrax deliver` stores that decision on this computer. A review counts only where the project
   requires one, and the sentence names the level. After a delivery run `git fetch` first, since
-  `observe` reads `refs/remotes/origin/main` and uses no network.
+  `observe` reads the fetched default branch of `origin` and uses no network.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
@@ -1047,8 +1055,10 @@ current folder. Its data then stands in the project's own place named above, eve
 in that folder are neither read nor counted. Outside a checkout the call is refused before anything is
 read or written (`missing_option`). `observe emit` still needs the repository and the root.
 
-1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
-   (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
+1. **Configuration** from `temrax.config.json` at the commit selected by `--main`.
+   The default is the branch that `refs/remotes/origin/HEAD` names. A clone records it, and
+   `git remote set-head origin --auto` updates it. Without that record the default is
+   `refs/remotes/origin/main`. An explicit `--config-dir` supplies settings instead.
    Collection and `observe emit` both use this rule. An unresolved ref or unreadable
    configuration never selects settings from the working tree. Version 2 uses the
    `observation` section (destination,
@@ -1056,7 +1066,7 @@ read or written (`missing_option`). `observe emit` still needs the repository an
    defaults apply (`file`, namespace `observation`, free text off, paths pseudonymized, predicate
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
    not know exits 3 (`predicate_unknown`).
-2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
+2. **Deliveries** from Git: merges on `--main` (the default is the one of step 1) whose subject
    names a pull request, and commits that a stored merge decision let onto it (a fast-forward or a
    merge commit of `temrax deliver`, whatever the subject says). A delivery is named by its pull
    request number. With `--delivery-pattern` it is the subject's first word when the pattern matches

@@ -19,6 +19,7 @@ import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { assertEmptyWorkRoot, share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
+import { defaultBranchAnswer, platform } from '../../vcs-github/test/support/world.ts';
 
 function project(t: TestContext) {
   const { root, host, lines } = makeHost(t);
@@ -144,17 +145,21 @@ test('the generated procedure keeps the evidence inside delivery and selects the
   assert.deepEqual(p.answer().changed, []);
 });
 
-test('flag-free init checks the stack, checkout, remote main and launcher before writing', async (t) => {
+test('flag-free init checks the stack, checkout, default branch and launcher before writing', async (t) => {
   const { root, host, lines } = makeHost(t);
   const dir = join(root, 'checkout');
   mkdirSync(dir);
   const local = (...args: string[]) => git(dir, args);
   local('init', '--quiet', '--initial-branch', 'main');
-  let main = '';
+  // What GitHub reports: the name of the default branch and its tip.
+  const remote = { name: 'main', tip: '' };
+  const service = platform({
+    read: () => assert.fail('setup reads no pull request'),
+    defaultBranch: () => ({ exit: 0, stdout: defaultBranchAnswer(remote.name, remote.tip) }),
+  });
   const workRoot = join(host.home, '.temrax', 'state', 'tmp');
   let launches = 0;
   let launch = false;
-  const calls: string[][] = [];
   const shown: string[] = [];
   const client: Host = {
     ...host,
@@ -162,12 +167,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
       show: (text) => shown.push(text),
       ask: async () => assert.fail('setup never prompts'),
     }),
-    github: () => ({
-      run: async (args) => {
-        calls.push([...args]);
-        return { exit: 0, stdout: Buffer.from(JSON.stringify(main)) };
-      },
-    }),
+    github: () => service.runner,
     execution: (slot) => {
       launches++;
       assert.equal(dirname(dirname(dirname(slot))), workRoot);
@@ -208,15 +208,21 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     await refuse('checkout_refused');
     local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
     local('branch', '-m', 'work');
-    main = local('rev-parse', 'HEAD');
+    remote.tip = local('rev-parse', 'HEAD');
     await refuse('base_changed');
-    assert.deepEqual(calls, []);
     local('branch', '-m', 'main');
-    const head = main;
-    main = 'a'.repeat(40);
+    const head = remote.tip;
+    remote.tip = 'a'.repeat(40);
     await refuse('base_changed');
-    main = head;
+    remote.tip = head;
     await refuse('launcher_failed');
+    // GitHub names the default branch. A checkout of another branch at the same commit is refused.
+    remote.name = 'master';
+    await refuse('base_changed');
+    remote.name = 'my main';
+    await refuse('branch_unsupported');
+    remote.name = 'master';
+    local('branch', '-m', 'master');
     launch = true;
     // The launcher is now available. The existing root alone must prevent setup.
     const intact = share(workRoot);
@@ -235,15 +241,14 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
-    const expected = [
-      'api',
-      '--hostname',
-      'github.com',
-      'repos/' + NAME + '/branches/main',
-      '--jq',
-      '.commit.sha | @json',
-    ];
-    assert.deepEqual(calls, [expected, expected, expected, expected]);
+    // Every question went to the checkout's own repository and wrote nothing.
+    const [owner, name] = NAME.split('/');
+    assert.equal(service.calls.length, 7);
+    for (const { variables } of service.calls) {
+      const { query, ...rest } = variables;
+      assert.match(query!, /^query/u);
+      assert.deepEqual(rest, { owner, name });
+    }
   } finally {
     fs.realpathSync = original;
     syncBuiltinESMExports();

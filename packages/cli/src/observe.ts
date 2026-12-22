@@ -31,6 +31,7 @@ import {
   predicateById,
   DECISION_STORE,
   measurementLine,
+  originDefault,
   readCollectionState,
   readCommitDeliveries,
   knownCommits,
@@ -158,7 +159,13 @@ export const OBSERVE_OPTIONS = {
 const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
-export const DEFAULT_MAIN = 'refs/remotes/origin/main';
+// Without a record of the default branch of `origin`.
+const DEFAULT_MAIN = 'refs/remotes/origin/main';
+const unresolvedMain = () =>
+  new CliRefusal(
+    'repository_unreadable',
+    'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+  );
 const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
@@ -240,7 +247,7 @@ function currentCheckout(): string {
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option, the
 // host's `TEMRAX_OBS_REPOSITORY` or `current`) and the configuration folder.
-function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+async function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
   const variable = `${observationVariablePrefix}REPOSITORY`;
   const named = host.environment[variable] || undefined;
   const given = options.value('--repository');
@@ -252,15 +259,14 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
           ? hostPath(host, named, variable)
           : hostPath(host, requiredValue(options, '--repository'), '--repository'),
       );
-  const main = options.value('--main') ?? DEFAULT_MAIN;
-  if (!MAIN_REF.test(main))
+  const main = options.value('--main');
+  if (main !== undefined && !MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
     // The project is the one around the current folder; neither the call nor the host names it.
     found,
-    main,
     configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
   // Checked before the configuration is read: a link named by the host or the command line is never
@@ -279,7 +285,7 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
     );
-  return base;
+  return { ...base, main: main ?? (await originDefault(repository)) ?? DEFAULT_MAIN };
 }
 
 // The home folder by its real name, so the command's own folders below it are reached without a link.
@@ -312,7 +318,7 @@ async function ownRoot(host: Host, state: string, repository: string): Promise<s
 async function observeRequest(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
 ): Promise<ObserveRequest> {
   const { repository } = base;
@@ -450,13 +456,12 @@ function requireExternalRoot(root: string) {
 async function settingsSource(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = gitExecutable(host, options);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit)
-    throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
+  if (!commit) throw unresolvedMain();
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -465,7 +470,7 @@ async function settingsSource(
 async function observeSettings(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
@@ -483,8 +488,7 @@ async function observeSettings(
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
-    if (error instanceof VerifyRefusal)
-      throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
+    if (error instanceof VerifyRefusal) throw unresolvedMain();
     if (error instanceof ConfigRefusal)
       throw new CliRefusal(
         'config_refused',
@@ -1102,7 +1106,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     });
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
-    const base = observeBase(host, options);
+    const base = await observeBase(host, options);
     const { config, settings, assignmentRoles } = await observeSettings(host, options, base);
     const event = operationEvent(options, stream, observedAt, assignmentRoles);
     if (event.kind === 'gap') warn(event.payload.reason);
@@ -1148,7 +1152,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const base = observeBase(host, options, currentCheckout);
+  const base = await observeBase(host, options, currentCheckout);
   const ci = ciChoice(options);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,

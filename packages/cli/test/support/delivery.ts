@@ -13,7 +13,13 @@ import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 
 /**
  * A project that is neither Node nor Python: a tool of its own writes a report for each of two
@@ -45,6 +51,7 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
 export async function setup(
   t: TestContext,
   mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
+  main = 'main',
 ) {
   const world = await gateWorld(t, {
     ...(mode === 'command' ? { configText: await setUp(t, COMMAND_PROJECT) } : {}),
@@ -113,10 +120,13 @@ export async function setup(
     draft: false,
     head,
     base,
-    ref: 'main',
+    ref: main,
   };
+  // What GitHub reports as the default branch of the repository; a test may switch it.
+  const remote = { main };
   let lastMerge = '';
   let hook: (() => void) | undefined;
+  let landingHook: (() => void) | undefined;
   const service = platform({
     read: () => {
       hook?.();
@@ -124,15 +134,18 @@ export async function setup(
         pullAnswer(
           {
             headRefOid: row.head,
+            baseRefName: row.ref,
             baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
           },
-          { mergeQueue: null },
+          { mergeQueue: null, defaultBranchRef: { name: remote.main } },
         ),
       );
     },
     landing: (n) => {
+      landingHook?.();
       const after = n % 2 === 0;
-      const result = landingAnswer(row.base, row.head, after);
+      const result = landingAnswer(row.base, row.head, after, row.ref);
+      result.data.repository.defaultBranchRef.name = remote.main;
       if (row.base !== base) {
         const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
         const oid = git(work, [
@@ -163,6 +176,7 @@ export async function setup(
       return ok(JSON.stringify(result));
     },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(remote.main, row.base)),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
@@ -261,10 +275,14 @@ export async function setup(
     service,
     target,
     row,
+    remote,
     hostFor,
     listings: () => listings,
-    onRead(fn: () => void) {
+    onRead(fn?: () => void) {
       hook = fn;
+    },
+    onLanding(fn?: () => void) {
+      landingHook = fn;
     },
   };
 }

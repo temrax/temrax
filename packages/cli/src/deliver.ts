@@ -1,6 +1,6 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { mergeTree } from '@temrax/vcs-github';
+import { githubDefaultBranch, isBranchName, mergeTree } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import {
@@ -92,6 +92,9 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
 
 type Project = Awaited<ReturnType<typeof project>>;
 
+const githubUnavailable = () =>
+  new CliRefusal('github_unavailable', 'Check GitHub CLI sign-in and repository access.');
+
 async function readGithub(
   host: Host,
   target: Project,
@@ -110,19 +113,35 @@ async function readGithub(
   } catch {
     /* Use a fixed diagnostic below. */
   }
-  throw new CliRefusal('github_unavailable', 'Check GitHub CLI sign-in and repository access.');
+  throw githubUnavailable();
+}
+
+/** The only branch a delivery can land on: the default branch GitHub reports for the repository. */
+async function defaultBranch(host: Host, target: Project) {
+  const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
+  const branch = await githubDefaultBranch({ repository: target.name, runner }).catch(() => null);
+  if (!branch) throw githubUnavailable();
+  if (!isBranchName(branch.name))
+    throw new CliRefusal(
+      'branch_unsupported',
+      'Temrax accepts a default branch name of ASCII letters, digits, ".", "_", "-" and "/".',
+    );
+  return branch;
 }
 
 export async function checkDefaultBranch(host: Host, target: Project) {
-  if (
-    target.branch !== 'main' ||
-    (await readGithub(host, target, 'branches/main', '.commit.sha | @json')) !== target.head
-  )
-    throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
+  const { name, tip } = await defaultBranch(host, target);
+  if (target.branch !== name || tip !== target.head)
+    throw new CliRefusal(
+      'base_changed',
+      `Start on the current ${name} branch of the GitHub project.`,
+    );
 }
 
 export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
   const { name, branch, head } = target;
+  // Bound before the pull request is read, so the pull request cannot choose where it lands.
+  const { name: main } = await defaultBranch(host, target);
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
     host,
@@ -143,7 +162,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     typeof pull.source !== 'string' ||
     pull.source.toLowerCase() !== name.toLowerCase() ||
     pull.target !== pull.source ||
-    pull.ref !== 'main' ||
+    pull.ref !== main ||
     typeof pull.base !== 'string' ||
     !/^[a-f0-9]{40}$/u.test(pull.base) ||
     (purpose === 'deliver' && pull.base === head)
@@ -151,10 +170,10 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     throw new CliRefusal(
       'pull_refused',
       purpose === 'qa'
-        ? 'Push this branch and open one pull request to main in the same repository.'
-        : 'Push this branch and make exactly one same-repository pull request to main ready.',
+        ? `Push this branch and open one pull request to ${main} in the same repository.`
+        : `Push this branch and make exactly one same-repository pull request to ${main} ready.`,
     );
-  return { number: pull.number as number, base: pull.base as string, head };
+  return { number: pull.number as number, base: pull.base as string, head, main };
 }
 
 export async function deliver(argv: readonly string[], host: Host) {
@@ -173,7 +192,7 @@ export async function deliverProject(host: Host, target: Project) {
     )
       throw new CliRefusal(
         error.stop,
-        `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
+        `The configuration on ${pull.main} cannot be used: ${JSON.stringify(error.detail)}`,
       );
     return null;
   });
@@ -197,7 +216,7 @@ export async function deliverProject(host: Host, target: Project) {
     if (!previous || previous.digest !== configuration.digest)
       throw new CliRefusal(
         'base_changed',
-        'Include the current main configuration before delivery.',
+        `Include the current configuration of ${pull.main} before delivery.`,
       );
     const merged = await mergeTree(repo, pull.base, head).catch(() => null);
     if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
@@ -219,7 +238,7 @@ export async function deliverProject(host: Host, target: Project) {
     if ((await changedPaths(repo, base, pull.base)).some((path) => authored.has(path)))
       throw new CliRefusal(
         'base_changed',
-        'Include overlapping changes from main before delivery.',
+        `Include overlapping changes from ${pull.main} before delivery.`,
       );
   }
   const python =

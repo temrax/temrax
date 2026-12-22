@@ -19,8 +19,8 @@ test('one clean checkout supplies the exact update, without any pasted input', a
   assert.match(line.green, /^[0-9a-f]{64}$/u);
   // The expected pair comes from the two independently committed fixture trees.
   assert.deepEqual(
-    service.advances().map((x) => [x.variables.base, x.variables.head]),
-    [[world.base, world.head]],
+    service.advances().map((x) => [x.variables.ref, x.variables.base, x.variables.head]),
+    [['refs/heads/main', world.base, world.head]],
   );
 });
 
@@ -42,6 +42,58 @@ test('a project with its own test command is set up, verified and merged', async
   assert.equal(JSON.parse(world.world.lines.at(-1)!).green, line.green);
   assert.equal(starts().length, 2);
   assert.equal(git(world.work, ['status', '--porcelain']), '');
+});
+
+test('a delivery lands on the default branch GitHub reports, whatever its name', async (t) => {
+  const { world, service, target, row, remote, hostFor, onRead, onLanding } = await setup(
+    t,
+    'pass',
+    'develop',
+  );
+  const { base, head } = world;
+  const writes = () =>
+    service.advances().map(({ variables: v }) => [v.ref, v.base, v.head] as const);
+  // A pull request to another branch stops before anything runs, also when that branch is `main`.
+  for (const ref of ['main', 'Develop', 'feature/other'])
+    await assert.rejects(
+      deliverProject(
+        { ...hostFor([{ ...row, ref }]), execution: () => assert.fail('unexpected execution') },
+        target,
+      ),
+      { code: 'pull_refused', message: /to develop / },
+    );
+  assert.deepEqual(writes(), []);
+
+  // The default branch is another one after the tests and before the merge: GitHub renamed it and
+  // the pull request follows, or the repository switched to a second branch at the same commit.
+  const restore = () => Object.assign(remote, { main: 'develop' }) && (row.ref = 'develop');
+  const renamed = () => (row.ref = remote.main = 'trunk');
+  const switched = () => (remote.main = 'trunk');
+  for (const change of [renamed, switched]) {
+    onRead(change);
+    await assert.rejects(deliverProject(hostFor([{ ...row }]), target), {
+      code: 'vcs_refused',
+      message: /wrong_target\. The default branch of the repository changed/,
+    });
+    onRead();
+    restore();
+    onLanding(change);
+    assert.equal(await deliverProject(hostFor([{ ...row }]), target), EXIT.jobBlocked);
+    assert.equal(world.last().merge.refused, 'wrong_target', JSON.stringify(world.last()));
+    onLanding();
+    restore();
+  }
+  assert.deepEqual(writes(), []);
+
+  assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  assert.deepEqual(writes(), [['refs/heads/develop', base, head]]);
+  // A new delivery after the rename binds the new name and keeps the result of the same content.
+  const { green } = world.last();
+  renamed();
+  assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  assert.equal(world.last().green, green);
+  assert.deepEqual(writes().slice(1), [['refs/heads/trunk', base, head]]);
 });
 
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {

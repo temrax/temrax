@@ -24,14 +24,15 @@ for (const race of [false, true]) {
         assert.equal(selectionMismatch(LANDING_QUERY, document), null);
         return ok(document);
       },
-      advance: ({ repository, base: before, head: after, query }) => {
+      advance: ({ repository, ref, base: before, head: after, query }) => {
         assert.equal(repository, 'R_example');
+        assert.equal(ref, main);
         assert.equal(before, base);
         assert.equal(after, head);
         assert.equal(query, ADVANCE_MUTATION);
         assert.match(
           query!,
-          /updateRefs\(input: \{ repositoryId: \$repository, refUpdates: \[\{ name: "refs\/heads\/main", beforeOid: \$base, afterOid: \$head, force: false \}\]/u,
+          /updateRefs\(input: \{ repositoryId: \$repository, refUpdates: \[\{ name: \$ref, beforeOid: \$base, afterOid: \$head, force: false \}\]/u,
         );
         if (race) {
           git(['update-ref', main, middle, base]);
@@ -185,11 +186,12 @@ for (const diverged of [false, true]) {
         if (original) Object.defineProperty(target, field, original);
         else Reflect.deleteProperty(target, field);
       }
-      assert.equal(github.advances().length, 0);
-      assert.equal(
-        adapter(github.runner, local, undefined, { target: 'other' }).fastForward,
-        undefined,
+      // A delivery bound to another name finds a valid answer that is not its own.
+      await assert.rejects(
+        adapter(github.runner, local, undefined, { target: 'other' }).fastForward!(request),
+        { reason: 'wrong_target' },
       );
+      assert.equal(github.advances().length, 0);
     },
   );
 

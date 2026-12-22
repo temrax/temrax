@@ -1,7 +1,7 @@
 // The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. Only the single-user gate
-// can select a conditional fast-forward on an unprotected main branch. `docs/design/vcs-github.md` is the note.
+// can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
@@ -27,11 +27,13 @@ import {
   readAccountAnswer,
   branchName,
   decodeAnswer,
+  DEFAULT_BRANCH_QUERY,
   ENQUEUE_MUTATION,
   enqueuedEntry,
   isMissingPull,
   PlatformUnavailable,
   READ_QUERY,
+  readDefaultBranch,
   readOrderAnswer,
   readPullAnswer,
   type PlatformPull,
@@ -46,7 +48,10 @@ export interface GitHubVcsOptions {
   readonly repository: string;
   /** The platform host; `github.com` when absent. */
   readonly host?: string;
-  /** The branch pull requests merge into; `main` when absent. */
+  /**
+   * The default branch this delivery was bound to. Absent, the first answer binds the name GitHub
+   * reports. Any later answer with another name is `wrong_target`.
+   */
   readonly target?: string;
   readonly runner: GitHubRunner;
   /** The local records repository, where merge trees are computed. */
@@ -75,12 +80,12 @@ const objectId = /^[0-9a-f]{40}$/u;
 const isNumber = (id: unknown): id is number =>
   Number.isSafeInteger(id) && (id as number) > 0 && (id as number) <= 2_147_483_647;
 
-/** The platform repository, host and target branch an adapter names, checked. */
+/** The platform repository and host an adapter names, and the branch it is bound to, checked. */
 export interface PlatformTarget {
   readonly owner: string;
   readonly name: string;
   readonly host: string;
-  readonly target: string;
+  readonly target?: string;
 }
 
 /** Checks the names of `options`; any malformed name is `invalid_repository`. */
@@ -90,12 +95,12 @@ export function platformTarget(options: {
   readonly target?: string;
 }): PlatformTarget {
   const host = options.host ?? 'github.com';
-  const target = options.target ?? 'main';
+  const { target } = options;
   if (
     typeof options.repository !== 'string' ||
     !repositoryName.test(options.repository) ||
     !hostName.test(host) ||
-    !branchName.test(target)
+    (target !== undefined && !branchName.test(target))
   )
     throw new AdapterRefusal('invalid_repository');
   const [owner = '', name = ''] = options.repository.split('/');
@@ -125,6 +130,24 @@ export async function githubAccount(runner: GitHubRunner, host = 'github.com'): 
   return readAccountAnswer(document);
 }
 
+/** The default branch GitHub reports now, with its tip. Its name can be one Temrax does not accept. */
+export async function githubDefaultBranch(
+  options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'>,
+) {
+  const { owner, name, host } = platformTarget(options);
+  const { exit, document } = await graphqlCall(options.runner, host, [
+    '-f',
+    `query=${DEFAULT_BRANCH_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+  ]);
+  if (exit !== 0) throw new PlatformUnavailable('the GitHub default branch read failed');
+  if (document === null) throw new AdapterRefusal('invalid_record');
+  return readDefaultBranch(document);
+}
+
 /** The same target matrix for a pull request read and doctor's active branch rules. */
 export function githubCapabilities(target: { readonly queue: boolean }): VcsCapabilities {
   return {
@@ -141,7 +164,8 @@ export function githubCapabilities(target: { readonly queue: boolean }): VcsCapa
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
-  private readonly target: string;
+  // The one branch this adapter lands on; see "The target branch" in the note.
+  #target: string | undefined;
   readonly #connection: Connection;
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
@@ -155,12 +179,11 @@ class GitHubAdapter implements Vcs {
   ) {
     this.owner = platform.owner;
     this.name = platform.name;
-    this.target = platform.target;
+    this.#target = platform.target;
     this.#connection = connection;
     this.local = options.local;
     this.reports = options.reports;
-    if (personal && platform.target === 'main')
-      this.fastForward = (request) => this.advance(request);
+    if (personal) this.fastForward = (request) => this.advance(request);
   }
 
   currentAccount(): Promise<string> {
@@ -173,12 +196,14 @@ class GitHubAdapter implements Vcs {
       owner: this.owner,
       name: this.name,
       number: id,
-      target: this.target,
     });
     if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
     if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
-    return readPullAnswer(document, id);
+    const pull = readPullAnswer(document, id);
+    this.#target ??= pull.target;
+    if (pull.target !== this.#target) throw new AdapterRefusal('wrong_target');
+    return pull;
   }
 
   async order(id: number) {
@@ -227,7 +252,7 @@ class GitHubAdapter implements Vcs {
     if (pull.state === 'queued') return { outcome: 'enqueued', pull };
     if (pull.state !== 'ready') throw new AdapterRefusal('wrong_state');
     // The target: its branch, its tip, and a merge queue; never a direct merge.
-    if (platform.branch !== this.target) throw new AdapterRefusal('wrong_target');
+    if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
     if (base !== pull.base) throw new AdapterRefusal('stale_base');
     if (!platform.queue) throw new AdapterRefusal('queue_required');
     const { document } = await this.#connection.graphql(ENQUEUE_MUTATION, {
@@ -256,13 +281,16 @@ class GitHubAdapter implements Vcs {
         },
       );
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      return landingRepository(document, request, landed, needsMerge);
+      const landing = landingRepository(document, request, landed, needsMerge, this.#target);
+      this.#target = landing.branch;
+      return landing;
     };
-    const { id: repository, target } = await read(null);
+    const { id: repository, branch, target } = await read(null);
     // Once sent, the update may have landed even if the PR still looks open.
     try {
       const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
         repository,
+        ref: `refs/heads/${branch}`,
         base,
         head: target,
       });
