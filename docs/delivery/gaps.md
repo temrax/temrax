@@ -14,6 +14,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Project test commands in a merge queue.** A merge queue refuses their plan
   as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
   failed cases of a red command but does not show its output.
+- Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
 - **Jest, Yarn and Bun.** None of them is supported today. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
   script that runs Jest or `bun test` stops the delivery. A project with only a
