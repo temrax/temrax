@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="2" assertions="0" failures="2" skipped="0" time="0.00521476">
+  <testsuite name="packages/tax/src/vat.test.ts" file="packages/tax/src/vat.test.ts" tests="1" assertions="0" failures="1" skipped="0" time="0.001285612" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.784Z">
+    <testcase name="(unhandled error)" classname="" time="0" file="packages/tax/src/vat.test.ts" assertions="0">
+      <failure type="BuildMessage" message="Expected &quot;)&quot; but found &quot;{&quot;">1 | export function vatAmount(netCents: number {&#10;                                               ^&#10;error: Expected &quot;)&quot; but found &quot;{&quot;&#10;    at /w/packages/tax/src/vat.ts:1:44&#10;</failure>
+    </testcase>
+  </testsuite>
+  <testsuite name="packages/billing/src/invoice.test.ts" file="packages/billing/src/invoice.test.ts" tests="1" assertions="0" failures="1" skipped="0" time="0.00085482" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.785Z">
+    <testcase name="(unhandled error)" classname="" time="0" file="packages/billing/src/invoice.test.ts" assertions="0">
+      <failure type="BuildMessage" message="Expected &quot;)&quot; but found &quot;{&quot;">1 | export function vatAmount(netCents: number {&#10;                                               ^&#10;error: Expected &quot;)&quot; but found &quot;{&quot;&#10;    at /w/packages/tax/src/vat.ts:1:44&#10;</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
