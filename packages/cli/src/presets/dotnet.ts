@@ -74,6 +74,27 @@ const testPackages = new Set([
   'xunit.v3.mtp-v2',
 ]);
 
+const frameworkTargets = new Set(['net462', 'net47', 'net471', 'net472', 'net48', 'net481']);
+const testAssemblies = new Set([
+  'microsoft.visualstudio.qualitytools.unittestframework',
+  'microsoft.visualstudio.testplatform.testframework',
+  'nunit.framework',
+  'xunit',
+  'xunit.core',
+  'xunit.assert',
+]);
+
+function classicPackages(project: PresetProject, path: string): boolean {
+  const config = path.slice(0, path.lastIndexOf('/') + 1) + 'packages.config';
+  if (!project.paths.includes(config)) return false;
+  const text = project.read(config);
+  if (!text) throw new Unclear(config);
+  return readXml(Buffer.from(text)).children.some((entry) => {
+    const id = entry.attributes.get('id')?.trim().toLowerCase();
+    return entry.name === 'package' && !!id && (testPackages.has(id) || id === 'xunit.core');
+  });
+}
+
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
 function declarations(text: string) {
@@ -81,6 +102,7 @@ function declarations(text: string) {
   if (root.name !== 'Project') throw new Unclear('Project');
   const sdk = root.attributes.get('Sdk')?.toLowerCase().split('/')[0];
   const packages = new Set<string>();
+  let testReference = false;
   const values = new Map<string, string>();
   const source = text
     .replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu, '')
@@ -88,6 +110,10 @@ function declarations(text: string) {
   function collect(element: XmlElement, conditional: boolean): void {
     const name = element.name.toLowerCase();
     conditional ||= element.attributes.has('Condition') || name === 'choose';
+    if (name === 'reference') {
+      const assembly = element.attributes.get('Include')?.split(',')[0]?.trim().toLowerCase();
+      if (assembly && testAssemblies.has(assembly)) testReference = true;
+    }
     if (name === 'packagereference') {
       const include = element.attributes.get('Include')?.trim().toLowerCase();
       if (include) {
@@ -108,7 +134,7 @@ function declarations(text: string) {
     for (const child of element.children) collect(child, conditional);
   }
   collect(root, false);
-  return { sdk, packages, values };
+  return { sdk, packages, values, testReference };
 }
 
 function settings(project: PresetProject, path: string) {
@@ -143,9 +169,13 @@ function settings(project: PresetProject, path: string) {
   }
   const has = (name: string) => sources.some((item) => item.packages.has(name));
   const mstest = own.sdk === 'mstest.sdk';
-  const tests = flag('IsTestProject') ?? (mstest || [...testPackages].some(has));
+  const tests =
+    flag('IsTestProject') ??
+    (mstest ||
+      [...testPackages].some(has) ||
+      (!own.sdk && (sources.some((item) => item.testReference) || classicPackages(project, path))));
   if (!tests || (mstest && flag('IsTestApplication') === false)) return null;
-  if (!own.sdk) throw new Unclear('project SDK');
+  if (!own.sdk) return 'classic';
   const native = usesNativePlatform(project);
   const vstest = flag('UseVSTest');
   if (!native && (flag('TestingPlatformDotnetTestSupport') || (mstest && !vstest)))
@@ -165,9 +195,16 @@ function settings(project: PresetProject, path: string) {
     (single && multiple) ||
     (single && targets.length !== 1) ||
     new Set(targets).size !== targets.length ||
-    targets.some((target) => !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target))
+    targets.some(
+      (target) =>
+        !frameworkTargets.has(target) &&
+        !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target),
+    )
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
+  const framework = targets.find((target) => frameworkTargets.has(target));
+  if (framework && (native || process.platform !== 'win32'))
+    throw new Unclear(framework + ' requires Windows and VSTest');
   return { native, targets };
 }
 
@@ -202,6 +239,14 @@ export function commands(project: PresetProject): PresetAnswer {
     try {
       const test = settings(project, file);
       if (!test) continue;
+      if (test === 'classic')
+        return (
+          'Classic .NET test project "' +
+          file +
+          '" needs a Windows build and test command. Commit test-framework.cmd in the repository root ' +
+          'to rebuild and run VSTest into tests.trx in its first argument. For this project alone use ' +
+          'temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"'
+        );
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
