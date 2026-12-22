@@ -55,6 +55,7 @@ test('Android default debug/release project configures testDebugUnitTest and nam
   assert.equal(command!.tool, './gradlew');
   assert.deepEqual(command!.wrapper, ['gradle/wrapper/', 'gradlew', 'gradlew.bat']);
   assert.equal(command!.args!.at(-1), 'testDebugUnitTest');
+  assert.ok(command!.args!.includes('-Pkotlin.project.persistent.dir={reports}'));
   assert.deepEqual(answer.environment, [
     'JAVA_HOME',
     'GRADLE_USER_HOME',

@@ -73,6 +73,14 @@ const gradleBaseArgs = [
   '-Pkotlin.project.persistent.dir=build/kotlin-project',
 ] as const;
 
+// Kotlin 2.x fails with NoSuchFileException when `kotlin.project.persistent.dir` points to a
+// nested relative folder before `build/` exists; `{reports}` is an existing absolute folder outside
+// the checkout, so Kotlin keeps sessions cleanly out of Git.
+const androidGradleBaseArgs = [
+  ...gradleBaseArgs.slice(0, -1),
+  '-Pkotlin.project.persistent.dir={reports}',
+] as const;
+
 const gradle = {
   name: 'gradle',
   program: 'gradle',
@@ -164,7 +172,7 @@ export function commands(project: PresetProject): PresetAnswer {
     return androidOrMultiplatformCommands(project, {
       tool: toolName(gradle, project.paths),
       ...(wrapper ? { wrapper } : {}),
-      baseArgs: gradleBaseArgs,
+      baseArgs: androidGradleBaseArgs,
     });
   }
   const { notRun, runs } = testsOf(project, tool);
