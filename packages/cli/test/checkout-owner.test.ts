@@ -16,10 +16,13 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { inspect, start } from '@temrax/supervisor/posix';
 import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import { placesOf } from '../src/places.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { makeHost } from './support/world.ts';
 
 function world(t: TestContext) {
@@ -120,6 +123,52 @@ test('a job without a confirmed end blocks its checkout and no other', async (t)
   assert.equal(await own(path, () => 'started'), 'started');
   assert.equal(await own(moved, () => 'started'), 'started');
 });
+
+test(
+  'what a real job left after its keeper was lost blocks its checkout until it is moved away',
+  compiledToyOptions({ skip: process.platform !== 'linux' }),
+  async (t) => {
+    const { root, checkout, folders, own } = world(t);
+    const path = checkout('project');
+    // The job outlives its keeper as an orphan. The test ends it itself.
+    const { listing, orphan } = await own(path, async (jobs) => {
+      const slot = join(jobs, 'listing');
+      mkdirSync(slot, { recursive: true });
+      const ticket = await start(slot, {
+        executable: process.execPath,
+        cwd: path,
+        args: ['-e', 'setTimeout(() => {}, 120000)'],
+        timeoutMs: 180000,
+      });
+      const until = async (state: string) => {
+        for (const end = Date.now() + 15000; ; await delay(20)) {
+          const seen = inspect(ticket);
+          if (seen.state === state) return seen;
+          assert.ok(Date.now() < end, `the job is ${seen.state}`);
+        }
+      };
+      const running = await until('running');
+      assert.ok('root' in running && running.root);
+      const { pid } = running.root;
+      t.after(() => process.kill(pid, 'SIGKILL'));
+      const keeper = readFileSync(join(slot, 'generation-1', 'keeper'), 'utf8').split('\n');
+      process.kill(Number(keeper[1]), 'SIGKILL');
+      await until('unconfirmed');
+      return { listing: slot, orphan: pid };
+    });
+    await assert.rejects(
+      own(path, () => assert.fail('started beside the orphan')),
+      {
+        code: 'end_unconfirmed',
+      },
+    );
+    assert.equal(process.kill(orphan, 0), true);
+    assert.equal(await own(checkout('other'), () => 'started'), 'started');
+    assert.deepEqual(folders(), [basename(dirname(listing))]);
+    renameSync(dirname(listing), join(root, 'aside'));
+    assert.equal(await own(path, () => 'started'), 'started');
+  },
+);
 
 test('a job from before the folders were divided still blocks every checkout', async (t) => {
   const { checkout, jobRoot, own } = world(t);

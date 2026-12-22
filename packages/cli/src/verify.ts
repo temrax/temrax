@@ -1061,9 +1061,35 @@ async function verifyOperation(
   onVerification?: (answer: Verification) => void,
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
+  // Refuse before preparing any local run state. A base that cannot be read is refused below.
+  if (request.operation === 'aggregate') {
+    const base = await readBase(request, request.base).catch(() => null);
+    const refusal = base && localAggregateRefusal(base.config);
+    if (refusal) return blockedAggregate(host, request, refusal.reason);
+  }
   const operate = (places: OwnedPlaces) =>
     operateIn(places, host, request, merge, onVerification, onOriginal);
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
+}
+
+function blockedAggregate(
+  host: Host,
+  request: VerifyRequest,
+  reason: string,
+  plan?: PlannedChange,
+): ExitCode {
+  host.write(
+    JSON.stringify({
+      command: 'verify',
+      operation: request.operation,
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'aggregate',
+      reason,
+      plan: plan && planView(plan, request.contract),
+    }),
+  );
+  return EXIT.domainBlocked;
 }
 
 /** The operation in a checkout this process owns, from its first job to its last. */
@@ -1099,12 +1125,6 @@ async function operateIn(
   let journal: string | null = null;
   let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
-    // Planning itself starts the stack adapter. Refuse before preparing any local run state.
-    if (operation === 'aggregate') {
-      const base = await readBase(candidate, request.base);
-      const refusal = localAggregateRefusal(base.config);
-      if (refusal) return blockedAggregate(refusal.reason);
-    }
     try {
       profileDigest = environmentProfileDigest(environment, request.tools);
     } catch {
@@ -1157,7 +1177,8 @@ async function operateIn(
         assignment: { candidate: request.assigned!, since: request.base },
         run: runId,
       });
-      if (started.outcome !== 'started') return blockedAggregate(started.reason, planned);
+      if (started.outcome !== 'started')
+        return blockedAggregate(host, request, started.reason, planned);
       window = started.token;
     }
   } catch (error) {
@@ -1185,20 +1206,6 @@ async function operateIn(
   } catch (error) {
     await freeWindow();
     throw error;
-  }
-
-  function blockedAggregate(reason: string, plan?: PlannedChange): ExitCode {
-    host.write(
-      JSON.stringify({
-        ...head,
-        exit: EXIT.domainBlocked,
-        outcome: 'blocked',
-        stage: 'aggregate',
-        reason,
-        plan: plan && planView(plan, request.contract),
-      }),
-    );
-    return EXIT.domainBlocked;
   }
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */

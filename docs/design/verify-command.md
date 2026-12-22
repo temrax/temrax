@@ -63,12 +63,35 @@ never zero and never `not_listable`.
 **State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
 `verify/journal/<store key>` (one journal folder per approval store, the repository's common Git
 directory and the approval ref, so a green run of another repository is never read as a basis), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
-the same bytes the store holds, for `temrax observe`), `verify/jobs/<name>` (job directories of
-the adapter and the listings). Steps run under the base's execution settings, in the slot state
+the same bytes the store holds, for `temrax observe`), `verify/jobs` (the job directories of
+the adapter and the listings, a folder for each verification). Steps run under the base's execution settings, in the slot state
 folder `evidence.verify.stateDir` of the base's configuration version 4 when it names one, so verify
 runs and the other holders of `execution.slots.stateDir` (the pinned-review starter, `temrax slot`)
 never wait for each other; absent, verify shares `execution.slots.stateDir` and its load slots. No
 option and no candidate file names the folder.
+
+**One verification per checkout.** Any number of checkouts verify at the same time. In one checkout
+only one verification works at a time, from before its first job until after its last
+(`src/checkout-owner.ts`). This covers `plan`, `approve`, `confirm`, `run`, `recheck`, the aggregate
+run and the queue run, and the gate for the checkout it judges in.
+
+- **Its owner.** `verify/jobs/owners` holds one record for all checkouts, guarded like the slot state.
+  A second verification of the same checkout is refused at once with `checkout_busy` and exit 3. An
+  owner leaves the record itself or once the supervisor proves that its process ended, never by time.
+- **The same checkout** is the same real path or the same folder on the disk. So a link, another
+  spelling, a moved checkout and a new one at the old place all count.
+- **Its jobs.** The adapter and the listing run in `verify/jobs/<checkout>-<run>/adapter` and
+  `listing`. A job without a confirmed end blocks every later verification of its checkout with
+  `end_unconfirmed`, which names the folder (claim 9). It does not block another checkout. A job that
+  still works after its verification ended blocks with `checkout_busy` until it has ended.
+- **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
+  removes the folders of ended verifications, whatever became of their checkouts. So only a folder
+  that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`.
+- **Before the folders were divided** all checkouts shared `verify/jobs/adapter` and
+  `verify/jobs/listing`. A job without a confirmed end there may belong to any checkout, so it still
+  blocks all of them.
+- **Not seen:** a verification by another user or with another home folder, such as one in Windows and
+  one in WSL, and one by an older Temrax that knows no owner.
 
 **What a stopped run says.** The answer of `run` names the cause and the next step. `temrax deliver`
 passes the same fields on, with the `stage` at which verification stopped:
