@@ -19,6 +19,7 @@ import {
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { imageStop } from './commands/image-delivery.ts';
+import { gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -130,7 +131,11 @@ export async function checkDefaultBranch(host: Host, target: Project) {
     );
 }
 
-export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
+export async function checkoutPull(
+  host: Host,
+  target: Project,
+  purpose: 'deliver' | 'qa' | 'review',
+) {
   const { name, branch, head } = target;
   // Bound before the pull request is read, so the pull request cannot choose where it lands.
   const { name: main } = await defaultBranch(host, target);
@@ -165,9 +170,9 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
   if (refused)
     throw new CliRefusal(
       'pull_refused',
-      purpose === 'qa'
-        ? `Push this branch and open one pull request to ${main} in the same repository.`
-        : `Push this branch and make exactly one same-repository pull request to ${main} ready.`,
+      purpose === 'deliver'
+        ? `Push this branch and make exactly one same-repository pull request to ${main} ready.`
+        : `Push this branch and open one pull request to ${main} in the same repository.`,
     );
   return { number: pull.number as number, base: pull.base as string, head, main };
 }
@@ -325,12 +330,13 @@ async function decide(
     );
     return EXIT.domainBlocked;
   }
-  const answering: Host =
-    commands === undefined
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  const answering: Host = {
+    ...host,
+    write: (line) => {
+      const answer = JSON.parse(line);
+      const cure = answer.decision ? gateCure(answer.decision) : null;
+      host.write(JSON.stringify({ ...answer, ...found, ...(cure === null ? {} : { hint: cure }) }));
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

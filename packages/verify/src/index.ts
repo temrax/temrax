@@ -91,6 +91,7 @@ export {
   githubCheckout,
   isAncestor,
   isWorkingTreeClean,
+  branchHistory,
   mergeBase,
   refTips,
   resolveCommit,

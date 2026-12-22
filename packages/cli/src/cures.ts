@@ -38,8 +38,35 @@ export const cures = {
   },
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
+  planMissing: (role: string) =>
+    `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
+  reviewMissing: (role: string) =>
+    `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
 } as const;
+
+/**
+ * The line to type when the gate waits for a review or a QA plan, or `null`. The QA plan comes first,
+ * because the reviewer reads it.
+ */
+export function gateCure(decision: {
+  readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
+  readonly required: {
+    readonly assignments: readonly { readonly role: string; readonly qa?: 'only' | 'also' }[];
+  };
+}): string | null {
+  const { reasons, required } = decision;
+  const waits = (role: string) =>
+    reasons.some(
+      (reason) =>
+        reason.role === role && ['assignment_missing', 'record_stale'].includes(reason.code),
+    );
+  const open = required.assignments.filter(({ role }) => waits(role));
+  const plan = open.find(({ qa }) => qa !== undefined);
+  if (plan) return cures.planMissing(plan.role);
+  const review = open[0];
+  return review === undefined ? null : cures.reviewMissing(review.role);
+}
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
 export function runCure(

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import {
   fromVersion8,
@@ -23,14 +22,14 @@ import {
 import { githubOrder } from '@temrax/vcs-github';
 import { localReportStore } from '@temrax/vcs-local';
 import {
-  checkProvenance,
   baseConfiguration,
   gitGovernanceStore,
   mergeBase,
   treeOf,
   type GitRepository,
 } from '@temrax/verify';
-import { checkoutPull, installedProgram, project } from './deliver.ts';
+import { findClient, missingClient } from './clients.ts';
+import { checkoutPull, project } from './deliver.ts';
 import { personalHostPlace, type Host } from './host.ts';
 import {
   bindJobRequest,
@@ -93,19 +92,8 @@ function instruction(
 }
 
 function client(host: Host, repository: string) {
-  const bin = host.platform === 'win32' ? 'claude.exe' : 'claude';
-  const homeBin = join(host.home, '.local', 'bin', bin);
-  const claude = installedProgram(
-    host.platform === 'win32'
-      ? [homeBin]
-      : [homeBin, '/usr/local/bin/claude', '/opt/homebrew/bin/claude', '/usr/bin/claude'],
-  );
-  if (!claude)
-    throw new CliRefusal(
-      'missing_client',
-      `Install Claude Code with its own installer. Temrax looks for it in ~/.local/bin${host.platform === 'win32' ? '' : ', /usr/local/bin, /opt/homebrew/bin and /usr/bin'}.`,
-    );
-  checkProvenance(repository, [{ role: 'adapter', location: claude }]);
+  const claude = findClient(host, repository, 'claude');
+  if (claude === null) throw missingClient(host, 'claude', false);
   return { ...clientSettings(host, parseOptions([], {})), claude };
 }
 

@@ -58,21 +58,30 @@ const HELP = {
   verify:
     'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
-    'temrax review <status|run|authorize> --repository <dir> --pull-request <n> --repository-name <owner/name> --role <role> [options]\nInspect a review, authorize one extra delta check at the terminal, or run it with --authors <file> --prompt-file <file> --result <new file>.',
+    'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
 
-const REVIEW_RUN_HELP = `temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
-Review the open round of one role on a pull request and record the answer. Paths are fully qualified.
+const REVIEW_RUN_HELP = `temrax review run [options]
+Review the pull request of this checkout: the next review it needs, with the text of the pull request as the order.
+Run it in the project folder on the pushed branch. No option is needed.
 
-Required:
+  --author <family>[:<model>]  who wrote the change, once for each family, when Temrax asks for it
+  --role <role>                another role than the next one
+  --prompt-file <file>         another order for the reviewer
+
+temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
+Review the open round of one role on a named pull request and record the answer. Paths are fully qualified.
+
+Required when a pull request is named:
   --repository <dir>        repository with the commits and records; the local adapter needs it bare
   --repository-name <name>  repository name, such as owner/name
   --pull-request <n>        pull request number
   --role <role>             a role of router.assignments, such as review
   --authors <file>          JSON {"candidate":"<head commit>","entries":[{"kind":"author","family":"<family>","model":"<model>"}]}
-                            kind is author, co-author or writer; one entry has the kind author
+                            kind is author, co-author or writer; one entry has the kind author.
+                            Or --author <family>[:<model>], once for each family
   --prompt-file <file>      what to review; the answer format is appended
   --result <new file>       receives the job result
 

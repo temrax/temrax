@@ -27,6 +27,25 @@ export interface ParsedOptions {
   values(name: string): readonly string[];
 }
 
+// The name of an option, and nothing that could hold a key: the argument itself is never repeated.
+const OPTION_NAME = /^--(?=[a-z-]{2,40}(?:=|$))[a-z]+(?:-[a-z]+)*(?==|$)/u;
+
+function unknownOption(argument: string, spec: OptionSpec): CliRefusal {
+  const [name] = OPTION_NAME.exec(argument) ?? [];
+  const known = Object.keys(spec).toSorted();
+  const cause =
+    name === undefined
+      ? 'unknown option'
+      : Object.hasOwn(spec, name)
+        ? `option ${name} takes its value after a space, not behind "="`
+        : `unknown option ${name}`;
+  const accepted =
+    known.length === 0
+      ? 'This command takes no options.'
+      : `This command accepts ${known.join(', ')}.`;
+  return new CliRefusal('invalid_option', `${cause}. ${accepted}`);
+}
+
 // Parses `--name value` and `--name` against an allow-list. Every other argument refuses: no
 // positional argument, no `--name=value`, no repeated option other than a `list` option, no unknown
 // option. Nothing is passed on to another program unparsed.
@@ -38,11 +57,9 @@ export function parseOptions(argv: readonly string[], spec: OptionSpec): ParsedO
     const argument = argv[index]!;
     const kind = Object.hasOwn(spec, argument) ? spec[argument] : undefined;
     if (kind === undefined)
-      throw new CliRefusal(
-        'invalid_option',
-        // A fixed text: the argument itself may hold a key and is never repeated.
-        argument.startsWith('--') ? 'unknown option' : 'positional arguments are not accepted',
-      );
+      throw argument.startsWith('--')
+        ? unknownOption(argument, spec)
+        : new CliRefusal('invalid_option', 'positional arguments are not accepted');
     // Only a name of the allow-list is repeated in a message from here on.
     if (values.has(argument) || flags.has(argument))
       throw new CliRefusal('invalid_option', `option ${argument} is given twice`);

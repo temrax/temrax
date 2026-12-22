@@ -1,8 +1,8 @@
 // What this computer has for the roles of a project: clients, the subscriptions its owner allowed
 // and the names of keys. It reads no key file and keeps no value.
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
 import { environmentCredentials, inspectPersonalHost } from '@temrax/router';
+import { clientPlaces } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import { personalHostPlace } from '../host.ts';
 import type { Host } from '../host.ts';
@@ -46,16 +46,8 @@ export interface Computer {
 }
 
 // Beside the search path: the places where Temrax itself starts a client from.
-function isInstalled(host: Host, program: Program): boolean {
-  const { home, platform } = host;
-  const windows = platform === 'win32';
-  const own = {
-    claude: [join(home, '.local', 'bin', windows ? 'claude.exe' : 'claude')],
-    codex: [],
-    agy: windows ? [join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')] : [],
-  }[program];
-  return onPath(host, program) || installedProgram(own) !== undefined;
-}
+const isInstalled = (host: Host, program: Program): boolean =>
+  onPath(host, program) || installedProgram(clientPlaces(host, program)) !== undefined;
 
 /** The facts for the key names a configuration allows. */
 export function readComputer(host: Host, keyNames: readonly string[]): Computer {

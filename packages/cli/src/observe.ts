@@ -191,7 +191,7 @@ const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
-const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
+export const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
   readonly reportVersion: '2' | '3' | '4';
@@ -567,7 +567,7 @@ function isOwn(folder: string, project: ProjectIdentity): boolean {
 // Every entry below a folder: a regular file whose name passes the test is `file`; a link (never
 // followed: it may lead to or name a source file) and a folder that cannot be listed are
 // `refused`, so the caller counts them instead of reading nothing in silence.
-function* entriesBelow(
+export function* entriesBelow(
   folder: string,
   test: (name: string) => boolean,
 ): Generator<{ readonly path: string; readonly kind: 'file' | 'refused' }> {
@@ -598,7 +598,7 @@ const claudeSession = (folder: string, path: string) =>
   );
 
 /** The files of the marked sessions in a project folder that belongs to other work. */
-function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
+export function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
   let names: string[] = [];
   try {
     names = readdirSync(folder);
@@ -727,7 +727,7 @@ const parseLine = (line: string): unknown => {
 
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutStart(bytes: Uint8Array) {
+export function rolloutStart(bytes: Uint8Array) {
   const none = { folder: null, parent: null };
   const end = bytes.indexOf(0x0a);
   const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
@@ -760,7 +760,7 @@ function transcriptFolder(bytes: Uint8Array): string | null {
 }
 
 /** The folders of the marked Antigravity conversations. The others are only listed by name. */
-function markedConversations(host: Host, marked: ReadonlySet<string>): string[] {
+export function markedConversations(host: Host, marked: ReadonlySet<string>): string[] {
   if (marked.size === 0) return [];
   return ['antigravity', 'antigravity-cli'].flatMap((client) => {
     const brain = join(host.home, '.gemini', client, 'brain');
