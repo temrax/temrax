@@ -696,6 +696,10 @@ The `procedure` field reports whether the marked instructions in `AGENTS.md` are
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
 then the working directory. The observation never changes the exit code or rewrites the file.
 
+The `recording` field says for each client what `temrax observe` cannot record of its work on this
+computer, and why. It only looks whether the client's session folder exists. The observation never
+changes the exit code.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
