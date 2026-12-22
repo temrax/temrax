@@ -825,6 +825,17 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
     const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
     assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
   }
+  // No package.json at the root, and a script that setup cannot read.
+  for (const [tool, words] of [
+    ['@playwright/test', 'playwright test --reporter=junit'],
+    ['jest', 'jest --ci'],
+  ] as const) {
+    const shell = { scripts: { test: `tsc && ${tool}` }, devDependencies: { [tool]: '1.0.0' } };
+    const suite = moved('tests/web', { 'package.json': JSON.stringify(shell) });
+    const { answer } = await project(t, { ...SHOP, ...suite }).init();
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', 'tests/web']]);
+    assert.ok(answer.passedOver[0].example.startsWith(`--test-command "npx --no-install ${words}`));
+  }
   // .NET takes the test projects beside a solution along.
   assert.deepEqual(passedOverProjects('.', ['Shop.sln', 'tests/Shop.Tests/Shop.Tests.csproj']), []);
 });
