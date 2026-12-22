@@ -42,6 +42,10 @@ export function reportArguments(
   if (!report || !report.path.startsWith(prefix) || !step.outputs.includes(report.path))
     return null;
   const name = report.path.slice(prefix.length);
+  if (step.runner === 'command')
+    return step.outputs.length === 1 && args.length === 1 && args[0] === `--report=${name}`
+      ? [`--report=${join(root, ...report.path.split('/'))}`]
+      : null;
   if (!/^\.temrax\/reports\/[a-z][a-z0-9_-]{0,63}\.(?:xml|json)$/u.test(name)) return null;
   if (report.stdout) return step.runner === 'playwright' && step.outputs.length === 1 ? args : null;
   const targets = new Map<string, string>();

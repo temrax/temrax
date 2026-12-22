@@ -1,0 +1,251 @@
+// What the reports of a project test command prove and what the run deletes before it
+// (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import type { TestCommandConfig } from '@temrax/schema/config';
+import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { moduleOf } from '../src/commands/patterns.ts';
+import { git } from './support/gate-world.ts';
+import {
+  command,
+  FAILED,
+  PASSED,
+  runOnce,
+  suite,
+  type Files,
+  type ToolPlan,
+} from './support/test-command.ts';
+
+const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
+const ONE = { total: 1, passed: 1, failed: 0, skipped: 0 };
+
+test('one report with a passed case proves the run; nothing less does', async (t) => {
+  const rows: [string, ToolPlan, unknown][] = [
+    ['a passed case', { write: { 'target/a.xml': PASSED } }, ONE],
+    [
+      'a failed case, also with exit code 0',
+      { write: { 'target/a.xml': FAILED } },
+      { total: 2, passed: 1, failed: 1, skipped: 0 },
+    ],
+    [
+      'a failed case beside an unreadable report',
+      { write: { 'target/a.xml': FAILED, 'target/b.xml': '<testsuite>' } },
+      { total: 2, passed: 1, failed: 1, skipped: 0 },
+    ],
+    ['no report', {}, 'tool_failed'],
+    ['a report that ends early', { write: { 'target/a.xml': PASSED.slice(0, 80) } }, 'tool_failed'],
+    ['no case', { write: { 'target/a.xml': suite('') } }, 'tool_failed'],
+    [
+      'only skipped cases',
+      { write: { 'target/a.xml': suite('<testcase name="a"><skipped/></testcase>') } },
+      'tool_failed',
+    ],
+    [
+      'a good report beside an unreadable one',
+      { write: { 'target/a.xml': PASSED, 'target/b.xml': '' } },
+      'tool_failed',
+    ],
+  ];
+  for (const [name, tool, expected] of rows)
+    assert.deepEqual((await runOnce(t, command(), plan(tool))).evidence, expected, name);
+  const failing = await runOnce(t, command(), plan({ write: { 'target/a.xml': PASSED }, exit: 3 }));
+  assert.equal(failing.exit, 3);
+});
+
+test('the run folder and standard output hold reports too', async (t) => {
+  const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+  const written = await runOnce(t, own, plan({ write: { '{reports}/a.xml': PASSED } }));
+  assert.deepEqual(written.evidence, ONE);
+  assert.equal((await runOnce(t, own, plan({}))).evidence, 'tool_failed');
+  const printed = command({ reports: 'stdout' });
+  assert.deepEqual((await runOnce(t, printed, plan({ print: PASSED }))).evidence, ONE);
+  assert.equal((await runOnce(t, printed, plan({}))).evidence, 'tool_failed');
+});
+
+test('every module with tests needs a report unless the base takes it out', async (t) => {
+  const files = '{module}/target/TEST-*.xml';
+  const marks = '{module}/test/**/*Test.java';
+  const sources = {
+    'core/test/a/SumTest.java': '',
+    'old/legacy/test/OldTest.java': '',
+    'docs/readme.txt': '',
+  };
+  const core = { 'core/target/TEST-a.xml': PASSED };
+  const run = async (modules: string[], write: Record<string, string>, extra = {}) =>
+    (
+      await runOnce(t, command({ reports: [{ files, modules }] }), {
+        ...sources,
+        ...extra,
+        ...plan({ write }),
+      })
+    ).evidence;
+  assert.equal(await run([marks], core), 'tool_failed');
+  const both = { ...core, 'old/legacy/target/TEST-b.xml': PASSED };
+  assert.deepEqual(await run([marks], both), { ...ONE, total: 2, passed: 2 });
+  // The entry takes out the folder and everything below it, and no other folder.
+  assert.deepEqual(await run([marks, '!old'], core), ONE);
+  assert.equal(await run([marks, '!legacy'], core), 'tool_failed');
+  // An empty report shows that no test of the module ran.
+  assert.equal(
+    await run([marks], { ...core, 'old/legacy/target/TEST-b.xml': suite('') }),
+    'tool_failed',
+  );
+  // `{module}` is also the folder of the command itself.
+  const root = { 'test/RootTest.java': '' };
+  assert.equal(await run([marks, '!old'], core, root), 'tool_failed');
+  assert.deepEqual(await run([marks, '!old', '!.'], core, root), ONE);
+  assert.equal(moduleOf(files, 'target/TEST-a.xml'), '.');
+  assert.equal(moduleOf(files, 'a/b/target/TEST-a.xml'), 'a/b');
+  assert.equal(moduleOf(files, 'a/target/other/TEST-a.xml'), null);
+});
+
+test('an optional report may be missing, but what it says counts', async (t) => {
+  const own = command({
+    reports: [{ files: 'target/*.xml' }, { files: 'target/it/*.xml', optional: true }],
+  });
+  const run = async (write: Record<string, string>) =>
+    (await runOnce(t, own, plan({ write }))).evidence;
+  assert.deepEqual(await run({ 'target/a.xml': PASSED }), ONE);
+  assert.equal(await run({ 'target/it/a.xml': PASSED }), 'tool_failed');
+  assert.deepEqual(await run({ 'target/a.xml': PASSED, 'target/it/a.xml': FAILED }), {
+    total: 3,
+    passed: 2,
+    failed: 1,
+    skipped: 0,
+  });
+  // One file that two entries match counts once and satisfies both.
+  const twice = command({
+    reports: [{ files: 'target/a.xml' }, { files: '{module}/target/*.xml' }],
+  });
+  assert.deepEqual(
+    (await runOnce(t, twice, plan({ write: { 'target/a.xml': PASSED } }))).evidence,
+    ONE,
+  );
+});
+
+test('an old report is deleted before the run and can never count', async (t) => {
+  const old = (repository: string) => {
+    mkdirSync(join(repository, 'target'));
+    writeFileSync(join(repository, 'target/old.xml'), PASSED);
+    writeFileSync(join(repository, 'target/notes.txt'), 'kept');
+  };
+  const { repository, evidence } = await runOnce(t, command(), plan({}), old);
+  assert.equal(evidence, 'tool_failed');
+  assert.equal(existsSync(join(repository, 'target/old.xml')), false);
+  assert.equal(readFileSync(join(repository, 'target/notes.txt'), 'utf8'), 'kept');
+  const next = plan({ write: { 'target/new.xml': PASSED } });
+  assert.deepEqual((await runOnce(t, command(), next, old)).evidence, ONE);
+});
+
+test('a file behind a link is neither deleted nor read', async (t) => {
+  const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };
+  for (const reports of [
+    [{ files: 'target/*.xml' }],
+    [{ files: '{module}/target/*.xml' }],
+    [{ files: 'target/**/*.xml' }],
+  ] satisfies TestCommandConfig['reports'][])
+    for (const place of ['target', 'target/inner'])
+      for (const write of [{}, written]) {
+        let outside = '';
+        const { evidence } = await runOnce(
+          t,
+          command({ reports }),
+          plan({ write }),
+          (repository, root) => {
+            outside = join(root, 'outside');
+            mkdirSync(outside);
+            writeFileSync(join(outside, 'old.xml'), FAILED);
+            if (place.includes('/')) mkdirSync(join(repository, 'target'));
+            symlinkSync(outside, join(repository, place), 'junction');
+          },
+        );
+        assert.equal(readFileSync(join(outside, 'old.xml'), 'utf8'), FAILED);
+        // Only a report in a real folder counts.
+        const real = place === 'target/inner' && Object.keys(write).length > 0;
+        assert.deepEqual(evidence, real ? ONE : 'tool_failed');
+      }
+});
+
+test(
+  'a report that is itself a symbolic link is neither deleted through nor read',
+  { skip: process.platform === 'win32' ? 'file links need a privilege on Windows' : false },
+  async (t) => {
+    let outside = '';
+    const { evidence } = await runOnce(t, command(), plan({}), (repository, root) => {
+      outside = join(root, 'old.xml');
+      writeFileSync(outside, PASSED);
+      mkdirSync(join(repository, 'target'));
+      symlinkSync(outside, join(repository, 'target/old.xml'));
+    });
+    assert.equal(readFileSync(outside, 'utf8'), PASSED);
+    assert.equal(evidence, 'tool_failed');
+  },
+);
+
+test('a report that Git tracks is kept and stops the command', async (t) => {
+  const reports = [{ files: 'reports/*.xml' }];
+  const files = { 'reports/old.xml': PASSED, ...plan({ write: { 'reports/new.xml': PASSED } }) };
+  const { repository, evidence } = await runOnce(t, command({ reports }), files);
+  assert.equal(evidence, 'tool_failed');
+  assert.equal(readFileSync(join(repository, 'reports/old.xml'), 'utf8'), PASSED);
+  assert.equal(git(repository, ['status', '--porcelain']), '');
+});
+
+test('the JUnit reading takes the forms of other tools and hides no failure', () => {
+  const read = (text: string) => {
+    try {
+      return junitXml(Buffer.from(text))
+        .map((entry) => entry.outcome[0] + (entry.flaky ? '*' : ''))
+        .join('');
+    } catch {
+      return 'refused';
+    }
+  };
+  const one = '<testcase name="a"/>';
+  const rows: [string, string][] = [
+    // Form: accepted.
+    [`<testsuites>${suite(one).split('\n')[1]}</testsuites>`, 'p'],
+    [suite(one, ' xmlns:x="urn:x" x:schema="s" flakes="1"'), 'p'],
+    [`\ufeff${suite(one)}`, 'p'],
+    [suite(`<properties><property name="a" value="&lt;"/></properties>${one}`), 'p'],
+    [suite(`<testcase/><testcase name="a"/><testcase name="a"/>`), 'ppp'],
+    [suite(`<testcase name="a"><system-out><![CDATA[<failure/>]]></system-out></testcase>`), 'p'],
+    // Results.
+    [suite('<testcase name="a"><failure/></testcase>'), 'f'],
+    [suite('<testcase name="a"><error/></testcase>'), 'f'],
+    [suite('<testcase name="a"><x:failure/></testcase>', ' xmlns:x="urn:x"'), 'f'],
+    [suite('<testcase name="a" status="failed"/>'), 'f'],
+    [suite('<testcase name="a" status="notrun"/>'), 's'],
+    [suite('<testcase name="a" result="suppressed"/>'), 's'],
+    [suite('<testcase name="a"><skipped/><failure/></testcase>'), 'f'],
+    [suite('<testcase name="a"><flakyFailure><stackTrace/></flakyFailure></testcase>'), 'p*'],
+    [suite('<testcase name="a"><flakyError/><failure/></testcase>'), 'f*'],
+    [suite('<testcase name="a"><failure/><rerunFailure/></testcase>'), 'f'],
+    // Totals: more than the cases show is never green.
+    [suite(one, ' tests="1" failures="0"'), 'p'],
+    [suite(one, ' tests="2"'), 'refused'],
+    [suite(one, ' failures="1"'), 'refused'],
+    [suite(one, ' errors="1"'), 'refused'],
+    [suite(`${one}${one}`, ' skipped="1"'), 'ps'],
+    [suite(one, ' tests="many"'), 'refused'],
+    // Whatever could hide a result.
+    [suite(`<group>${one}</group>`), 'refused'],
+    [suite(`<group><inner><failure/></inner></group>${one}`), 'refused'],
+    [suite(`<failure/>${one}`), 'refused'],
+    [suite(`<testcase name="a"><properties><error/></properties></testcase>`), 'refused'],
+    [suite(`<testcase name="a">${one}</testcase>`), 'refused'],
+    [`<!DOCTYPE testsuite [<!ENTITY a "b">]>${suite(one).split('\n')[1]}`, 'refused'],
+    ['<html/>', 'refused'],
+    ['', 'refused'],
+    [suite(one) + suite(one).split('\n')[1], 'refused'],
+    [suite('<testcase name="a">'), 'refused'],
+    [suite('<testcase name="&unknown;"/>'), 'refused'],
+  ];
+  for (const [text, expected] of rows) {
+    const order = expected === 'ps' ? ['ps', 'sp'] : [expected];
+    assert.ok(order.includes(read(text)), `${read(text)}: ${text}`);
+  }
+  assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
+});
