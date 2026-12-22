@@ -1029,6 +1029,8 @@ temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
                [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
+               [--fetch]
+temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
 ```
 
 Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
@@ -1043,6 +1045,20 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
   the project requires one, and the sentence names the level where the records show it. After a
   delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
+- **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
+  background and does not wait for it, so the usage is kept before a worktree or a session file is
+  deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
+  version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
+  GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
+  `--github-pull-request`). Without an answer these times stay unknown.
+- **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
+  session called them and on which commit. A session counts for the changes it ran them for, wherever
+  it began, and one with several changes is divided at these calls. Work before a call for a change
+  that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
+  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client, or when one client started the other, a session
+  counts as before, by the worktree it began in.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.

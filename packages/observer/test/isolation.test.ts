@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  checkedOutCommit,
   githubOrigin,
   gitReadForms,
   gitSubcommands,
@@ -51,6 +52,7 @@ test('the sources import only local Node modules, the shared kernel and each oth
 
 test('the delivery and process readers run only read-only Git forms, with checked arguments', async (t) => {
   assert.deepEqual([...gitReadForms].sort(), [
+    'checked-out',
     'commits-off-main',
     'common-folder',
     'first-parent-log',
@@ -70,6 +72,8 @@ test('the delivery and process readers run only read-only Git forms, with checke
   // An argument that could become an option or leave the repository is refused before Git runs.
   await assert.rejects(readProcessState(root, '--output=x', { rules: ['RULES.md'] }), TypeError);
   await assert.rejects(readDeliveryMerges(root, { main: '--all', idPattern: '^T$' }), TypeError);
+  // A Git found by its name alone could come from the checkout.
+  await assert.rejects(checkedOutCommit(root, 'git', 1000), TypeError);
   await assert.rejects(
     readDeliveryMerges(root, { main: 'refs/heads/toy-main', idPattern: '' }),
     TypeError,

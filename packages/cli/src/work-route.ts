@@ -19,6 +19,7 @@ import { CliRefusal, type ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { cliBaseEnvironment } from './providers.ts';
 import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
+import { markJob } from './session-mark.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 
 const WORK_OPTIONS = {
@@ -178,6 +179,7 @@ async function execute(
     },
     'strict',
   );
+  markJob(host, job, request.role);
   if (answerFile && text !== null) writeFileSync(answerFile, text, { flag: 'wx', mode: 0o600 });
   const exit = resultExit(result);
   host.write(

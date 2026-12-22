@@ -4,6 +4,7 @@ import { lstatSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TelemetryRecord } from '@temrax/core/observation';
 import {
+  isPlainObject,
   isUtcTimestamp,
   pseudonym,
   readJsonObject,
@@ -19,9 +20,16 @@ export const antigravityConversationPseudonym = (id: string) =>
 
 export type MarkClient = 'claude-code' | 'codex' | 'antigravity';
 
+/** Digests only: a commit can stand in two projects of one user, such as a repository and its fork. */
+export interface MarkedProject {
+  readonly schemaVersion: 1;
+  readonly name: string | null;
+  readonly folder: string | null;
+}
+
 /** One moment at which a client session worked on a commit. It holds no path and no text. */
 export interface SessionMark {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly kind: 'session-mark';
   readonly client: MarkClient;
   /** The session as the client's own records name it, hashed the same way. */
@@ -30,9 +38,26 @@ export interface SessionMark {
   readonly worktree: string | null;
   readonly head: string;
   readonly at: string;
+  /** Version 2: the project as `project.json` names it beside a kept result, `null` for unknown. */
+  readonly project?: MarkedProject | null;
+  /** Version 2, both: what the session says about itself. `null` says nothing. */
+  readonly role?: string | null;
+  readonly pullRequest?: number | null;
+}
+
+/** The configured role that `temrax route` ran a work job for. The result does not hold it. */
+export interface JobMark {
+  readonly schemaVersion: 1;
+  readonly kind: 'job-mark';
+  /** The job as its events name it in `context.run`. */
+  readonly job: string;
+  readonly role: string;
 }
 
 export const MARK_BYTES = 4 * 1024;
+
+/** A work job as its events name it in `context.run`. */
+export const workJobPseudonym = (job: string) => pseudonym('work-job', job);
 
 // The name a client gives each command it starts, equal to the name of its own session file.
 const clients = {
@@ -49,6 +74,8 @@ const clients = {
 const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const digest = /^[0-9a-f]{64}$/u;
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+/** Any role name of a project. The configuration does not have to know it. */
+export const markedRole = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /**
  * The session that started this command, or `null`. A client started by another one inherits its
@@ -67,7 +94,7 @@ export function callingSession(
 }
 
 /** Keeps a mark as one whole file in an existing folder of its own. A link is no such folder. */
-export function keepSessionMark(folder: string, mark: SessionMark): void {
+export function keepMark(folder: string, mark: SessionMark | JobMark): void {
   if (!lstatSync(folder).isDirectory()) return;
   const text = JSON.stringify(mark);
   const draft = join(folder, `.${randomUUID()}.tmp`);
@@ -82,24 +109,57 @@ export function fileSession(client: 'claude-code' | 'codex', name: string): stri
   return clients[client].pseudonym(id);
 }
 
-/** Reads a mark in its one closed form. */
-export function parseSessionMark(record: TelemetryRecord): SessionMark {
+const isDigest = (value: unknown): value is string =>
+  typeof value === 'string' && digest.test(value);
+const isDigestOrNull = (value: unknown) => value === null || isDigest(value);
+const isProject = (value: unknown) =>
+  value === null ||
+  (isPlainObject(value) &&
+    Object.keys(value).length === 3 &&
+    value.schemaVersion === 1 &&
+    isDigestOrNull(value.name) &&
+    isDigestOrNull(value.folder));
+const isRole = (value: unknown): value is string =>
+  typeof value === 'string' && markedRole.test(value);
+const keysOf = {
+  'job-mark 1': ['job', 'role'],
+  'session-mark 1': ['client', 'session', 'worktree', 'head', 'at'],
+  'session-mark 2': [
+    ...['client', 'session', 'worktree', 'head', 'at'],
+    ...['project', 'role', 'pullRequest'],
+  ],
+} as const;
+
+/** Reads a mark in one of its closed forms. `null` is a mark of a version that is not known here. */
+export function parseMark(record: TelemetryRecord): SessionMark | JobMark | null {
   const { document } = readJsonObject(record, MARK_BYTES);
-  const { schemaVersion, kind, client, session, worktree, head, at } = document;
+  const form = `${String(document.kind)} ${String(document.schemaVersion)}`;
+  const keys = Object.hasOwn(keysOf, form) ? keysOf[form as keyof typeof keysOf] : null;
+  const isMark = document.kind === 'session-mark' || document.kind === 'job-mark';
+  if (keys === null && isMark && Number.isSafeInteger(document.schemaVersion)) return null;
   if (
-    Object.keys(document).length !== 7 ||
-    schemaVersion !== 1 ||
-    kind !== 'session-mark' ||
-    typeof client !== 'string' ||
-    !Object.hasOwn(clients, client) ||
-    typeof session !== 'string' ||
-    !digest.test(session) ||
-    !(worktree === null || (typeof worktree === 'string' && digest.test(worktree))) ||
-    typeof head !== 'string' ||
-    !commit.test(head) ||
-    typeof at !== 'string' ||
-    !isUtcTimestamp(at)
+    keys === null ||
+    Object.keys(document).length !== keys.length + 2 ||
+    !keys.every((key) => Object.hasOwn(document, key))
   )
     throw new TelemetryRecordRefusal();
-  return { schemaVersion, kind, client: client as MarkClient, session, worktree, head, at };
+  const { job, client, session, worktree, head, at, project, role, pullRequest } = document;
+  if (form === 'job-mark 1') {
+    if (!isDigest(job) || !isRole(role)) throw new TelemetryRecordRefusal();
+    return { schemaVersion: 1, kind: 'job-mark', job, role };
+  }
+  if (
+    typeof client !== 'string' ||
+    !Object.hasOwn(clients, client) ||
+    !isDigest(session) ||
+    !isDigestOrNull(worktree) ||
+    !isProject(project ?? null) ||
+    typeof head !== 'string' ||
+    !commit.test(head) ||
+    !isUtcTimestamp(at) ||
+    !(role == null || isRole(role)) ||
+    !(pullRequest == null || (Number.isSafeInteger(pullRequest) && (pullRequest as number) > 0))
+  )
+    throw new TelemetryRecordRefusal();
+  return document as unknown as SessionMark;
 }

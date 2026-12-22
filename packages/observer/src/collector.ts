@@ -37,7 +37,13 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
-import { instant, priorClosures, sessionVisits } from './visits.ts';
+import {
+  markWindows,
+  readMarkedSessions,
+  untilFirstMark,
+  type PlacedMark,
+} from './mark-windows.ts';
+import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
@@ -87,6 +93,8 @@ export interface CollectOptions {
     readonly primary?: string | undefined;
     /** The merges whose commits the main line holds itself (`readLandedLines`). */
     readonly landed?: readonly LandedLine[];
+    /** What the commands noted about their calling sessions, for every project of this host. */
+    readonly marks?: readonly PlacedMark[];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
@@ -339,12 +347,18 @@ async function readInbox(
         if (event.schemaVersion === 3)
           remember(event, event.context.worktree && placement.roots.get(event.context.worktree));
     }
-    const { visits, unplaced, switches } = sessionVisits(
+    const marked = await readMarkedSessions(placement.repository, {
+      ...placement,
+      marks: placement.marks ?? [],
+    });
+    const found = sessionVisits(
       placement.sessions,
       placement.roots,
       [...stored, ...read.events],
       stream,
     );
+    const { unplaced, switches } = found;
+    const visits = untilFirstMark(found.visits, marked);
     const windows = await readWorkWindows(placement.repository, {
       ...placement,
       stream,
@@ -358,21 +372,36 @@ async function readInbox(
       stream,
       observedAt,
     });
-    const edges = [...windows.lines, ...landed].map((line) => readObserverEvent(line));
-    read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
-    for (const edge of edges) {
-      // Hook sessions have passed the inbox filter already. Hash file sessions once too.
-      const filtered =
-        edge.context.client === 'claude-code'
-          ? filterStored(edge, settings)
-          : filterEvent(edge, settings);
-      if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
-      else if (!add(filtered.event)) {
-        read.olderReadingKept++;
-        disclose(conflictGap(filtered.event), 'invalid_record');
+    const edges: ObserverEvent[] = [];
+    const place = (lines: readonly string[]) => {
+      for (const edge of lines.map((line) => readObserverEvent(line))) {
+        edges.push(edge);
+        // Hook sessions have passed the inbox filter already. Hash file sessions once too.
+        const filtered =
+          edge.context.client === 'claude-code'
+            ? filterStored(edge, settings)
+            : filterEvent(edge, settings);
+        if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
+        else if (!add(filtered.event)) {
+          read.olderReadingKept++;
+          disclose(conflictGap(filtered.event), 'invalid_record');
+        }
       }
-    }
-    for (const edge of priorClosures([...stored, ...read.events], switches, observedAt)) {
+    };
+    place([...windows.lines, ...landed]);
+    const byMarks = markWindows(marked, {
+      merges: placement.merges,
+      events: [...stored, ...read.events],
+      stream,
+      observedAt,
+    });
+    place(byMarks.lines);
+    read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
+    const all = [...stored, ...read.events];
+    for (const edge of [
+      ...priorClosures(all, switches, observedAt),
+      ...closuresAtMarks(all, byMarks.since, observedAt),
+    ]) {
       const filtered = filterStored(edge, settings);
       if (filtered.status === 'kept') add(filtered.event);
     }

@@ -28,6 +28,7 @@ import { readTelemetryRecord, routerResultSource } from '@temrax/telemetry';
 import { run } from '../src/cli.ts';
 import { workTimes } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
+import { markJob } from '../src/session-mark.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
 
@@ -163,12 +164,15 @@ test('a marked work file binds its invalid-record gap and supplies no work measu
 });
 
 test('an earlier work head binds to the landing, charges one attempt beside the review and survives a reread', async (t) => {
-  const { save, marker, collect } = setup(t);
+  const { world, work, save, marker, collect } = setup(t);
   const before = await collect();
   save();
   marker('started', 0);
   marker('ended', 12);
+  // The result does not say which configured role ran. Its mark does.
+  markJob(world.host, work.job, 'work-codex');
   const { delivery, gaps, report } = await collect();
+  assert.ok(delivery.process.roles?.some(({ role }) => role === 'work-codex'));
   assert.equal(delivery.delivery, 'TOY.1');
   assert.equal(delivery.time.secondsByPhase.turn, 12);
   assert.equal(delivery.cost.valued, before.delivery.cost.valued + 1);

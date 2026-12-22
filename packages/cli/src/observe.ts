@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
 import {
@@ -94,8 +94,10 @@ import {
   hookWorktree,
   codexRolloutSource,
   createCodexRolloutReading,
+  fileSession,
   readRecordFile,
   readTelemetryRecord,
+  recordGap,
   repositoryName,
   routerJobRecordSource,
   routerResultSource,
@@ -108,6 +110,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { fetchMain } from './fetch-main.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
@@ -131,6 +134,7 @@ import {
   projectIdentity,
   type ProjectIdentity,
 } from './project-identity.ts';
+import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -167,6 +171,7 @@ export const OBSERVE_OPTIONS = {
   '--queue-runs': 'list',
   '--record-repository': 'value',
   '--expect': 'list',
+  '--fetch': 'flag',
 } as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
@@ -577,6 +582,32 @@ function* entriesBelow(
 
 export { folderKey } from '@temrax/telemetry';
 
+// Claude Code names a session's file and the folder of its subagents after the session.
+const claudeSession = (folder: string, path: string) =>
+  fileSession(
+    'claude-code',
+    `${relative(folder, path)
+      .split(sep)[0]!
+      .replace(/\.jsonl$/u, '')}.jsonl`,
+  );
+
+/** The files of the marked sessions in a project folder that belongs to other work. */
+function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
+  let names: string[] = [];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    // The folder belongs to other work, so its state is no finding here.
+  }
+  for (const name of names) {
+    const path = join(folder, name);
+    if (!marked(claudeSession(folder, path))) continue;
+    if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+      yield* entriesBelow(path, (file) => file.endsWith('.jsonl'));
+    else yield { path, kind: 'file' as const };
+  }
+}
+
 // Claude Code names a project folder after the folder the session started in, every character
 // other than an ASCII letter or digit replaced by a dash. The name is lossy, so it only selects
 // candidate folders; each transcript's own recorded folder decides.
@@ -711,6 +742,7 @@ function readClients(
   host: Host,
   request: ObserveRequest,
   worktrees: readonly string[],
+  marked: ReadonlySet<string>,
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
@@ -767,6 +799,12 @@ function readClients(
       ? null
       : undefined;
   };
+  // A session that began elsewhere is read, without a place, when its marks name this project.
+  const isMarked = (session: string | null) => session !== null && marked.has(session);
+  const placeOf = (folder: string | null, session: string | null) => {
+    const worktree = place(folder);
+    return worktree === undefined && isMarked(session) ? null : worktree;
+  };
   // A Claude project folder belongs to the project when its name is a worktree's or starts with a
   // project folder's name.
   const prefixes = [...claudeNames];
@@ -791,20 +829,23 @@ function readClients(
       tally(collected, claude).refused += 1;
     }
     for (const entry of projects ?? []) {
-      if (!projectName(entry.name)) continue;
+      const own = projectName(entry.name);
+      if (!own && (marked.size === 0 || !entry.isDirectory())) continue;
       const folder = join(request.claudeProjects, entry.name);
       if (!entry.isDirectory()) {
         tally(collected, claude).refused += 1;
         continue;
       }
-      for (const found of entriesBelow(folder, (name) => name.endsWith('.jsonl'))) {
+      for (const found of own
+        ? entriesBelow(folder, (name) => name.endsWith('.jsonl'))
+        : markedEntries(folder, isMarked)) {
         if (found.kind === 'refused') {
           tally(collected, claude).refused += 1;
           continue;
         }
         const record = readSource(collected, claude, request.claudeProjects, found.path);
         if (record === null) continue;
-        const worktree = place(transcriptFolder(record.bytes));
+        const worktree = placeOf(transcriptFolder(record.bytes), claudeSession(folder, found.path));
         if (worktree !== undefined)
           readClientRecord(collected, claude, worktree, (outside) =>
             readTelemetryRecord(claudeTranscriptSource, record, context, outside),
@@ -827,7 +868,10 @@ function readClients(
       const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
       // A rollout of another folder belongs to another project and is not read.
-      const worktree = place(rolloutFolder(record.bytes));
+      const worktree = placeOf(
+        rolloutFolder(record.bytes),
+        fileSession('codex', basename(found.path)),
+      );
       if (worktree !== undefined)
         readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
@@ -874,6 +918,8 @@ async function readResults(
   places: ResultPlaces,
   commits: Record<'decided' | 'landed', ReadonlyMap<string, string>>,
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
+  /** The configured role of a work job, by its run. */
+  jobs: ReadonlyMap<string, string>,
 ): Promise<number> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
@@ -961,7 +1007,7 @@ async function readResults(
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
-      ...(work ? { role: 'author', run: work.run } : {}),
+      ...(work ? { role: jobs.get(work.run) ?? 'author', run: work.run } : {}),
     };
     for (const source of sources)
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
@@ -1218,6 +1264,8 @@ async function readProject(
   base: ReturnType<typeof observeBase>,
 ) {
   const ci = ciChoice(options);
+  if (options.flag('--fetch'))
+    await fetchMain(base.repository, gitExecutable(host, options), base.main);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,
@@ -1378,6 +1426,7 @@ export interface ObserveRun {
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
+  if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options, currentCheckout('observe'));
   const { exit, line, sentence } = await collectProject(
@@ -1456,12 +1505,30 @@ async function collectProject(
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
-  readClients(host, request, worktrees, collected, telemetry);
   const roots = new Map<string, string | null>();
   for (const worktree of worktrees) {
     const key = hookWorktree(request.platform, worktree, realpathSync.native);
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
+  const { sessions, jobs, refused } = readMarks(host);
+  for (const { digest, reason } of refused) {
+    tally(collected, SESSION_MARKS).refused++;
+    collected.lines.push(recordGap(SESSION_MARKS, { ...telemetry, context: {} }, digest, reason));
+  }
+  // The marks of every project stand together. Only a session that worked here is read. A mark of a
+  // commit hook names no project, so its commit or its worktree does.
+  const here = await knownCommits(request.repository, [
+    ...new Set(sessions.map(({ head }) => head)),
+  ]);
+  const marks = sessions.map((mark) => {
+    const { project, head, worktree } = mark;
+    const own = project
+      ? namesProject(JSON.stringify(project), request.project)
+      : here.has(head) || (worktree !== null && roots.has(worktree));
+    return { ...mark, elsewhere: !own };
+  });
+  const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
+  readClients(host, request, worktrees, marked, collected, telemetry);
   const github =
     request.github === null
       ? null
@@ -1535,6 +1602,7 @@ async function collectProject(
       resultPlaces,
       { decided, landed: landedCommits(landed) },
       witnesses,
+      jobs,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }
@@ -1607,6 +1675,7 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
+      marks: marks.filter(({ session }) => marked.has(session)),
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)

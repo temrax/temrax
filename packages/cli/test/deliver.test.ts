@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 import { setup, greenDigests } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
@@ -26,7 +30,9 @@ test('one clean checkout supplies the exact update, without any pasted input', a
 
 test('a project with its own test command is set up, verified and merged', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'command');
-  const exit = await deliverProject(hostFor([row]), target);
+  // Its base switches the collection off.
+  const background = () => assert.fail('unexpected collection');
+  const exit = await deliverProject({ ...hostFor([row]), background }, target);
   const line = JSON.parse(world.world.lines.at(-1)!);
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.outcome, 'merged');
@@ -332,4 +338,89 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(starts(), count * 2);
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
+});
+
+test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  const started: unknown[] = [];
+  const variables = { TEMRAX_OBS_REPOSITORY: 'other', TEMRAX_OBS_OBSERVATION_ROOT: 'other' };
+  const host = (background: Host['background']): Host => {
+    const plain = hostFor([row]);
+    return { ...plain, environment: { ...plain.environment, ...variables }, background };
+  };
+  // A refusal is no decision.
+  await assert.rejects(
+    deliverProject(
+      { ...hostFor([]), background: () => assert.fail('unexpected collection') },
+      target,
+    ),
+    { code: 'pull_refused' },
+  );
+  const exit = await deliverProject(
+    host((argv, environment) => {
+      // The decision was written before.
+      started.push([JSON.parse(world.world.lines.at(-1)!).outcome, argv.join(' ')]);
+      // The store the host names belongs to another project.
+      assert.deepEqual(environment, world.host.environment);
+    }),
+    target,
+  );
+  const line = JSON.parse(world.world.lines.at(-1)!);
+  assert.deepEqual(
+    [exit, started],
+    [
+      EXIT.passed,
+      [
+        [
+          'merged',
+          `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --gh ${target.gh}`,
+        ],
+      ],
+    ],
+  );
+  const failing = host(() => {
+    throw new Error('no process can start');
+  });
+  assert.equal(await deliverProject(failing, target), EXIT.passed);
+  const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
+  assert.deepEqual([outcome, green], ['merged', line.green]);
+});
+
+test('the command that starts a collection ends while the collection still runs', async (t) => {
+  const { root } = makeHost(t);
+  const file = (name: string) => join(root, name);
+  // It waits to be released, or until the test's folder is gone.
+  const waiting =
+    'while (existsSync(process.argv[2]) && !existsSync(process.argv[3])) await new Promise((done) => setTimeout(done, 20));';
+  writeFileSync(
+    file('collection.mjs'),
+    `import { existsSync, writeFileSync } from 'node:fs';
+writeFileSync(process.argv[2], '');
+console.log('from the collection');
+${waiting}
+if (existsSync(process.argv[2])) writeFileSync(process.argv[4], '');`,
+  );
+  const host = JSON.stringify(new URL('../src/host.ts', import.meta.url).href);
+  const names = ['started', 'release', 'ended'].map(file);
+  writeFileSync(
+    file('command.mjs'),
+    `import { startAlone } from ${host};
+startAlone(${JSON.stringify(file('collection.mjs'))})(${JSON.stringify(names)}, process.env);
+console.log('from the command');`,
+  );
+  const until = async (name: string) => {
+    while (!existsSync(file(name))) await delay(20);
+  };
+  const command = spawn(process.execPath, [file('command.mjs')], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let output = '';
+  command.stdout.on('data', (part) => (output += part));
+  // `close` comes only when nobody holds the output any more.
+  assert.deepEqual(await once(command, 'close'), [0, null]);
+  await until('started');
+  assert.equal(output.trim(), 'from the command');
+  assert.equal(existsSync(file('ended')), false);
+  writeFileSync(file('release'), '');
+  await until('ended');
 });

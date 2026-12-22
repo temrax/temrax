@@ -34,6 +34,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-additions',
   'known-commits',
   'origin',
+  'checked-out',
   'common-folder',
 ]);
 
@@ -123,6 +124,18 @@ export async function githubOrigin(repository: string, git = 'git'): Promise<str
 export async function commonGitFolder(repository: string, git = 'git'): Promise<string> {
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
+}
+
+/** The commit a checkout stands on. The caller names Git, so no file of the checkout is run. */
+export async function checkedOutCommit(
+  checkout: string,
+  git: string,
+  timeout: number,
+): Promise<string | null> {
+  checked(isAbsolute(git));
+  const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
+  const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
+  return fullId.test(head.trim()) ? head.trim() : null;
 }
 
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
