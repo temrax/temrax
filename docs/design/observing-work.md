@@ -12,9 +12,13 @@ A marked result can therefore name a candidate while the reader reports
 `source/invalid_record`. It supplies no measurements or approval.
 
 Without `--router-results` the command reads the copies that `temrax review run`, `temrax qa` and
-`temrax route` keep in the private state folder `router/results`, as far as this repository knows
-their commit. For `temrax qa` it must hold the stored QA record.
-A named folder replaces it. The reader is selected by the exact version of `result.json`.
+`temrax route` keep in the private state folder `router/results`. All projects of a user share that
+folder, and two of them can hold the same commit. So each command writes `project.json` beside its
+copy with two digests: `name`, the repository on GitHub that `origin` names, else the name the call
+gives, and `folder`, the common Git folder of the clone. `observe` reads a copy when one of the two is
+its own, and nothing else of that folder, also when a call names it. The binding comes after that:
+this repository must know the commit, and for `temrax qa` it must hold the stored QA record.
+Another named folder replaces it. The reader is selected by the exact version of `result.json`.
 Version 1 keeps its reader and probe accounting. Version 2 goes to a separate
 `router-work-result` adapter and must pass `parseWorkResult`. A malformed record
 gives `source/invalid_record`, an unsupported version `source/unknown_format_version`.
@@ -42,6 +46,14 @@ reader's binding or cost gap. This links the more specific disclosure to the
 earlier one in the append-only journal. On replay the report retires only the
 linked version gap, even after the file is gone. Each spelling of a file can
 resolve its own old gap. The report counts each disclosure once per job.
+
+Every other record follows the same rule. An older Temrax leaves a version gap for a record whose
+format it does not know. Once a collection reads that record completely, the collector appends a
+note. The note repeats the gap and uses the gap's ID as its record identity, which the SHA-256 of
+the record's bytes determines. The report then retires the gap and its note, even after the record
+is gone. Other bytes, a record that is still refused and a newer record of the same kind retire
+nothing. A session file grows, so its reader names the gap of each message that an older reader
+refused and it can read. An older Temrax that reads such a journal counts the note as a second gap.
 
 The single attempt supplies [version 2 events](observation-contracts.md#observer-event-version-2)
 with role `author`. Keep the input and output totals, model, effort and subscription

@@ -3,6 +3,7 @@
 // files and `CMakePresets.json` alone and starts no process.
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
 import { standaloneFolders, type CMakeFile } from './cmake-folders.ts';
+import { testOptions } from './cmake-options.ts';
 import type { PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
@@ -39,9 +40,6 @@ const testRegistration =
 /** Code that looks like a test, by its folder or by its name. */
 const testCode =
   /(?:^|\/)(?:(?:unit)?[Tt]ests?\/(?:.*\/)?[^/]*|test_[^/]*|[^/]*(?:_(?:unit)?tests?|Tests?))\.(?:c|cc|cpp|cxx)$/u;
-/** An option named after the tests that is off unless somebody asks for it. */
-const testsSwitchedOff =
-  /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
 /** One folder of these holds several configurations, so CTest has to be told which one it tests. */
 const severalConfigurations = /Multi-Config$|^Visual Studio |^Xcode$/u;
 
@@ -118,7 +116,11 @@ function choosePreset({ usable, misnamed }: TestPresets): string {
   return `CMakePresets.json has more than one test preset. Choose the one that counts. ${lines.join(' ')} ${misnamed.length > 0 ? `${SAME_NAME} Not so: ${misnamed.join(', ')}. ` : ''}${LINE_HELP}`;
 }
 
-function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): TestBuild | string {
+function chooseBuild(
+  { paths, read }: PresetProject,
+  own: readonly CMakeFile[],
+  registered: readonly CMakeFile[],
+): TestBuild | string {
   const presets = readPresets(read, COMMON_GENERATOR);
   if (typeof presets === 'string')
     return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
@@ -133,13 +135,18 @@ function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): Te
       `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
-  const switches = new Set(
-    own.flatMap((text) => [...text.matchAll(testsSwitchedOff)].map(([, name]) => name!)),
-  );
-  const build = commonBuild(...[...switches].map((name) => `-D${name}=ON`));
-  if (switches.size > 1)
+  const { deciding, other } = testOptions(own, registered);
+  const on = (names: readonly string[]) => commonBuild(...names.map((name) => `-D${name}=ON`));
+  const build = on(deciding);
+  if (other.length > 0)
     return (
-      `The tests are switched off by the options ${[...switches].join(', ')}. ` +
+      `These options are off, and tests may depend on them: ${other.join(', ')}. ` +
+      `To run the project as it is, run ${setupLine([build])}. ` +
+      `To switch them on, run ${setupLine([on([...deciding, ...other])])} without those that skip tests or need a special device. ${LINE_HELP}`
+    );
+  if (deciding.length > 1)
+    return (
+      `The tests are switched off by the options ${deciding.join(', ')}. ` +
       `Run ${setupLine([build])} without those that do not belong to it. ${LINE_HELP}`
     );
   return build;
@@ -170,10 +177,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const folders = standaloneFolders(own, registered);
   if (folders.length === 0)
     return `Found tests in ${registered[0]!.path}, but no CMakeLists.txt with a project() call above them. ${NAME_IT}`;
-  const build = chooseBuild(
-    project,
-    own.map(({ text }) => text),
-  );
+  const build = chooseBuild(project, own, registered);
   if (typeof build === 'string') return build;
   if (folders.length > 1 || folders[0] !== '.') {
     const builds = folders.map((folder) => (folder === '.' ? build : commonBuild()));

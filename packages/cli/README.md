@@ -102,6 +102,10 @@ and a working process launcher before it writes. The explicit directory form
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+Where a project has these files already, setup adds its part, keeps everything else and names them
+under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
+`addByHand` holds the entries. When one of the two instruction files is a link to the other, the
+section goes into the one file and needs no import.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed.
@@ -1042,7 +1046,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
   Antigravity gives no token counts, so the cost of work done with it is unknown. When only the
-  review of a change has a known cost, the sentence says so.
+  review of a change has a known cost, the sentence says so. A review or a QA run whose result is not
+  on this computer counts as usage without a known price.
 - **Where the data stands.** The journal and the reports are kept outside the project, below
   `<home>/.temrax/state/observation/<project>/`, one place for all worktrees of the project.
 
@@ -1063,15 +1068,16 @@ option replaces its variable. These variables lie in the observation prefix, whi
 keeps out of its evidence. Without an option and a variable the repository is the checkout around the
 current folder. Its data then stands in the project's own place named above, even when the host sets
 `ROOT`, since that store belongs to the repository the host names. The verify results are those in
-`<home>/.temrax/state/verify/results` whose candidate this repository knows. The router results and their
-job records are those in `<home>/.temrax/state/router/results`, where `temrax review run`, `temrax qa`
-and `temrax route` keep a copy of each, so the cost of a review and of a QA plan counts without an
-option. Results of other projects in these folders are neither read nor counted. The stored review,
-QA and gate records are read under the repository name of the GitHub address of `origin`;
-`--record-repository` or `RECORD_REPOSITORY` names another one. A copy that cannot be written is named in
-the output as the warning `result_not_kept` and changes neither the result nor the exit code. Outside a
-checkout the call is refused before anything is read or written (`missing_option`). `observe emit` still
-needs the repository and the root.
+`<home>/.temrax/state/verify/results` whose candidate this repository knows. The router results and
+their job records are those in `<home>/.temrax/state/router/results`, where `temrax review run`,
+`temrax qa` and `temrax route` keep a copy of each, so the cost of a review and of a QA plan counts
+without an option. All projects of a user share that folder. Only the copies of the same GitHub
+repository or of the same clone are read, also when a call names the folder; those of other projects
+are neither read nor counted. The stored review, QA and gate records are read under the repository
+name of the GitHub address of `origin`; `--record-repository` or `RECORD_REPOSITORY` names another
+one. A copy that cannot be written is named in the output as the warning `result_not_kept` and changes
+neither the result nor the exit code. Outside a checkout the call is refused before anything is read
+or written (`missing_option`). `observe emit` still needs the repository and the root.
 
 1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
    (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.

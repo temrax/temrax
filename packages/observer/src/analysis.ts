@@ -38,7 +38,7 @@ import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { architectWindows } from './architect-windows.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
-import { resolvedVersions } from './work-gaps.ts';
+import { readLater, resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -304,6 +304,29 @@ function rolesByResult(events: readonly ObserverEvent[]) {
   return roles;
 }
 
+/** The adapters of the records that a review or a QA run leaves in the project's own stores. */
+const STORED_OUTCOMES: ReadonlySet<string> = new Set(['review-verdict', 'role-result']);
+
+// A stored record says that a paid job ran. As long as nobody has read the result it names, the
+// cost of that job is open. A result that was read speaks for itself, also when it shows no call.
+// This is worked out from the journal as it stands, so it ends once the result is read.
+function openCosts(events: readonly ObserverEvent[]) {
+  // By result, since two records of one result are one job.
+  const open = new Map<string, { readonly delivery: string; readonly part: SharedPart }>();
+  const read = new Set<string>();
+  for (const event of events) {
+    if (event.kind !== 'review_outcome') continue;
+    const { adapter } = event.source;
+    const { delivery } = event.context;
+    const { operation, result } = event.payload;
+    if (adapter === ROUTER) read.add(result);
+    else if (STORED_OUTCOMES.has(adapter) && delivery && operation !== 'role')
+      open.set(result, { delivery, part: operation });
+  }
+  for (const result of read) open.delete(result);
+  return open.values();
+}
+
 // A job record holds at most this many probes; its probe calls take the places `probe-0` onward.
 const MAXIMUM_PROBES = 64;
 const routerProbeGateId = (digest: string) =>
@@ -469,6 +492,7 @@ export function analysisEvents(
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
+  const readSince = readLater(read.events);
   const byStream = new Map(
     [...new Set(read.events.map((event) => event.stream))].map((stream) => {
       const events = read.events.filter((event) => event.stream === stream);
@@ -491,6 +515,7 @@ export function analysisEvents(
         (event) =>
           !replaced.has(event.eventId) &&
           !completed.has(event.eventId) &&
+          !readSince.has(event.eventId) &&
           !(
             event.kind === 'gap' &&
             event.source.adapter === ARCHITECT_SOURCE &&
@@ -1026,6 +1051,10 @@ export function analyze(
       .sort()
       .map((delivery) => ({ delivery, merges: [] })),
   ];
+  for (const { delivery, part } of openCosts(events)) {
+    const valuation = { status: 'gap', reason: 'missing_usage' } as const;
+    valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+  }
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
   const hooks = hookActivity(events);
   const analyses = allFacts.map((delivery): DeliveryAnalysis => {

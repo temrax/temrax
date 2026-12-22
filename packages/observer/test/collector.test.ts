@@ -21,6 +21,8 @@ import {
   readJournal,
   type JournalDestination,
 } from '../src/index.ts';
+import { analysisEvents } from '../src/analysis.ts';
+import { sha256 } from './support/events.ts';
 import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
 
 const kinds = ['file', 'git-ref'] as const;
@@ -355,4 +357,33 @@ test('git-ref: two collectors racing on one ref lose no record', async (t) => {
     [0, 1],
   );
   assert.equal(journal.outOfChain, 0);
+});
+
+test('a gap in a session file retires when a reader names it, and its neighbour stays', async (t) => {
+  const observer = observation(world(t));
+  const messageGap = (message: string) => ({
+    ...{ schemaVersion: 2, kind: 'gap', stream: 'operational', occurredAt: null },
+    ...{ eventId: sha256(`gap-${message}`), observedAt: '2026-01-03T00:00:00Z' },
+    source: {
+      ...{ adapter: 'claude-transcript', adapterVersion: 1 },
+      ...{ formatVersion: 'structure-1', clientVersion: null },
+    },
+    context: { session: 'a'.repeat(64) },
+    payload: { dimension: 'usage', reason: 'invalid_record', records: 1 },
+  });
+  for (const message of ['advised', 'other'])
+    assert.equal(observer.emit(messageGap(message)).status, 'written');
+  await observer.collect();
+  const gaps = async () => {
+    const { entries } = await journalOf(observer.destination);
+    const lines = entries.map((entry) => JSON.stringify(entry));
+    return [entries.length, ...analysisEvents(lines).events.map((event) => event.eventId)];
+  };
+  const both = [sha256('gap-advised'), sha256('gap-other')];
+  assert.deepEqual((await gaps()).sort(), [2, ...both].sort());
+
+  const readable = new Set([both[0]!, sha256('gap-of-nothing-here')]);
+  assert.equal((await observer.collect({ readable })).appended, 1);
+  assert.deepEqual(await gaps(), [3, both[1]]);
+  assert.equal((await observer.collect({ readable })).appended, 0);
 });
