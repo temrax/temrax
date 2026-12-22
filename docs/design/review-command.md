@@ -209,6 +209,13 @@ independent of review rounds. Store the report under the result record's digest 
 adding the record. Only the record decides the gate. A refusal before binding writes
 nothing. A failed job after binding records `blocked` and can be retried.
 
+For a covered change, `review status` includes a `qa` array with the role and status
+of each required plan. Review, gate and delivery use the same
+[validity check](gate.md#the-judgement) on the original record. An unrelated
+protected change on the base keeps the plan `effective`. A changed order, role rule,
+profile, judged file or direct import on the base makes it `stale`. Unreadable
+history gives `unknown` and earns no credit. Status starts no job.
+
 On covered changes the selected review provider receives a matching report, checked
 by digest, only if its review release includes the base side and permits every file
 in the plan's view. Otherwise the prompt says "No current QA plan." This disclosure

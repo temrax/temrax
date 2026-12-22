@@ -143,9 +143,18 @@ is `qa_order_unreadable`. Without a QA result for this role the reason is `assig
 Only `operation: qa` counts. A role call cannot substitute for it.
 
 The latest write with the [current order](review-command.md#planning-qa) and a valid base
-decides, including after restoring a previous order. Compare the bound merge base with
-today's merge base. A change under the role's paths from either base invalidates the
-plan. Changing the head alone leaves it current. If no binding matches, use `record_stale`.
+decides, including after restoring a previous order. QA can start on an empty draft.
+Find the files the pull request changes from its current merge base and keep the ones
+covered by the QA role. Compare the plan's bound base with the protected branch tip.
+An upstream change to one of those files or a direct import on either side of the
+change invalidates the plan. Include deleted imports and targets outside the role's
+paths. Use the [review import rules](verdict-record.md#validity). An unrelated protected
+file or a transitive dependency can move without another QA job.
+
+The role's required paths and first assigned profile must still match the bound
+configuration. The candidate cannot supply either setting. If the tip had a different
+QA rule from the common ancestor at planning time, integrate the tip before replanning.
+Changing the head alone leaves the plan current. If no binding matches, use `record_stale`.
 An unknown comparison blocks. A current `finished` result passes the state check.
 The other states give `result_blocked` and `result_owner_needed`. Review rounds do not
 apply to these assignments. Distinct applicable QA records with the same write sequence

@@ -209,7 +209,7 @@ test(
 );
 
 test(
-  'QA survives head changes and unrelated base movement but follows the order and covered files',
+  'QA survives head changes and unrelated protected base movement but follows the order',
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
@@ -230,6 +230,7 @@ test(
     await w.judge('result_owner_needed');
     w.order.body = 'BODY-MARK  \t\r\n\r\n\r\n';
     await w.judge();
+    const beforeMerges = w.calls().length;
     function advance(name: string) {
       w.local('switch', '-qC', 'upstream', w.row.base);
       w.row.base = w.commit(name, 'change');
@@ -240,7 +241,8 @@ test(
     advance('docs/note.md');
     await w.judge();
     advance('src/b.ts');
-    await w.judge('record_stale');
+    await w.judge();
+    assert.equal(w.calls().length, beforeMerges);
   },
 );
 

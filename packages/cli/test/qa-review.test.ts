@@ -79,6 +79,51 @@ test(
   },
 );
 
+for (const [status, reason] of [
+  ['effective', null],
+  ['stale', 'record_stale'],
+  ['unknown', 'validity_unknown'],
+] as const)
+  test(
+    'review status, gate and delivery agree on ' + status + ' QA after merging main',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t);
+      await w.finish();
+      w.row.draft = false;
+      w.commit('src/new.ts', "import './direct.ts';");
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.row.base = w.commit(status === 'stale' ? 'src/direct.ts' : 'src/other.ts', 'new');
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+      if (status === 'unknown') {
+        const [plan] = await w.records();
+        const missing = 'f'.repeat(40);
+        const binding = {
+          ...plan!.binding,
+          base: missing,
+          head: missing,
+          assignment: { role: 'qa', round: 2 },
+        };
+        await w.store.add({ ...plan!, binding });
+      }
+      const review = await w.invoke('review', 'status', ...w.common, '--role', 'code-review');
+      assert.deepEqual(review.line.qa, [{ role: 'qa', status }], JSON.stringify(review.line));
+      await w.judge(...(reason ? [reason] : []));
+      const delivery = await w.invoke('deliver');
+      if (reason) {
+        assert.notEqual(delivery.exit, 0);
+        assert.ok(JSON.stringify(delivery.line).includes(reason), JSON.stringify(delivery.line));
+        assert.deepEqual(w.service.advances(), []);
+      } else {
+        assert.equal(delivery.exit, 0, JSON.stringify(delivery.line));
+        assert.equal(w.service.advances().length, 1);
+      }
+      assert.equal(w.calls().length, 1);
+    },
+  );
+
 for (const stale of [false, true])
   test(
     'review includes the QA instructions and ' +

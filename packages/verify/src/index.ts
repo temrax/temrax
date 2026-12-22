@@ -84,6 +84,7 @@ export {
 } from './guard.ts';
 export {
   blobBytes,
+  blobContents,
   fileBlob,
   changedPaths,
   versionChange,

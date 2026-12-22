@@ -490,6 +490,7 @@ interface Planned {
   readonly pull: PullRequest;
   /** The PR's own changes during a disjoint GitHub refresh. */
   readonly authored: readonly string[] | null;
+  readonly fork: string;
   readonly pair: Pair;
   readonly config: EffectiveConfig;
   readonly records: readonly StoredGovernanceRecord<Kind>[];
@@ -534,7 +535,18 @@ async function planReview(
       deadline,
     );
   let read = await readPair(pair);
-  const planned = { vcs, pull, config, all, records, newest, pair, read, authored: null };
+  const planned = {
+    vcs,
+    pull,
+    config,
+    all,
+    records,
+    newest,
+    fork: pair.base,
+    pair,
+    read,
+    authored: null,
+  };
   if ('cause' in read) return { ...planned, plan: null, cause: read.cause };
   const settings = reviewSettings(config);
   const repository = git(target);
@@ -839,6 +851,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
     file === undefined ? null : parseAuthors(utf8File(hostPath(host, file, '--authors')));
   await checkSelection(planned, target, authors, null);
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
+  const qa = await qaPlans(host, target, planned);
   host.write(
     JSON.stringify({
       command: 'review',
@@ -850,6 +863,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
       base: planned.pull.base,
       head: planned.pull.head,
       reviewBase: planned.pair.base,
+      ...(qa.length ? { qa: qa.map(({ role, status }) => ({ role, status })) } : {}),
       records: planned.records.map((stored) => ({
         round: stored.record.binding.assignment.round,
         digest: stored.digest,
@@ -1037,29 +1051,16 @@ function qaRelease(config: EffectiveConfig, provider: string | undefined) {
   return rules.excluded;
 }
 
-async function withQa(
-  host: Host,
-  target: PullTarget,
-  planned: Planned,
-  prompt: string,
-  provider: string | undefined,
-) {
-  const { config, pair, pull } = planned;
+async function qaPlans(host: Host, target: PullTarget, planned: Planned) {
+  const { config, fork, pull } = planned;
   if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
-    return prompt;
+    return [];
   const repo = git(target);
-  const changed = planned.authored ?? (await changedPaths(repo, pair.base, pair.head));
+  const changed = planned.authored ?? (await changedPaths(repo, fork, pull.head));
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
-  if (!roles.length) return prompt;
-  const parts = [
-    prompt,
-    'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.',
-    'A test that deviates from the QA plan is a finding.',
-  ];
-  const missing = 'No current QA plan.';
-  const excluded = qaRelease(config, provider);
+  if (!roles.length) return [];
   const order = await orderReader(
     host,
     target.adapter,
@@ -1074,17 +1075,38 @@ async function withQa(
     order && stored.status === 'read'
       ? await qaResults(repo, pull, config, order, stored.results)
       : [];
-  for (const { role } of roles) {
-    const current = results.find(
-      (item) => item.record.binding.assignment.role === role && item.validity.status !== 'stale',
-    );
+  return roles.map(({ role }) => {
+    const records = results.filter((item) => item.record.binding.assignment.role === role);
+    const current = records.find((item) => item.validity.status !== 'stale');
+    if (!order || stored.status !== 'read') return { role, status: 'unknown' };
+    if (!current) return { role, status: records.length ? 'stale' : 'missing' };
+    if (current.validity.status !== 'effective') return { role, status: 'unknown' };
+    if (!current.standing.counts) return { role, status: 'non_strict_review' };
+    if (current.record.state !== 'finished') return { role, status: current.record.state };
+    return { role, status: 'effective', current };
+  });
+}
+
+async function withQa(
+  host: Host,
+  target: PullTarget,
+  planned: Planned,
+  prompt: string,
+  provider: string | undefined,
+) {
+  const plans = await qaPlans(host, target, planned);
+  if (!plans.length) return prompt;
+  const parts = [
+    prompt,
+    'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.',
+    'A test that deviates from the QA plan is a finding.',
+  ];
+  const missing = 'No current QA plan.';
+  const excluded = qaRelease(planned.config, provider);
+  for (const { role, current } of plans) {
     const body =
-      current?.validity.status === 'effective' &&
-      current.standing.counts &&
-      current.record.state === 'finished' &&
-      excluded !== null &&
-      !current.record.binding.view.paths.some(excluded)
-        ? await localReport(await commonFolder(repo), target.number, current.digest).catch(
+      current && excluded !== null && !current.record.binding.view.paths.some(excluded)
+        ? await localReport(await commonFolder(git(target)), target.number, current.digest).catch(
             () => null,
           )
         : null;
