@@ -27,9 +27,10 @@ twice. Each command writes one required TRX file in its own fresh directory.
   `Microsoft.Testing.Extensions.TrxReport` reference. Temrax uses `--project`,
   `--report-trx` and `-p:UseSharedCompilation=false`.
 
-Both modes build with `--no-restore`. Setup names SDK and package folders such as
-`DOTNET_ROOT`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES`, plus Windows installation
-and application data folders. It passes no NuGet credentials through arguments
+Both modes build with `--no-restore`. The preset adds `DOTNET_ROOT`,
+`DOTNET_ROOT_X64`, `DOTNET_ROOT_X86`, `DOTNET_ROOT_ARM64`, `DOTNET_CLI_HOME`,
+`NUGET_PACKAGES`, `APPDATA` and `ProgramFiles` to the platform environment.
+It passes no NuGet credentials through arguments
 or environment variables. Project code still has the user's file access.
 
 A command needs exit code zero, a complete report and at least one passing test.
@@ -46,6 +47,11 @@ membership. It looks for test SDKs, test adapters or `IsTestProject` and literal
 `Directory.Build.props` and `Directory.Build.targets`. Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
 configurations stay in place. The limit is 32 commands across the repository.
+
+Setup reads `global.json` in the detected project folder. Keep the runner
+selection there. A malformed file, unknown `test.runner`, missing native TRX
+support or a true or computed `TestingPlatformDotnetTestSupport` bridge
+setting in VSTest mode requires an explicit command.
 
 For custom imports, computed targets or the older VSTest-to-platform bridge,
 supply explicit [test commands](../design/test-commands.md) with

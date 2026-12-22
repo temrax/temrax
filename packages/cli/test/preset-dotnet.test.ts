@@ -3,6 +3,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
+import { projectFiles, recognizedCommands } from '../src/commands/setup.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands } from '../src/presets/dotnet.ts';
 import { makeRepository, type Files } from './support/test-command.ts';
@@ -20,9 +21,10 @@ function configured(files: Files) {
   return answer;
 }
 
-test('the SDK templates use VSTest by default, including the MSTest package', () => {
+test('the SDK templates use VSTest by default, including the MSTest package', async (t) => {
   for (const kind of ['xunit', 'nunit', 'mstest']) {
-    const { commands } = configured({ 'Demo.csproj': project(kind) });
+    const { commands } = JSON.parse(await initialize(t, { 'Demo.csproj': project(kind) })).evidence
+      .stack;
     assert.deepEqual(commands, [
       {
         name: 'dotnet-1',
@@ -46,7 +48,15 @@ test('the SDK templates use VSTest by default, including the MSTest package', ()
   }
 });
 
-test('each target needs a separate report, including targets from shared properties', () => {
+test('each target needs a separate report, including targets from shared properties', async (t) => {
+  const multi = project('xunit').replace(
+    '<TargetFramework>net10.0</TargetFramework>',
+    '<TargetFrameworks>net8.0;net9.0</TargetFrameworks>',
+  );
+  const pair = JSON.parse(await initialize(t, { 'Demo.csproj': multi })).evidence.stack.commands;
+  assert.deepEqual([pair[0].args[3], pair[1].args[3]], ['net8.0', 'net9.0']);
+  assert.equal(pair.length, 2);
+  assert.notDeepEqual(pair[0].reports, pair[1].reports);
   const { commands } = configured({
     'Directory.Build.props':
       '<Project><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup></Project>',
@@ -59,7 +69,7 @@ test('each target needs a separate report, including targets from shared propert
   assert.notDeepEqual(commands[0]!.reports, commands[1]!.reports);
 });
 
-test('only explicit native platform selection with a TRX extension gets platform arguments', () => {
+test('only explicit native platform selection with a TRX extension gets platform arguments', async (t) => {
   const files = { 'global.json': native, 'Demo.csproj': project('native') };
   const args = [
     'test',
@@ -75,7 +85,9 @@ test('only explicit native platform selection with a TRX extension gets platform
     '--report-trx-filename',
     'dotnet-1.trx',
   ];
-  assert.deepEqual(configured(files).commands[0]!.args, args);
+  const [command] = JSON.parse(await initialize(t, files)).evidence.stack.commands;
+  assert.deepEqual(command.args, args);
+  assert.deepEqual(command.reports, [{ files: '{reports}/dotnet-1.trx' }]);
   const addReference = project('mstest').replace(
     '</ItemGroup>',
     '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport"/></ItemGroup>',
@@ -138,18 +150,119 @@ async function initialize(t: TestContext, files: Files) {
   const trap = join(root, process.platform === 'win32' ? 'dotnet.cmd' : 'dotnet');
   writeFileSync(
     trap,
-    process.platform === 'win32' ? '@echo started > started' : '#!/bin/sh\ntouch started\n',
+    process.platform === 'win32'
+      ? '@echo started > "%~f0.started"'
+      : '#!/bin/sh\ntouch "$0.started"\n',
   );
   chmodSync(trap, 0o755);
   const exit = await run(['init', '--repository', repository], {
     ...host,
-    environment: { ...host.environment, PATH: [root, host.environment.PATH].join(delimiter) },
+    environment: {
+      ...host.environment,
+      PATH: [root, host.environment.PATH].join(delimiter),
+      NUGET_PACKAGES: join(root, 'cache'),
+      NuGetPackageSourceCredentials_Feed: 'canary',
+      VSS_NUGET_EXTERNAL_FEED_ENDPOINTS: 'canary',
+    },
   });
   assert.equal(exit, EXIT.passed, lines.at(-1));
+  assert.ok(!existsSync(trap + '.started'));
   assert.ok(!existsSync(join(repository, 'started')));
   assert.ok(!existsSync(join(repository, 'tests', 'started')));
-  return readFileSync(join(repository, 'temrax.config.json'), 'utf8');
+  const settings = readFileSync(join(repository, 'temrax.config.json'), 'utf8');
+  assert.doesNotMatch(
+    settings + lines.at(-1),
+    /canary|NuGetPackageSourceCredentials_|VSS_NUGET_EXTERNAL_FEED_ENDPOINTS/iu,
+  );
+  if (!JSON.parse(settings).evidence.stack?.commands)
+    assert.equal(JSON.parse(lines.at(-1)!).notCovered, undefined);
+  return settings;
 }
+
+test('an unsupported runner names the project and setting before setup writes files', async (t) => {
+  const demo = project('xunit');
+  const bridge = (value: string) =>
+    demo.replace(
+      '</PropertyGroup>',
+      `<TestingPlatformDotnetTestSupport>${value}</TestingPlatformDotnetTestSupport></PropertyGroup>`,
+    );
+  for (const [files, reason] of [
+    [{ 'global.json': '{' }, 'test.runner'],
+    [{ 'global.json': '{"test":{"runner":"other"}}' }, 'test.runner'],
+    [{ 'global.json': '{"test":{"runner":1}}' }, 'test.runner'],
+    [{ 'global.json': native }, 'TrxReport'],
+    [{ 'Demo.csproj': bridge('true') }, 'TestingPlatformDotnetTestSupport'],
+    [{ 'Demo.csproj': bridge('$(UseBridge)') }, 'TestingPlatformDotnetTestSupport'],
+  ] as const) {
+    const { root, host, lines } = makeHost(t);
+    const folder = makeRepository(root, { 'Demo.csproj': demo, ...files });
+    assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.refusal, 'stack_unsupported');
+    assert.match(answer.message, /Demo\.csproj/u);
+    assert.ok(answer.message.includes(reason), answer.message);
+    assert.ok(!existsSync(join(folder, 'temrax.config.json')));
+    assert.ok(!existsSync(join(folder, 'AGENTS.md')));
+  }
+});
+
+test('a solution or library alone refuses setup without changing the checkout', async (t) => {
+  const examples: Files[] = [{ 'App.sln': '' }, { 'Library.csproj': library }];
+  for (const files of examples) {
+    const { root, host, lines } = makeHost(t);
+    const folder = makeRepository(root, files);
+    assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.match(answer.message, /\.NET.*no test/u);
+    assert.ok(!existsSync(join(folder, 'temrax.config.json')));
+  }
+});
+
+test('setup without Git sees a root SDK project', async (t) => {
+  const { root, host } = makeHost(t);
+  writeFileSync(join(root, 'Demo.csproj'), project('xunit'));
+  const files = await projectFiles(host, root);
+  assert.equal(files.committed, false);
+  assert.deepEqual(
+    recognizedCommands(root, files.paths, null).setup?.commands,
+    configured({ 'Demo.csproj': project('xunit') }).commands,
+  );
+});
+
+test('a mixed checkout keeps the Node test and the service-relative C# project', async (t) => {
+  const settings = await initialize(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/sum.test.js': '',
+    'service/Demo.csproj': project('xunit'),
+    'service/nuget.config':
+      '<configuration><packageSourceCredentials><Feed><add key="ClearTextPassword" value="canary" /></Feed></packageSourceCredentials></configuration>',
+  });
+  const stack = JSON.parse(settings).evidence.stack;
+  assert.ok(
+    stack.environment.includes('NUGET_PACKAGES') && stack.environment.includes('DOTNET_ROOT'),
+  );
+  assert.equal(stack.commands.length, 2);
+  assert.deepEqual(
+    stack.commands.find((entry: { tool: string }) => entry.tool === 'node'),
+    {
+      name: 'javascript',
+      tool: 'node',
+      args: [
+        '--test-reporter=junit',
+        '--test-reporter-destination={reports}/node.xml',
+        '--test',
+        'test/**/*.test.js',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/node.xml' }],
+    },
+  );
+  assert.deepEqual(
+    stack.commands.find((entry: { tool: string }) => entry.tool === 'dotnet'),
+    { ...configured({ 'Demo.csproj': project('xunit') }).commands[0], cwd: 'service' },
+  );
+});
 
 test('init configures both tracked test projects without starting the SDK or evaluating a build target', async (t) => {
   const settings = await initialize(t, {

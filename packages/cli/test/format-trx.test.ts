@@ -4,8 +4,10 @@ import test from 'node:test';
 import { commandWorld, configuration } from './support/test-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands } from '../src/presets/dotnet.ts';
-import { trx } from '../src/commands/formats/trx.ts';
+import { reportReader } from '../src/commands/formats/index.ts';
 import { UnreadableReport } from '../src/commands/formats/types.ts';
+
+const trx = reportReader('trx')!;
 
 // SDK 10.0.100, dotnet new xunit, nunit and mstest, and MSTest.Sdk 4.3.3
 // in native platform mode. Each Demo project checks 2 + 2. xUnit also skips
@@ -23,6 +25,7 @@ test('TRX counts each SDK test execution once, including skips with a zero skip 
   assert.deepEqual(outcomes('mstest'), ['passed', 'passed']);
   assert.deepEqual(outcomes('native'), ['passed']);
   assert.deepEqual(outcomes('failed'), ['failed', 'passed']);
+  assert.equal(trx(fixture('failed')).find((entry) => entry.outcome === 'failed')?.id, 'Sum');
   const failure = fixture('failed')
     .toString()
     .replace('</ResultSummary>', '<RunInfos><RunInfo outcome="Error"/></RunInfos></ResultSummary>');
@@ -32,6 +35,32 @@ test('TRX counts each SDK test execution once, including skips with a zero skip 
 const mixed = fixture('xunit').toString();
 const read = (text: string) => trx(Buffer.from(text));
 const refuse = (text: string) => assert.throws(() => read(text), UnreadableReport);
+
+test('two independent executions with a shared name keep their individual outcomes', () => {
+  const baseline = `<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+    <Results>
+      <UnitTestResult testName="Total" executionId="11111111-1111-1111-1111-111111111111" outcome="Passed"/>
+      <UnitTestResult testName="Total" executionId="22222222-2222-2222-2222-222222222222" outcome="Passed"/>
+    </Results>
+    <ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" error="0"/></ResultSummary>
+  </TestRun>`;
+  const pass = { id: 'Total', outcome: 'passed' };
+  assert.deepEqual(read(baseline), [pass, pass]);
+  const failed = baseline
+    .replace('outcome="Passed"', 'outcome="Failed"')
+    .replace('passed="2" failed="0"', 'passed="1" failed="1"');
+  refuse(failed);
+  assert.deepEqual(read(failed.replace('Completed', 'Failed')), [
+    { id: 'Total', outcome: 'failed' },
+    pass,
+  ]);
+  refuse(baseline.replace('outcome="Passed"', ''));
+  refuse(baseline.replace('Completed', 'Aborted'));
+  refuse(baseline.replace('error="0"', 'error="1"'));
+  refuse(baseline.replace('total="2"', 'total="two"'));
+  refuse(baseline.replace(/<Counters[^>]*\/>/u, ''));
+  refuse('');
+});
 
 test('execution IDs distinguish cases even when the display names repeat', () => {
   const sameName = mixed.replace('testName="Invoice.Offline"', 'testName="Invoice.Sum"');

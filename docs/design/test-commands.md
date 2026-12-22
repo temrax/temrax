@@ -56,15 +56,26 @@ A Maven back end with a web front end:
 }
 ```
 
-One command that lets its tool choose the file names, as `dotnet test` does:
+One command for one [C# project and target](../technologies/dotnet.md):
 
 ```json
 {
   "name": "tests",
   "tool": "dotnet",
-  "args": ["test", "--logger", "trx", "--results-directory", "{reports}"],
+  "args": [
+    "test",
+    "./Shop.Tests.csproj",
+    "-f",
+    "net10.0",
+    "--no-restore",
+    "--disable-build-servers",
+    "--results-directory",
+    "{reports}",
+    "--logger",
+    "trx;LogFileName=tests.trx"
+  ],
   "format": "trx",
-  "reports": [{ "files": "{reports}/*.trx" }]
+  "reports": [{ "files": "{reports}/tests.trx" }]
 }
 ```
 
