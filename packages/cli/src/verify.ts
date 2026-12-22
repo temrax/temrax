@@ -1072,8 +1072,14 @@ async function verifyOperation(
     const refusal = base && localAggregateRefusal(base.config);
     if (refusal) return blockedAggregate(host, request, refusal.reason);
   }
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment === null)
+    throw new CliRefusal(
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
+    );
   const operate = (places: OwnedPlaces) =>
-    operateIn(places, host, request, merge, onVerification, onOriginal);
+    operateIn(places, environment, host, request, merge, onVerification, onOriginal);
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
 }
 
@@ -1100,6 +1106,7 @@ function blockedAggregate(
 /** The operation in a checkout this process owns, from its first job to its last. */
 async function operateIn(
   places: OwnedPlaces,
+  environment: Profile['environment'],
   host: Host,
   request: VerifyRequest,
   merge: PredictedMerge | null,
@@ -1107,12 +1114,6 @@ async function operateIn(
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
   let profile: Profile = { environment, tools: request.tools };
   using reports = verificationReports();
   const head = { command: 'verify', operation };
