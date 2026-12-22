@@ -124,7 +124,9 @@ names what the user has to know, at most 20 entries of each kind:
 - `problems`: a report that is missing or unreadable, with the folder and the way out. After a
   command that failed, a module without a report has the exit code there instead: the build may
   never have reached its tests.
-- `stillRunning`: the processes that were alive ten seconds after the command had ended
+- `stillRunning`: the processes the step still waited for ten seconds after its command had ended. Only
+  what belongs to the step is named: on Windows by its job object, on Linux below the supervisor's
+  helper, on macOS by the process group, which a daemon can leave.
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
 
 A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
