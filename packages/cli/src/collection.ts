@@ -1,6 +1,6 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { observationVariablePrefix } from '@temrax/core/observation';
 import type { Host } from './host.ts';
@@ -37,6 +37,9 @@ const realPath = (path: string) => {
   }
 };
 
+// The keyring of the GitHub CLI. An address of another kind can name a program to start.
+const BUS = /^unix:(?:path|abstract)=[^;]+$/u;
+
 /** The checkout, and the main folder of the project when the checkout is a linked worktree. */
 function projectFolders(checkout: string): readonly string[] {
   const folder = realPath(checkout);
@@ -55,12 +58,13 @@ const isInside = (folder: string, path: string) => {
 };
 
 // The inherited variables that name a folder or a file. A home or a configuration inside the project
-// would name programs of its own, and a relative one leads there, since Git runs in the project.
+// would name programs of its own, and a relative one leads there, since Git runs in the project. The
+// socket of the SSH agent is none of them: it starts no program and holds no setting.
 const PLACE = new RegExp(
   `^(?:${[
     ...['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_[A-Z_]+', 'GH_CONFIG_DIR'],
     ...['TEMP', 'TMP', 'TMPDIR', 'SHELL', 'ComSpec', 'SystemRoot', 'windir'],
-    ...['ProgramData', 'ProgramFiles', 'SSH_AUTH_SOCK'],
+    ...['ProgramData', 'ProgramFiles'],
     ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
   ].join('|')})$`,
   'iu',
@@ -69,11 +73,12 @@ const PLACE = new RegExp(
 // The search path without any folder of a project, such as the `node_modules/.bin` that `npx` puts
 // first. The Git that served the delivery comes first.
 function searchPath(path: string, git: string): string {
-  const trusted = path.split(delimiter).filter((entry) => {
+  const trusted = path.split(delimiter).flatMap((entry) => {
     try {
-      return isAbsolute(entry) && !insideCheckout(realpathSync.native(entry));
+      const folder = isAbsolute(entry) ? realpathSync.native(entry) : null;
+      return folder === null || insideCheckout(folder) ? [] : [folder];
     } catch {
-      return false;
+      return [];
     }
   });
   return [dirname(git), ...trusted].join(delimiter);
@@ -85,23 +90,27 @@ function backgroundEnvironment({ platform, environment }: Host, checkout: string
   const passes = (name: string) =>
     CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
   const project = projectFolders(checkout);
-  const outside = (path: string) =>
-    isAbsolute(path) && !project.some((folder) => isInside(folder, realPath(path)));
+  // The path as it was checked is the one that is handed on. Windows also takes one without a drive,
+  // which means another folder wherever the program runs.
+  const outside = (path: string | undefined) => {
+    if (path === undefined || !isAbsolute(path)) return null;
+    const real = realPath(path);
+    return project.some((folder) => isInside(folder, real)) ? null : real;
+  };
   const inherited: Record<string, string | undefined> = {
     ...base,
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
   };
-  // Git on Windows takes both together for the home.
-  const { HOMEDRIVE = '', HOMEPATH = '' } = inherited;
-  if (!outside(HOMEDRIVE + HOMEPATH)) {
-    delete inherited.HOMEDRIVE;
-    delete inherited.HOMEPATH;
-  }
+  // Git on Windows takes both together for the home when `HOME` is not there and the folder is.
+  const { HOMEDRIVE = '', HOMEPATH = '', ...others } = inherited;
+  if (HOMEPATH !== '' && existsSync(HOMEDRIVE + HOMEPATH)) others.HOME ??= HOMEDRIVE + HOMEPATH;
   return {
     ...Object.fromEntries(
-      Object.entries(inherited).filter(
-        ([name, value]) => !PLACE.test(name) || outside(value ?? ''),
-      ),
+      Object.entries(others).flatMap(([name, value]) => {
+        const passed = PLACE.test(name) ? outside(value) : value;
+        if (passed == null || (name === 'DBUS_SESSION_BUS_ADDRESS' && !BUS.test(passed))) return [];
+        return [[name, passed]];
+      }),
     ),
     PATH: searchPath(base.PATH ?? '', git),
     // Windows would look for a program in the working folder first.

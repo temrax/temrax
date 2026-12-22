@@ -6,12 +6,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   mkdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, dirname, join, parse } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
@@ -395,10 +396,19 @@ test('a second clone cannot use the first journal even with the same approvals a
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
+  const resolved = (path: string) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path);
+    }
+  };
   // Nobody sees an exception of the callback, so it only notes what it got.
   const started: { written: string; command: string }[] = [];
   let environment: Readonly<Record<string, string | undefined>> = {};
   const outside = mkdtempSync(join(world.world.root, 'tools-'));
+  const withoutDrive = outside.slice(parse(outside).root.length - 1);
+  const temporary = process.platform === 'win32' ? 'TMP' : 'TMPDIR';
   const variables = {
     TEMRAX_OBS_REPOSITORY: 'other',
     TEMRAX_OBS_OBSERVATION_ROOT: 'other',
@@ -412,6 +422,8 @@ test('a decided delivery starts one collection in the background and does not de
     SSL_CERT_DIR: 'certificates',
     XDG_CONFIG_HOME: '.config',
     XDG_DATA_HOME: join(world.work, 'data'),
+    DBUS_SESSION_BUS_ADDRESS: `unixexec:path=${join(world.work, 'bus')}`,
+    [temporary]: withoutDrive,
     HOMEDRIVE: parse(world.work).root.slice(0, 2),
     HOMEPATH: world.work.slice(parse(world.work).root.length - 1),
   };
@@ -425,7 +437,7 @@ test('a decided delivery starts one collection in the background and does not de
   const { PATH, Path = PATH, ...plain } = world.host.environment;
   // As `npx` does, a folder of the project comes first.
   const untrusted = [world.work, '.', '', join(world.world.root, 'absent')];
-  const path = [...untrusted, outside, Path].join(delimiter);
+  const path = [...untrusted, withoutDrive, Path].join(delimiter);
   const host = (background: Host['background']): Host => ({
     ...hostFor([row]),
     environment: { ...plain, ...variables, ...connection, PATH: path },
@@ -450,13 +462,19 @@ test('a decided delivery starts one collection in the background and does not de
   // The store the host names belongs to another project, and no folder of this one holds a program.
   const { PATH: inherited, ...rest } = environment;
   const { HOMEDRIVE: _, HOMEPATH: __, ...base } = cliBaseEnvironment(process.platform, plain);
+  const checked = ([name, value]: [string, string]) => [
+    name,
+    isAbsolute(value) ? resolved(value) : value,
+  ];
   assert.deepEqual(rest, {
-    ...base,
+    ...Object.fromEntries(Object.entries(base).map(checked)),
+    // Without its drive a path means another folder wherever the program runs.
+    [temporary]: resolved(outside),
     ...connection,
     NoDefaultCurrentDirectoryInExePath: '1',
   });
   const [first, second, ...others] = inherited!.split(delimiter);
-  assert.deepEqual([first, second], [dirname(program), outside]);
+  assert.deepEqual([first, second], [dirname(program), resolved(outside)]);
   assert.deepEqual(
     others.filter((folder) => untrusted.includes(folder)),
     [],
