@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
@@ -23,6 +24,7 @@ import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
+import { namesProject, projectIdentity } from '../src/project-identity.ts';
 import { markCaller } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import {
@@ -342,6 +344,21 @@ test('a fork that holds the same reviewed commit does not count the review', asy
   const fork = cloneTo('fork', `${GITHUB}toy-fork/toy-repo.git`);
   assert.deepEqual((await collected([], fork)).counts, [0, 0, 0]);
   assert.deepEqual((await collected()).counts, [1, 0, 1]);
+});
+
+test('clones whose folders differ only in case are two projects where the volume keeps case', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-case-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [one, other] = [join(root, 'Project'), join(root, 'project')];
+  gitIn(root, ['init', '--quiet', one]);
+  // The volume decides, not the platform. Where it folds case, both spellings name one clone.
+  const folded = existsSync(other);
+  if (!folded) gitIn(root, ['init', '--quiet', other]);
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
+    const kept = JSON.stringify(await projectIdentity(platform, one));
+    assert.equal(namesProject(kept, await projectIdentity(platform, one)), true);
+    assert.equal(namesProject(kept, await projectIdentity(platform, other)), folded, platform);
+  }
 });
 
 test('the clones of one repository count the reviews of all, a renamed one still its own', async (t) => {
