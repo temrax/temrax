@@ -61,6 +61,7 @@ export {
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
   checkedOutCommit,
+  commonGitFolder,
   githubOrigin,
   GitReadFailure,
   gitReadForms,

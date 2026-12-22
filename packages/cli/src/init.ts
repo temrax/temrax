@@ -6,8 +6,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute } from 'node:path';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
@@ -15,6 +19,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
+import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import {
   checkCommands,
@@ -86,7 +91,7 @@ export function procedureState(previous: string) {
 // Only append to project instructions. A partial or edited block needs a human decision.
 function addition(name: string, previous: string | undefined, content: string) {
   if (previous === undefined) return content + '\n';
-  if (name === 'AGENTS.md') {
+  if (content === block) {
     const state = procedureState(previous);
     if (state === 'changed') conflict(name);
     if (state === 'current') return '';
@@ -108,7 +113,43 @@ function prepare(root: string, name: string, content: string, append = false) {
   // Git can check the same file out with other line ends.
   if (!append && previous !== undefined && lines(previous) !== lines(content)) conflict(name);
   const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
-  return { name, file, previous, stat, write };
+  return { name, file, previous, stat, write, whole: false };
+}
+
+const CLAUDE_SETTINGS = '.claude/settings.json';
+
+/** The settings with our restrictions, or `null` when somebody has to add them by hand. */
+function prepareSettings(root: string) {
+  const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
+  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }));
+  if (!stat.isFile() || stat.nlink !== 1) return null;
+  const file = join(root, CLAUDE_SETTINGS);
+  const bytes = readFileSync(file);
+  const previous = bytes.toString('utf8');
+  const text = Buffer.from(previous).equals(bytes) ? withDenied(previous, deny) : null;
+  if (text === null) return null;
+  const write = text === previous ? '' : text;
+  return { name: CLAUDE_SETTINGS, file, previous, stat, write, whole: true };
+}
+
+/**
+ * The file behind `AGENTS.md` or `CLAUDE.md`. Many projects keep one text for all clients and make
+ * the other name a link to it. Git writes such a link as a file with the target's name on Windows.
+ */
+export function instructionFile(
+  platform: NodeJS.Platform,
+  root: string,
+  name: 'AGENTS.md' | 'CLAUDE.md',
+) {
+  const other = name === 'AGENTS.md' ? 'CLAUDE.md' : 'AGENTS.md';
+  const stat = lstatSync(join(root, name), { throwIfNoEntry: false });
+  const target = stat?.isSymbolicLink()
+    ? readlinkSync(join(root, name))
+    : stat?.isFile() && stat.size < 20 && platform === 'win32'
+      ? readFileSync(join(root, name), 'utf8')
+      : null;
+  const linked = target?.replace(/^\.[\\/]/u, '') === other;
+  return linked && lstatSync(join(root, other), { throwIfNoEntry: false })?.isFile() ? other : name;
 }
 
 function onPath(host: Host, name: string) {
@@ -189,19 +230,34 @@ export async function init(argv: readonly string[], host: Host) {
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepare(root, 'AGENTS.md', block, true);
+  const agents = prepare(root, instructionFile(host.platform, root, 'AGENTS.md'), block, true);
+  const claude = instructionFile(host.platform, root, 'CLAUDE.md');
+  const restrictions = prepareSettings(root);
   const changes = [
     prepare(root, 'temrax.config.json', settings),
     agents,
-    prepare(root, 'CLAUDE.md', '@AGENTS.md', true),
-    prepare(root, '.claude/settings.json', json({ permissions: { deny } })),
+    // One text for all clients needs no import.
+    ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
+    ...(restrictions ? [restrictions] : []),
     ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
   const outdated = holds(agents.previous ?? '', earlier);
-  for (const { file, name, write, previous, stat } of changes) {
+  for (const { file, name, write, previous, stat, whole } of changes) {
     if (previous === undefined) {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, write, { flag: 'wx' });
+      continue;
+    }
+    if (whole) {
+      const draft = `${file}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
+        const current = lstatSync(file);
+        if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
+        renameSync(draft, file);
+      } finally {
+        rmSync(draft, { force: true });
+      }
       continue;
     }
     const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
@@ -220,6 +276,7 @@ export async function init(argv: readonly string[], host: Host) {
       closeSync(fd);
     }
   }
+  const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
   host.write(
     JSON.stringify({
@@ -232,6 +289,8 @@ export async function init(argv: readonly string[], host: Host) {
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
+      ...(extended.length > 0 ? { extended } : {}),
+      ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(outdated ? { outdated: [agents.name] } : {}),
     }),
   );
@@ -251,9 +310,17 @@ export async function init(argv: readonly string[], host: Host) {
     ...(changes.length > 0 && reports.length > 0
       ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
       : []),
+    ...(extended.length > 0
+      ? [`Temrax added its part to ${extended.join(', ')}. Everything else in there stays.`]
+      : []),
+    ...(restrictions
+      ? []
+      : [
+          `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
+        ]),
     ...(outdated
       ? [
-          `The Temrax section in AGENTS.md is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
+          `The Temrax section in ${agents.name} is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
         ]
       : []),
     ...(changes.length > 0

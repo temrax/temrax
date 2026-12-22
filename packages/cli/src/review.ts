@@ -126,7 +126,7 @@ import {
   repositoryName,
   utf8File,
 } from './review-input.ts';
-import { checkOutputFiles, writeJobRecordOf } from './route.ts';
+import { checkOutputFiles, keeperFor, writeJobRecordOf } from './route.ts';
 import { readConfinement, requireReadRole } from './route-release.ts';
 import {
   CLIENT_OPTIONS,
@@ -1007,15 +1007,15 @@ function writeEvidence(
 // else beside the result. It comes after the result and answer files and before the record store; a
 // record that cannot be written changes neither the store nor the exit. A round without a job (a
 // current record, a blocked plan or assignment, a plan that could not be made) writes none.
-function writeProbeRecord(
-  results: string,
+async function writeProbeRecord(
+  host: Host,
   request: RunRequest,
   job: JobRun,
   resultText: string,
   readConfinement: ReadConfinement,
 ) {
   return writeJobRecordOf(
-    results,
+    await keeperFor(host, request.target, request.target.name),
     job.result.job,
     request.resultFile,
     resultText,
@@ -1264,8 +1264,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     personalHost: readPersonalHost(personalHostPlace(host)),
   });
   const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
-  const probeRecord = writeProbeRecord(
-    places.routerResults,
+  const probeRecord = await writeProbeRecord(
+    host,
     request,
     job,
     resultText,

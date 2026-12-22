@@ -54,6 +54,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
   assert.deepEqual([...gitReadForms].sort(), [
     'checked-out',
     'commits-off-main',
+    'common-folder',
     'first-parent-log',
     'is-ancestor',
     'known-commits',
@@ -100,15 +101,71 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
   assert.equal(await githubOrigin(root), null);
   // Joined here, because a whole address of this kind would withhold this file from a review.
   const account = ['toy-user', 'toy-token'].join(':');
-  for (const [origin, name] of [
-    [`https://${account}@github.com/toy-org/toy.repo.git`, 'toy-org/toy.repo'],
-    ['git@github.com:toy-org/toy-repo.git', 'toy-org/toy-repo'],
-    ['https://github.com.example.invalid/toy-org/toy-repo', null],
-    ['https://example.invalid/github.com/toy-org/toy-repo', null],
-  ] as const) {
-    git(root, 'config', 'remote.origin.url', origin);
-    assert.equal(await githubOrigin(root), name);
+  const name = 'toy-org/toy-repo';
+  const addresses: Readonly<Record<string, readonly string[]>> = {
+    'toy-org/toy.repo': [`https://${account}@github.com/toy-org/toy.repo.git`],
+    [name]: [
+      `https://github.com/${name}.git`,
+      `https://github.com/${name}`,
+      `https://github.com/${name}/`,
+      `https://GitHub.com/${name}`,
+      `https://toy-token@github.com/${name}`,
+      `git@github.com:${name}.git`,
+      `ssh://git@github.com/${name}.git`,
+    ],
+  };
+  const others = [
+    // Another host, whatever stands where a reader would look for it.
+    `https://github.com.example.invalid/${name}`,
+    `https://example.invalid/github.com/${name}`,
+    `https://example.invalid?@github.com/${name}`,
+    `https://example.invalid#@github.com/${name}`,
+    `https://example.invalid/@github.com/${name}`,
+    `https://example.invalid\\@github.com/${name}`,
+    `https://github.com\\@example.invalid/${name}`,
+    `https://example.invalid%40github.com/${name}`,
+    `https://github.com%40example.invalid/${name}`,
+    `https://github.com@example.invalid/${name}`,
+    `https://toy@example.invalid@github.com/${name}`,
+    `https://github.com:8443/${name}`,
+    `https://github.com:443/${name}`,
+    `https://github.com./${name}`,
+    `https://git\thub.com/${name}`,
+    `https://\uff47ithub.com/${name}`,
+    `git@example.invalid:github.com/${name}`,
+    `git@github.com.example.invalid:${name}`,
+    `ssh://git@example.invalid/${name}`,
+    `ssh://git@github.com:2222/${name}`,
+    // Not one repository of GitHub.
+    'https://github.com/toy-org',
+    `https://github.com/${name}/issues`,
+    `https://github.com/other/../${name}`,
+    `https://github.com/other/%2e%2e/${name}`,
+    'https://github.com/toy-org/..',
+    `https://github.com/${name}?ref=main`,
+    `https://github.com//${name}`,
+    `git@github.com:/${name}`,
+    // Another protocol, or no address.
+    `http://github.com/${name}`,
+    `git://github.com/${name}`,
+    `ext::https://github.com/${name}`,
+    `file://github.com/${name}`,
+    `ssh://toy-user@github.com/${name}`,
+    `github.com/${name}`,
+    `/srv/git/github.com/${name}`,
+  ];
+  const cases = [
+    ...Object.entries(addresses).flatMap(([known, list]) => list.map((url) => [url, known])),
+    ...others.map((url) => [url, null]),
+  ] as const;
+  for (const [origin, expected] of cases) {
+    git(root, 'config', 'remote.origin.url', origin!);
+    assert.equal(await githubOrigin(root), expected, origin!);
   }
+  // With two addresses it is open which one names the project.
+  git(root, 'config', 'remote.origin.url', `https://github.com/${name}`);
+  git(root, 'config', '--add', 'remote.origin.url', 'https://github.com/toy-org/another');
+  assert.equal(await githubOrigin(root), null);
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {

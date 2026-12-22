@@ -54,7 +54,7 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
-import { procedureState } from './init.ts';
+import { instructionFile, procedureState } from './init.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -578,9 +578,9 @@ async function installationConfig(
 }
 
 // Project instructions are an observation. They never change the exit code.
-function readProcedure(directory: string): DoctorReport['procedure'] {
+function readProcedure(platform: NodeJS.Platform, directory: string): DoctorReport['procedure'] {
   try {
-    const file = join(directory, 'AGENTS.md');
+    const file = join(directory, instructionFile(platform, directory, 'AGENTS.md'));
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return 'missing';
     if (!stat.isFile() || stat.nlink !== 1) return 'unreadable';
@@ -946,6 +946,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const report: DoctorReport = {
       command: 'doctor',
       procedure: readProcedure(
+        host.platform,
         verifyRequest?.candidate.repository ??
           (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd()),
       ),
