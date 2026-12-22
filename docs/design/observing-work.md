@@ -43,6 +43,14 @@ earlier one in the append-only journal. On replay the report retires only the
 linked version gap, even after the file is gone. Each spelling of a file can
 resolve its own old gap. The report counts each disclosure once per job.
 
+Every other record follows the same rule. An older Temrax leaves a version gap for a record whose
+format it does not know. Once a collection reads that record completely, the collector appends a
+note. The note repeats the gap and uses the gap's ID as its record identity, which the SHA-256 of
+the record's bytes determines. The report then retires the gap and its note, even after the record
+is gone. Other bytes, a record that is still refused and a newer record of the same kind retire
+nothing. A session file grows, so its reader names the gap of each message that an older reader
+refused and it can read. An older Temrax that reads such a journal counts the note as a second gap.
+
 The single attempt supplies [version 2 events](observation-contracts.md#observer-event-version-2)
 with role `author`. Keep the input and output totals, model, effort and subscription
 billing. Per-response context and token subdivisions remain unknown. Keep the

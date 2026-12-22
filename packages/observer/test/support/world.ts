@@ -13,6 +13,7 @@ import {
   createInbox,
   openDestination,
   streamLayout,
+  type CollectOptions,
   type CollectResult,
   type JournalDestination,
 } from '../../src/index.ts';
@@ -113,7 +114,9 @@ export interface Observation {
   readonly stream: ObservationStream;
   destination: JournalDestination;
   emit(candidate: unknown): ReturnType<ReturnType<typeof createInbox>['emit']>;
-  collect(extra?: { clock?: () => Date; staleLockAfterMs?: number }): Promise<CollectResult>;
+  collect(
+    extra?: Partial<Pick<CollectOptions, 'clock' | 'staleLockAfterMs' | 'readable'>>,
+  ): Promise<CollectResult>;
   inbox(): string;
   streamFolder(): string;
 }

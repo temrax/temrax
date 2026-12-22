@@ -5,8 +5,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { observationDefaults } from '@temrax/core/observation';
 import {
+  collect as drain,
   compareGateDecisions,
+  createInbox,
   fileDestination,
   journalLines,
   readJournal,
@@ -24,6 +27,7 @@ import {
   queueGateSourceFor,
   readTelemetryRecord,
   recordGap,
+  verdictSource,
 } from '@temrax/telemetry';
 
 import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/test/support.ts';
@@ -324,6 +328,35 @@ test('an unlisted store record leaves the other verdict in the same store intact
         event.payload.reason === 'unknown_format_version',
     ),
   );
+});
+
+test('the gap of an older Temrax retires with its own record, and that of another record stays', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { project, verdict } = collect;
+  const root = project.store;
+  const settings = observationDefaults;
+  const stream = 'operational';
+  const destination = fileDestination(streamLayout(root, settings, stream));
+  const inbox = createInbox({ root, settings });
+  const gapsIn = ({ delivery }: Awaited<ReturnType<typeof collect>>) =>
+    delivery.coverage.gapEvents['source/unknown_format_version'] ?? 0;
+  // An older version knew neither format. The other verdict is the same one in other bytes.
+  const older = { ...verdictSource, formatVersions: ['toy-older'] };
+  for (const text of [JSON.stringify(verdict), JSON.stringify(verdict, null, 2)]) {
+    const context = { delivery: 'TOY.1', role: verdict.binding.assignment.role };
+    const [gap] = readTelemetryRecord(older, recordOf(text), { ...telemetry, stream, context });
+    assert.equal(inbox.emit(JSON.parse(gap!)).status, 'written');
+  }
+  assert.equal((await drain({ root, settings, stream, destination })).appended, 2);
+  const { entries: written } = await readJournal(destination);
+  assert.equal(gapsIn(await collect([])), 2);
+
+  assert.equal(gapsIn(await collect()), 1);
+  const again = await collect();
+  assert.deepEqual([gapsIn(again), again.line.appended], [1, 0]);
+  // The journal keeps what the older version wrote, and says enough without the record.
+  assert.deepEqual((await readJournal(destination)).entries.slice(0, 2), written);
+  assert.equal(gapsIn(await collect([])), 1);
 });
 
 test('a conflict leaves the review round unresolved and its sibling source intact', async (t) => {
