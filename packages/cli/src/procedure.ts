@@ -143,16 +143,19 @@ If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft bef
 // The role sentence is paid for with words elsewhere: the whole text keeps to 500.
 const ship = firstStable
   .slice(0, firstStable.indexOf('## SPEC'))
+  // A delivery lands on the default branch, whatever its name. The earlier texts called it main.
+  .replace('only those files to unprotected main.', 'only those to the unprotected default branch.')
+  .replace('include current main.', 'include its current base.')
   .replace(
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
-Take each role's model and effort from \`clientRoles\` in \`temrax.config.json\`, if set.
+Take model and effort from \`clientRoles\` in \`temrax.config.json\`, if set.
 `,
   )
   .replace('from a different family than the authors', 'from another family than the authors')
   .replace(
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
-    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
   )
   .replace(
     `For Python, activate a trusted external \`venv --copies\` with pytest.
