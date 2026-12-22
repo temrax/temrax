@@ -48,6 +48,9 @@ membership. It looks for test SDKs, test adapters or `IsTestProject` and literal
 by setup when adding or removing test projects or targets. Existing command
 configurations stay in place. The limit is 32 commands across the repository.
 
+In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
+with the same rules as C#. Each needs its own test run and report.
+
 Setup reads `global.json` in the detected project folder. Keep the runner
 selection there. A malformed file, unknown `test.runner`, missing native TRX
 support or a true or computed `TestingPlatformDotnetTestSupport` bridge

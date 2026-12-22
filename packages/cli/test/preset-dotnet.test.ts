@@ -48,6 +48,24 @@ test('the SDK templates use VSTest by default, including the MSTest package', as
   }
 });
 
+test('a C# pass cannot stand in for F# or Visual Basic tests in the same solution', async (t) => {
+  const files = {
+    'App.sln': '',
+    'tests/A/A.csproj': project('xunit'),
+    'tests/B/B.fsproj': project('xunit'),
+    'tests/C/C.vbproj': project('xunit'),
+    'src/Library.fsproj': library,
+  };
+  const { commands } = JSON.parse(await initialize(t, files)).evidence.stack;
+  assert.equal(commands.length, 3);
+  for (const [index, path] of ['A/A.csproj', 'B/B.fsproj', 'C/C.vbproj'].entries()) {
+    assert.equal(commands[index].args[1], './tests/' + path);
+    assert.deepEqual(commands[index].reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+  }
+  const unsupported = setup({ ...files, 'tests/B/B.fsproj': project('native') });
+  assert.ok(typeof unsupported === 'string' && unsupported.includes('tests/B/B.fsproj'));
+});
+
 test('each target needs a separate report, including targets from shared properties', async (t) => {
   const multi = project('xunit').replace(
     '<TargetFramework>net10.0</TargetFramework>',

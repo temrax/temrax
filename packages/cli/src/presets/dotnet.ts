@@ -187,7 +187,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const commands: PresetCommand[] = [];
   for (const file of project.paths) {
     if (
-      !file.endsWith('.csproj') ||
+      !/\.(?:cs|fs|vb)proj$/iu.test(file) ||
       /(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules)\//iu.test(file)
     )
       continue;
