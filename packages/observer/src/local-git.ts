@@ -122,12 +122,42 @@ function githubPath(address: string): string | null {
     : null;
 }
 
-/** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+/** The address of the project's only origin. It can hold a password, so no caller hands it on. */
+async function onlyOrigin(repository: string, git: string): Promise<string | null> {
   const args = ['config', '--null', '--get-all', 'remote.origin.url'];
   const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
   const [address, ...others] = answer.split('\0');
-  const path = address && others.join('') === '' ? githubPath(address) : null;
+  return address && others.join('') === '' ? address : null;
+}
+
+const HOST = /^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
+
+/**
+ * The server of the project's only origin and the path there, when it is another one than GitHub's.
+ * `null` for everything else, such as a folder, a short name from the SSH settings or no origin.
+ */
+export async function otherOrigin(
+  repository: string,
+  git: string,
+): Promise<{ readonly host: string; readonly path: string } | null> {
+  const address = await onlyOrigin(repository, git);
+  if (address === null) return null;
+  const short = /^(?:[^@:/\s]+@)?([^@:/\s]+):(?!\/\/)(.+)$/u.exec(address);
+  const url = !short && URL.canParse(address) ? new URL(address) : null;
+  const named = short
+    ? { host: short[1]!, path: short[2]! }
+    : url && ['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol)
+      ? { host: url.hostname, path: url.pathname }
+      : null;
+  const host = named?.host.toLowerCase() ?? '';
+  if (!HOST.test(host) || host === GITHUB || host.endsWith(`.${GITHUB}`)) return null;
+  return { host, path: named!.path.replace(/^\//u, '').replace(/(?:\.git)?\/?$/u, '') };
+}
+
+/** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
+export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+  const address = await onlyOrigin(repository, git);
+  const path = address === null ? null : githubPath(address);
   const name =
     path && /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u.exec(path)?.[1];
   return name && !/\/\.{1,2}$/u.test(name) ? name : null;

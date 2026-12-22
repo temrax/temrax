@@ -11,6 +11,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   The whole suite then runs for every change. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
+- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
+  another server `init`, `qa`, `deliver` and `review` stop in the checkout and name it.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the

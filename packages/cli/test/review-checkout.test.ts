@@ -217,6 +217,31 @@ test('without one pull request at this commit no review starts', async (t) => {
   assert.deepEqual(c.verdicts(), []);
 });
 
+test('a project on another server is told so by every command that works from a checkout', async (t) => {
+  const c = reviewCheckout(t);
+  const invoke = async (...argv: string[]) => {
+    assert.equal(await run(argv, c.host), EXIT.refused, argv.join(' '));
+    return c.last();
+  };
+  c.commit({ 'package.json': '{"scripts":{"test":"node --test"}}' });
+  const commands = [['init'], ['qa'], ['deliver'], ['review', 'run'], ['review', 'status']];
+  const address = 'https://toy-user:toy-word@git.example.invalid/example-org/example-repo.git';
+  c.local('remote', 'set-url', 'origin', address);
+  for (const argv of commands) {
+    const { refusal, message } = await invoke(...argv);
+    assert.equal(refusal, 'checkout_refused');
+    assert.equal(
+      message,
+      'Temrax works with repositories on github.com. This one is on git.example.invalid.',
+    );
+  }
+  assert.equal(c.github.calls, 0);
+  // Whatever is no other server keeps the general text.
+  c.local('remote', 'set-url', 'origin', 'git@work:example-org/example-repo.git');
+  for (const argv of commands)
+    assert.match((await invoke(...argv)).message, /^Use the root of a trusted GitHub checkout/u);
+});
+
 test('the text of the pull request is the order and cannot pass for the task or the answer', async (t) => {
   const c = reviewCheckout(t);
   const writer = c.session('claude-code', MODEL);

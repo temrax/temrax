@@ -69,6 +69,7 @@ export {
   gitReadForms,
   knownCommits,
   originDefault,
+  otherOrigin,
   recordAdditions,
   recordBlob,
 } from './local-git.ts';

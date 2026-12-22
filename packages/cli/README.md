@@ -983,6 +983,10 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default branch. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
 
+When the current folder holds the project named by `--repository-name` from another server than
+github.com, `vcs.github.settings` asks nothing. It is blocked with `host_unsupported` and names the
+server.
+
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
 read: without a qualified native launcher no adapter starts, and an adapter answer whose end the

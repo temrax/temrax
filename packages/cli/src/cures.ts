@@ -38,6 +38,8 @@ export const cures = {
   },
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
+  otherHost: (host: string) =>
+    `Temrax works with repositories on github.com. This one is on ${host}.`,
   planMissing: (role: string) =>
     `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
   reviewMissing: (role: string) =>

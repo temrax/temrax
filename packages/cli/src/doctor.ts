@@ -56,6 +56,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
 import { instructionFile, procedureState } from './init.ts';
 import type { Host } from './host.ts';
+import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -89,7 +90,7 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
+import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -600,6 +601,16 @@ function readProcedure(platform: NodeJS.Platform, directory: string): DoctorRepo
   }
 }
 
+// Doctor reports what is missing on this host, so a missing Git is no reason to stop here.
+async function originElsewhere(host: Host, options: ParsedOptions) {
+  try {
+    return await otherOrigin(process.cwd(), gitExecutable(host, options));
+  } catch (error) {
+    if (error instanceof CliRefusal) return null;
+    throw error;
+  }
+}
+
 // Runs every check `doctor` knows on this host and writes one JSON report.
 export async function doctor(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, DOCTOR_OPTIONS);
@@ -755,7 +766,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(...verified.checks);
     }
 
-    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
+    const other = vcsRequest === null ? null : await originElsewhere(host, options);
+    checks.push(...(await platformChecks(host, vcsRequest, configurations, other)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not

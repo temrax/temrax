@@ -8,6 +8,7 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
+import { otherOrigin } from '@temrax/observer';
 import {
   checkProvenance,
   githubCheckout,
@@ -19,7 +20,7 @@ import {
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { imageStop } from './commands/image-delivery.ts';
-import { gateCure } from './cures.ts';
+import { cures, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -77,6 +78,9 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
+  // The name of the server is the only part of the address that is shown.
+  const other = await otherOrigin(root, git);
+  if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
   throw new CliRefusal(
     'checkout_refused',
     'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',

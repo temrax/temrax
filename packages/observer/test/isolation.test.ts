@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   checkedOutCommit,
   githubOrigin,
+  otherOrigin,
   blobsAt,
   gitReadForms,
   gitSubcommands,
@@ -167,10 +168,33 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
     git(root, 'config', 'remote.origin.url', origin!);
     assert.equal(await githubOrigin(root), expected, origin!);
   }
+  // Another server is named by its host alone. Nothing of a sign-in in the address comes along.
+  const found = { host: 'git.example.invalid', path: name };
+  for (const [origin, expected] of [
+    [`https://git.example.invalid/${name}.git`, found],
+    [`https://toy-user:toy-word@Git.Example.invalid:8443/${name}`, found],
+    [`git@git.example.invalid:${name}.git`, found],
+    [`ssh://git@git.example.invalid/${name}/`, found],
+    [`https://github.com/${name}`, null],
+    [`git@github.com:${name}`, null],
+    [`ssh://git@ssh.github.com:443/${name}`, null],
+    // A name from the SSH settings, a folder and a text that is no host.
+    [`git@work:${name}`, null],
+    ['C:/toy/repository', null],
+    ['/srv/git/toy.example/repository', null],
+    ['file://git.example.invalid/toy', null],
+    [`git@toy word.example:${name}`, null],
+  ] as const) {
+    git(root, 'config', 'remote.origin.url', origin);
+    assert.deepEqual(await otherOrigin(root, 'git'), expected, origin);
+  }
   // With two addresses it is open which one names the project.
   git(root, 'config', 'remote.origin.url', `https://github.com/${name}`);
   git(root, 'config', '--add', 'remote.origin.url', 'https://github.com/toy-org/another');
   assert.equal(await githubOrigin(root), null);
+  git(root, 'config', '--replace-all', 'remote.origin.url', `https://one.example/${name}`);
+  git(root, 'config', '--add', 'remote.origin.url', `https://two.example/${name}`);
+  assert.equal(await otherOrigin(root, 'git'), null);
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {
