@@ -30,6 +30,9 @@ const testFolderPyFile = /(?:^|\/)tests?\/.*\.py$/u;
 const behaveFeatureFile = /(?:^|\/)features\/.*\.feature$/u;
 const robotTestFile = /\.robot$/u;
 const nestedLockFile = /^.+\/(?:uv|poetry)\.lock$/u;
+const nestedPytestIni = /^.+\/\.?pytest\.ini$/u;
+const nestedPyproject = /^.+\/pyproject\.toml$/u;
+const pytestIniOptionsPattern = /^\s*\[tool\.pytest(?:\.|\])/mu;
 const unsupportedManagerFiles = [
   ['Pipfile.lock', 'Pipenv'],
   ['Pipfile', 'Pipenv'],
@@ -151,31 +154,34 @@ function inspectTests(
 
   let hasTests = pytestCandidates.length > 0 || hasExtraUnittestFile;
   const customConfigured = hasCustomPythonFiles(ownPaths, read);
-  if (!hasTests) {
-    const djangoTests = ownPaths.find((path) => djangoTestsFile.test(path));
-    if (djangoTests !== undefined) {
-      if (customConfigured) {
-        hasTests = true;
-      } else {
-        return { hasTests: false, unittestOnly: false, unstartableTest: djangoTests };
-      }
+  const djangoTests = ownPaths.find((path) => djangoTestsFile.test(path));
+  if (djangoTests !== undefined) {
+    if (customConfigured) {
+      hasTests = true;
+    } else {
+      return { hasTests: false, unittestOnly: false, unstartableTest: djangoTests };
     }
   }
-  if (!hasTests) {
-    for (const path of ownPaths) {
-      if (!testFolderPyFile.test(path)) continue;
-      const text = read(path);
-      if (text === null) continue;
-      const importsPytest = pytestImportPattern.test(text);
-      const importsUnittest = unittestImportPattern.test(text);
-      if (!importsPytest && !importsUnittest) continue;
-      if (customConfigured) {
-        hasTests = true;
-        if (importsPytest) hasPytestImport = true;
-        if (importsUnittest) hasUnittestImport = true;
-      } else {
-        return { hasTests: false, unittestOnly: false, unstartableTest: path };
-      }
+  for (const path of ownPaths) {
+    if (!testFolderPyFile.test(path)) continue;
+    if (
+      pytestFile.test(path) ||
+      unittestFile.test(path) ||
+      path.endsWith('/conftest.py') ||
+      path.endsWith('/__init__.py')
+    )
+      continue;
+    const text = read(path);
+    if (text === null) continue;
+    const importsPytest = pytestImportPattern.test(text);
+    const importsUnittest = unittestImportPattern.test(text);
+    if (!importsPytest && !importsUnittest) continue;
+    if (customConfigured) {
+      hasTests = true;
+      if (importsPytest) hasPytestImport = true;
+      if (importsUnittest) hasUnittestImport = true;
+    } else {
+      return { hasTests: false, unittestOnly: false, unstartableTest: path };
     }
   }
   const unittestOnly =
@@ -194,6 +200,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   const nestedLock = ownPaths.find((path) => nestedLockFile.test(path));
   if (nestedLock !== undefined)
     return `Found a nested Python project with its own lockfile (${nestedLock}). Name each test command with --test-command, --test-folder and --test-reports.`;
+
+  const nestedPytestConfig = ownPaths.find(
+    (path) =>
+      nestedPytestIni.test(path) ||
+      (nestedPyproject.test(path) && pytestIniOptionsPattern.test(read(path) ?? '')),
+  );
+  if (nestedPytestConfig !== undefined)
+    return `Found a nested pytest configuration (${nestedPytestConfig}) that a root pytest run does not load. Name each test command with --test-command, --test-folder and --test-reports.`;
 
   const behaveFeature = ownPaths.find((path) => behaveFeatureFile.test(path));
   if (behaveFeature !== undefined)

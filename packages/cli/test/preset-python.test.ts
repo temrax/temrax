@@ -377,6 +377,34 @@ test('mixed repositories combine Node with uv or Poetry without confusing other 
       },
       /Robot Framework.*acceptance\/order\.robot/u,
     ],
+    [
+      'Django tests.py beside standard test_*.py without python_files',
+      {
+        'api/pyproject.toml': '[project]\nname = "api"\n',
+        'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
+        'api/billing/tests.py': 'from django.test import TestCase\n',
+      },
+      /billing\/tests\.py/u,
+    ],
+    [
+      'nested pytest.ini in subpackage',
+      {
+        'api/pyproject.toml': '[project]\nname = "api"\n',
+        'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
+        'api/packages/billing/pytest.ini': '[pytest]\naddopts = -q\n',
+      },
+      /packages\/billing\/pytest\.ini/u,
+    ],
+    [
+      'nested pyproject.toml with [tool.pytest.ini_options]',
+      {
+        'api/pyproject.toml': '[project]\nname = "api"\n',
+        'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
+        'api/packages/billing/pyproject.toml':
+          '[project]\nname = "billing"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+      },
+      /packages\/billing\/pyproject\.toml/u,
+    ],
   ] as const) {
     const blocked = project(t, {
       'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
@@ -440,26 +468,24 @@ test('real uv, Poetry and unittest-via-pytest JUnit reports yield the expected v
     ['missing', 0, 'blocked', 'no_results', false],
   ];
 
-  await Promise.all(
-    endToEnd.map(async ([name, exitCode, outcome, reason, writeReport]) => {
-      const plan = writeReport
-        ? { write: { '{reports}/pytest.xml': fixture(name).toString('utf8') }, exit: exitCode }
-        : { exit: exitCode };
-      const world = commandWorld(
-        t,
-        { 'plan.json': JSON.stringify(plan) },
-        configuration([
-          command({
-            name: 'pytest',
-            reports: [{ files: '{reports}/pytest.xml' }],
-          }),
-        ]),
-      );
-      const { exit, line } = await world.verify();
-      assert.equal(exit, outcome === 'passed' ? EXIT.passed : EXIT.domainBlocked, name);
-      assert.equal(line.outcome, outcome, name);
-      assert.equal(line.reason, reason, name);
-      if (outcome !== 'passed') assert.equal(line.green, null, name);
-    }),
-  );
+  for (const [name, exitCode, outcome, reason, writeReport] of endToEnd) {
+    const plan = writeReport
+      ? { write: { '{reports}/pytest.xml': fixture(name).toString('utf8') }, exit: exitCode }
+      : { exit: exitCode };
+    const world = commandWorld(
+      t,
+      { 'plan.json': JSON.stringify(plan) },
+      configuration([
+        command({
+          name: 'pytest',
+          reports: [{ files: '{reports}/pytest.xml' }],
+        }),
+      ]),
+    );
+    const { exit, line } = await world.verify();
+    assert.equal(exit, outcome === 'passed' ? EXIT.passed : EXIT.domainBlocked, name);
+    assert.equal(line.outcome, outcome, name);
+    assert.equal(line.reason, reason, name);
+    if (outcome !== 'passed') assert.equal(line.green, null, name);
+  }
 });
