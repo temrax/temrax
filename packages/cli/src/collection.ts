@@ -1,14 +1,24 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
-import { realpathSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { observationVariablePrefix } from '@temrax/core/observation';
 import type { Host } from './host.ts';
 import { insideCheckout } from './observe-root.ts';
+import { cliBaseEnvironment } from './providers.ts';
 
 // The host can name one store for the project it works for. This project keeps its own place, as it
 // does when somebody types `temrax observe` in its folder.
 const HOST_STORE = new RegExp(`^${observationVariablePrefix}(?:REPOSITORY|[A-Z0-9_]+_ROOT)$`, 'iu');
+const OBSERVATION = new RegExp(`^${observationVariablePrefix}`, 'iu');
+// What Git, SSH and the GitHub CLI need for the user's sign-in and the way to the network. No other
+// variable passes: some make a program load code, such as `NODE_OPTIONS` or `LD_PRELOAD`.
+const CONNECTION = new Set([
+  ...['HOME', 'APPDATA', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN'],
+  ...['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'],
+  ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'],
+  ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
+]);
 
 export interface Delivered {
   readonly checkout: string;
@@ -18,6 +28,43 @@ export interface Delivered {
   readonly git: string;
   readonly gh: string;
 }
+
+const realPath = (path: string) => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/** The checkout, and the main folder of the project when the checkout is a linked worktree. */
+function projectFolders(checkout: string): readonly string[] {
+  const folder = realPath(checkout);
+  try {
+    const [, link] = /^gitdir: (.+)$/mu.exec(readFileSync(join(folder, '.git'), 'utf8')) ?? [];
+    return link ? [folder, realPath(resolve(folder, link, '..', '..', '..'))] : [folder];
+  } catch {
+    // The `.git` of a main folder is a folder.
+    return [folder];
+  }
+}
+
+const isInside = (folder: string, path: string) => {
+  const way = relative(folder, path);
+  return !(way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way));
+};
+
+// The inherited variables that name a folder or a file. A home or a configuration inside the project
+// would name programs of its own, and a relative one leads there, since Git runs in the project.
+const PLACE = new RegExp(
+  `^(?:${[
+    ...['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_[A-Z_]+', 'GH_CONFIG_DIR'],
+    ...['TEMP', 'TMP', 'TMPDIR', 'SHELL', 'ComSpec', 'SystemRoot', 'windir'],
+    ...['ProgramData', 'ProgramFiles', 'SSH_AUTH_SOCK'],
+    ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
+  ].join('|')})$`,
+  'iu',
+);
 
 // The search path without any folder of a project, such as the `node_modules/.bin` that `npx` puts
 // first. The Git that served the delivery comes first.
@@ -33,14 +80,30 @@ function searchPath(path: string, git: string): string {
 }
 
 /** What the collection inherits: no store of another project, and no program of this one. */
-function backgroundEnvironment({ platform, environment }: Host, git: string) {
-  const isPath = (name: string) => (platform === 'win32' ? name.toUpperCase() : name) === 'PATH';
-  const path = Object.entries(environment).find(([name]) => isPath(name))?.[1] ?? '';
+function backgroundEnvironment({ platform, environment }: Host, checkout: string, git: string) {
+  const base = cliBaseEnvironment(platform, environment);
+  const passes = (name: string) =>
+    CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
+  const project = projectFolders(checkout);
+  const outside = (path: string) =>
+    isAbsolute(path) && !project.some((folder) => isInside(folder, realPath(path)));
+  const inherited: Record<string, string | undefined> = {
+    ...base,
+    ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
+  };
+  // Git on Windows takes both together for the home.
+  const { HOMEDRIVE = '', HOMEPATH = '' } = inherited;
+  if (!outside(HOMEDRIVE + HOMEPATH)) {
+    delete inherited.HOMEDRIVE;
+    delete inherited.HOMEPATH;
+  }
   return {
     ...Object.fromEntries(
-      Object.entries(environment).filter(([name]) => !HOST_STORE.test(name) && !isPath(name)),
+      Object.entries(inherited).filter(
+        ([name, value]) => !PLACE.test(name) || outside(value ?? ''),
+      ),
     ),
-    PATH: searchPath(path, git),
+    PATH: searchPath(base.PATH ?? '', git),
     // Windows would look for a program in the working folder first.
     NoDefaultCurrentDirectoryInExePath: '1',
   };
@@ -56,7 +119,7 @@ export function startCollection(host: Host, delivered: Delivered): void {
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
     host.background?.(
       ['observe', '--repository', checkout, '--fetch', ...github, '--git', git, '--gh', gh],
-      backgroundEnvironment(host, git),
+      backgroundEnvironment(host, checkout, git),
     );
   } catch {
     // The delivery is decided. A collection that does not start changes nothing about it.

@@ -11,11 +11,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, parse } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
+import { cliBaseEnvironment } from '../src/providers.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -401,6 +402,25 @@ test('a decided delivery starts one collection in the background and does not de
   const variables = {
     TEMRAX_OBS_REPOSITORY: 'other',
     TEMRAX_OBS_OBSERVATION_ROOT: 'other',
+    // These make a program load code.
+    NODE_OPTIONS: `--require=${join(world.work, 'collector.cjs')}`,
+    LD_PRELOAD: join(world.work, 'collector.so'),
+    GIT_SSH_COMMAND: join(world.work, 'ssh'),
+    // A configuration or a home of the project would do the same, by its full path or by a relative
+    // one, and also when its name begins like the way out of a folder.
+    GH_CONFIG_DIR: join(world.work, '..config', 'gh'),
+    SSL_CERT_DIR: 'certificates',
+    XDG_CONFIG_HOME: '.config',
+    XDG_DATA_HOME: join(world.work, 'data'),
+    HOMEDRIVE: parse(world.work).root.slice(0, 2),
+    HOMEPATH: world.work.slice(parse(world.work).root.length - 1),
+  };
+  // These lead to the user's sign-in and to the network.
+  const connection = {
+    GH_TOKEN: 'example-token',
+    SSH_AUTH_SOCK: join(world.world.root, 'agent'),
+    https_proxy: 'http://127.0.0.1:9',
+    TEMRAX_OBS_OBSERVATION_VERIFY_RESULTS: join(world.world.root, 'results'),
   };
   const { PATH, Path = PATH, ...plain } = world.host.environment;
   // As `npx` does, a folder of the project comes first.
@@ -408,7 +428,7 @@ test('a decided delivery starts one collection in the background and does not de
   const path = [...untrusted, outside, Path].join(delimiter);
   const host = (background: Host['background']): Host => ({
     ...hostFor([row]),
-    environment: { ...plain, ...variables, PATH: path },
+    environment: { ...plain, ...variables, ...connection, PATH: path },
     background,
   });
   const note: Host['background'] = (argv, inherited) => {
@@ -429,7 +449,12 @@ test('a decided delivery starts one collection in the background and does not de
   assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
   // The store the host names belongs to another project, and no folder of this one holds a program.
   const { PATH: inherited, ...rest } = environment;
-  assert.deepEqual(rest, { ...plain, NoDefaultCurrentDirectoryInExePath: '1' });
+  const { HOMEDRIVE: _, HOMEPATH: __, ...base } = cliBaseEnvironment(process.platform, plain);
+  assert.deepEqual(rest, {
+    ...base,
+    ...connection,
+    NoDefaultCurrentDirectoryInExePath: '1',
+  });
   const [first, second, ...others] = inherited!.split(delimiter);
   assert.deepEqual([first, second], [dirname(program), outside]);
   assert.deepEqual(

@@ -10,7 +10,7 @@ import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
-import type { Preset } from './types.ts';
+import type { NotRun, Preset } from './types.ts';
 
 export const presets: readonly Preset[] = [
   java,
@@ -32,6 +32,29 @@ export interface FoundProject {
   readonly preset: Preset;
   /** The project folder, `.` for the repository root. */
   readonly folder: string;
+}
+
+export interface TestsNotRun extends NotRun {
+  readonly technology: string;
+}
+
+/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
+export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
+  return projects.map(({ preset, folder }): FoundProject => {
+    const commands: Preset['commands'] = (project) => {
+      const answer = preset.commands(project);
+      if (typeof answer !== 'string')
+        for (const { folder: module, file, reason } of answer.notRun ?? [])
+          notRun.push({
+            technology: preset.title,
+            folder: posix.join(folder, module),
+            file: posix.join(folder, file),
+            reason,
+          });
+      return answer;
+    };
+    return { folder, preset: { ...preset, commands } };
+  });
 }
 
 /** The outermost folders with a marker of each technology among the tracked `paths`. */

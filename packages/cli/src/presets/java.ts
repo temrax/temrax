@@ -2,6 +2,7 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
+import { gradleNotRun, mavenNotRun } from './java-not-run.ts';
 import type { PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Java or Kotlin';
@@ -168,14 +169,24 @@ function buildTool(project: PresetProject): BuildTool | string {
 const kotlinTestFile = /(?:^|\/)src\/test\/(?:java|kotlin)\/.*\.kt$/u;
 const surefireClass = /\bclass\s+(?:Test\w*|\w*(?:Test|Tests|TestCase))\b/u;
 
-const hasTests = ({ paths, read }: PresetProject, tool: BuildTool) =>
-  paths.some((path) => tool.testFile.test(path)) ||
-  paths.some((path) => kotlinTestFile.test(path) && surefireClass.test(read(path) ?? ''));
+const isUnitTest = ({ read }: PresetProject, tool: BuildTool, path: string) =>
+  tool.testFile.test(path) || (kotlinTestFile.test(path) && surefireClass.test(read(path) ?? ''));
+
+/** The tests the build leaves out, and whether anything is left for a command. */
+function testsOf(project: PresetProject, tool: BuildTool) {
+  const isUnit = (path: string) => isUnitTest(project, tool, path);
+  const found = project.paths.some(isUnit);
+  if (tool === gradle) return { notRun: gradleNotRun(project), runs: found };
+  const { notRun, runs } = mavenNotRun(project, isUnit);
+  return { notRun, runs: found && (runs || notRun.length === 0) };
+}
 
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
   if (typeof tool === 'string') return tool;
-  if (!hasTests(project, tool)) return { commands: [], environment: [] };
+  const { notRun, runs } = testsOf(project, tool);
+  const left = notRun.length > 0 ? { notRun } : {};
+  if (!runs) return { commands: [], environment: [], ...left };
   const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
   return {
     commands: [
@@ -189,5 +200,6 @@ export function commands(project: PresetProject): PresetAnswer {
       },
     ],
     environment: tool.environment,
+    ...left,
   };
 }
