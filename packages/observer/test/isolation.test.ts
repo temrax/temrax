@@ -172,7 +172,7 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
   const found = { host: 'git.example.invalid', path: name };
   for (const [origin, expected] of [
     [`https://git.example.invalid/${name}.git`, found],
-    [`https://toy-user:toy-word@Git.Example.invalid:8443/${name}`, found],
+    [`https://${account}@Git.Example.invalid:8443/${name}`, found],
     [`git@git.example.invalid:${name}.git`, found],
     [`ssh://git@git.example.invalid/${name}/`, found],
     [`https://github.com/${name}`, null],

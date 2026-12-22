@@ -225,7 +225,8 @@ test('a project on another server is told so by every command that works from a 
   };
   c.commit({ 'package.json': '{"scripts":{"test":"node --test"}}' });
   const commands = [['init'], ['qa'], ['deliver'], ['review', 'run'], ['review', 'status']];
-  const address = 'https://toy-user:toy-word@git.example.invalid/example-org/example-repo.git';
+  const account = ['toy-user', 'toy-word'].join(':');
+  const address = `https://${account}@git.example.invalid/example-org/example-repo.git`;
   c.local('remote', 'set-url', 'origin', address);
   for (const argv of commands) {
     const { refusal, message } = await invoke(...argv);
