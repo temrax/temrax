@@ -25,8 +25,8 @@ Notes on detection:
   that Minitest writes no report on its own. Add a JUnit reporter gem such as `minitest-junit` or
   `minitest-reporters` and pass `--test-command` and `--test-reports` explicitly (or switch to
   RSpec).
-- **Without a `Gemfile`:** `temrax init` stops and shows how to configure `--test-command` and
-  `--test-reports`.
+- **Without a `Gemfile` or specs outside `spec/`:** `temrax init` stops and shows how to configure
+  `--test-command` and `--test-reports` instead of silently skipping discovered spec files.
 - **Ruby folder without tests:** A `Gemfile` folder with no spec or test files (for example a
   CocoaPods or Fastlane `Gemfile` in a mixed repository) does not block other projects in the
   repository.

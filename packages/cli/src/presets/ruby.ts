@@ -9,7 +9,8 @@ export const markers = ['Gemfile', '.rspec'];
 
 const vendorPath = /(?:^|\/)vendor\//u;
 const rspecFile = /(?:^|\/)spec\/.*_spec\.rb$/u;
-const minitestFile = /(?:^|\/)test\/(?:.*\/)?(?:[^/]+_test|test_[^/]+)\.rb$/u;
+const anySpecFile = /(?:^|\/)[^/]+_spec\.rb$/u;
+const minitestFile = /(?:^|\/)tests?\/(?:.*\/)?(?:[^/]+_test|test_[^/]+)\.rb$/u;
 
 const rspecExample =
   '--test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json"';
@@ -27,8 +28,13 @@ export function commands({ paths }: PresetProject): PresetAnswer {
 
   if (hasMinitest) return minitestHint;
 
-  // A Ruby folder without specs (such as an iOS CocoaPods Gemfile) stops nobody else.
-  if (!hasRspec) return { commands: [], environment: [] };
+  if (!hasRspec) {
+    const straySpec = ownPaths.find((path) => anySpecFile.test(path));
+    if (straySpec !== undefined)
+      return `Found RSpec specs outside spec/ (${straySpec}). Name its test command directly, for example ${rspecExample}.`;
+    // A Ruby folder without specs (such as an iOS CocoaPods Gemfile) stops nobody else.
+    return { commands: [], environment: [] };
+  }
 
   if (!tracked.has('Gemfile'))
     return `Found RSpec specs without a Gemfile. Name its test command directly, for example ${rspecExample}.`;

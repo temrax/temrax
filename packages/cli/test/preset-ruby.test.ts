@@ -134,6 +134,48 @@ test('Minitest test files alone, mixed RSpec+Minitest, and RSpec without Gemfile
   );
   assert.equal(typeof noGemfile, 'string');
   assert.match(noGemfile as string, /without a Gemfile.*--test-command/u);
+
+  const outsideSpec = commands(
+    project({
+      Gemfile: 'gem "rspec"\n',
+      'specs/tax_spec.rb': '',
+    }),
+  );
+  assert.equal(typeof outsideSpec, 'string');
+  assert.match(outsideSpec as string, /specs\/tax_spec\.rb/u);
+  assert.match(outsideSpec as string, /--test-command/u);
+});
+
+test('mixed repository refuses unstartable Ruby tests instead of skipping them silently', async (t) => {
+  const nodeWeb = {
+    'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'web/test/sum.test.js': '',
+  };
+
+  for (const [label, rubyFiles, pattern] of [
+    [
+      'Minitest',
+      { 'api/Gemfile': 'gem "minitest"\n', 'api/test/invoice_test.rb': '' },
+      /Minitest/u,
+    ],
+    [
+      'specs outside spec/',
+      { 'api/Gemfile': 'gem "rspec"\n', 'api/specs/invoice_spec.rb': '' },
+      /specs\/invoice_spec\.rb/u,
+    ],
+    [
+      'RSpec without Gemfile',
+      { 'api/.rspec': '--require spec_helper\n', 'api/spec/invoice_spec.rb': '' },
+      /without a Gemfile/u,
+    ],
+  ] as const) {
+    const world = initProject(t, { ...nodeWeb, ...rubyFiles });
+    const res = await world.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported');
+    assert.match(String(res.answer.message), /Ruby in "api"/u);
+    assert.match(String(res.answer.message), pattern);
+  }
 });
 
 test('tracked vendor/ files are ignored and a Ruby folder without specs stops nobody else', async (t) => {
