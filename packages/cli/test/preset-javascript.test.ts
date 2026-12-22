@@ -1444,6 +1444,97 @@ test('init splits && chains of known runners and names non-test build/check link
     assert.match(String(res.answer.message), /build or check step/u, label);
     assert.match(String(res.answer.message), expectedStep, label);
   }
+
+  // 3. Direct chain links that would drop env values/loaders or member cwd refuse with the way out.
+  for (const [label, files, expectedLink] of [
+    [
+      'root TZ=UTC jest && vitest run',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'TZ=UTC jest && vitest run' },
+          devDependencies: { jest: '30.5.2', vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      /TZ=UTC jest/u,
+    ],
+    [
+      'root cross-env jest && cross-env jest',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'cross-env ENV=web jest -c a.config.js && cross-env ENV=node jest -c b.config.js',
+          },
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      /cross-env ENV=web jest/u,
+    ],
+    [
+      'member jest && vitest run',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          scripts: { test: 'pnpm -r test' },
+          devDependencies: { jest: '30.5.2', vitest: '4.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'packages/a/package.json': JSON.stringify({
+          name: '@app/a',
+          scripts: { test: 'jest && vitest run' },
+        }),
+      },
+      /packages\/a/u,
+    ],
+    [
+      'member node --test && jest',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          scripts: { test: 'pnpm -r test' },
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'packages/a/package.json': JSON.stringify({
+          name: '@app/a',
+          scripts: { test: 'node --test && jest' },
+        }),
+      },
+      /packages\/a/u,
+    ],
+  ] as const) {
+    const repo = project(t, files);
+    const res = await repo.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), expectedLink, label);
+    assert.match(String(res.answer.message), /npm run test:unit && npm run test:web/u, label);
+  }
+
+  // Valid counterpart: calling named scripts keeps each link's env values and folder via PM run.
+  const namedChain = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit && npm run test:web',
+        'test:unit': 'TZ=UTC jest',
+        'test:web': 'vitest run',
+      },
+      devDependencies: { jest: '30.5.2', vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const namedRes = await namedChain.init();
+  assert.equal(namedRes.exit, EXIT.passed, JSON.stringify(namedRes.answer));
+  assert.deepEqual(
+    namedChain.stack().commands!.map((entry) => [entry.tool, entry.args?.slice(0, 3)]),
+    [
+      ['npm', ['--silent', 'run', 'test:unit']],
+      ['npm', ['--silent', 'run', 'test:web']],
+    ],
+  );
 });
 
 test('init accepts up to 32 expanded JavaScript commands and refuses 33 with the exact count', async (t) => {

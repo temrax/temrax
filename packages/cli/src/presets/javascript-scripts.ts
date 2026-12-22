@@ -591,6 +591,18 @@ export function resolveScript(
     return { raw, result };
   });
   if (resolved.every((entry) => Array.isArray(entry.result) && entry.result.length > 0)) {
+    for (const entry of resolved) {
+      for (const target of entry.result as PlannedTarget[]) {
+        if (target.scriptKey) continue;
+        if (target.wrapped || (target.scope !== '.' && target.runner !== 'vitest')) {
+          return fail(
+            `runs "${entry.raw}" inside a "&&" chain without a script of its own (${
+              target.wrapped ? 'its environment values or loader' : `its folder "${target.scope}"`
+            } would be lost). Give each part a script of its own, for example "test:unit" and "test:web", and call them with "npm run test:unit && npm run test:web".`,
+          );
+        }
+      }
+    }
     return resolved.flatMap((entry) => entry.result as PlannedTarget[]);
   }
   const last = resolved.at(-1)!;
