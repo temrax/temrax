@@ -134,7 +134,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `execution.resources[]` | `name provider container port image` |
 | `work` | `roles timeoutMs maxConcurrentTurns` |
 
-`evaluation` and `pricing` are refused in all seven versions. Omit both.
+`evaluation` and `pricing` are refused in every version. Omit both.
 A price catalog is a separate record.
 
 ## Published records

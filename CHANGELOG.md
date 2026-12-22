@@ -50,9 +50,10 @@ policies `other-model` and `any` can admit a reviewer of the same family without
 ### Non-promises
 
 New single-user projects require verification and the gate, not a review. Temrax does not promise
-defect-free changes, full regression coverage, isolation outside the qualified environments, that an
-agent follows instructions, or better quality, time or cost. Experimental commands, `review run`
-among them, can change between minor releases.
+byte-exact evidence, defect-free changes, full regression or cross-browser testing on every
+delivery, isolation outside the qualified environments, that an agent follows instructions, or
+better quality, time or cost. Experimental commands, `review run` among them, can change between
+minor releases.
 
 ### Qualified environments
 
