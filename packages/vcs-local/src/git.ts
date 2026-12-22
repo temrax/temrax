@@ -9,6 +9,8 @@ export function git(directory: string, args: string[], input?: string): Promise<
 /** Process seam for the bare repository. */
 export const gitProcess = { run: runGit };
 
+const MAX_BUFFER = 64 * 1024 * 1024;
+
 function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
@@ -25,7 +27,7 @@ function runGit(directory: string, args: string[], input?: string): Promise<GitR
     const child = execFile(
       'git',
       ['--git-dir', directory, ...args],
-      { env, windowsHide: true, encoding: 'utf8' },
+      { env, windowsHide: true, encoding: 'utf8', maxBuffer: MAX_BUFFER },
       (error, stdout, stderr) => {
         if (error && (typeof error.code !== 'number' || error.signal)) {
           reject(error);
