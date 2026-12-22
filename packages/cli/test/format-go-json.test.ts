@@ -136,6 +136,56 @@ test('Go reports reach the command adapter on stdout even when the tool always e
   assert.equal(await evidence(cached), 'tool_failed');
 });
 
+test('private-looking log text cannot hide a named Go failure or change a pass', async (t) => {
+  const log = 'Bearer ' + 'x'.repeat(20);
+  const output = JSON.stringify({
+    Action: 'output',
+    Package: 'shop',
+    Test: 'TestSum',
+    Output: 'log: "Action": "pass" ' + log + '\n',
+  });
+  const prefix = start + run + output + '\n';
+  const own = configuration([command({ format: 'go-json', reports: 'stdout' })]);
+  for (const failed of [true, false]) {
+    const print = prefix + (failed ? line('fail', 'TestSum') + line('fail') : done + finish);
+    const result = await commandWorld(t, { 'plan.json': JSON.stringify({ print }) }, own).verify();
+    assert.equal(result.exit, failed ? EXIT.domainBlocked : EXIT.passed);
+    assert.equal(result.line.reason, failed ? 'red_evidence' : null);
+    assert.deepEqual(result.line.commands[0].failed, failed ? ['shop/TestSum'] : []);
+    assert.deepEqual(result.line.commands[0].problems, []);
+    assert.ok(!JSON.stringify(result.line).includes(log));
+  }
+  assert.throws(
+    () => read(start + line('run', log) + line('pass', log) + finish),
+    UnreadableReport,
+  );
+  assert.throws(
+    () =>
+      read(
+        prefix +
+          '{"Action":"fail","Act\\u0069on":"pass","Package":"shop","Test":"TestSum"}\n' +
+          finish,
+      ),
+    UnreadableReport,
+  );
+});
+
+test('the same complete Go package is red if the process stops between packages', async (t) => {
+  const print = stream(events('sum'));
+  const own = configuration([command({ format: 'go-json', reports: 'stdout' })]);
+  for (const exit of [1, 137, 0]) {
+    const plan = { 'plan.json': JSON.stringify({ print, exit }) };
+    const result = await commandWorld(t, plan, own).verify();
+    assert.equal(result.line.commands[0].exit, exit);
+    assert.deepEqual(result.line.commands[0].problems, []);
+    assert.deepEqual(result.line.commands[0].failed, []);
+    assert.equal(result.exit, exit === 0 ? EXIT.passed : EXIT.domainBlocked);
+    assert.equal(result.line.reason, exit === 0 ? null : 'red_evidence');
+    if (exit === 0) assert.match(result.line.green, /^[0-9a-f]{64}$/u);
+    else assert.equal(result.line.green, null);
+  }
+});
+
 test('Go counts each subtest and the parent once, including a parallel failure', () => {
   for (const [stream, outcome] of [
     [passed, 'passed'],
