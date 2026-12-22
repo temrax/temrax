@@ -245,6 +245,7 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       : [];
   });
   const [oldLimit, limit] = [before, after].map(({ matrix }) => matrix.limits.timeoutMs / 60_000);
+  const [oldRounds, rounds] = [before, after].map(({ config }) => reviewSettings(config).rounds);
   const [oldBudget, budget] = [before, after].map(({ matrix }) => matrix.limits.maxBudgetUsd);
   return [
     ...turned(
@@ -259,6 +260,14 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
     ),
     ...scopeNotices(before, after, unknown),
     ...shares,
+    ...(oldRounds === rounds || !has(after, 'review')
+      ? []
+      : [
+          {
+            check: false,
+            text: `A change may be reviewed ${rounds} times, corrections included. Set review.rounds for another number.`,
+          },
+        ]),
     ...(oldBudget === budget
       ? []
       : [

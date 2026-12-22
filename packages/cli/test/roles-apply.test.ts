@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { resolveConfig } from '@temrax/core/config';
+import { resolveConfig, reviewSettings } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { describeRoles } from '../src/roles/matrix.ts';
@@ -145,6 +145,26 @@ test('a provider receives no more than its role needs, and a narrower scope is m
     'temrax.config.json',
   ]);
   assert.deepEqual(shares(), [openai]);
+});
+
+test('a change can be reviewed again after its correction, unless the project says otherwise', async (t) => {
+  const rounds = (project: Project) =>
+    reviewSettings(resolveConfig({ project: textOf(project) })).rounds;
+  const fresh = makeProject(t, verifyOnly);
+  assert.equal(rounds(fresh), 2);
+  const on = await apply(fresh, '--setup', 'review', '--writers', 'claude');
+  assert.equal(rounds(fresh), 4);
+  assert.match(on, /A change may be reviewed 4 times, corrections included\./u);
+  await apply(fresh, '--setup', 'verify');
+  assert.equal(fileOf(fresh).review, undefined);
+
+  // The number of the project stays, on the way in and on the way out.
+  const own = makeProject(t, { ...verifyOnly, review: { rounds: 2 } });
+  const text = await apply(own, '--setup', 'review', '--writers', 'claude');
+  assert.equal(rounds(own), 2);
+  assert.doesNotMatch(text, /may be reviewed/u);
+  await apply(own, '--setup', 'verify');
+  assert.deepEqual(fileOf(own).review, { rounds: 2 });
 });
 
 test('a short time limit is raised openly, and a model without a price keeps the budget stop', async (t) => {

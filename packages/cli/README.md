@@ -308,7 +308,8 @@ on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-o
 QA plan comes from `claude-fable-5-2:high`.
 
 The command also writes what the setup needs: the family rule, the data release for each provider,
-and a time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
+`review.rounds` with 4 when the file has no number, so that a correction can be reviewed again, and a
+time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
 A provider gets no more than its role needs: base and candidate for a review, the base for a QA plan.
 The output marks each new release and each protection that ends with `Check`.
 
@@ -582,7 +583,8 @@ This is the file after step 2, for a project of Node.js:
   "evidence": { "verify": { "effectLevel": "required" } },
   "review": {
     "familyPolicy": [{ "role": "review", "policy": "other-family" }],
-    "required": [{ "role": "review", "paths": "repository" }]
+    "required": [{ "role": "review", "paths": "repository" }],
+    "rounds": 4
   },
   "mergeGovernance": {
     "gate": { "effectLevel": "required" },
