@@ -8,7 +8,7 @@ import {
   type HookRecordV2,
   type TimeSpanPayload,
 } from '@temrax/schema/observer-event';
-import { claudeSessionPseudonym } from './claude-transcript.ts';
+import { claudeSessionPseudonym } from './session-mark.ts';
 import { clientVersionOf } from './structure.ts';
 import { hookWorktree } from './worktree.ts';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
