@@ -24,6 +24,8 @@ export type PresetAnswer =
        * Defaults to `true` when omitted; set `false` when the preset's commands take over.
        */
       readonly keepAdapter?: boolean;
+      /** Optional notes printed by `temrax init` without changing the written configuration. */
+      readonly notes?: readonly string[];
     }
   | string;
 
