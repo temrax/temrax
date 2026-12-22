@@ -290,7 +290,12 @@ export function recognizedCommands(
       'stack_unsupported',
       `Found ${commands.length} projects, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${HOW}`,
     );
-  return { setup: { commands, environment: [...environment], withoutTests }, notCovered };
+  const setup = {
+    commands,
+    environment: [...environment],
+    ...(withoutTests.length ? { withoutTests } : {}),
+  };
+  return { setup, notCovered };
 }
 
 export const noProject = () =>
