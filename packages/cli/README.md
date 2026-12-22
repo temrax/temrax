@@ -321,6 +321,26 @@ family (`no_eligible_profile`). Other sections stay as they are. A file that ask
 or QA roles is refused (`roles_unsupported`). The command changes nothing in Git, and nothing is in
 effect until the file is on the main branch.
 
+## `temrax roles set`
+
+```text
+temrax roles set --role <name> [--client claude-code|codex|antigravity]
+                 --models <model>:<effort>[,...] | --remove
+                 [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Changes one or more cells of the whole role matrix (`clientRoles` and `router.assignments`) in
+`temrax.config.json` of the working folder, including configurations with several review or QA roles.
+
+- Repeat `--role ...` to change several cells in one atomic write.
+- Omit `--client` to edit a role started by Temrax (`router.assignments`); pass `--client` to edit a
+  client role (`clientRoles`). For a client cell, include `caller` in `--models` to try the caller's
+  model before fallbacks.
+- For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
+- `--expect` checks the fingerprint from `temrax roles` and writes nothing if the file changed
+  meanwhile (`config_changed`). Unrelated sections stay byte for byte, and notices mark when a
+  review ends or a provider may receive project data.
+
 ## `temrax route`
 
 ```text

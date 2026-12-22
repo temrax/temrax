@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { CostModel } from './cost-model.ts';
+import type { RolesPageData } from './roles-model.ts';
 
 export interface PageData {
   readonly format: 'temrax-ui/1';
@@ -23,6 +24,7 @@ export interface PageData {
     readonly lastCollection: string | null;
   };
   readonly cost: CostModel | null;
+  readonly roles?: RolesPageData | null;
 }
 
 const asset = (name: string) => readFileSync(new URL(`./page/${name}`, import.meta.url));
@@ -37,7 +39,7 @@ const hash = (content: string) =>
 const STYLES = ['brand/brand.css', 'brand/temrax-ui.css', 'page.css'];
 const SCRIPTS = [
   ...['parts.js', 'figures.js', 'outcomes.js', 'detail.js'],
-  ...['cost.js', 'performance.js', 'page.js'],
+  ...['cost.js', 'performance.js', 'roles.js', 'page.js'],
 ];
 
 export function renderPage(data: PageData): string {

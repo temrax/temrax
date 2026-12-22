@@ -12,6 +12,7 @@ import type { Computer } from './roles/computer.ts';
 import { describeRoles } from './roles/matrix.ts';
 import { checkout, readFile, readMain } from './roles/read.ts';
 import type { FileRead } from './roles/read.ts';
+import { setRoles } from './roles/set.ts';
 import { rolesText } from './roles/text.ts';
 import type { Reading, RolesReport } from './roles/text.ts';
 import { gitExecutable } from './settings.ts';
@@ -36,7 +37,11 @@ const blocks = (reading: Reading) =>
   reading.state === 'refused' ||
   (reading.state === 'read' && reading.matrix.hints.some(({ level }) => level === 'blocking'));
 
-async function report(repository: string, git: string, host: Host): Promise<RolesReport> {
+export async function rolesReport(
+  repository: string,
+  git: string,
+  host: Host,
+): Promise<RolesReport> {
   const main = await readMain(repository, git);
   const folder = await readFile(
     { kind: 'installation', directory: repository },
@@ -65,8 +70,9 @@ async function report(repository: string, git: string, host: Host): Promise<Role
 
 export async function roles(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'apply') return applyRoles(argv.slice(1), host);
+  if (argv[0] === 'set') return setRoles(argv.slice(1), host);
   const options = parseOptions(argv, ROLES_OPTIONS);
-  const answer = await report(checkout(host, options), gitExecutable(host, options), host);
+  const answer = await rolesReport(checkout(host, options), gitExecutable(host, options), host);
   host.write(
     options.flag('--json') ? JSON.stringify(answer) : rolesText(answer, options.flag('--all')),
   );

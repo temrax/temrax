@@ -37,7 +37,7 @@ function show() {
   const { area, rest, query } = placeOf(location.hash);
   document.title = `${area.title} · Temrax`;
   showAreas(area);
-  const drawn = drawArea(area, rest, query).flat(Infinity);
+  const drawn = (area.draw ? area.draw(rest, query) : drawArea(area, rest, query)).flat(Infinity);
   main.replaceChildren(...drawn.filter((node) => node !== null));
 }
 
