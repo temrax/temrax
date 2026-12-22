@@ -24,6 +24,8 @@ export type PresetAnswer =
        * Defaults to `true` when omitted; set `false` when the preset's commands take over.
        */
       readonly keepAdapter?: boolean;
+      /** Project-relative folders left out because they have no tests. */
+      readonly withoutTests?: readonly string[];
     }
   | string;
 

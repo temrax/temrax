@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="5" assertions="5" failures="1" skipped="0" time="0.006575802">
+  <testsuite name="packages/tax/src/vat.test.ts" file="packages/tax/src/vat.test.ts" tests="3" assertions="3" failures="0" skipped="0" time="0.001818747" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.753Z">
+    <testsuite name="vatAmount" file="packages/tax/src/vat.test.ts" line="4" tests="3" assertions="3" failures="0" skipped="0" time="0" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.753Z">
+      <testcase name="calculates standard VAT" classname="vatAmount" time="0.000078" file="packages/tax/src/vat.test.ts" line="5" assertions="1" />
+      <testcase name="rounds half cents to nearest cent" classname="vatAmount" time="0.000018" file="packages/tax/src/vat.test.ts" line="9" assertions="1" />
+      <testcase name="rejects negative net amounts" classname="vatAmount" time="0.000042" file="packages/tax/src/vat.test.ts" line="13" assertions="1" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="packages/billing/src/invoice.test.ts" file="packages/billing/src/invoice.test.ts" tests="2" assertions="2" failures="1" skipped="0" time="0.001658072" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.755Z">
+    <testsuite name="invoiceTotal" file="packages/billing/src/invoice.test.ts" line="4" tests="2" assertions="2" failures="1" skipped="0" time="0" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.755Z">
+      <testcase name="sums line items with VAT" classname="invoiceTotal" time="0.00051" file="packages/billing/src/invoice.test.ts" line="5" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 14876&#10;Received: 14875&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 14876&#10;Received: 14875&#10;&#10;      at packages/billing/src/invoice.test.ts:13:19&#10;</failure>
+      </testcase>
+      <testcase name="handles empty invoice" classname="invoiceTotal" time="0.000031" file="packages/billing/src/invoice.test.ts" line="16" assertions="1" />
+    </testsuite>
+  </testsuite>
+</testsuites>

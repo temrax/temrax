@@ -9,6 +9,7 @@ import {
   defaultPredicate,
   mergedWithRouterApprovalPredicate,
   predicateById,
+  withQueueDecisions,
   type DeliveryFacts,
 } from '../src/index.ts';
 import { event, journal, sha256 } from './support/events.ts';
@@ -303,6 +304,65 @@ test('interim: merged and one valid approval of the router bound to the delivery
     checked: false,
     reasons: ['merge_unknown'],
   });
+});
+
+/** What the merge queue's gate decided about the commit that landed, as its run record says it. */
+function queued(
+  decision: 'would-merge' | 'would-block',
+  { reasonCount = decision === 'would-merge' ? 0 : 1, attempt = 1, group = 'a' } = {},
+) {
+  const [merge] = facts.merges;
+  const at = { schemaVersion: 2, stream: 'operational', occurredAt: null };
+  return readObserverEvent(
+    JSON.stringify({
+      ...{ ...at, observedAt: '2026-02-01T00:00:00Z', kind: 'gate_decision' },
+      eventId: sha256(`queued-${decision}-${attempt}-${group}`),
+      source: {
+        ...{ adapter: 'gate-queue', adapterVersion: 1 },
+        ...{ formatVersion: 'queue-run-1', clientVersion: null },
+      },
+      context: { delivery: 'TOY.1', run: sha256('toy-queue-run') },
+      payload: {
+        ...{ origin: 'queue', group: group.repeat(40), attempt, digest: sha256('decision') },
+        subject: {
+          ...{ repository: sha256('repo'), pullRequest: merge!.pullRequest },
+          ...{ base: 'd'.repeat(40), head: 'e'.repeat(40), tree: merge!.tree },
+        },
+        ...{ effectLevel: 'observing', decision, reasonCount },
+      },
+    }),
+  );
+}
+const landed = (...events: ObserverEvent[]) => withQueueDecisions([facts], events)[0]!;
+
+test('default: the decision of the merge queue for the landed commit needs no single event', () => {
+  // Whether a review counted is not in the record, so the level needs a recorded approval.
+  const decided = landed(queued('would-merge'));
+  assert.deepEqual(judge([], decided), { checked: true, reasons: [] });
+  const reviewed = { checked: true, reasons: [], level: 'tests + review' };
+  assert.deepEqual(judge([approved], decided), reviewed);
+  // The queue judged another commit, or its last attempt did not pass.
+  const missing = judge([]);
+  assert.equal(missing.checked, false);
+  assert.deepEqual(judge([], landed(queued('would-merge', { group: 'f' }))), missing);
+  const repeated = [queued('would-block', { attempt: 2 }), queued('would-merge')];
+  assert.deepEqual(judge([], landed(...repeated)), missing);
+});
+
+test('interim: the decision of the merge queue counts, and an approval stays the second way', () => {
+  const interim = mergedWithRouterApprovalPredicate;
+  assert.deepEqual(interim.judge(landed(queued('would-merge')), []), {
+    checked: true,
+    reasons: [],
+  });
+  const blocked = landed(queued('would-block'));
+  assert.deepEqual(interim.judge(blocked, []).reasons, ['pinned_approval_missing']);
+  assert.deepEqual(interim.judge(blocked, [approved]), { checked: true, reasons: [] });
+});
+
+test('an observing gate that would merge has no reason against it', () => {
+  assert.throws(() => queued('would-merge', { reasonCount: 1 }), /invalid_document/u);
+  assert.equal(landed(queued('would-block')).merges[0]!.decision, undefined);
 });
 
 test('a configuration names its predicate by id', () => {
