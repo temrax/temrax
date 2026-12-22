@@ -47,7 +47,7 @@ A supplied executable is never evidence of a passed probe.
 <!-- prettier-ignore -->
 | Command | Groups and additional flags |
 | --- | --- |
-| `init` | `--repository` |
+| `init` | `--repository --test-command --test-reports --test-folder --test-format --test-environment` |
 | `qa` | None |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
@@ -93,7 +93,8 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 ## Project configuration
 
 All listed keys are **stable** within their schema version. Start with
-[`schemaVersion` 9](../../packages/schema/config-v9.schema.json) for the API budget policy. The
+[`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
+commands. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -118,7 +119,9 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `evidence.git` | `approvalRef markerRef contractRef` |
 | `evidence.collection` | `recommendAfter` |
 | `evidence.store` | `destination` |
-| `evidence.stack` | `adapter checks` |
+| `evidence.stack` | `adapter checks commands environment` |
+| `evidence.stack.commands[]` | `name cwd tool wrapper args format reports` |
+| `evidence.stack.commands[].reports[]` | `files modules optional` |
 | `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
 | `review.familyPolicy[]` | `role policy` |
 | `review.required[]` | `role paths` |
@@ -151,7 +154,7 @@ not on this list.
 | --- | --- |
 | v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `gate-decision`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `review-round-grant` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `verify-result`, `price-catalog` |
-| v1, v2, v3, v4, v5, v6, v7, v8, v9 | `config` |
+| v1, v2, v3, v4, v5, v6, v7, v8, v9, v10 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `verify-plan-approval` |

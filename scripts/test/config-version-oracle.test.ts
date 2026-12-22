@@ -6,7 +6,7 @@
 // - The review starter (`choosePath`) with the review path in use and a pin after pin-7: a whole
 //   number from 5 through 9 takes the review path; anything else is
 //   `review_unconfigured`.
-// - The contract-head tool against a toy records repository: versions 5 through 9 store the head; an
+// - The contract-head tool against a toy records repository: versions 5 through 10 store the head; an
 //   older version names no contract store (`contract_store_unconfigured`); a version the reader does
 //   not know is unreadable (`config_unreadable`).
 import assert from 'node:assert/strict';
@@ -159,7 +159,8 @@ const HEAD_ROWS: readonly (readonly [
   [4, 'contract_store_unconfigured'],
   [8, 'stored'],
   [9, 'stored'],
-  [10, 'config_unreadable'],
+  [10, 'stored'],
+  [11, 'config_unreadable'],
 ];
 
 for (const [version, expected] of HEAD_ROWS)

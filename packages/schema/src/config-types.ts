@@ -133,6 +133,37 @@ export type EvidenceDestination = 'local' | 'ci-artifact';
  * each named kind must be planned completely, or the adapter refuses.
  */
 export type CheckKind = 'build' | 'format' | 'lint' | 'typecheck';
+/** Where one kind of report of a test command appears; see `docs/design/test-commands.md`. */
+export interface ReportPlace {
+  readonly files: string;
+  /**
+   * Tracked files that mark a module: each folder they name must have a report. An entry that
+   * begins with `!` names a folder that needs none.
+   */
+  readonly modules?: readonly string[];
+  /** Whether this place may stay empty; `false` when absent. */
+  readonly optional?: boolean;
+}
+/** One test command of version 10, read from the base only. */
+export interface TestCommandConfig {
+  readonly name: string;
+  /** The repository root when absent. */
+  readonly cwd?: string;
+  /** A program name on `PATH`, or `./name` for a wrapper script in `cwd`. */
+  readonly tool: string;
+  /** The files of the wrapper script, from the repository root. */
+  readonly wrapper?: readonly string[];
+  readonly args?: readonly string[];
+  readonly format: string;
+  readonly reports: 'stdout' | readonly ReportPlace[];
+}
+/** The stack section; from version 10 with test commands and names of environment variables. */
+export interface StackConfig {
+  readonly adapter?: string;
+  readonly checks?: readonly CheckKind[];
+  readonly commands?: readonly TestCommandConfig[];
+  readonly environment?: readonly string[];
+}
 /** The evidence section of version 4; the register names its fields relative to it. */
 export interface EvidenceConfig {
   readonly verify?: {
@@ -154,7 +185,7 @@ export interface EvidenceConfig {
   };
   readonly collection?: { readonly recommendAfter?: number };
   readonly store?: { readonly destination?: EvidenceDestination };
-  readonly stack?: { readonly adapter?: string; readonly checks?: readonly CheckKind[] };
+  readonly stack?: StackConfig;
 }
 export interface EvidenceSettings {
   readonly verify: {
@@ -173,7 +204,7 @@ export interface EvidenceSettings {
   readonly collection: { readonly recommendAfter: number };
   readonly store: { readonly destination: EvidenceDestination };
   /** `checks` absent: no kind required. */
-  readonly stack: { readonly adapter: string; readonly checks?: readonly CheckKind[] };
+  readonly stack: StackConfig & { readonly adapter: string };
 }
 /** The operating mode of version 5 (REQ-TEAM-001); `team` sets every effect level to `required`. */
 export type OperationMode = 'single-user' | 'team';
@@ -296,6 +327,10 @@ export interface ConfigLayerV8 extends Omit<ConfigLayerV7, 'schemaVersion'> {
 export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
+/** Version 10 equals version 9 plus the test commands and environment names of the stack. */
+export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion'> {
+  readonly schemaVersion: 10;
+}
 export type ConfigLayer =
   | ConfigLayerV1
   | ConfigLayerV2
@@ -305,7 +340,8 @@ export type ConfigLayer =
   | ConfigLayerV6
   | ConfigLayerV7
   | ConfigLayerV8
-  | ConfigLayerV9;
+  | ConfigLayerV9
+  | ConfigLayerV10;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -352,6 +388,7 @@ export type EffectiveConfigV7 = ConfigLayerV7 &
   };
 export type EffectiveConfigV8 = ConfigLayerV8 & Omit<EffectiveConfigV7, 'schemaVersion'>;
 export type EffectiveConfigV9 = ConfigLayerV9 & Omit<EffectiveConfigV8, 'schemaVersion'>;
+export type EffectiveConfigV10 = ConfigLayerV10 & Omit<EffectiveConfigV9, 'schemaVersion'>;
 export type EffectiveConfig =
   | EffectiveConfigV1
   | EffectiveConfigV2
@@ -361,7 +398,8 @@ export type EffectiveConfig =
   | EffectiveConfigV6
   | EffectiveConfigV7
   | EffectiveConfigV8
-  | EffectiveConfigV9;
+  | EffectiveConfigV9
+  | EffectiveConfigV10;
 /** A configuration of version 5 or later: every section of version 5. */
 export type EffectiveConfigFromV5 = Exclude<EffectiveConfig, { schemaVersion: 1 | 2 | 3 | 4 }>;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
@@ -372,6 +410,7 @@ export type ConfigRefusalCode =
   | 'secret_value'
   | 'invalid_pattern'
   | 'invalid_reference'
+  | 'environment_name'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

@@ -1,0 +1,162 @@
+// What the reports of one test command mean (`docs/design/test-commands.md`, "Green, red and
+// blocked"). The runner writes an index of the reports it copied; the adapter and the answer of
+// the CLI judge it here in the same way. A run is green only when every expected report is there,
+// each one is readable, no case failed and at least one passed.
+import { createHash } from 'node:crypto';
+import type { ReportPlace } from '@temrax/schema/config';
+import type { ReportCase, ReportReader } from './formats/types.ts';
+import { UnreadableReport } from './formats/types.ts';
+import { moduleOf } from './patterns.ts';
+
+export interface ExpectedReports {
+  readonly files: string;
+  readonly optional: boolean;
+  /** The folders that must have a report here. */
+  readonly modules: readonly string[];
+}
+
+export interface CopiedReport {
+  /** Relative to the command's folder, or below `{reports}/`. */
+  readonly path: string;
+  readonly size: number;
+  readonly sha256: string;
+}
+
+/** The one report of a command's step. */
+export interface ReportIndex {
+  readonly schemaVersion: 1;
+  readonly kind: 'command-reports';
+  readonly command: string;
+  /** Why the command did not start; `null` when it did. */
+  readonly refusal: string | null;
+  /** Files that lie at an expected place and could not be copied. */
+  readonly problems: readonly string[];
+  readonly exit: number | null;
+  /** The runner, its parent and the command itself, with the time the command ran. */
+  readonly process: {
+    readonly runner: number;
+    readonly parent: number;
+    readonly command: number | null;
+    readonly startedAt: number;
+    readonly endedAt: number;
+  };
+  readonly expected: 'stdout' | readonly ExpectedReports[];
+  readonly reports: readonly CopiedReport[];
+}
+
+export interface Judgement {
+  readonly passed: number;
+  readonly failed: readonly string[];
+  readonly skipped: number;
+  readonly flaky: readonly string[];
+  /** Why the reports prove nothing; empty when they are complete and readable. */
+  readonly problems: readonly string[];
+}
+
+export const STDOUT_REPORT = '(standard output)';
+
+export const reportFolder = (name: string) => `.temrax/reports/${name}`;
+export const indexPath = (name: string) => `${reportFolder(name)}.json`;
+export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0;
+const isList = <T>(value: unknown, entry: (item: unknown) => item is T): value is T[] =>
+  Array.isArray(value) && value.every(entry);
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+
+/** Reads an index; `null` for anything the runner of `command` does not write. */
+export function readIndex(bytes: Uint8Array, command: string): ReportIndex | null {
+  let value: Record<string, unknown>;
+  try {
+    value = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  } catch {
+    return null;
+  }
+  const ran = record(value.process);
+  const valid =
+    value.schemaVersion === 1 &&
+    value.kind === 'command-reports' &&
+    value.command === command &&
+    (value.refusal === null || isText(value.refusal)) &&
+    isList(value.problems, isText) &&
+    (value.exit === null || isCount(value.exit)) &&
+    [ran.runner, ran.parent, ran.startedAt, ran.endedAt].every(isCount) &&
+    (ran.command === null || isCount(ran.command)) &&
+    (value.expected === 'stdout' ||
+      isList(value.expected, (item): item is ExpectedReports => {
+        const { files, optional, modules } = record(item);
+        return isText(files) && typeof optional === 'boolean' && isList(modules, isText);
+      })) &&
+    isList(value.reports, (item): item is CopiedReport => {
+      const { path, size, sha256 } = record(item);
+      return isText(path) && isCount(size) && isText(sha256);
+    });
+  return valid ? (value as unknown as ReportIndex) : null;
+}
+
+/** What `place` expects; `modules` are the folders its patterns name in the tree. */
+export function expectedReports(place: ReportPlace, modules: readonly string[]): ExpectedReports {
+  return { files: place.files, optional: place.optional ?? false, modules };
+}
+
+/** Judges the reports of one command; `read` gives the bytes of the copy with that number. */
+export function judgeReports(
+  index: ReportIndex,
+  reader: ReportReader,
+  read: (index: number) => Uint8Array | null,
+): Judgement {
+  if (index.refusal !== null)
+    return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
+  const problems = [...index.problems];
+  const cases: ReportCase[] = [];
+  const counts = index.reports.map(({ path, size, sha256 }, number) => {
+    const bytes = read(number);
+    if (
+      bytes === null ||
+      bytes.length !== size ||
+      createHash('sha256').update(bytes).digest('hex') !== sha256
+    ) {
+      problems.push(`The copy of the report "${path}" changed after the command.`);
+      return 0;
+    }
+    try {
+      const own = reader(bytes);
+      cases.push(...own);
+      return own.length;
+    } catch (error) {
+      if (!(error instanceof UnreadableReport)) throw error;
+      problems.push(`The report "${path}" is unreadable: ${error.message}.`);
+      return 0;
+    }
+  });
+  if (index.expected === 'stdout') {
+    if (index.reports.length === 0) problems.push('The command wrote no report.');
+  } else
+    for (const { files, optional, modules } of index.expected) {
+      const places = index.reports.map(({ path }) => moduleOf(files, path));
+      if (!optional && places.every((place) => place === null))
+        problems.push(`No report at "${files}".`);
+      for (const module of modules)
+        if (!places.some((place, number) => place === module && counts[number]! > 0))
+          problems.push(
+            `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`,
+          );
+    }
+  const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);
+  const passed = cases.filter((entry) => entry.outcome === 'passed').length;
+  const skipped = cases.length - failed.length - passed;
+  if (failed.length === 0 && passed === 0 && problems.length === 0)
+    problems.push(
+      skipped === 0 ? 'The reports name no test.' : `No test ran: ${skipped} skipped, 0 passed.`,
+    );
+  return {
+    passed,
+    failed,
+    skipped,
+    flaky: cases.filter((entry) => entry.flaky && entry.outcome === 'passed').map(({ id }) => id),
+    problems,
+  };
+}

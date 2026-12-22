@@ -1,4 +1,5 @@
-// The stack adapter process: `node <this file> <adapter> [--checks=<kinds>]` in the bound tree's
+// The stack adapter process: `node <this file> <adapter> [--checks=<kinds>]`, or
+// `node <this file> command --commands=<name>:<format>,...` in the bound tree's
 // checkout. It reads one request from stdin, answers on stdout and exits 0; an argument vector
 // outside that fixed form (an adapter it does not install, kinds it does not know, unsorted or
 // repeated, or kinds for an adapter without build and static parts) exits 2 without an answer.
@@ -18,6 +19,7 @@ if (import.meta.main) {
         request,
         started.checks,
         process.env['TEMRAX_ADAPTER_REPORTS'],
+        started.commands,
       ),
     );
   }

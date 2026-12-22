@@ -4,7 +4,8 @@
 // configuration text or a candidate: a fixed argument vector naming the program beside this file,
 // the adapter and, when the trusted configuration requires check kinds (`evidence.stack.checks` of
 // the base, claim 11), one argument naming them; one request on stdin, one response on stdout,
-// through the supervisor.
+// through the supervisor. The adapter `command` gets the names and report formats of the base's
+// test commands the same way, never a command line.
 import { lstatSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,9 +26,13 @@ import {
 } from '@temrax/stack-node';
 import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
+import { commandStack, type AdapterCommand } from './commands/adapter.ts';
+import { reportReader } from './commands/formats/index.ts';
 
-export const installedStacks = ['node', 'python'] as const;
+export const installedStacks = ['node', 'python', 'command'] as const;
 export type InstalledStack = (typeof installedStacks)[number];
+/** The adapters that read a project of one language and bring their own runners. */
+export type LanguageStack = Exclude<InstalledStack, 'command'>;
 
 export function isInstalledStack(name: unknown): name is InstalledStack {
   return typeof name === 'string' && (installedStacks as readonly string[]).includes(name);
@@ -71,7 +76,7 @@ export function composeStack(
   reportRoot?: string,
 ): PythonStack;
 export function composeStack(
-  name: InstalledStack,
+  name: LanguageStack,
   root: string,
   checks: readonly CheckKind[] = [],
   reportRoot?: string,
@@ -102,12 +107,16 @@ export function serveStack(
   text: string,
   checks: readonly CheckKind[] = [],
   reportRoot?: string,
+  commands: readonly AdapterCommand[] = [],
 ): string {
   switch (name) {
     case 'node':
       return serveStackRequest(text, composeStack(name, root, checks, reportRoot));
     case 'python':
       return servePythonRequest(text, composeStack(name, root, checks, reportRoot));
+    case 'command':
+      // The same exchange as for Python; only the answers differ.
+      return servePythonRequest(text, commandStack(commands, reportRoot));
   }
 }
 
@@ -124,16 +133,45 @@ export function checksArgument(checks: readonly CheckKind[]): string | null {
   return checksPrefix + [...checks].sort().join(',');
 }
 
+const commandsPrefix = '--commands=';
+const commandEntry = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z][a-z0-9_-]{0,63})$/u;
+
+/** The argument that names the test commands of the base with their report formats. */
+export function commandsArgument(commands: readonly AdapterCommand[]): string {
+  const argument =
+    commandsPrefix + commands.map(({ name, format }) => `${name}:${format}`).join(',');
+  if (readCommands(argument) === null) throw new Error('invalid test commands');
+  return argument;
+}
+
+function readCommands(argument: string | undefined): readonly AdapterCommand[] | null {
+  if (!argument?.startsWith(commandsPrefix)) return null;
+  const commands: AdapterCommand[] = [];
+  for (const entry of argument.slice(commandsPrefix.length).split(',')) {
+    const [, name, format] = commandEntry.exec(entry) ?? [];
+    if (name === undefined || format === undefined || reportReader(format) === null) return null;
+    if (commands.some((command) => command.name === name)) return null;
+    commands.push({ name, format });
+  }
+  return commands;
+}
+
 /**
  * The adapter and the required check kinds an adapter program was started with, or `null` for any
- * argument vector outside the fixed form: `<adapter>`, or `node` and one `--checks=` argument
- * exactly as `checksArgument` writes it.
+ * argument vector outside the fixed form: `<adapter>`, `node` and one `--checks=` argument exactly
+ * as `checksArgument` writes it, or `command` and its one `--commands=` argument.
  */
-export function readAdapterArguments(
-  args: readonly string[],
-): { readonly adapter: InstalledStack; readonly checks: readonly CheckKind[] } | null {
+export function readAdapterArguments(args: readonly string[]): {
+  readonly adapter: InstalledStack;
+  readonly checks: readonly CheckKind[];
+  readonly commands?: readonly AdapterCommand[];
+} | null {
   const [name, extra, ...rest] = args;
   if (!isInstalledStack(name) || rest.length > 0) return null;
+  if (name === 'command') {
+    const commands = readCommands(extra);
+    return commands === null ? null : { adapter: name, checks: [], commands };
+  }
   if (extra === undefined) return { adapter: name, checks: [] };
   if (name !== 'node' || !extra.startsWith(checksPrefix)) return null;
   const checks = extra.slice(checksPrefix.length).split(',');
@@ -164,6 +202,8 @@ export interface StackTransportOptions {
    * configuration, claim 11); none by default. Never a value from the candidate or a request.
    */
   readonly checks?: readonly CheckKind[];
+  /** The test commands of the base's configuration; only for the adapter `command`. */
+  readonly commands?: readonly AdapterCommand[];
   /** Absolute path of the bound tree's checkout, the adapter's working folder. */
   readonly cwd: string;
   readonly reportRoot?: string;
@@ -177,7 +217,10 @@ export interface StackTransportOptions {
  * its standard output only after a confirmed end with exit code 0; anything else throws.
  */
 export function supervisedStackTransport(options: StackTransportOptions): StackTransport {
-  const required = checksArgument(options.checks ?? []);
+  const required =
+    options.adapter === 'command'
+      ? commandsArgument(options.commands ?? [])
+      : checksArgument(options.checks ?? []);
   const args = [stackAdapterProgram(), options.adapter, ...(required === null ? [] : [required])];
   return {
     async exchange(request: string): Promise<string> {

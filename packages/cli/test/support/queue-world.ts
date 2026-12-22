@@ -17,7 +17,14 @@ export const adapter: Execution = async ({ executable, args, cwd, input, env }) 
     aborted: false,
     expired: false,
     code: 0,
-    stdout: serveStack(started.adapter, cwd, input, started.checks, env['TEMRAX_ADAPTER_REPORTS']),
+    stdout: serveStack(
+      started.adapter,
+      cwd,
+      input,
+      started.checks,
+      env['TEMRAX_ADAPTER_REPORTS'],
+      started.commands,
+    ),
     stderr: '',
   };
 };

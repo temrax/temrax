@@ -73,6 +73,9 @@ import {
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { verifyEnforcing } from './enforcing.ts';
+import { watchCommands } from './commands/answer.ts';
+import { commandProfile } from './commands/profile.ts';
+import { commandsOf } from './commands/settings.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -97,6 +100,7 @@ import { verifyQueueRun } from './verify-queue-run.ts';
 import {
   boundLaunchers,
   type BoundLaunchers,
+  checkedBase,
   countInventory,
   obligationsOf,
   planCandidate,
@@ -758,15 +762,23 @@ async function aggregateCi(
       const approval = request.approval!;
       const environment = stepEnvironment(host.platform, host.environment);
       if (!environment || !(await isWorkingTreeClean(candidate, tip))) return null;
-      const profile = { environment, tools: request.tools };
-      const profileDigest = environmentProfileDigest(environment, request.tools);
       const state = placesOf(host.home).state;
       const places = verifyPlaces(state);
       createPrivateFolder(state, host.platform, host.environment);
       for (const folder of [places.evidence, places.jobs, places.results])
         mkdirSync(folder, { recursive: true });
       const contract = request.contract;
+      const { configuration, profile, profileDigest } = await profileOf(
+        host,
+        request,
+        {
+          profile: { environment, tools: request.tools },
+          profileDigest: environmentProfileDigest(environment, request.tools),
+        },
+        places,
+      );
       const planned = await planCandidate({
+        configuration,
         reportRoot: reports.open(places.root),
         host,
         candidate,
@@ -825,7 +837,7 @@ async function aggregateCi(
               runId,
               await layoutOf(planned),
               journal,
-              boundLaunchers(candidate.repository, plan, request.tools),
+              boundLaunchers(candidate.repository, plan, profile.tools),
             ),
           };
           const verification = await verifyWithSlots(input);
@@ -918,6 +930,38 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
   }
 }
 
+/**
+ * The base's configuration and the profile of the run. The test commands of the base add their
+ * tools and environment names to it; every other project keeps the profile it was given.
+ */
+async function profileOf(
+  host: Host,
+  request: VerifyRequest,
+  given: { readonly profile: Profile; readonly profileDigest: string },
+  places: VerifyPlaces,
+): Promise<{
+  readonly configuration: Awaited<ReturnType<typeof checkedBase>>;
+  readonly profile: Profile;
+  readonly profileDigest: string;
+}> {
+  const candidate = { repository: request.repository, git: request.git };
+  const configuration = await checkedBase(candidate, request.base);
+  if (commandsOf(configuration.settings.stack).length === 0) return { configuration, ...given };
+  const profile = await commandProfile({
+    host,
+    candidate,
+    configuration,
+    base: request.base,
+    tools: given.profile.tools,
+    state: places.root,
+  });
+  return {
+    configuration,
+    profile,
+    profileDigest: environmentProfileDigest(profile.environment, profile.tools),
+  };
+}
+
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
@@ -926,6 +970,7 @@ export async function verifyMerge(
   contract: ContractHead,
   python?: string,
   onOriginal?: (digest: string) => void,
+  onLine?: (line: string) => void,
 ): Promise<Verification | null> {
   const options = parseOptions(
     [
@@ -942,7 +987,7 @@ export async function verifyMerge(
   const request = verifyRequest(host, 'run', options, await verifyEnforcing(options));
   let answer: Verification | null = null;
   await verifyOperation(
-    { ...host, write: () => undefined },
+    { ...host, write: (line) => onLine?.(line) },
     { ...request, contract, fullSelection: true },
     null,
     (verification) => {
@@ -971,7 +1016,7 @@ async function verifyOperation(
       'environment_ambiguous',
       'a variable of the step environment is given twice',
     );
-  const profile: Profile = { environment, tools: request.tools };
+  let profile: Profile = { environment, tools: request.tools };
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
   using reports = verificationReports();
@@ -1010,7 +1055,10 @@ async function verifyOperation(
       places.jobs,
     ])
       mkdirSync(folder, { recursive: true });
+    const own = await profileOf(host, request, { profile, profileDigest }, places);
+    ({ profile, profileDigest } = own);
     planned = await planCandidate({
+      configuration: own.configuration,
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
       reportRoot: reports.open(places.root),
       host,
@@ -1111,7 +1159,7 @@ async function verifyOperation(
           runId,
           layout,
           journal,
-          boundLaunchers(candidate.repository, planned.basePlan, request.tools),
+          boundLaunchers(candidate.repository, planned.basePlan, profile.tools),
         ),
       );
       if (digest) {
@@ -1204,7 +1252,7 @@ async function verifyOperation(
     mkdirSync(journal!, { recursive: true });
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
-    bound = boundLaunchers(candidate.repository, planned.basePlan, request.tools);
+    bound = boundLaunchers(candidate.repository, planned.basePlan, profile.tools);
     const check: FailureCheck | null =
       request.known === null && request.refresh === null
         ? null
@@ -1243,6 +1291,11 @@ async function verifyOperation(
         bound,
       ),
     };
+    using commands = watchCommands(
+      planned.reportRoot!,
+      commandsOf(planned.configuration.settings.stack),
+      (line) => host.output('stderr', Buffer.from(`${line}\n`)),
+    );
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
@@ -1271,6 +1324,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
+        ...commands.answer(),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
@@ -1298,7 +1352,7 @@ async function verifyOperation(
 
 function verificationWork(
   host: Host,
-  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'tools' | 'fullSelection'>,
+  request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'fullSelection'>,
   planned: PlannedChange,
   profile: Profile,
   profileDigest: string,
@@ -1334,7 +1388,7 @@ function verificationWork(
       adapter: planned.adapter,
       reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
       slots: openSlots({ stateRoot, settings }),
-      tools: request.tools,
+      tools: profile.tools,
       launchers: bound.launchers,
       environment: profile.environment,
       store: localEvidenceStore(places.evidence),

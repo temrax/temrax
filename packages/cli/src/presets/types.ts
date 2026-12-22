@@ -1,0 +1,35 @@
+// What a preset knows about one technology (`docs/design/test-commands.md`, "Setup"). A preset
+// module exports `title`, `markers` and `commands`. It reads tracked files and starts nothing.
+import type { TestCommandConfig } from '@temrax/schema/config';
+
+/** One project folder. Every path is relative to it. */
+export interface PresetProject {
+  /** The tracked files below the folder, sorted. */
+  readonly paths: readonly string[];
+  /** The text of a tracked file, or `null` when it cannot be read. */
+  readonly read: (path: string) => string | null;
+}
+
+/** A command relative to the project folder; `init` adds `cwd` and the folder of `wrapper`. */
+export type PresetCommand = Omit<TestCommandConfig, 'cwd'>;
+
+/** The commands and the environment names they need, or a text that says why there are none. */
+export type PresetAnswer =
+  | {
+      /** Empty when the folder has nothing to test. */
+      readonly commands: readonly PresetCommand[];
+      readonly environment: readonly string[];
+    }
+  | string;
+
+export interface Preset {
+  /** The technology as a person calls it. */
+  readonly title: string;
+  /** File names that identify a project folder; `*` stands for part of a name. */
+  readonly markers: readonly string[];
+  readonly commands: (project: PresetProject) => PresetAnswer;
+}
+
+/** The answer of a technology whose preset is not written yet, with an example to complete. */
+export const noPreset = (command: string, reports: string) => (): PresetAnswer =>
+  `Temrax has no preset for it yet. Name its test command, for example --test-command "${command}" --test-reports "${reports}".`;

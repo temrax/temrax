@@ -392,6 +392,17 @@ test('a report that is not its listing, a retried pass or an empty run is no res
       },
     ],
     [
+      'a pass in a second try',
+      'unreadable_report',
+      {
+        report: Buffer.from(
+          passingA.toString().replace('</testcase>', '<flakyFailure/></testcase>'),
+        ),
+        outputs: [aResults],
+        listing: aListed,
+      },
+    ],
+    [
       'a case outside a file suite',
       'unreadable_report',
       {

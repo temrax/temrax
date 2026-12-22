@@ -10,6 +10,7 @@ import { run } from '../src/cli.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { runnersCheck } from '../src/doctor-verify.ts';
 import { EXIT } from '../src/outcome.ts';
+import { command, configuration } from './support/test-command.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
 
 const passing = "import test from 'node:test';\ntest('adds', () => {});\n";
@@ -358,4 +359,25 @@ test('check kinds the configured adapter cannot run are refused, never dropped',
       ['verify.reuse', 'not_run', 'no_grant'],
     ],
   );
+});
+
+test('doctor checks a project with its own test commands', async (t) => {
+  const usable = configuration([command()]);
+  const unknown = configuration([command({ format: 'other' })]);
+  const none = { schemaVersion: 10, evidence: { stack: { adapter: 'command' } } };
+  const row = async (config: unknown) => {
+    const world = makeWorld(t, { config, candidateFiles: { 'notes.txt': 'invented' } });
+    const exit = await run(doctor(world), world.host);
+    return [exit, ...verifyChecks(world).map((entry) => entry.reason ?? entry.status)];
+  };
+  const refused = (reason: string) => [
+    EXIT.domainBlocked,
+    reason,
+    'configuration_refused',
+    'configuration_refused',
+    'no_grant',
+  ];
+  assert.deepEqual(await row(usable), [EXIT.passed, 'passed', 'passed', 'passed', 'no_grant']);
+  assert.deepEqual(await row(unknown), refused('format_unknown'));
+  assert.deepEqual(await row(none), refused('commands_unsupported'));
 });

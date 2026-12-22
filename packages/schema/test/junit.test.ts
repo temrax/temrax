@@ -371,6 +371,25 @@ const pairs: readonly (readonly [string, string, string, string])[] = [
   ],
   ['byte order mark', '﻿<testsuites/>', '<testsuites/>', 'invalid_xml'],
   ['empty input', '', '<testsuites/>', 'invalid_xml'],
+  // What only the reports of a project's own test command may hold.
+  [
+    'a pass in a second try',
+    wrap('<testcase name="a"><flakyFailure/></testcase>'),
+    wrap('<testcase name="a"/>'),
+    'invalid_report',
+  ],
+  [
+    'a failed second try',
+    wrap('<testcase name="a"><rerunFailure/></testcase>'),
+    wrap('<testcase name="a"/>'),
+    'invalid_report',
+  ],
+  [
+    'one suite as the root',
+    '<testsuite name="s"><testcase name="a"/></testsuite>',
+    wrap('<testsuite name="s"><testcase name="a"/></testsuite>'),
+    'invalid_report',
+  ],
 ];
 for (const [what, refused, permitted, code] of pairs)
   test(`refuses ${what} (${code}) and reads its twin`, () => {
