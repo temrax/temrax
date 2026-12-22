@@ -211,7 +211,8 @@ that was refused, such as a missing client. Without `router.maxBudgetUsd` no pai
 and the message names the field. The subscription needs none.
 With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
-blocked, so the cost and time of every run count at the change they were for.
+blocked or refused before its first call, so the cost and time of every run count at the change they
+were for.
 
 ## `temrax route`
 
