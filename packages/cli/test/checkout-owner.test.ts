@@ -19,7 +19,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { slotJobRoot } from '@temrax/slots';
-import { inspect, start } from '@temrax/supervisor/posix';
+import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import { placesOf } from '../src/places.ts';
@@ -283,7 +283,7 @@ test(
   'doctor names every folder with a job without a confirmed end',
   { skip: process.platform === 'win32' && 'inspection would run the recovery of the next start' },
   async (t) => {
-    const { host, lines, checkout, leave } = world(t);
+    const { host, home, lines, checkout, own, leave } = world(t);
     const checkOf = async () => {
       await run(['doctor'], host);
       const report = JSON.parse(lines.at(-1)!) as {
@@ -293,8 +293,28 @@ test(
       return { ...report, jobs: report.checks.find(({ id }) => id === 'jobs.verify')! };
     };
     assert.equal((await checkOf()).jobs.status, 'passed');
+    // A job at its work is no fault, and nobody is told to move its folder away.
+    await own(checkout('busy'), async (jobs) => {
+      const slot = join(jobs, 'adapter');
+      mkdirSync(slot, { recursive: true });
+      const job = { executable: process.execPath, cwd: home, timeoutMs: 60_000 };
+      const ticket = await start(slot, { ...job, args: ['-e', 'setTimeout(() => {}, 30000)'] });
+      const during = await checkOf();
+      assert.deepEqual([during.jobs.status, during.jobs.detail['jobDirectories']], ['passed', 1]);
+      assert.ok(!during.operatorSteps.some((step) => step.includes(jobs)));
+      for (cancel(ticket); inspect(ticket).state !== 'confirmed-end';) await delay(20);
+    });
+
     const left = [await leave(checkout('first')), await leave(checkout('second'))];
-    const directories = left.map((folder) => join(folder, 'adapter')).sort();
+    // The records of a step lie at its slot. Named is the folder that lets the checkout go.
+    const acquisition = 'b'.repeat(32);
+    const step = await own(checkout('third'), (jobs) => {
+      mkdirSync(join(jobs, `step-${acquisition}-default`), { recursive: true });
+      const slots = slotJobRoot(placesOf(home).state, 'default');
+      mkdirSync(join(slots, acquisition, 'generation-1'), { recursive: true });
+      return join(jobs, `step-${acquisition}-default`);
+    });
+    const directories = [...left.map((folder) => join(folder, 'adapter')), step].sort();
     const { jobs, operatorSteps } = await checkOf();
     assert.deepEqual([jobs.status, jobs.reason], ['blocked', 'end_unconfirmed']);
     assert.deepEqual((jobs.detail['jobDirectories'] as string[]).toSorted(), directories);
