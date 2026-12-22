@@ -1,0 +1,538 @@
+// Differential tests comparing `checkedPythonEnvironment` and `environmentProfileDigest`
+// against the independent specification oracle (`support/python-env-oracle.ts`), plus CLI
+// boundary checks for `temrax verify` with linked external Python environments.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { canonicalJson, environmentProfileDigest, type ToolCommand } from '@temrax/verify';
+import { run } from '../src/cli.ts';
+import { CliRefusal, EXIT } from '../src/outcome.ts';
+import { checkedPythonEnvironment } from '../src/python-env.ts';
+import {
+  oracleCheckPythonEnv,
+  oracleToolDigest,
+  type OraclePythonResult,
+} from './support/python-env-oracle.ts';
+import { verifyWorld } from './support/verify.ts';
+
+function makeTempDir(t: test.TestContext, prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function canCreateFileSymlinks(dir: string): boolean {
+  const target = join(dir, '.symlink-probe-target');
+  const link = join(dir, '.symlink-probe-link');
+  writeFileSync(target, 'probe\n');
+  try {
+    symlinkSync(target, link, 'file');
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  } finally {
+    rmSync(link, { force: true });
+    rmSync(target, { force: true });
+  }
+}
+
+function runChecked(
+  root: string,
+  program: string | undefined,
+  platform: NodeJS.Platform,
+): OraclePythonResult {
+  try {
+    const accepted = checkedPythonEnvironment(root, program, platform);
+    return { outcome: 'accepted', executable: accepted.executable, files: accepted.files };
+  } catch (error) {
+    assert.ok(error instanceof CliRefusal, `expected CliRefusal, got ${String(error)}`);
+    assert.equal(error.code, 'missing_python');
+    return { outcome: 'refused' };
+  }
+}
+
+function assertMatchesOracle(
+  label: string,
+  root: string,
+  program: string | undefined,
+  expectedOutcome: 'accepted' | 'refused',
+  expectedFiles?: readonly string[],
+): void {
+  const platform = process.platform;
+  const expected = oracleCheckPythonEnv(root, program, platform);
+  const actual = runChecked(root, program, platform);
+  assert.deepEqual(actual, expected, `${label}: production and oracle disagreed`);
+  assert.equal(actual.outcome, expectedOutcome, `${label}: unexpected outcome`);
+  if (expectedOutcome === 'accepted' && expectedFiles !== undefined) {
+    assert.equal(actual.outcome, 'accepted');
+    assert.equal(actual.executable, program, `${label}: executable path must be preserved`);
+    assert.deepEqual(actual.files, expectedFiles, `${label}: bound files mismatch`);
+  }
+}
+
+function oracleProfileDigest(
+  environment: Readonly<Record<string, string>>,
+  tools: ReadonlyMap<string, ToolCommand>,
+): string {
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const envEntries = Object.keys(environment)
+    .sort()
+    .map((key) => [key, sha(environment[key]!)]);
+  const toolEntries = [...tools.keys()]
+    .sort()
+    .map((name) => [name, oracleToolDigest(tools.get(name)!)]);
+  return sha(canonicalJson({ environment: envEntries, tools: toolEntries }));
+}
+
+test('checkedPythonEnvironment matches the independent oracle for regular files and pyvenv.cfg rules', (t) => {
+  const space = makeTempDir(t, 'temrax-pyenv-regular-');
+  const root = join(space, 'workspace', 'repo');
+  const ext = join(space, 'external');
+  const baseHome = join(ext, 'base-python');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(baseHome, { recursive: true });
+
+  // R1: missing, empty, relative program.
+  assertMatchesOracle('R1 undefined', root, undefined, 'refused');
+  assertMatchesOracle('R1 empty', root, '', 'refused');
+  assertMatchesOracle('R1 relative', root, 'bin/python', 'refused');
+
+  // R2: missing root or missing program.
+  const standalone = join(ext, 'standalone', 'python');
+  mkdirSync(join(ext, 'standalone'), { recursive: true });
+  writeFileSync(standalone, '#!/bin/sh\n', { mode: 0o700 });
+  assertMatchesOracle('R2 missing root', join(space, 'no-such-root'), standalone, 'refused');
+  assertMatchesOracle('R2 missing program', root, join(ext, 'no-such-python'), 'refused');
+
+  // R3: program is a directory.
+  assertMatchesOracle('R3 directory', root, ext, 'refused');
+
+  // R4: non-executable file on non-Windows.
+  if (process.platform !== 'win32') {
+    const nonExec = join(ext, 'non-exec', 'python');
+    mkdirSync(join(ext, 'non-exec'), { recursive: true });
+    writeFileSync(nonExec, '#!/bin/sh\n', { mode: 0o644 });
+    chmodSync(nonExec, 0o644);
+    assertMatchesOracle('R4 non-executable regular file', root, nonExec, 'refused');
+  }
+
+  // A1: regular executable outside root without pyvenv.cfg.
+  assertMatchesOracle('A1 regular without pyvenv.cfg', root, standalone, 'accepted', []);
+
+  // R5: regular executable inside root or in an ancestor directory holding root.
+  const inRoot = join(root, 'python');
+  writeFileSync(inRoot, '#!/bin/sh\n', { mode: 0o700 });
+  assertMatchesOracle('R5 inside root', root, inRoot, 'refused');
+  const inAncestor = join(space, 'workspace', 'python');
+  writeFileSync(inAncestor, '#!/bin/sh\n', { mode: 0o700 });
+  assertMatchesOracle('R5 in ancestor holding root', root, inAncestor, 'refused');
+
+  // A2: regular executable with valid pyvenv.cfg in dirname(dirname(program)) (with home).
+  const copiedVenv = join(ext, 'copied-venv');
+  const copiedBin = join(copiedVenv, 'bin');
+  mkdirSync(copiedBin, { recursive: true });
+  const copiedPython = join(copiedBin, 'python');
+  writeFileSync(copiedPython, 'python-copy', { mode: 0o700 });
+  const copiedCfg = join(copiedVenv, 'pyvenv.cfg');
+  writeFileSync(copiedCfg, `home = ${baseHome}\ninclude-system-site-packages = false\n`);
+  assertMatchesOracle('A2 regular with parent pyvenv.cfg', root, copiedPython, 'accepted', [
+    copiedCfg,
+  ]);
+
+  // A2: regular executable with pyvenv.cfg in dirname(program) without home (and uppercase HOME ignored).
+  const flatVenv = join(ext, 'flat-venv');
+  mkdirSync(flatVenv, { recursive: true });
+  const flatPython = join(flatVenv, 'python.exe');
+  writeFileSync(flatPython, 'venvlauncher', { mode: 0o700 });
+  const flatCfg = join(flatVenv, 'pyvenv.cfg');
+  writeFileSync(flatCfg, `HOME = ${root}\ninclude-system-site-packages = false\n`);
+  assertMatchesOracle('A2 regular with same-dir pyvenv.cfg no home', root, flatPython, 'accepted', [
+    flatCfg,
+  ]);
+
+  // P1: pyvenv.cfg at exact 64 KiB boundary accepted; 64 KiB + 1 refused.
+  const sizedVenv = join(ext, 'sized-venv');
+  mkdirSync(sizedVenv, { recursive: true });
+  const sizedPython = join(sizedVenv, 'python');
+  writeFileSync(sizedPython, 'bin', { mode: 0o700 });
+  const sizedCfg = join(sizedVenv, 'pyvenv.cfg');
+  const header = `home = ${baseHome}\n`;
+  writeFileSync(sizedCfg, header + 'a'.repeat(64 * 1024 - Buffer.byteLength(header)));
+  assertMatchesOracle('P1 exact 64 KiB pyvenv.cfg', root, sizedPython, 'accepted', [sizedCfg]);
+  writeFileSync(sizedCfg, header + 'a'.repeat(64 * 1024 - Buffer.byteLength(header) + 1));
+  assertMatchesOracle('P1 oversize pyvenv.cfg', root, sizedPython, 'refused');
+
+  // R6 / P1: pyvenv.cfg is invalid UTF-8 or a directory.
+  const badUtf8Venv = join(ext, 'bad-utf8');
+  mkdirSync(badUtf8Venv, { recursive: true });
+  const badUtf8Python = join(badUtf8Venv, 'python');
+  writeFileSync(badUtf8Python, 'bin', { mode: 0o700 });
+  writeFileSync(join(badUtf8Venv, 'pyvenv.cfg'), Buffer.from([0xff, 0xfe, 0x00]));
+  assertMatchesOracle('R6 invalid UTF-8 pyvenv.cfg', root, badUtf8Python, 'refused');
+
+  const dirCfgVenv = join(ext, 'dir-cfg');
+  mkdirSync(join(dirCfgVenv, 'pyvenv.cfg'), { recursive: true });
+  const dirCfgPython = join(dirCfgVenv, 'python');
+  writeFileSync(dirCfgPython, 'bin', { mode: 0o700 });
+  assertMatchesOracle('R6 directory pyvenv.cfg', root, dirCfgPython, 'refused');
+
+  // R6 / P2: pyvenv.cfg in ancestor directory holding root.
+  const ancestorBin = join(space, 'workspace', 'tool-bin');
+  mkdirSync(ancestorBin, { recursive: true });
+  const ancestorPython = join(ancestorBin, 'python');
+  writeFileSync(ancestorPython, 'bin', { mode: 0o700 });
+  writeFileSync(join(space, 'workspace', 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('P2 pyvenv.cfg in ancestor holding root', root, ancestorPython, 'refused');
+  rmSync(join(space, 'workspace', 'pyvenv.cfg'));
+
+  // R6 / P3: bad home entries (duplicate, empty, relative, missing, file, root, inside root, ancestor).
+  const homeCases: readonly [string, string][] = [
+    ['duplicate home', `home = ${baseHome}\nhome = ${baseHome}\n`],
+    ['empty home', 'home =   \n'],
+    ['relative home', 'home = relative/python\n'],
+    ['missing home', `home = ${join(ext, 'does-not-exist')}\n`],
+    ['file home', `home = ${standalone}\n`],
+    ['home equals root', `home = ${root}\n`],
+    ['home inside root', `home = ${join(root, 'sub')}\n`],
+    ['home ancestor of root', `home = ${join(space, 'workspace')}\n`],
+  ];
+  mkdirSync(join(root, 'sub'), { recursive: true });
+  for (const [label, content] of homeCases) {
+    const venv = join(ext, 'home-' + label.replaceAll(' ', '-'));
+    mkdirSync(venv, { recursive: true });
+    const py = join(venv, 'python');
+    writeFileSync(py, 'bin', { mode: 0o700 });
+    writeFileSync(join(venv, 'pyvenv.cfg'), content);
+    assertMatchesOracle(`P3 ${label}`, root, py, 'refused');
+  }
+});
+
+test('checkedPythonEnvironment matches the independent oracle for symlinked virtual environments', (t) => {
+  const space = makeTempDir(t, 'temrax-pyenv-symlink-');
+  if (!canCreateFileSymlinks(space)) {
+    t.skip('host does not allow creating file symlinks');
+    return;
+  }
+  const root = join(space, 'workspace', 'repo');
+  const ext = join(space, 'external');
+  const baseHome = join(ext, 'python-base');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(baseHome, { recursive: true });
+  const baseBin = join(baseHome, 'python3.12');
+  writeFileSync(baseBin, 'real-python-binary', { mode: 0o700 });
+
+  // A3: single-hop symlink with valid pyvenv.cfg and home.
+  const singleVenv = join(ext, 'single-venv');
+  mkdirSync(join(singleVenv, 'bin'), { recursive: true });
+  const singleLink = join(singleVenv, 'bin', 'python');
+  const singleCfg = join(singleVenv, 'pyvenv.cfg');
+  symlinkSync(baseBin, singleLink, 'file');
+  writeFileSync(singleCfg, `home = ${baseHome}\n`);
+  assertMatchesOracle('A3 single-hop symlink venv', root, singleLink, 'accepted', [singleCfg]);
+
+  // A3: multi-hop symlink chain (bin/python -> python3 -> baseBin).
+  const multiVenv = join(ext, 'multi-venv');
+  mkdirSync(join(multiVenv, 'bin'), { recursive: true });
+  const midLink = join(multiVenv, 'bin', 'python3');
+  const multiLink = join(multiVenv, 'bin', 'python');
+  const multiCfg = join(multiVenv, 'pyvenv.cfg');
+  symlinkSync(baseBin, midLink, 'file');
+  symlinkSync(midLink, multiLink, 'file');
+  writeFileSync(multiCfg, `home = ${baseHome}\n`);
+  assertMatchesOracle('A3 multi-hop symlink chain', root, multiLink, 'accepted', [multiCfg]);
+
+  // A3: pyvenv.cfg directly in dirname(program) and symlinked home directory outside root.
+  const homeAlias = join(ext, 'home-alias');
+  symlinkSync(baseHome, homeAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  const flatSymVenv = join(ext, 'flat-sym-venv');
+  mkdirSync(flatSymVenv, { recursive: true });
+  const flatSymLink = join(flatSymVenv, 'python');
+  const flatSymCfg = join(flatSymVenv, 'pyvenv.cfg');
+  symlinkSync(baseBin, flatSymLink, 'file');
+  writeFileSync(flatSymCfg, `home = ${homeAlias}\n`);
+  assertMatchesOracle('A3 same-dir cfg and symlinked home', root, flatSymLink, 'accepted', [
+    flatSymCfg,
+  ]);
+
+  // R7: dangling symlink and symlink loop.
+  const danglingVenv = join(ext, 'dangling-venv');
+  mkdirSync(join(danglingVenv, 'bin'), { recursive: true });
+  const danglingLink = join(danglingVenv, 'bin', 'python');
+  symlinkSync(join(ext, 'no-such-base'), danglingLink, 'file');
+  writeFileSync(join(danglingVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R7 dangling symlink', root, danglingLink, 'refused');
+
+  const loopVenv = join(ext, 'loop-venv');
+  mkdirSync(join(loopVenv, 'bin'), { recursive: true });
+  const loopA = join(loopVenv, 'bin', 'python');
+  const loopB = join(loopVenv, 'bin', 'python3');
+  symlinkSync(loopB, loopA, 'file');
+  symlinkSync(loopA, loopB, 'file');
+  writeFileSync(join(loopVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R7 symlink loop', root, loopA, 'refused');
+
+  // R8: symlink to directory.
+  const dirTargetVenv = join(ext, 'dir-target-venv');
+  mkdirSync(join(dirTargetVenv, 'bin'), { recursive: true });
+  const dirTargetLink = join(dirTargetVenv, 'bin', 'python');
+  symlinkSync(baseHome, dirTargetLink, process.platform === 'win32' ? 'junction' : 'dir');
+  writeFileSync(join(dirTargetVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R8 symlink to directory', root, dirTargetLink, 'refused');
+
+  // R9: symlink without pyvenv.cfg.
+  const bareLinkDir = join(ext, 'bare-link');
+  mkdirSync(bareLinkDir, { recursive: true });
+  const bareLink = join(bareLinkDir, 'python');
+  symlinkSync(baseBin, bareLink, 'file');
+  assertMatchesOracle('R9 symlink without pyvenv.cfg', root, bareLink, 'refused');
+
+  // R10: symlink inside checkout (.venv/bin/python -> external baseBin).
+  const inCheckoutVenv = join(root, '.venv');
+  mkdirSync(join(inCheckoutVenv, 'bin'), { recursive: true });
+  const inCheckoutLink = join(inCheckoutVenv, 'bin', 'python');
+  symlinkSync(baseBin, inCheckoutLink, 'file');
+  writeFileSync(join(inCheckoutVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R10 in-checkout .venv symlink', root, inCheckoutLink, 'refused');
+
+  // R11: external symlink targeting file inside checkout.
+  const evilTarget = join(root, 'evil-python');
+  writeFileSync(evilTarget, 'evil', { mode: 0o700 });
+  const escapeVenv = join(ext, 'escape-venv');
+  mkdirSync(join(escapeVenv, 'bin'), { recursive: true });
+  const escapeLink = join(escapeVenv, 'bin', 'python');
+  symlinkSync(evilTarget, escapeLink, 'file');
+  writeFileSync(join(escapeVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R11 external symlink into checkout', root, escapeLink, 'refused');
+
+  // R12: symlink in ancestor holding root.
+  const ancestorLink = join(space, 'workspace', 'python-link');
+  symlinkSync(baseBin, ancestorLink, 'file');
+  writeFileSync(join(space, 'workspace', 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R12 symlink in ancestor holding root', root, ancestorLink, 'refused');
+  rmSync(join(space, 'workspace', 'pyvenv.cfg'));
+
+  // P1: symlinked pyvenv.cfg (including shadowing a valid parent pyvenv.cfg).
+  const symCfgVenv = join(ext, 'sym-cfg-venv');
+  mkdirSync(join(symCfgVenv, 'bin'), { recursive: true });
+  const symCfgLink = join(symCfgVenv, 'bin', 'python');
+  symlinkSync(baseBin, symCfgLink, 'file');
+  writeFileSync(join(symCfgVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  symlinkSync(join(symCfgVenv, 'pyvenv.cfg'), join(symCfgVenv, 'bin', 'pyvenv.cfg'), 'file');
+  assertMatchesOracle('P1 symlinked pyvenv.cfg in bin shadows parent', root, symCfgLink, 'refused');
+
+  // P4: symlinked interpreter with pyvenv.cfg missing home.
+  const noHomeVenv = join(ext, 'no-home-venv');
+  mkdirSync(join(noHomeVenv, 'bin'), { recursive: true });
+  const noHomeLink = join(noHomeVenv, 'bin', 'python');
+  symlinkSync(baseBin, noHomeLink, 'file');
+  writeFileSync(join(noHomeVenv, 'pyvenv.cfg'), 'include-system-site-packages = false\n');
+  assertMatchesOracle('P4 symlink pyvenv.cfg without home', root, noHomeLink, 'refused');
+
+  // Defense in depth: external symlink hopping through an intermediate symlink inside checkout.
+  const bounceHop = join(root, 'hop');
+  symlinkSync(baseBin, bounceHop, 'file');
+  const bounceVenv = join(ext, 'bounce-venv');
+  mkdirSync(join(bounceVenv, 'bin'), { recursive: true });
+  const bounceLink = join(bounceVenv, 'bin', 'python');
+  symlinkSync(bounceHop, bounceLink, 'file');
+  writeFileSync(join(bounceVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assert.throws(() => checkedPythonEnvironment(root, bounceLink, process.platform), {
+    code: 'missing_python',
+  });
+});
+
+test('environmentProfileDigest matches the independent oracle across D1-D5', (t) => {
+  const dir = makeTempDir(t, 'temrax-pyenv-digest-');
+  const env = { PATH: '/usr/bin', LANG: 'C' };
+  const binA = join(dir, 'python-a');
+  const binB = join(dir, 'python-b');
+  const argFile = join(dir, 'arg.js');
+  const cfgA = join(dir, 'pyvenv-a.cfg');
+  const cfgB = join(dir, 'pyvenv-b.cfg');
+  writeFileSync(binA, 'binary-a\n');
+  writeFileSync(binB, 'binary-b\n');
+  writeFileSync(argFile, 'console.log(1);\n');
+  writeFileSync(cfgA, 'home = /usr/bin\n');
+  writeFileSync(cfgB, 'home = /opt/python\n');
+
+  const checkEqual = (label: string, tool: ToolCommand) => {
+    const tools = new Map([['python', tool]]);
+    assert.equal(
+      environmentProfileDigest(env, tools),
+      oracleProfileDigest(env, tools),
+      `${label}: profile digest mismatch`,
+    );
+    return environmentProfileDigest(env, tools);
+  };
+
+  // D1: regular file with omitted vs empty files produces identical digest.
+  const d1Omitted = checkEqual('D1 omitted files', { executable: binA, args: [argFile, '--flag'] });
+  const d1Empty = checkEqual('D1 empty files', {
+    executable: binA,
+    args: [argFile, '--flag'],
+    files: [],
+  });
+  assert.equal(d1Omitted, d1Empty);
+
+  // D4: extra files sorted, deduplicated, and overlapping arg file deduplicated.
+  const d4One = checkEqual('D4 unsorted + duplicate + arg overlap', {
+    executable: binA,
+    args: [argFile],
+    files: [cfgB, cfgA, cfgA, argFile],
+  });
+  const d4Two = checkEqual('D4 sorted unique', {
+    executable: binA,
+    args: [argFile],
+    files: [cfgA, cfgB],
+  });
+  assert.equal(d4One, d4Two);
+  assert.notEqual(d4One, d1Omitted);
+
+  // D3 & D4 refusals: directory executable, relative/directory tool.files throw TypeError.
+  for (const invalid of [
+    { executable: dir, args: [] },
+    { executable: binA, args: [], files: ['relative/pyvenv.cfg'] },
+    { executable: binA, args: [], files: [dir] },
+  ] satisfies ToolCommand[]) {
+    const tools = new Map([['python', invalid]]);
+    assert.throws(() => environmentProfileDigest(env, tools), TypeError);
+    assert.throws(() => oracleToolDigest(invalid), TypeError);
+  }
+
+  // D5.5: modifying or deleting a file in tool.files changes digest or throws.
+  const beforeEdit = checkEqual('D5.5 before edit', { executable: binA, args: [], files: [cfgA] });
+  writeFileSync(cfgA, 'home = /opt/changed\n');
+  const afterEdit = checkEqual('D5.5 after edit', { executable: binA, args: [], files: [cfgA] });
+  assert.notEqual(afterEdit, beforeEdit);
+
+  if (!canCreateFileSymlinks(dir)) return;
+
+  // D2 & D5.1-D5.5 with symlinks and chains.
+  const mid = join(dir, 'mid-link');
+  const head = join(dir, 'head-link');
+  symlinkSync(binA, mid, 'file');
+  symlinkSync(mid, head, 'file');
+
+  const d2Initial = checkEqual('D2 multi-hop symlink', {
+    executable: head,
+    args: [],
+    files: [cfgA],
+  });
+
+  // D5.2: retarget intermediate link.
+  rmSync(mid);
+  symlinkSync(binB, mid, 'file');
+  const d5Intermediate = checkEqual('D5.2 intermediate retarget', {
+    executable: head,
+    args: [],
+    files: [cfgA],
+  });
+  assert.notEqual(d5Intermediate, d2Initial);
+
+  // D5.3: modify target binary bytes.
+  writeFileSync(binB, 'binary-b-modified\n');
+  const d5TargetEdit = checkEqual('D5.3 target binary edit', {
+    executable: head,
+    args: [],
+    files: [cfgA],
+  });
+  assert.notEqual(d5TargetEdit, d5Intermediate);
+
+  // D5.1: retarget head symlink directly.
+  rmSync(head);
+  symlinkSync(binB, head, 'file');
+  const d5HeadRetarget = checkEqual('D5.1 head retarget', {
+    executable: head,
+    args: [],
+    files: [cfgA],
+  });
+  assert.notEqual(d5HeadRetarget, d5TargetEdit);
+
+  // D5.4: replace symlink with regular file carrying identical bytes.
+  rmSync(head);
+  writeFileSync(head, 'binary-b-modified\n');
+  const d5ReplacedRegular = checkEqual('D5.4 replaced with regular file', {
+    executable: head,
+    args: [],
+    files: [cfgA],
+  });
+  assert.notEqual(d5ReplacedRegular, d5HeadRetarget);
+
+  // D3 & D5.5: dangling executable symlink, symlink-to-dir executable, and symlink in tool.files throw TypeError.
+  const dangling = join(dir, 'dangling');
+  symlinkSync(join(dir, 'missing-target'), dangling, 'file');
+  const dirLink = join(dir, 'dir-link');
+  symlinkSync(dir, dirLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const cfgLink = join(dir, 'pyvenv-link.cfg');
+  symlinkSync(cfgA, cfgLink, 'file');
+  for (const invalid of [
+    { executable: dangling, args: [] },
+    { executable: dirLink, args: [] },
+    { executable: binA, args: [], files: [cfgLink] },
+  ] satisfies ToolCommand[]) {
+    const tools = new Map([['python', invalid]]);
+    assert.throws(() => environmentProfileDigest(env, tools), TypeError);
+    assert.throws(() => oracleToolDigest(invalid), TypeError);
+  }
+});
+
+test('verify plan enforces checkedPythonEnvironment on --python and binds pyvenv.cfg into scaffold', async (t) => {
+  const world = verifyWorld(t);
+  if (!canCreateFileSymlinks(world.root)) {
+    t.skip('host does not allow creating file symlinks');
+    return;
+  }
+  const baseHome = join(world.root, 'ext-base');
+  mkdirSync(baseHome, { recursive: true });
+  const baseBin = join(baseHome, 'python3');
+  writeFileSync(baseBin, 'python-binary', { mode: 0o700 });
+
+  // E1 refusal: symlink inside checkout is refused as invalid_option before planning.
+  const localVenv = join(world.repository, '.venv');
+  mkdirSync(join(localVenv, 'bin'), { recursive: true });
+  const localLink = join(localVenv, 'bin', 'python');
+  symlinkSync(baseBin, localLink, 'file');
+  writeFileSync(join(localVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assert.equal(
+    await run(['verify', 'plan', ...world.shared(), '--python', localLink], world.host),
+    EXIT.refused,
+  );
+  assert.equal(world.line().refusal, 'invalid_option');
+  rmSync(localVenv, { recursive: true, force: true });
+
+  // E1 refusal: external bare symlink without pyvenv.cfg is refused.
+  const bareLink = join(world.root, 'bare-python');
+  symlinkSync(baseBin, bareLink, 'file');
+  assert.equal(
+    await run(['verify', 'plan', ...world.shared(), '--python', bareLink], world.host),
+    EXIT.refused,
+  );
+  assert.equal(world.line().refusal, 'invalid_option');
+
+  // E1 valid counterpart: linked external PEP 405 venv plans, and editing pyvenv.cfg changes scaffold.
+  const extVenv = join(world.root, 'ext-venv');
+  mkdirSync(join(extVenv, 'bin'), { recursive: true });
+  const extLink = join(extVenv, 'bin', 'python');
+  const extCfg = join(extVenv, 'pyvenv.cfg');
+  symlinkSync(baseBin, extLink, 'file');
+  writeFileSync(extCfg, `home = ${baseHome}\n`);
+  assert.equal(
+    await run(['verify', 'plan', ...world.shared(), '--python', extLink], world.host),
+    EXIT.passed,
+    world.lines.at(-1),
+  );
+  const firstScaffold = world.line().scaffold;
+  assert.match(firstScaffold, /^[0-9a-f]{64}$/u);
+
+  writeFileSync(extCfg, `home = ${baseHome}\ninclude-system-site-packages = true\n`);
+  assert.equal(
+    await run(['verify', 'plan', ...world.shared(), '--python', extLink], world.host),
+    EXIT.passed,
+    world.lines.at(-1),
+  );
+  assert.notEqual(world.line().scaffold, firstScaffold);
+});
