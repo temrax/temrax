@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { parseResult } from '@temrax/schema';
@@ -142,10 +149,11 @@ const args = (world: World) => [
 ];
 const second = { ...yes, position: '2' };
 const at = (world: World, job: string, file: string) =>
-  readFileSync(join(placesOf(world.home).state, 'router', 'results', job, file), 'utf8');
+  readFileSync(join(placesOf(world.home).routerResults, job, file), 'utf8');
 
 test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without review credit', async (t) => {
   const world = makeWorld(t, { config: project(true) });
+  git(world, 'remote', 'add', 'origin', 'https://github.com/Example-Org/Image-Check.git');
   const a = join(world.repository, 'first.jpg');
   const b = join(world.repository, 'second.png');
   const c = join(world.repository, 'before.bin');
@@ -184,6 +192,17 @@ test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without rev
     assert.equal(code, exit, JSON.stringify(line));
     assert.equal(sends, 2);
     assert.equal(line.role, 'image');
+    assert.deepEqual(line.warnings, []);
+    assert.deepEqual(readdirSync(join(placesOf(world.home).routerResults, line.job)).sort(), [
+      'job-record.json',
+      'project.json',
+      'result.json',
+    ]);
+    assert.deepEqual(JSON.parse(at(world, line.job, 'project.json')), {
+      schemaVersion: 1,
+      name: digest('example-org/image-check'),
+      folder: digest(realpathSync.native(join(world.repository, '.git'))),
+    });
     assert.deepEqual(line.decisions, exit === 2 ? undefined : answer);
     if (exit === 2) assert.equal(line.cause, 'image_answer_invalid');
     const raw = at(world, line.job, 'result.json');
@@ -208,6 +227,24 @@ test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without rev
     assert.deepEqual([refs(), index()], before);
     assert.equal(existsSync(join(placesOf(world.home).state, 'verify')), false);
   }
+});
+
+test('a failed private copy warns without changing the image decision or disclosing the folder', async (t) => {
+  const world = makeWorld(t, { config: project(true) });
+  const { routerResults } = placesOf(world.home);
+  mkdirSync(dirname(routerResults), { recursive: true });
+  writeFileSync(routerResults, 'occupied');
+  const path = join(world.root, 'capture.png');
+  writeFileSync(path, writing);
+  const exit = await run(
+    [...args(world), '--base', world.base, '--image', path, '--expect', 'Red bar'],
+    apiHost(world, () => JSON.stringify([yes])),
+  );
+  const line = JSON.parse(world.lines.at(-1)!);
+  assert.equal(exit, 0, JSON.stringify(line));
+  assert.deepEqual(line.decisions, [yes]);
+  assert.deepEqual(line.warnings, [{ code: 'result_not_kept' }]);
+  assert.equal(readFileSync(routerResults, 'utf8'), 'occupied');
 });
 
 test('P2, P3: a releasing head and working tree cannot release a picture', async (t) => {
