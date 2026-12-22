@@ -89,6 +89,7 @@ import {
   createCodexRolloutReading,
   readRecordFile,
   readTelemetryRecord,
+  type ReadingContext,
   repositoryName,
   routerJobRecordSource,
   routerResultSource,
@@ -821,7 +822,7 @@ async function readResults(
   kind: ResultKind,
   merges: readonly DeliveryMerge[],
   collected: Collected,
-  telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
+  telemetry: Omit<ReadingContext, 'context'>,
   places: ResultPlaces,
   commits: Record<'decided' | 'landed', ReadonlyMap<string, string>>,
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
@@ -1001,7 +1002,7 @@ function readJobRecords(
   places: ResultPlaces,
   reviews: Awaited<ReturnType<typeof collectRecords>>['reviews'],
   collected: Collected,
-  telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
+  telemetry: Omit<ReadingContext, 'context'>,
 ): number {
   let awaiting = 0;
   for (const { record, job, timing, path, shared } of files) {
@@ -1188,7 +1189,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     observationNamespace(settings).variablePrefix,
   );
   const observedAt = new Date().toISOString();
-  const telemetry = { stream: request.stream, observedAt };
+  const readable = new Set<string>();
+  const telemetry = { stream: request.stream, observedAt, readable };
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
@@ -1395,6 +1397,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       roots,
     },
     workResults: collected.workResults,
+    readable,
     assignmentRoles,
     stream: request.stream,
     destination,

@@ -37,7 +37,7 @@ import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { architectWindows } from './architect-windows.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
-import { resolvedVersions } from './work-gaps.ts';
+import { readLater, resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -464,6 +464,7 @@ export function analysisEvents(
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
+  const readSince = readLater(read.events);
   const byStream = new Map(
     [...new Set(read.events.map((event) => event.stream))].map((stream) => {
       const events = read.events.filter((event) => event.stream === stream);
@@ -486,6 +487,7 @@ export function analysisEvents(
         (event) =>
           !replaced.has(event.eventId) &&
           !completed.has(event.eventId) &&
+          !readSince.has(event.eventId) &&
           !(
             event.kind === 'gap' &&
             event.source.adapter === ARCHITECT_SOURCE &&

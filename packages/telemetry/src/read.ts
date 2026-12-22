@@ -11,7 +11,7 @@ import {
   type GapPayload,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
-import { buildEventLine, type RecordFrame } from './event-line.ts';
+import { buildEventLine, eventId, type RecordFrame } from './event-line.ts';
 import { sha256 } from './record.ts';
 
 // The attribution the caller gave; an adapter may add its own client, and its record's own session
@@ -134,6 +134,12 @@ export function readStructureEvents(
   return result;
 }
 
+/** A caller's context that also learns which versioned records were read completely. */
+export interface ReadingContext extends TelemetryContext {
+  /** Takes for each such record the id its version gap has where an older reader left one. */
+  readonly readable?: Set<string>;
+}
+
 /**
  * Reads one record through an adapter (REQ-OBS-005, REQ-OBS-018, REQ-CORE-011, claims 8 and 13).
  * For a versioned format, a version the adapter cannot observe or does not list is a gap; a
@@ -146,7 +152,7 @@ export function readStructureEvents(
 export function readTelemetryRecord(
   source: TelemetrySource,
   record: TelemetryRecord,
-  caller: TelemetryContext,
+  caller: ReadingContext,
   outside?: OutsideReading,
 ): readonly string[] {
   if (!(record?.bytes instanceof Uint8Array)) throw new TypeError('invalid telemetry record');
@@ -185,5 +191,7 @@ export function readTelemetryRecord(
   } catch {
     return [gapOf(known, 'record')];
   }
-  return admitted(lines, source, version, known).lines;
+  const result = admitted(lines, source, version, known);
+  if (result.accepted) caller.readable?.add(eventId(frame, 'gap', 'version'));
+  return result.lines;
 }

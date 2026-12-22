@@ -1,10 +1,41 @@
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import { sha256 } from './digest.ts';
 
+type Gap = Extract<ObserverEvent, { kind: 'gap' }>;
 const WORK = 'router-work-result';
 const places = ['binding', 'attempt-0-cost'] as const;
 const gapId = (adapter: string, digest: string, place: string) =>
   sha256([adapter, digest, 'gap', place].join('\n'));
+
+const isVersionGap = (event: ObserverEvent): event is Gap =>
+  event.kind === 'gap' &&
+  event.payload.dimension === 'source' &&
+  event.payload.reason === 'unknown_format_version';
+const readLaterId = (gap: ObserverEvent) => gapId(gap.source.adapter, gap.eventId, 'version');
+
+/**
+ * The notes that a record with a version gap in the journal has been read since. `readable` holds
+ * the ids that the gaps of the records read now would have, each from the SHA-256 of its bytes. A
+ * note repeats the gap with the gap's own id as its record identity, so it names that one record.
+ */
+export function readLaterNotes(
+  events: readonly ObserverEvent[],
+  readable: ReadonlySet<string>,
+  observedAt: string,
+): Gap[] {
+  return events
+    .filter((event) => isVersionGap(event) && readable.has(event.eventId))
+    .map((gap) => ({ ...(gap as Gap), eventId: readLaterId(gap), observedAt }));
+}
+
+/** The version gaps with such a note, and the notes themselves. Nothing of them is missing now. */
+export function readLater(events: readonly ObserverEvent[]): Set<string> {
+  const gaps = events.filter(isVersionGap);
+  const ids = new Set(gaps.map((gap) => gap.eventId));
+  return new Set(
+    gaps.flatMap((gap) => (ids.has(readLaterId(gap)) ? [gap.eventId, readLaterId(gap)] : [])),
+  );
+}
 
 // A journal has no field for the original file digest. Where the v1 reader
 // already recorded a version gap, its ID identifies that exact file. Link the
@@ -14,9 +45,7 @@ function versionGaps(events: readonly ObserverEvent[]) {
     (event) =>
       event.source.adapter === 'router-result' &&
       event.source.formatVersion === '2' &&
-      event.kind === 'gap' &&
-      event.payload.dimension === 'source' &&
-      event.payload.reason === 'unknown_format_version',
+      isVersionGap(event),
   );
 }
 
