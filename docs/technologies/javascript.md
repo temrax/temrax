@@ -29,13 +29,32 @@ are supported:
   with `--config=<member>/<config>`, a unique step name, and a dedicated `--output={reports}/<name>`
   folder outside the checkout.
 - `bun test` discovers tests across all workspace packages from the project root.
+- **Task runners** (`turbo run test`, `lage test`, `nx run-many -t test`, `pnpm -r test`,
+  `yarn workspaces foreach ... run test`, `npm run test --workspaces`, and same-manifest
+  `npm-run-all` / `run-s` / `run-p`) are expanded statically instead of starting the task runner.
+  Temrax writes one direct runner command per matching workspace member (up to 32 commands; more
+  than 32 refuses with the exact count).
+- **`&&` chains** (including single-hop `node --run <script>` and package-manager script calls)
+  emit one command per link when every link resolves to a known runner. When a chain includes a
+  build or check step (such as `tsc` or `pnpm run build`), `temrax init` refuses and names that
+  step explicitly rather than dropping it.
+- **Workspace members with their own `scripts.test`** (Vitest, Jest, Playwright, `node --test`, or
+  `bun test`) receive their own folder-scoped command (`--root <member>`, `--config <member>/...`,
+  or member-prefixed paths) instead of refusing.
+- **Variables in front:** `NODE_ENV=test` (inline or via `cross-env`) in front of Jest or Vitest is
+  accepted because both runners set `NODE_ENV=test` themselves in Temrax's clean environment. Any
+  other fixed environment assignment (such as `TZ=UTC`, `ENV=web`, or `TEST_BACKEND=1`), any
+  withheld variable (such as `NODE_OPTIONS`), and `dotenv` wrappers are refused with their name and
+  manifest path.
 - Script arguments in `scripts.test` that select configurations, projects, folders, or files (such
   as `--config`, `--selectProjects`, or test paths) are kept in the generated command; harmless
-  interactive or display flags (`--watch`, `--reporter`) are dropped, and conflicting gate flags
-  (such as `--coverageThreshold` or `--update-snapshots=all`) are refused.
+  interactive or display flags (`--watch`, `--reporter`, `--coverage` when no coverage threshold is
+  configured) are dropped, and conflicting gate flags (such as `--coverageThreshold`,
+  `--coverage` with configured thresholds, or `--update-snapshots=all`) are refused.
 - Additional `test:*` / `test-*` / `test_*` scripts that invoke a test runner with a configuration
   not already covered by the emitted commands, as well as workspace members containing test files
-  without a covering runner or script, are refused with their path.
+  without a covering runner or script, are refused with their path. Subset-only scripts (such as
+  `--project app` or `--changed`) are accepted when an emitted command already runs the full suite.
 
 ## Excluded setups (refused at `temrax init`)
 
@@ -48,11 +67,13 @@ during delivery:
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**. Bun ignores `--reporter-outfile` when
   `bunfig.toml` fixes a JUnit path and writes inside the checkout. Remove that entry or configure
   `--test-command` and `--test-reports` explicitly.
-- **Other runners** (Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape, QUnit,
-  `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno), shell-chained
-  or unrecognized `scripts.test` commands, workspace member test scripts not run from the root, and
-  nested non-workspace `package.json` projects with tests. Pass `--test-command` and
-  `--test-reports` directly.
+- **Other runners and dynamic selection:** Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO,
+  uvu, Tape, QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`,
+  Deno, dynamic task-runner filters (`--affected`, `--since`, git-range or dependency-graph
+  `--filter`), non-default fixed environment variables (`TZ=UTC`, `ENV=web`, `TEST_BACKEND=1`),
+  `dotenv` wrappers, `||`/`;`/`|` shell operators, more than 32 expanded commands, and nested
+  non-workspace `package.json` projects with tests. Pass `--test-command` and `--test-reports`
+  directly.
 
 ## Discovery limits
 
