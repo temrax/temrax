@@ -84,12 +84,26 @@ test('the only test preset gives the generator, the configuration and the choice
   ]);
 });
 
-test('without a test preset the only configure preset counts', () => {
-  const presets = { version: 3, configurePresets: [{ name: 'default' }] };
+test('a preset without a generator gets the common one', () => {
+  const presets = {
+    version: 3,
+    configurePresets: [{ name: 'ci' }, { name: 'untested' }],
+    testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+  };
   assert.deepEqual(commandOf({ ...shop, ...presetFile(presets) }).args, [
-    ...buildWith('Unix Makefiles', '--preset=default', '-B.'),
+    ...buildWith('Unix Makefiles', '--preset=ci', '-B.'),
     ...END,
   ]);
+});
+
+test('a test preset needs the name of its configure preset, or ctest does not find it', () => {
+  const configurePresets = [{ name: 'linux' }];
+  for (const testPresets of [[], [{ name: 'unit', configurePreset: 'linux' }]]) {
+    const presets = { version: 3, configurePresets, testPresets };
+    const refusal = refusalOf({ ...shop, ...presetFile(presets) });
+    assert.match(refusal, /name of its configure preset.*only (?:linux|unit)\. Add one/u);
+    assert.deepEqual(linesOf(refusal), []);
+  }
 });
 
 test('a generator with several configurations builds and tests the same one', () => {
@@ -121,7 +135,7 @@ test('several presets are refused with one line for each that survives a copy', 
     testPresets: [
       { name: 'linux', configurePreset: 'linux', filter: { include: { name: 'a|b' } } },
       { name: 'windows', configurePreset: 'windows', configuration: 'Release' },
-      { name: 'device', configurePreset: 'linux', environment: { PORT: '1' } },
+      { name: 'device', configurePreset: 'linux' },
     ],
   };
   const refusal = refusalOf({ ...shop, ...presetFile(presets) });
@@ -132,20 +146,17 @@ test('several presets are refused with one line for each that survives a copy', 
       ...['-C', 'Release', ...END],
     ],
   ]);
-  assert.match(refusal, /no ready line for device/u);
+  assert.match(refusal, /name of its configure preset\. Not so: device\./u);
   assert.match(refusal, /--test-environment.*--test-folder/u);
 });
 
-test('a preset that setup would run differently is refused', () => {
-  const testPresets = [{ name: 'ci', configurePreset: 'base', environment: { PORT: '1' } }];
-  const own = { version: 3, configurePresets: [{ name: 'base' }], testPresets };
-  assert.match(refusalOf({ ...shop, ...presetFile(own) }), /test preset ci .*preset base/u);
+test('presets that cannot be read are refused', () => {
   // The file an `include` names is not tracked, or is no JSON.
   const include = { version: 4, include: ['local.json'] };
   for (const more of [{}, { 'local.json': '{' }] as readonly Files[])
     assert.match(
       refusalOf({ ...shop, ...presetFile(include), ...more }),
-      /cannot read "local\.json".*--test-command.*--test-reports/u,
+      /cannot read local\.json .*--test-command.*--test-reports/u,
     );
 });
 
@@ -175,7 +186,11 @@ test('Conan without a preset is refused with a line for its toolchain file', () 
   assert.deepEqual(linesOf(refusal), [
     ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
   ]);
-  const presets = presetFile({ version: 3, configurePresets: [{ name: 'ci' }] });
+  const presets = presetFile({
+    version: 3,
+    configurePresets: [{ name: 'ci' }],
+    testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+  });
   assert.ok(commandOf({ ...shop, 'conanfile.txt': '', ...presets }));
 });
 

@@ -1,21 +1,29 @@
-// The presets of a CMake project that can run its tests, from `CMakePresets.json` and the files it
-// includes (https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html). `ctest --preset`
-// itself cannot be used: it wants the project's own build folder, which may hold old programs. So
-// what decides about the tests is copied from here into the command.
+// The test presets of a CMake project, from `CMakePresets.json` and the files it includes
+// (https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html). `ctest --preset` alone cannot
+// be used: it tests the project's own build folder, which may hold old programs. So the command
+// builds a new folder and what chooses the tests is copied from here into it.
 import { posix } from 'node:path';
 
 /** How one run configures the project and which tests it starts. */
 export interface TestBuild {
-  /** The preset it comes from, `null` without one. */
-  readonly name: string | null;
-  readonly configurePreset?: string;
   readonly generator: string;
   readonly options: readonly string[];
   readonly configuration: string | null;
   /** The arguments of `ctest` that choose the tests. */
   readonly filter: readonly string[];
-  /** The test preset sets variables, which only `ctest --preset` would pass on. */
-  readonly ownEnvironment: boolean;
+}
+
+export interface TestPreset extends TestBuild {
+  readonly name: string;
+}
+
+export interface TestPresets {
+  /** The visible test presets that one command can use. */
+  readonly usable: readonly TestPreset[];
+  /** The visible test presets with another name than their configure preset. */
+  readonly misnamed: readonly string[];
+  /** The visible configure presets that have no test preset. */
+  readonly untested: readonly string[];
 }
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -88,38 +96,38 @@ function filterOf(preset: Fields): readonly string[] {
 }
 
 /**
- * The visible test presets, or the visible configure presets of a project without test presets.
- * Empty without either; a text when a file cannot be read.
+ * The presets of the project, or the name of a file that cannot be read.
+ *
+ * `ctest` hands `--preset` on to the build and looks for a test preset of that name itself: the
+ * first `--preset` counts in CMake 3, the last one in CMake 4.5. So one command can only use a test
+ * preset that has the name of its configure preset. Its variables then reach the build and the tests.
  */
 export function readPresets(
   read: (path: string) => string | null,
   commonGenerator: string,
-): readonly TestBuild[] | string {
-  if (read(FILE) === null) return [];
+): TestPresets | string {
+  if (read(FILE) === null) return { usable: [], misnamed: [], untested: [] };
   const files = readFiles(read);
-  if (typeof files === 'string')
-    return `Temrax cannot read "${files}" of the CMake presets among the tracked files. Name the test command with --test-command and its reports with --test-reports.`;
+  if (typeof files === 'string') return files;
   const configurePresets = presetsOf(files, 'configurePresets');
   const tests = visible(presetsOf(files, 'testPresets'));
-  const chosen =
-    tests.length > 0
-      ? tests
-      : visible(configurePresets).map(([name]): [string, Fields] => [
-          name,
-          { configurePreset: name },
-        ]);
-  return chosen.map(([name, preset]) => {
-    const configurePreset = String(preset['configurePreset']);
-    return {
+  const usable = tests.filter(([name, preset]) => preset['configurePreset'] === name);
+  const tested = new Set(tests.map(([, preset]) => preset['configurePreset']));
+  return {
+    usable: usable.map(([name, preset]) => ({
       name,
-      configurePreset,
-      generator: textOf(configurePresets.get(configurePreset)?.['generator']) ?? commonGenerator,
+      generator: textOf(configurePresets.get(name)?.['generator']) ?? commonGenerator,
       // The preset names a build folder inside the project. The current folder, new for this run,
       // takes its place.
-      options: [`--preset=${configurePreset}`, '-B.'],
+      options: [`--preset=${name}`, '-B.'],
       configuration: textOf(preset['configuration']),
       filter: filterOf(preset),
-      ownEnvironment: Object.keys(fieldsOf(preset['environment'])).length > 0,
-    };
-  });
+    })),
+    misnamed: tests
+      .filter(([name, preset]) => preset['configurePreset'] !== name)
+      .map(([name]) => name),
+    untested: visible(configurePresets)
+      .filter(([name]) => !tested.has(name))
+      .map(([name]) => name),
+  };
 }

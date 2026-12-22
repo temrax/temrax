@@ -23,9 +23,15 @@ the old programs are still there, and CTest runs them and reports success.
 
 `temrax init` also reads the project:
 
-- **One test preset in `CMakePresets.json`**, or one configure preset and no test preset: the
-  command uses it with its generator, configuration and test filter.
-- **Several presets:** `temrax init` stops and prints one complete command line for each. Run the
+- **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
+  variables and test filter. The test preset must have the same name as its configure preset, or CTest
+  does not find it. If you only have configure presets, add a test preset:
+
+  ```json
+  "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
+  ```
+
+- **Several test presets:** `temrax init` stops and prints one complete command line for each. Run the
   one that counts. The lines build with Ninja. To use another generator, change its name in
   `temrax.config.json`.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on. With
@@ -66,8 +72,22 @@ presets read others, add their names under `environment` in `temrax.config.json`
 
 - A `Release` build removes `assert`. Tests that rely on it then pass without checking anything.
   Without a preset, Temrax sets no build type and `assert` works.
-- Variables in a test preset would be lost, so `temrax init` refuses it. Move them to the configure
-  preset. The tests get them from there.
 - Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
-- Windows is not tested yet. `Unix Makefiles` does not work there. Use a preset with Ninja or Visual Studio. With Ninja,
-  start Temrax from the developer prompt of Visual Studio.
+
+## Windows
+
+Use a test preset with a Visual Studio generator. Without a preset the command needs GNU Make and GCC.
+
+The Microsoft compiler starts `vctip.exe`, which sends usage data and keeps running after the build.
+Temrax waits for it until the runtime limit. To keep the compiler from starting it, run this in the
+developer prompt of Visual Studio:
+
+```sh
+vctip.exe -unstable:mark
+```
+
+This is a setting of your Windows account for this compiler version. Repeat it after an update of
+Visual Studio.
+
+With Ninja, start Temrax from the developer prompt too. Debug builds also start `mspdbsrv.exe`, which
+stays as well. Set `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` to `Embedded` in the preset to avoid it.

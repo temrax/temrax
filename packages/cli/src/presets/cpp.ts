@@ -1,7 +1,7 @@
 // The preset for C and C++ projects that build with CMake and register their tests with CTest.
 // CTest writes JUnit XML by itself, so it needs no reader. It decides from tracked paths, the CMake
 // files and `CMakePresets.json` alone and starts no process.
-import { readPresets, type TestBuild } from './cmake-presets.ts';
+import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
 import type { PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
@@ -90,31 +90,35 @@ const LINE_HELP =
   'and --test-folder for a folder below the repository root.';
 
 const commonBuild = (...options: readonly string[]): TestBuild => ({
-  name: null,
   generator: COMMON_GENERATOR,
   options,
   configuration: null,
   filter: [],
-  ownEnvironment: false,
 });
 
-function choosePreset(builds: readonly TestBuild[]): string {
-  const lines = builds.map((build) =>
-    build.ownEnvironment || build.options.some((option) => needsQuotes.test(option))
-      ? `There is no ready line for ${build.name}.`
-      : `For ${build.name} run ${setupLine(build)}.`,
+const NAME_IT = 'Name the test command with --test-command and its reports with --test-reports.';
+
+const SAME_NAME =
+  'One ctest command can only use a test preset that has the name of its configure preset.';
+
+function choosePreset({ usable, misnamed }: TestPresets): string {
+  const lines = usable.map((preset) =>
+    needsQuotes.test(preset.name)
+      ? `The name ${preset.name} needs quotes, so it has no ready line.`
+      : `For ${preset.name} run ${setupLine(preset)}.`,
   );
-  return `CMakePresets.json has more than one preset for tests. Choose the one that counts. ${lines.join(' ')} ${LINE_HELP}`;
+  return `CMakePresets.json has more than one test preset. Choose the one that counts. ${lines.join(' ')} ${misnamed.length > 0 ? `${SAME_NAME} Not so: ${misnamed.join(', ')}. ` : ''}${LINE_HELP}`;
 }
 
 function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): TestBuild | string {
   const presets = readPresets(read, COMMON_GENERATOR);
-  if (typeof presets === 'string') return presets;
-  if (presets.length > 1) return choosePreset(presets);
-  const [preset] = presets;
-  if (preset?.ownEnvironment)
-    return `The test preset ${preset.name} sets variables of its own, and they would be lost. Move them to the configure preset ${preset.configurePreset}, from where the tests get them too.`;
-  if (preset) return preset;
+  if (typeof presets === 'string')
+    return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
+  const { usable, misnamed, untested } = presets;
+  const [preset] = usable;
+  if (preset) return usable.length + misnamed.length > 1 ? choosePreset(presets) : preset;
+  if (misnamed.length + untested.length > 0)
+    return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
   if (paths.some((path) => /^conanfile\.(?:txt|py)$/u.test(path)))
     return (
       'This project gets its libraries from Conan. Run `conan install` first, then ' +
