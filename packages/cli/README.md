@@ -355,6 +355,7 @@ runner, review and image. Other roles follow in the order of the file. With `--j
 ```text
 temrax roles apply --setup verify|review|review-and-qa [--writers <names>]
                    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
+                   [--image on|off|<model>:<effort>]
                    [--scope repository|<paths>] [--pay subscription|api]
                    [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
@@ -374,6 +375,11 @@ experimental.
 - `--reviewers` lists models in the order Temrax tries them. A model without a known price is
   accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
+- `--image` adds the checker for `temrax image check` to any setup, or takes it out with `off`. `on`
+  means `gpt-6.1-terra:max`. Only models of OpenAI check pictures. **The pictures you check then go to
+  OpenAI.** Temrax cannot hide anything in a picture, so look at them first. The release for pictures
+  counts for every attachment to that provider, not for this role alone. `off` takes it back, for every
+  attachment too, and says so before it writes.
 - `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
   of these roles is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
@@ -388,7 +394,8 @@ QA plan comes from `claude-fable-5-2:high`.
 
 The command also writes what the setup needs: the family rule, the data release for each provider,
 and a time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
-A provider gets no more than its role needs: base and candidate for a review, the base for a QA plan.
+A provider gets no more than its role needs: base and candidate for a review, the base for a QA plan
+and for an image check.
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another

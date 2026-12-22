@@ -23,7 +23,7 @@ import type { ModelProfile } from '@temrax/router';
 import { jobProfiles } from '../review.ts';
 import { providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
-import { hintsOf } from './hints.ts';
+import { hintsOf, IMAGE_ROLE } from './hints.ts';
 
 /** What does the work in a role. Model and effort are one choice and are shown together. */
 export interface Setup {
@@ -37,7 +37,7 @@ export interface Profile extends Setup {
   readonly family: string;
 }
 
-export type Duty = 'review' | 'qa' | 'work';
+export type Duty = 'review' | 'qa' | 'work' | 'image';
 
 export type Payment = 'subscription' | 'api';
 
@@ -198,10 +198,17 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
   const reviews = reviewSettings(config).required;
   return config.router.assignments.flatMap(({ role, profiles }) => {
     const plan = plans.find((entry) => entry.role === role);
-    const duty: Duty = workers.has(role) ? 'work' : plan ? 'qa' : 'review';
+    const duty: Duty = workers.has(role)
+      ? 'work'
+      : plan
+        ? 'qa'
+        : role === IMAGE_ROLE
+          ? 'image'
+          : 'review';
     const required = plan ?? reviews.find((entry) => entry.role === role);
-    // A review tries its list in order. The other two jobs take the first profile only.
-    return (duty === 'review' ? profiles : profiles.slice(0, 1)).map((id, index) => {
+    // A review and an image check try their list in order. The other jobs take the first profile only.
+    const single = duty === 'qa' || duty === 'work';
+    return (single ? profiles.slice(0, 1) : profiles).map((id, index) => {
       const profile = config.models.find((model) => model.id === id)!;
       const access = accessOf(config, profile, duty, computer);
       const efforts = effortsOf(profile.provider, profile.model, access.payments[0]!);
@@ -346,7 +353,9 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
   const roles =
     needed.length > 0
       ? new Set(needed)
-      : familyPolicy.map(({ role }) => role).filter((role) => !plans.has(role));
+      : familyPolicy
+          .map(({ role }) => role)
+          .filter((role) => !plans.has(role) && role !== IMAGE_ROLE);
   const authors = authorsOf(config);
   return [...roles].flatMap((role) => authors.map((author) => pairingOf(config, role, author)));
 }

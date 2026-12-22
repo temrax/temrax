@@ -157,6 +157,21 @@ test('without a budget nothing starts over an API key, and the reader sees it be
   assert.deepEqual(blocking(file), []);
 });
 
+test('an image checker needs a model of OpenAI and a release for pictures, and no author', () => {
+  const file = example();
+  file.router.assignments.push({ role: 'image', profiles: ['openai-review'] });
+  file.review.familyPolicy.push({ role: 'image', policy: 'any' });
+  const codes = () => hints(file).flatMap(([level, code]) => (level === 'warning' ? [code] : []));
+  assert.deepEqual(codes(), ['attachments_unreleased']);
+  file.security.providerData[0].attachments = true;
+  assert.deepEqual(codes(), []);
+  assert.deepEqual(blocking(file), []);
+  assert.deepEqual(new Set(describe(file).pairings.map(({ role }) => role)), new Set(['review']));
+  assert.equal(describe(file).roles.find(({ role }) => role === 'image')?.duty, 'image');
+  file.router.assignments[1].profiles = ['claude-author'];
+  assert.ok(codes().includes('route_unsupported'));
+});
+
 test('what pays stands in the order the router tries it', () => {
   const payments = (file: object, computer: Computer) =>
     describe(file, computer).roles[0]!.access.payments;
