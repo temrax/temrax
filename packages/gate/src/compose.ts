@@ -19,6 +19,7 @@ import {
 import {
   baseConfiguration,
   changedPaths,
+  selectCommands,
   versionChange,
   usesRepositoryHead,
   gitGovernanceStore,
@@ -527,7 +528,11 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     repeated: added.repeated,
     current,
     judgement,
-    report: renderGateReport(decision, added.digest),
+    report: renderGateReport(
+      decision,
+      added.digest,
+      selectCommands(configuration.settings.stack, changed).skipped,
+    ),
     unknownValidity,
   };
 }

@@ -261,8 +261,11 @@ observing one. Each appears in the composition's answer, in the decision record 
 single-family mark discloses it; a cross-family verdict discloses nothing; without the configured
 single-family mode such a verdict is `family_ineligible`.
 
-`renderGateReport(decision, digest)` is the decision as English Markdown: the outcome, the effect
+`renderGateReport(decision, digest, skipped)` is the decision as English Markdown: the outcome, the effect
 level, the subject, each disclosure with its meaning, the reasons, the required set and the inputs.
+For [scoped test commands](test-commands.md#which-commands-run), the gate computes the optional
+list of skipped commands from the protected configuration and the merge diff. The report names
+each omission and its reason. The decision record keeps the same format.
 
 ## The decision record
 

@@ -18,6 +18,7 @@ import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
   const { root, host, lines } = makeHost(t);
+  const notes: string[] = [];
   const folder = join(root, 'project');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
@@ -25,10 +26,17 @@ function project(t: TestContext, files: Files) {
   const read = () => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
   return {
     folder,
+    notes,
     read,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
-      const exit = await run(['init', '--repository', folder, ...options], host);
+      const exit = await run(['init', '--repository', folder, ...options], {
+        ...host,
+        terminal: () => ({
+          show: (text) => notes.push(...text.split('\n')),
+          ask: async () => null,
+        }),
+      });
       return { exit, answer: JSON.parse(lines.at(-1)!) };
     },
     untouched: () =>
@@ -82,6 +90,7 @@ test('a repository with Node and Python tests gets a command for each', async (t
     assert.deepEqual(world.stack(), { adapter: 'command', commands });
     assert.equal(answer.stack, 'command');
     assert.deepEqual(answer.commands, commands);
+    assert.equal(world.notes.filter((line) => line.includes('"paths"')).length, 1);
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
   }
@@ -201,6 +210,19 @@ test('setup places the commands of each preset and joins their variables', () =>
     code: 'stack_unsupported',
     message: 'Found Third in "b". Name its test command.',
   });
+});
+
+test('init leaves a single command unscoped without a path hint', async (t) => {
+  const world = project(t, { Makefile: 'test:\n' });
+  const { exit, answer } = await world.init(
+    '--test-command',
+    'make test',
+    '--test-reports',
+    'target/*.xml',
+  );
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal('paths' in world.stack().commands![0]!, false);
+  assert.ok(!world.notes.some((line) => line.includes('"paths"')));
 });
 
 test('the caller names commands, folders, reports and variables', async (t) => {

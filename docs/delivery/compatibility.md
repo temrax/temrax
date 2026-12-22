@@ -120,7 +120,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `evidence.collection` | `recommendAfter` |
 | `evidence.store` | `destination` |
 | `evidence.stack` | `adapter checks commands environment` |
-| `evidence.stack.commands[]` | `name cwd tool wrapper args format reports` |
+| `evidence.stack.commands[]` | `name cwd tool wrapper args format reports paths` |
 | `evidence.stack.commands[].reports[]` | `files modules optional` |
 | `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
 | `review.familyPolicy[]` | `role policy` |

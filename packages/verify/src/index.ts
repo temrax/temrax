@@ -1,4 +1,14 @@
 export {
+  commandStep,
+  commandTool,
+  commandMember,
+  commandReportFolder,
+  commandIndex,
+  readCommandChange,
+  selectCommands,
+  type CommandSelection,
+} from './command-selection.ts';
+export {
   PublishedStoreRefusal,
   VerifyRefusal,
   type PublishedStoreReason,
@@ -74,6 +84,7 @@ export {
 export {
   classifyChange,
   enforcingCovers,
+  coveredPaths,
   mixedChangeGuard,
   ruleKindOf,
   type ChangeClass,

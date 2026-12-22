@@ -3,8 +3,9 @@
 // neither add to the set nor remove from it. `docs/design/gate.md` is the note.
 import { fromVersion8, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
-import type { ContractHead, PathScope } from '@temrax/schema/verify';
-import { enforcingCovers } from '@temrax/verify';
+import type { ContractHead } from '@temrax/schema/verify';
+import { coveredPaths } from '@temrax/verify';
+export { coveredPaths };
 import type { RequiredAssignment, RequiredSet } from './types.ts';
 
 export interface RequiredInput {
@@ -18,12 +19,6 @@ export interface RequiredInput {
 
 const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const sortedUnique = (values: readonly string[]) => [...new Set(values)].sort(byString);
-
-/** The paths of `changed` that `scope` covers, in the order of `changed`. */
-export function coveredPaths(scope: PathScope, changed: readonly string[]): string[] {
-  if (scope === 'repository') return [...changed];
-  return changed.filter((path) => scope.some((prefix) => enforcingCovers(prefix, path)));
-}
 
 /**
  * The assignments and acceptances a delivery needs. Pass `contract` only when the contract store

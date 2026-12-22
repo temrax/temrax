@@ -302,6 +302,11 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(commands.length > 1
+      ? [
+          'To limit a test command to changes in its folders, add "paths" to it in temrax.config.json, including shared folders.',
+        ]
+      : []),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
