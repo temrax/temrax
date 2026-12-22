@@ -26,7 +26,7 @@ export interface Judgement {
   readonly checked: boolean;
   /** Why the delivery is not checked; empty when it is. */
   readonly reasons: readonly PredicateReason[];
-  /** What was green, when the gate's stored decisions show it. */
+  /** What was green, when the gate's decisions and the recorded reviews show it. */
   readonly level?: OutcomeLevel;
 }
 
@@ -57,12 +57,16 @@ const judgement = (reasons: readonly PredicateReason[]): Judgement => ({
   reasons,
 });
 // The gate decides to merge only when everything the project requires was green, so its decision on
-// every merge of the delivery needs no second look at single events.
-function decidedLevel({ merges }: DeliveryFacts): OutcomeLevel | null {
+// every merge of the delivery needs no second look at single events. A queue's decision leaves open
+// whether a review counted. Then only a recorded approval names the level.
+function decided({ merges }: DeliveryFacts, approved: () => boolean): Judgement | null {
   if (!merges.every((merge) => merge.decision !== undefined)) return null;
-  return merges.every((merge) => merge.decision?.level === 'tests + review')
-    ? 'tests + review'
-    : 'tests';
+  const levels = merges.map(
+    ({ decision }) => decision!.level ?? (approved() ? 'tests + review' : null),
+  );
+  if (levels.includes(null)) return judgement([]);
+  const reviewed = levels.every((level) => level === 'tests + review');
+  return { ...judgement([]), level: reviewed ? 'tests + review' : 'tests' };
 }
 const instant = (at: string) => Date.parse(at);
 const lastMergeAt = (facts: DeliveryFacts) =>
@@ -178,9 +182,18 @@ function reviewReasons(reviews: readonly Review[], routed: ReadonlySet<string>) 
   return [...reasons];
 }
 
+const approvedIn = (events: readonly ObserverEvent[], delivery: string) => () =>
+  events.some(
+    (event) =>
+      event.kind === 'review_outcome' &&
+      ofDelivery(event, delivery) &&
+      event.payload.operation === 'review' &&
+      reviewFact(event).approved,
+  );
+
 /**
- * The product's default (REQ-OBS-004): a known merge that the required gate's stored decision let
- * onto the main line. Without that decision: the last complete green verification run of the
+ * The product's default (REQ-OBS-004): a known merge that the gate's decision let onto the main
+ * line, a stored one or the merge queue's. Without that decision: the last complete green verification run of the
  * delivery before its last merge, with a valid gate; at least one review assignment and, for each
  * assignment (`context.role`), a last outcome that is a finished approval. QA and role calls are no
  * review. An order that the records cannot show is no approval.
@@ -189,8 +202,8 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
   id: 'default',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
     if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
-    const level = decidedLevel(facts);
-    if (level !== null) return { ...judgement([]), level };
+    const gate = decided(facts, approvedIn(events, facts.delivery));
+    if (gate !== null) return gate;
     const reviews: Review[] = [];
     const runs: Verification[] = [];
     const routed = new Set<string>();
@@ -214,8 +227,8 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
 });
 
 /**
- * The interim predicate for a project that records no verification or gate of its own yet: merged
- * on the main line (Git), required checks passed (the main line's ruleset refuses a merge without
+ * The interim predicate for a project that does not record each verification or gate of its own: the
+ * gate's decision as above, or merged on the main line (Git), required checks passed (the main line's ruleset refuses a merge without
  * them, so a merge implies them; the records cannot show a bypass), and at least one valid approval
  * of the project's router bound to the delivery: a finished review outcome of the `router-result`
  * adapter with the verdict `approve` and no blocker or major finding.
@@ -224,6 +237,8 @@ export const mergedWithRouterApprovalPredicate: DeliveryPredicate = Object.freez
   id: 'merged-router-approval',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
     if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
+    const gate = decided(facts, approvedIn(events, facts.delivery));
+    if (gate !== null) return gate;
     const approved = events.some(
       (event) =>
         event.kind === 'review_outcome' &&
@@ -248,12 +263,14 @@ export function judgeTeamDelivery(
   if (!checkFacts(facts).merges.length) return judgement(['merge_unknown']);
   const reviews = events.filter((event) => event.kind === 'review_outcome');
   const router = reviews.filter((event) => event.payload.origin === 'router');
+  const known: readonly string[] = [defaultPredicate.id, mergedWithRouterApprovalPredicate.id];
+  if (!known.includes(predicate.id)) throw new TypeError('Unknown team predicate');
+  const gate = decided(facts, () => reviews.some((event) => event.payload.approved));
+  if (gate !== null) return gate;
   if (predicate.id === mergedWithRouterApprovalPredicate.id)
     return judgement(
       router.some((event) => event.payload.approved) ? [] : ['pinned_approval_missing'],
     );
-  if (predicate.id !== defaultPredicate.id) throw new TypeError('Unknown team predicate');
-  if (decidedLevel(facts) !== null) return judgement([]);
   const runs = events.filter((event) => event.kind === 'verification_outcome');
   const routed = new Set(router.map((event) => event.payload.result));
   return judgement([

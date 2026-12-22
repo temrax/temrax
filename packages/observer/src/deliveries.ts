@@ -17,15 +17,16 @@ export interface DeliverySettings {
 /** What had to be green: the tests, or the tests and a review the project requires. */
 export type OutcomeLevel = 'tests' | 'tests + review';
 
-/** The required gate's decision that let a merge onto the main line. */
+/** The gate's decision that let a merge onto the main line: a stored one, or the merge queue's. */
 export interface LandingDecision {
   readonly base: string;
   readonly head: string;
-  /** The main line holds the head's own commits: a fast-forward or a merge commit, no squash. */
+  /** The main line is known to hold the head's own commits: no squash. */
   readonly headOnMain: boolean;
-  /** The digest of the test result the gate counted. */
-  readonly verify: string;
-  readonly level: OutcomeLevel;
+  /** The digest of the test result the gate counted. `null`: the queue's record names none here. */
+  readonly verify: string | null;
+  /** `null`: the queue's record does not say here whether a review counted. */
+  readonly level: OutcomeLevel | null;
 }
 
 export interface DeliveryMerge {
@@ -41,7 +42,7 @@ export interface DeliveryMerge {
    */
   readonly mergedAt: string;
   readonly pullRequest: number;
-  /** Absent: no stored decision shows what was green at this commit. */
+  /** Absent: no decision shows that everything required was green at this commit. */
   readonly decision?: LandingDecision;
 }
 
@@ -268,9 +269,8 @@ function isLandingDecision(value: unknown): value is LandingDecision {
   return (
     [base, head].every((id) => typeof id === 'string' && COMMIT.test(id)) &&
     typeof headOnMain === 'boolean' &&
-    typeof verify === 'string' &&
-    DIGEST.test(verify) &&
-    (level === 'tests' || level === 'tests + review')
+    (verify === null || (typeof verify === 'string' && DIGEST.test(verify))) &&
+    (level === null || level === 'tests' || level === 'tests + review')
   );
 }
 

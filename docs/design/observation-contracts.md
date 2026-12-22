@@ -143,7 +143,13 @@ the default predicate requires the last verification before merge to have passed
 `complete: true` and `gateValid: true`, plus a last valid approval per observed review assignment
 and at least one such assignment. An observing run with `gateValid: null` fails that test. Only an
 actual landing supplies a `merge` with delivery, commit and merge time. A gate's `would-merge`
-alone supplies no landing. The project predicate stays unchanged.
+alone supplies no landing.
+
+A queue's `merge` or `would-merge` for exactly the landed commit satisfies the default predicate
+and `merged-router-approval` like a stored decision, because its reason count is zero. The commit,
+its tree and its pull request must match, and the last attempt of each run decides. The event does not
+say whether a review counted. The level is `tests + review` when an approving review is recorded.
+Otherwise the report names no level.
 
 The default predicate counts a review once by its job result digest. A matching router
 result keeps its original role and time, even when the store is collected in a later run.
