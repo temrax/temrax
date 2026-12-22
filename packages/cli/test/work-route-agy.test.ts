@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { after, type TestContext } from 'node:test';
+import { STATE_FORMAT } from '@temrax/router';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { parseWorkResult } from '@temrax/schema/work-result';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
@@ -152,6 +153,8 @@ test(
     );
     for (const call of [calls[1]!, calls[3]!]) {
       const { args } = call;
+      const { content } = (JSON.parse(call.input) as { message: { content: string } }).message;
+      assert.ok(content.trimEnd().endsWith(STATE_FORMAT.trimEnd()), content);
       for (const value of [
         '--sandbox',
         '--print-timeout',

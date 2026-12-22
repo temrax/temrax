@@ -170,8 +170,21 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
   // The second look can read it, and what lies there counts.
   writeFileSync(join(root, 'target/other/b.xml'), FAILED);
   assert.deepEqual(await search(1), { files: [...files, 'target/other/b.xml'], unreadable: [] });
-  const gone = () => rmSync(join(root, 'target/other'), { recursive: true });
-  assert.deepEqual(await search(1, gone), { files, unreadable: [] });
+  const leave = () => rmSync(join(root, 'target/other'), { recursive: true });
+  assert.deepEqual(await search(1, leave), { files, unreadable: [] });
+  // Both looks find it in the listing above it, and each time it is gone before its turn.
+  const other = join(root, 'target/other');
+  let gone = 0;
+  const vanishing = await searchFiles(root, 'target/**/*.xml', (folder) => {
+    if (basename(folder) === 'target') mkdirSync(other, { recursive: true });
+    if (folder === other) {
+      gone += 1;
+      rmSync(other, { recursive: true, force: true });
+    }
+    return readdirSync(folder);
+  });
+  assert.deepEqual(vanishing, { files, unreadable: [] });
+  assert.ok(gone > 0);
 });
 
 test(

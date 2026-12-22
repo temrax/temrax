@@ -679,6 +679,11 @@ test('the CMake project of a library of headers is found in its test folder', as
     ['javascript', undefined],
   ];
   assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  // With a project above it the folder belongs to that one.
+  const above = 'project(shop CXX)\nenable_testing()\nadd_subdirectory(test)\n';
+  assert.deepEqual(await commandsOf({ ...library, 'CMakeLists.txt': above }), [
+    ['ctest', undefined],
+  ]);
   // A file without a test there changes nothing.
   const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
   assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);

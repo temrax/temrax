@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -137,6 +138,8 @@ test('only a command that did not pass leaves its output, in one private file', 
     assert.equal(line.reason, reason, JSON.stringify(line));
     assert.equal(line.hint, hint);
     assert.equal(readFileSync(output, 'utf8'), PRINTED);
+    // Windows has no such mode. There the private folder above it keeps others out.
+    if (process.platform !== 'win32') assert.equal(statSync(output).mode & 0o777, 0o600);
     assert.ok(isAbsolute(output) && !relative(state, output).startsWith('..'));
   }
   assert.equal(green.line.outcome, 'passed', JSON.stringify(green.line));
