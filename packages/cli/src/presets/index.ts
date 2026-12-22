@@ -11,6 +11,7 @@ import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
+import * as scala from './scala.ts';
 import type { NotRun, Preset } from './types.ts';
 
 export const presets: readonly Preset[] = [
@@ -24,6 +25,7 @@ export const presets: readonly Preset[] = [
   php,
   ruby,
   elixir,
+  scala,
 ];
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
