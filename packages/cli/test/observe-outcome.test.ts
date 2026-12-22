@@ -804,8 +804,9 @@ for (const inside of [false, true])
       [
         // Three answers of the implementer and one of the architect, from 09:59:40 to 10:07:00.
         [4 * 20, 440 - 4 * 20, 440],
-        // Two of the implementer and one of the architect, from 10:07:40 to 10:16:00.
-        [3 * 20, 500 - 3 * 20, 500],
+        // The same for the second, from 10:02:40 to 10:16:00. The architect waited for the user
+        // while the implementer went back to the first change.
+        [4 * 20, 800 - 4 * 20, 800],
       ],
     );
 
