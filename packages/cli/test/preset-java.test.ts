@@ -221,7 +221,7 @@ test('real reports: green only when every module with tests ran and nothing fail
   ]);
 });
 
-test('a module with tests but without a report is no proof until it is taken out', () => {
+test('a module with tests but without a report is no proof', () => {
   // Maven ran with the unit tests switched off: exit code 0 and only an integration test.
   const { failed, problems } = judged('maven-module-without-report', mavenFiles);
   assert.deepEqual(failed, []);
