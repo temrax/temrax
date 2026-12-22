@@ -761,10 +761,18 @@ test('setup names the first five test projects and the number of the others', as
 
 test('setup says nothing about a folder without tests, a fixture or a part of an outer project', async (t) => {
   const tests = 'project(shop CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
+  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
   const rows: [string, Files][] = [
     ['no tests', { ...SHOP, 'tests/requirements.txt': '', 'tests/package.json': '{}' }],
     ['the module type of a Node project', { ...NODE, 'test/package.json': '{"type":"module"}' }],
-    ['the runner of the outer package', { ...NODE, ...moved('test/unit', NODE) }],
+    ['the command of the outer package', { ...NODE, ...moved('test/unit', NODE) }],
+    [
+      'a folder that the outer package runs',
+      {
+        ...moved('test/unit', { ...NODE, ...script('node --test') }),
+        ...script('node --test test/unit/a.js'),
+      },
+    ],
     ['a module of the outer build', { ...SHOP, ...moved('tests', SHOP) }],
     [
       'a folder of the outer build',
@@ -782,8 +790,15 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
     assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
     assert.equal(answer.passedOver, undefined, what);
   }
-  const { answer } = await project(t, { ...NODE, ...moved('tests/e2e', PLAYWRIGHT) }).init();
-  assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', 'tests/e2e']]);
+  // Another runner or other files of the same runner are named.
+  for (const [folder, inner] of [
+    ['test', PLAYWRIGHT],
+    ['tests/e2e', PLAYWRIGHT],
+    ['tests/e2e', { ...NODE, ...script('node --test') }],
+  ] as const) {
+    const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
+  }
   // .NET takes the test projects beside a solution along.
   assert.deepEqual(passedOverProjects('.', ['Shop.sln', 'tests/Shop.Tests/Shop.Tests.csproj']), []);
 });
