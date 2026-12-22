@@ -29,13 +29,14 @@ const digest = '55e5590daa2fdbf0fec67d3440b13c5575d11815a2b024bd41bc1cd755f81572
 
 for (const [source, name, context, kind] of [
   [verdictSource, 'verdict-v1', { delivery, role: 'review' }, 'review_outcome'],
+  [verdictSource, 'verdict-v4', { delivery, role: 'review' }, 'review_outcome'],
   [roleResultSource, 'role-result-v1', { delivery, role: 'qa-look' }, 'review_outcome'],
   [localGateSource, 'decision-212', { delivery }, 'gate_decision'],
   [queue, 'queue-run-212', { delivery, run }, 'gate_decision'],
   [gitMergeSource, 'merge-212', { delivery }, 'merge'],
 ] as const) {
   test(
-    source.adapter + ' admits the recorded format and refuses invalid and unlisted twins',
+    source.adapter + ' admits the recorded ' + name + ' and refuses invalid and unlisted twins',
     () => {
       const input = fixtureObject(name + '.json');
       const read = (body: object | string) =>
@@ -62,36 +63,37 @@ for (const [source, name, context, kind] of [
   );
 }
 
-test('a verdict preserves the reviewed pair, assignment, used profile and job result only', () => {
-  const review = fixtureObject('verdict-v1.json');
-  const read = () =>
-    readTelemetryRecord(verdictSource, recordOf(review), {
-      ...bound,
-      context: { delivery, role: 'review' },
+for (const name of ['verdict-v1', 'verdict-v4'])
+  test(name + ' preserves the reviewed pair, assignment, used profile and job result only', () => {
+    const review = fixtureObject(name + '.json');
+    const read = () =>
+      readTelemetryRecord(verdictSource, recordOf(review), {
+        ...bound,
+        context: { delivery, role: 'review' },
+      });
+    const [event] = eventsOf(read());
+    assert.equal(event!.occurredAt, null);
+    assert.deepEqual(event!.payload, {
+      status: 'finished',
+      operation: 'review',
+      result: review.job.result,
+      record: governanceRecordDigest(parseGovernanceRecord(JSON.stringify(review), 'verdict')),
+      binding: {
+        repository: sha('repository\ntoy-org/toy-repo'),
+        pullRequest: 7,
+        base: review.binding.base,
+        head: review.binding.head,
+      },
+      round: 2,
+      profile: review.profile.used,
+      roleState: null,
+      verdict: 'approve',
+      findings: { blocker: 0, major: 0, minor: 2 },
     });
-  const [event] = eventsOf(read());
-  assert.equal(event!.occurredAt, null);
-  assert.deepEqual(event!.payload, {
-    status: 'finished',
-    operation: 'review',
-    result: review.job.result,
-    record: governanceRecordDigest(parseGovernanceRecord(JSON.stringify(review), 'verdict')),
-    binding: {
-      repository: sha('repository\ntoy-org/toy-repo'),
-      pullRequest: 7,
-      base: review.binding.base,
-      head: review.binding.head,
-    },
-    round: 2,
-    profile: review.profile.used,
-    roleState: null,
-    verdict: 'approve',
-    findings: { blocker: 0, major: 0, minor: 2 },
+    for (const kept of [review.job.id, 'packages/toy/']) assert.ok(!read()[0]!.includes(kept));
+    review.profile.used.model = 'path/to/private';
+    assert.deepEqual(kindsOf(read()), ['gap']);
   });
-  assert.ok(!read()[0]!.includes(review.job.id));
-  review.profile.used.model = 'path/to/private';
-  assert.deepEqual(kindsOf(read()), ['gap']);
-});
 
 test('role domain states do not manufacture approvals or findings', () => {
   const role = fixtureObject('role-result-v1.json');

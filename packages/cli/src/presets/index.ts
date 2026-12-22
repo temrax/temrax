@@ -48,11 +48,15 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
           'u',
         ),
     );
-    const folders = new Set(
-      own
-        .filter((path) => markers.some((marker) => marker.test(posix.basename(path))))
-        .map((path) => posix.dirname(path)),
-    );
+    const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
+    let files = own.filter(matches);
+    if (preset === dotnet) {
+      // Only an independently detected SDK project can bring in sibling test
+      // folders. A fixture inside another stack's tests is not such a marker.
+      if (!files.some(dotnet.projectPath)) return [];
+      files = paths.filter((path) => dotnet.projectPath(path) && matches(path));
+    }
+    const folders = new Set(files.map((path) => posix.dirname(path)));
     return [...folders]
       .filter((folder) => {
         const parts = folder.split('/');

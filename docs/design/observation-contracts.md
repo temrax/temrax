@@ -108,6 +108,11 @@ hash of its location. Inserting an earlier refusal cannot renumber existing gaps
   request alone, and its router result through the record's result digest, never through the
   commit. Each run counts, with its cost, its role and its time. A result that no record names
   counts nowhere. A record without a kept result still gives the role, and its cost is unknown.
+- **Open cost.** A stored review or QA record says that a job ran. While the journal does not hold the
+  result it names, the analysis counts that result once as `missing_usage` in the part `review` or
+  `qa`, and the delivery is not complete. No gap event is stored, so reading the result later ends it.
+  A result that was read and shows no call costs nothing. A record alone cannot show that a blocked
+  job never called a model, so its cost stays open.
 - **Gate.** Read the launcher's `gate-decision` from the local `refs/temrax/decisions` and the
   queue's `decision.json` from the run artifact. Validate both with `parseGovernanceRecord`.
   Use distinct adapters for the two origins so identical decisions keep two event IDs.

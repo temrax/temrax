@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
+import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { PULL } from './support/gate-world.ts';
 import { gitPath, MODEL } from './support/world.ts';
 import { answer, setup } from './support/qa-world.ts';
+
+/** One byte past the answer limit. The adapter has already reported its usage. */
+const overLimit = 'x'.repeat(131073);
+const sha256 = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 for (const policy of ['warn', 'default', 'stop'] as const)
   test(
@@ -50,8 +55,7 @@ for (const blocked of [false, true])
     async (t) => {
       const w = await setup(t, false, 2, ['src/'], 'warn');
       const expected = [{ code: 'budget_exceeded', budgetUsd: 0.00001, spentUsd: 0.000035 }];
-      // One byte past the answer limit. The adapter has already reported its usage.
-      const response = blocked ? 'x'.repeat(131073) : 'VERDICT: APPROVE';
+      const response = blocked ? overLimit : 'VERDICT: APPROVE';
       const cause = blocked ? 'answer_limit_exceeded' : undefined;
       let before = w.world.lines.length;
       function check(out: { exit: number; line: { warnings?: unknown } }) {
@@ -59,6 +63,23 @@ for (const blocked of [false, true])
         if (blocked) assert.notEqual(out.exit, 0);
         else assert.equal(out.exit, 0);
         assert.deepEqual(out.line.warnings, expected);
+      }
+      // A blocked job has cost something, too. What all projects share holds no answer of a model.
+      const { routerResults } = placesOf(w.world.home);
+      function checkKept(digest: string) {
+        const folder = readdirSync(routerResults)
+          .map((job) => join(routerResults, job))
+          .find((job) => sha256(join(job, 'result.json')) === digest);
+        assert.ok(folder);
+        assert.deepEqual(readdirSync(folder).sort(), ['job-record.json', 'result.json']);
+        const [record, kept] = ['job-record.json', 'result.json'].map((name) =>
+          readFileSync(join(folder, name), 'utf8'),
+        );
+        assert.equal(parseRouterJobRecord(record!).result, digest);
+        const { status, cause: reason, attempts } = JSON.parse(kept!);
+        assert.deepEqual([status, reason], [blocked ? 'blocked' : 'finished', cause]);
+        assert.equal(attempts[0].usage.outputTokens, 50);
+        for (const text of [record!, kept!]) assert.ok(!text.includes('PLAN-MARK'));
       }
       w.stub.behave({ billing: 'api', answer: blocked ? response : answer });
       const qa = await w.invoke('qa');
@@ -68,13 +89,7 @@ for (const blocked of [false, true])
       const [record] = await w.records();
       assert.equal(record?.state, blocked ? 'blocked' : 'finished');
       assert.ok(record && !('warnings' in record));
-      // A blocked run has cost something, too. Its record names the kept result by its digest.
-      const { routerResults } = placesOf(w.world.home);
-      const [kept, ...others] = readdirSync(routerResults);
-      assert.deepEqual([kept, others], [record.job.id, []]);
-      const bytes = readFileSync(join(routerResults, kept!, 'result.json'));
-      assert.equal(createHash('sha256').update(bytes).digest('hex'), record.job.result);
-      assert.ok(JSON.parse(bytes.toString()).attempts[0].usage.outputTokens > 0);
+      checkKept(record.job.result);
 
       const review = await w.reviewCall('Review the change for correctness.', response);
       check(review);
@@ -83,6 +98,7 @@ for (const blocked of [false, true])
         JSON.parse(readFileSync(join(w.world.root, 'result.json'), 'utf8')).warnings,
         undefined,
       );
+      checkKept(sha256(join(w.world.root, 'result.json')));
       const result = join(w.world.root, 'route-result.json');
       const { exit, line } = await w.invoke(
         'route',
@@ -109,11 +125,31 @@ for (const blocked of [false, true])
       check({ exit, line });
       assert.equal(line.cause, cause);
       assert.equal(JSON.parse(readFileSync(result, 'utf8')).warnings, undefined);
+      checkKept(sha256(result));
+      assert.equal(readdirSync(routerResults).length, 3);
     },
   );
 
-/** A change with QA, delivered and then observed without an option. */
-async function delivered(t: TestContext, plans: number) {
+test(
+  'a QA run whose result cannot be kept is stored as before and says so',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const { state, routerResults } = placesOf(w.world.home);
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    writeFileSync(join(state, 'router'), 'A file in place of the folder');
+    await w.finish();
+    const [record] = await w.records();
+    const folder = join(routerResults, record!.job.id);
+    assert.deepEqual(w.last().warnings, [{ code: 'result_not_kept', folder }]);
+  },
+);
+
+/** A change after `work` on its pull request, delivered and then observed without an option. */
+async function delivered(
+  t: TestContext,
+  work: (w: Awaited<ReturnType<typeof setup>>) => Promise<unknown>,
+) {
   const w = await setup(t);
   // The merge base is itself the landed commit of an earlier change.
   w.local('switch', '-qc', 'upstream', w.row.base);
@@ -124,11 +160,13 @@ async function delivered(t: TestContext, plans: number) {
   w.local('cherry-pick', w.row.head);
   w.row.head = w.local('rev-parse', 'HEAD');
   w.row.draft = false;
-  for (let plan = 0; plan < plans; plan++) await w.finish();
-  assert.deepEqual(
-    (await w.records()).map(({ binding }) => binding.head),
-    Array(plans).fill(w.row.base),
-  );
+  const started = Date.now();
+  await work(w);
+  const worked = (Date.now() - started) / 1000;
+  const plans = await w.records();
+  assert.ok(plans.length > 0);
+  for (const { binding } of plans)
+    assert.deepEqual([binding.base, binding.head], [w.row.base, w.row.base]);
   const { line } = await w.invoke('deliver');
   assert.equal(line.outcome, 'merged', JSON.stringify(line));
   w.local('update-ref', 'refs/remotes/origin/main', w.row.head);
@@ -146,57 +184,121 @@ async function delivered(t: TestContext, plans: number) {
     // Whatever landed at the merge base has nothing to do with the plan.
     assert.equal(earlier?.cost.valued, 0);
     assert.equal(earlier?.process.roles, null);
-    return { line, report, change: change! };
+    const sentence = w.world.output.stderr.trimEnd().split('\n').at(-1);
+    return { line, report, sentence, change: change! };
   }
-  return { observe, results: places.routerResults };
+  return { w, plans, observe, worked, results: places.routerResults };
 }
 
 test(
-  'observe counts each QA run once at its own change, with role, model, effort and time',
+  'observe counts a review and each QA run once at their own change, with role, model, effort and time',
   compiledToyOptions(),
   async (t) => {
-    const { observe, results } = await delivered(t, 2);
-    const jobs = readdirSync(results);
-    assert.equal(jobs.length, 2);
-    const times = jobs.map((job) => {
-      const { timing } = JSON.parse(readFileSync(join(results, job, 'job-record.json'), 'utf8'));
-      return (Date.parse(timing.endedAt) - Date.parse(timing.startedAt)) / 1000;
+    const { w, plans, observe, results, worked } = await delivered(t, async (w) => {
+      // A blocked run has been paid for, too.
+      w.respond(overLimit);
+      assert.notEqual((await w.invoke('qa')).exit, 0);
+      w.respond(answer);
+      await w.finish();
+      await w.review('Review the change for correctness.');
     });
+    assert.deepEqual(
+      plans.map(({ state, binding }) => [state, binding.assignment.round]),
+      [
+        ['finished', 2],
+        ['blocked', 1],
+      ],
+    );
+    const jobs = readdirSync(results);
+    assert.equal(jobs.length, 3);
+    const seconds = { qa: 0, review: 0 };
+    for (const job of jobs) {
+      const { timing } = JSON.parse(readFileSync(join(results, job, 'job-record.json'), 'utf8'));
+      const operation = plans.some((plan) => plan.job.id === job) ? 'qa' : 'review';
+      seconds[operation] += (Date.parse(timing.endedAt) - Date.parse(timing.startedAt)) / 1000;
+    }
     // The user's projects share this folder. No record of this repository names the other result.
-    const other = JSON.parse(readFileSync(join(results, jobs[0]!, 'result.json'), 'utf8'));
+    const other = JSON.parse(readFileSync(join(results, plans[0]!.job.id, 'result.json'), 'utf8'));
     other.job = '00000000-0000-4000-8000-000000000000';
+    const foreign = join(results, 'other', 'result.json');
     mkdirSync(join(results, 'other'));
-    writeFileSync(join(results, 'other', 'result.json'), JSON.stringify(other));
+    writeFileSync(foreign, JSON.stringify(other));
+    const kept = readFileSync(join(results, plans[0]!.job.id, 'job-record.json'), 'utf8');
+    const record = kept.replace(plans[0]!.job.result, sha256(foreign));
+    writeFileSync(join(results, 'other', 'job-record.json'), record);
 
-    const { change, line, report } = await observe();
+    const { change, line, report, sentence } = await observe();
+    assert.equal(change.state, 'checked');
     assert.deepEqual(change.process.roles, [
+      { role: 'code-review', client: 'router', model: MODEL, effort: 'high' },
       { role: 'qa', client: 'router', model: MODEL, effort: 'high' },
     ]);
-    // Each run asks the client twice, for its probe and for the plan. The stand-in uses 100 input
+    assert.equal(change.process.reviewRounds, 1);
+    // Each job asks the client twice, for its probe and for the answer. The stand-in uses 100 input
     // and 50 output tokens a call, listed at 0.10 and 0.50 USD per million.
-    const listed = (4 * (100 * 0.1 + 50 * 0.5)) / 1e6;
-    const { valued, maxUsd } = change.costByPart.qa!;
-    assert.deepEqual([valued, Number(maxUsd).toFixed(5)], [4, listed.toFixed(5)]);
-    assert.deepEqual(change.cost, change.costByPart.qa);
-    assert.equal(change.time.secondsByPhase.qa?.toFixed(3), (times[0]! + times[1]!).toFixed(3));
-    const read = report.run!.sources.find((source) => source.adapter === 'router-result');
-    assert.equal(read?.read, 2);
-    assert.equal(line.recordsAwaitingBinding, 0);
-    assert.equal((await observe()).line.appended, 0);
+    const listed = (calls: number) => [calls, ((calls * (100 * 0.1 + 50 * 0.5)) / 1e6).toFixed(5)];
+    assert.equal(w.stub.calls().filter(({ args }) => args.includes('--model')).length, 6);
+    const { qa, review } = change.costByPart;
+    assert.deepEqual(
+      [qa, review, change.cost].map((cost) => [cost!.valued, Number(cost!.maxUsd).toFixed(5)]),
+      [listed(4), listed(2), listed(6)],
+    );
+    assert.ok(!report.gaps.some(({ id }) => id === 'probe_gate_cost'));
+    // Neither the plans nor a review that nothing requires raises what was verified.
+    const [figure, unknown] = sentence!.split('; ');
+    assert.equal(
+      figure,
+      'Cost per verified outcome: up to 0.01 USD over 1 change verified by tests (estimate at API list prices',
+    );
+    assert.equal(unknown, 'the cost of writing 1 change is unknown');
+
+    for (const time of [seconds.qa, seconds.review]) assert.ok(time > 0);
+    assert.ok(seconds.qa + seconds.review <= worked);
+    assert.equal(change.time.secondsByPhase.qa?.toFixed(3), seconds.qa.toFixed(3));
+    const timing = report.timing.deliveries.find(({ delivery }) => delivery === change.delivery);
+    assert.deepEqual(timing?.phases.review, {
+      seconds: seconds.review,
+      covered: 1,
+      expected: 1,
+      gap: null,
+    });
+    assert.equal(change.time.openSpans, 0);
+    assert.ok(!Object.keys(change.coverage.gapEvents).some((gap) => gap.startsWith('time/')));
+
+    const read = report.run!.sources.filter((source) => source.adapter.startsWith('router-'));
+    assert.deepEqual(
+      read.map((source) => [source.adapter, source.read]),
+      [
+        ['router-job-record', 3],
+        ['router-result', 3],
+      ],
+    );
+    assert.equal(report.run!.routerResultsAwaitingBinding, 0);
+    assert.deepEqual([line.recordsAwaitingBinding, line.routerJobRecordsAwaiting], [0, 0]);
+    assert.equal(readFileSync(foreign, 'utf8'), JSON.stringify(other));
+    const again = await observe();
+    assert.deepEqual([again.line.appended, again.change.cost], [0, change.cost]);
   },
 );
 
 test(
-  'a QA run without a kept result still shows its role, and its cost is unknown',
+  'a QA run without a kept result still shows its role, and its cost is unknown until the result is there',
   compiledToyOptions(),
   async (t) => {
-    const { observe, results } = await delivered(t, 1);
-    rmSync(results, { recursive: true });
+    const { w, observe, results } = await delivered(t, (w) => w.finish());
+    const elsewhere = join(w.world.root, 'elsewhere');
+    renameSync(results, elsewhere);
     const { change } = await observe();
     assert.deepEqual(change.process.roles, [
       { role: 'qa', client: null, model: MODEL, effort: 'high' },
     ]);
-    const { state, minUsd, maxUsd } = change.costByPart.qa!;
+    const { state, minUsd, maxUsd, gaps } = change.costByPart.qa!;
     assert.deepEqual([state, minUsd, maxUsd], ['unknown', null, null]);
+    assert.deepEqual(gaps, { missing_usage: 1 });
+
+    renameSync(elsewhere, results);
+    const { qa } = (await observe()).change.costByPart;
+    // Its probe and its plan, 0.000035 USD each.
+    assert.deepEqual([qa!.valued, Number(qa!.maxUsd).toFixed(5), qa!.gaps], [2, '0.00007', {}]);
   },
 );
