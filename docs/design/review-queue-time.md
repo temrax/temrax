@@ -12,8 +12,8 @@ but supplies neither endpoint. Probe qualification, file modification and collec
 times cannot date a review. The starter can reuse a verdict and its elapsed time
 includes other work. Historical jobs without timing therefore have a time gap.
 
-Extend the existing job writer shared by `review run` and `route`. For a review that
-runs, write one v3 record in the same place. Its closed envelope contains
+Extend the existing job writer shared by `review run`, `route` and `qa`. For a review or a QA
+job that runs, write one v3 record in the same place. Its closed envelope contains
 `schemaVersion`, `kind`, the complete v2 `record` and `timing`. Validate both layers
 before handing the inner record to the existing probe and billing reader. This keeps
 its event identities and costs stable. Leave other operations on v2. Timing has no
@@ -29,6 +29,10 @@ part in the result, verdict, exit code or evidence. A failed write cannot block 
 - Require valid calendar times, start at or before end and any slot interval ending
   by job start. Missing timing leaves the corresponding measure unknown. Reject
   malformed or unsupported records as a whole.
+
+A QA job reports the same two intervals in the phases `qa` and `qa_wait`. Its record binds it
+by repository and pull request, as described under [records and their
+bindings](observation-contracts.md#records-and-their-bindings).
 
 Match the job ID and exact result digest to the review result and stored verdict.
 Check the review operation, repository, pull request, base and reviewed head using

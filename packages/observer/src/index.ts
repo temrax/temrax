@@ -59,7 +59,14 @@ export {
   type StoredDecisions,
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
-export { GitReadFailure, gitReadForms, knownCommits, recordAdditions } from './local-git.ts';
+export {
+  commonGitFolder,
+  githubOrigin,
+  GitReadFailure,
+  gitReadForms,
+  knownCommits,
+  recordAdditions,
+} from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,

@@ -9,7 +9,7 @@ type Amount = readonly [min: string | null, max: string | null, method?: string]
 function sentence(
   [minUsd, maxUsd, method = 'interval']: Amount,
   valued: readonly number[],
-  { levels = [] as readonly string[], gaps = {}, incomplete = 0 } = {},
+  { levels = [] as readonly string[], gaps = {}, incomplete = 0, reviews = 0 } = {},
 ) {
   const names = valued.map((_, index) => `${index + 1}`);
   const report = {
@@ -26,6 +26,7 @@ function sentence(
       delivery,
       state: 'checked',
       cost: { valued: valued[index], gaps },
+      costByPart: { worker: { valued: valued[index]! - reviews }, architect: null },
     })),
   } as unknown as ObservationReport;
   const known = new Map(levels.map((level, index) => [names[index], level]));
@@ -53,6 +54,11 @@ test('the sentence rounds outward, says what is missing and never shows 0', () =
         incomplete: 1,
       }),
       '1.00 USD over 2 changes (1 verified by tests, 1 by tests and review) (estimate; the cost of 1 more verified change is unknown; part of the recorded data is missing)',
+    ],
+    // One review of the first change is all that is known of it. The second has a writer, too.
+    [
+      sentence(['0.300000000', '0.300000000'], [1, 4], { reviews: 1 }),
+      '0.30 USD over 2 changes (estimate; the cost of writing 1 change is unknown)',
     ],
     [
       sentence([null, null, 'lower'], [1], { gaps: { missing_usage: 1 } }),
