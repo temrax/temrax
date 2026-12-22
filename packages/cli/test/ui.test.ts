@@ -29,6 +29,7 @@ import {
   type Outcome,
   type Setup,
 } from '../src/ui/cost-model.ts';
+import type { ConfigHistory } from '../src/ui/config-history.ts';
 import { renderPage, type PageData } from '../src/ui/page.ts';
 import { dataOf } from './support/page.ts';
 
@@ -286,7 +287,13 @@ test('a sum is an upper bound only when nothing in it is unknown', () => {
   const [first, , , open] = costModel(view()).outcomes as [Outcome, Outcome, Outcome, Outcome];
   // The same outcome with every price, and with a QA engineer known as not used.
   const cost = { ...first.cost, gaps: {} };
-  const known: Outcome = { ...first, cost, absence: NOTHING_USED, complete: true };
+  const known: Outcome = {
+    ...first,
+    cost,
+    absence: NOTHING_USED,
+    complete: true,
+    reviewsKept: true,
+  };
   const figures = (...outcomes: Outcome[]) => page.figuresOf({ outcomes, unbound: [] });
   const shown = (...outcomes: Outcome[]) => {
     const { allIn, unsure, measured } = figures(...outcomes);
@@ -496,6 +503,41 @@ test('the matrix of the configuration decides which lines an outcome has', () =>
   ]);
 });
 
+test('a role that the project did not have when a change landed was not used', () => {
+  const { deliveries, config, ...rest } = view();
+  const base = 'c'.repeat(40);
+  const based = deliveries.map((item) => ({
+    ...item,
+    merges: item.merges.map((merge) => ({ ...merge, base })),
+  }));
+  const without = { ...config, router: { ...config.router, assignments: [] } } as typeof config;
+  const linesWith = (history: ConfigHistory) => {
+    const model = costModel({ ...rest, config, deliveries: based }, history);
+    return model.outcomes.map((item) => [
+      item.absence.review,
+      ...[...page.linesOf(item, model.matrix)]
+        .filter(({ role }) => role === 'review')
+        .map(({ entry, gap }) => (entry ? 'worked' : gap)),
+    ]);
+  };
+  // No store was read, so without the configuration of that time nothing is known. A review without
+  // its key stands in the first two, and the line of the key stands beside it.
+  assert.deepEqual(linesWith(new Map()), [
+    ['unread', 'worked', 'unrecorded'],
+    ['unread', 'worked', 'unrecorded'],
+    ['unread', 'unrecorded'],
+    ['unread', 'unrecorded'],
+  ]);
+  assert.deepEqual(linesWith(new Map([[base, config]])), linesWith(new Map()));
+  // What is recorded stays, and a change that has not landed proves nothing.
+  assert.deepEqual(linesWith(new Map([[base, without]])), [
+    ['unused', 'worked', 'unused'],
+    ['unused', 'worked', 'unused'],
+    ['unused', 'unused'],
+    ['unread', 'unrecorded'],
+  ]);
+});
+
 test('an advisor and a helper have lines of their own under the session that called them', () => {
   const { measurements, lines, ...rest } = view();
   const { events } = analysisEvents(lines);
@@ -631,6 +673,29 @@ test('the decision that let a change land stands last, whatever order the record
   );
   const unreviewed = costModel({ ...rest, lines: [...lines, ...journal(asked)] }).outcomes[2]!;
   assert.deepEqual(unreviewed.demanded, [{ role: 'review', name: 'second-review' }]);
+});
+
+test('known reviews are all of them only when the store held a verdict before the landing', () => {
+  const { runs: _, ...rest } = view();
+  const verdict = (delivery: string, pull: number) =>
+    storedRun(sha256(`toy-verdict-${pull}`), delivery, pull, 'review');
+  const keptWith = (events: ReturnType<typeof storedRun>[], unread: 'verdict'[] = []) =>
+    costModel({ ...rest, runs: { events, unread: new Set(unread) } }).outcomes.map((item) => [
+      item.reviewsKept,
+      page
+        .openRoles({ ...item, demanded: [], work: item.work.filter((entry) => entry.cost) })
+        .includes('review'),
+    ]);
+  // TOY.1 has a review with its cost and landed first, TOY.2 and TOY.3 landed after it.
+  assert.deepEqual(keptWith([verdict('TOY.2', 12)])[0], [false, true]);
+  assert.deepEqual(keptWith([verdict('TOY.1', 11)])[0], [true, false]);
+  assert.deepEqual(
+    keptWith([verdict('TOY.1', 11)]).map(([kept]) => kept),
+    [true, true, true, false],
+  );
+  // Without any verdict, or with one that nobody can read, nothing is proven.
+  assert.deepEqual(keptWith([])[0], [false, true]);
+  assert.deepEqual(keptWith([verdict('TOY.1', 11)], ['verdict'])[0], [false, true]);
 });
 
 test('a cost that only some runs of a setup have says for how many it is known', () => {

@@ -85,10 +85,12 @@ const byRank = (a, b) => rankOf(a.role) - rankOf(b.role);
 const isRunOf = (item) => (entry) =>
   entry.role === item.role && (item.name === null || entry.name === item.name);
 /** Why no run of a role stands in an outcome: it was not used, or nothing says so and why. */
-function idleLine(item, { work, absence, demanded }) {
+function idleLine(item, { work, absence, demanded, notYet }) {
   const { role, name } = item;
   const line = (gap, why) => ({ role: roleOf(item), name, entry: null, gap, why });
   if (demanded.some((asked) => asked.name === name)) return line('unrecorded', 'demanded');
+  // The project did not have the role yet, so nothing could run in it.
+  if (notYet.includes(name)) return line('unused', null);
   if (name === null && absence[role] === undefined) return line('unrecorded', role);
   if (name === null && role === 'implementer') return line('unrecorded', role);
   // The key of a run is not always recorded. Then it may have been this role's.
@@ -148,18 +150,23 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
 
 /** Whether only some of the runs in a line have a cost. */
 const isPartlyPriced = (entry) => entry.priced > 0 && entry.priced < entry.runs;
+/** Whether a review can have run beside the known ones, because verdicts were not stored yet. */
+const mayLackReviews = ({ work, reviewsKept }) =>
+  !reviewsKept && work.some(({ role }) => role === 'review');
 /**
  * The roles of an outcome with a run whose cost is not known, unless a role is known as not used.
  * Nothing records whether an architect, an advisor or a helper worked, so none of them decides here.
  */
-function openRoles({ work, absence, demanded }) {
+function openRoles(outcome) {
+  const { work, absence, demanded } = outcome;
   const without = ['implementer', 'qa', 'review'].filter(
     (role) =>
       !work.some((entry) => entry.role === role) &&
       (role === 'implementer' || absence[role] !== 'unused'),
   );
   const open = work.filter((entry) => entry.cost === null || isPartlyPriced(entry)).map(roleOf);
-  return [...new Set([...open, ...without, ...demanded.map(roleOf)])].sort(
+  const more = mayLackReviews(outcome) ? ['review'] : [];
+  return [...new Set([...open, ...without, ...more, ...demanded.map(roleOf)])].sort(
     (a, b) => rankOf(a) - rankOf(b),
   );
 }

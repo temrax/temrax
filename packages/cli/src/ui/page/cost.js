@@ -227,6 +227,9 @@ function lackingFor(outcome, roles, figure, known) {
 /** What is missing in a cost, the roles without one first. */
 function lacking(item) {
   const roles = openRoles(item);
+  const sure = item.work.every((entry) => entry.priced === entry.runs);
+  if (sure && roles.join() === 'review' && mayLackReviews(item))
+    return sub('reviews may be missing');
   if (roles.length > 0) return lackingFor(item, roles, 'cost', 'priced');
   const missing = Object.keys(item.missing);
   return missing.length === 0 ? null : sub(plural(missing.length, 'kind'), ' of record missing');
