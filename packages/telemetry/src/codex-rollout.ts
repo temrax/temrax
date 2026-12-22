@@ -399,7 +399,8 @@ function readTurnContext(
     );
 }
 
-const threadId = (id: string) => pseudonym('codex-thread', id);
+export const codexThreadPseudonym = (id: string) => pseudonym('codex-thread', id);
+const threadId = codexThreadPseudonym;
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0;
 const optionalText = (value: unknown) => value == null || typeof value === 'string';

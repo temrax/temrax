@@ -111,9 +111,12 @@ function decodeTranscript(record: TelemetryRecord, frame: RecordFrame, outside: 
   return lines;
 }
 
+export const antigravityConversationPseudonym = (id: string) =>
+  pseudonym('antigravity-conversation', id);
+
 /** The host binds one conversation. Its transcript supplies neither a project nor an end. */
 export function antigravityTranscriptSourceFor(conversation: string): StructureTelemetrySource {
-  const session = pseudonym('antigravity-conversation', conversation);
+  const session = antigravityConversationPseudonym(conversation);
   return Object.freeze<StructureTelemetrySource>({
     adapter,
     adapterVersion,

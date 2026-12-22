@@ -32,6 +32,20 @@ so a Windows short name and its long spelling agree. An unavailable folder gives
 worktree. Windows shares, device paths and names without an absolute drive are left unresolved.
 The collector never looks up a folder from a stored marker or transcript.
 
+## Marks of the commands
+
+A hook marks a client's time. A session mark says for which commit a session worked, and needs no
+hook. This repository's `post-commit` hook leaves one for each commit. The client
+names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+`ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
+no mark. An empty or malformed name leaves none either.
+
+A mark is one file in `<home>/.temrax/state/session-marks` with exactly `schemaVersion` 1, `kind`
+(`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session and the worktree are
+the digests a hook record holds. No path, name or text is kept. All projects of a host share the
+folder, because a session can serve several. A command never waits for a mark longer than Git needs
+to name the commit (two seconds at most) and runs the same without one.
+
 ## Two boundaries
 
 The [event schema](../../packages/schema/observer-event-v3.schema.json) also defines the
