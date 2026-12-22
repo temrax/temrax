@@ -13,6 +13,7 @@ import * as python from './python.ts';
 import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
+import * as swift from './swift.ts';
 import type { NotRun, Preset } from './types.ts';
 
 export const presets: readonly Preset[] = [
@@ -27,6 +28,7 @@ export const presets: readonly Preset[] = [
   ruby,
   elixir,
   scala,
+  swift,
   dart,
 ];
 
