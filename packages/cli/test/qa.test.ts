@@ -229,7 +229,13 @@ test(
     assert.ok(message.includes(`(${model}:${effort})`), message);
     // The record is there and says what the check saw. Nothing was asked for beyond the check.
     const [, file] = /The record of this job: (.+)$/u.exec(message)!;
-    assert.equal(JSON.parse(readFileSync(file!, 'utf8')).probes[0].outcome, 'failed');
+    const record = JSON.parse(readFileSync(file!, 'utf8'));
+    assert.deepEqual(
+      [record.kind, record.probes.length],
+      ['router-job-record', 1],
+      JSON.stringify(record),
+    );
+    assert.equal(record.probes[0].passed, false);
     assert.equal(w.stub.calls().length, 1);
   },
 );
