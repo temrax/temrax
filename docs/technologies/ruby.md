@@ -1,0 +1,54 @@
+# Ruby (RSpec, Bundler and Minitest)
+
+Temrax runs Ruby projects managed with Bundler that test with RSpec. RSpec writes its own JSON
+report with `--format json --out`, so no extra gem such as `rspec_junit_formatter` is required.
+Minitest writes no structured report by itself and is not auto-configured; it works with a JUnit
+reporter gem and `--test-command` / `--test-reports`.
+
+## Setup
+
+Run `temrax init` in the repository root. When Git tracks a `Gemfile` and RSpec specs
+(`spec/**/*_spec.rb`) without Minitest test files (`test/**/*_test.rb` or `test/**/test_*.rb`),
+`temrax init` writes:
+
+- `bundle exec rspec --format json --out {reports}/rspec.json` (format `rspec-json`)
+- When Git tracks `.rspec`, `temrax init` adds `--options .rspec` so personal `~/.rspec` or
+  `.rspec-local` files (for example tag filters or `--only-failures`) cannot thin out the run.
+- Environment pass-through: `BUNDLE_PATH`, `BUNDLE_USER_CONFIG`, `GEM_HOME`, `GEM_PATH`.
+
+Notes on detection:
+
+- **Rails and ActiveSupport:** Minitest is detected strictly from tracked `test/` files, never from
+  `Gemfile` or `Gemfile.lock`, because ActiveSupport pulls `minitest` into most Rails lockfiles
+  even when the project tests exclusively with RSpec.
+- **Minitest-only or mixed RSpec + Minitest repositories:** `temrax init` stops early and explains
+  that Minitest writes no report on its own. Add a JUnit reporter gem such as `minitest-junit` or
+  `minitest-reporters` and pass `--test-command` and `--test-reports` explicitly (or switch to
+  RSpec).
+- **Without a `Gemfile`:** `temrax init` stops and shows how to configure `--test-command` and
+  `--test-reports`.
+- **Ruby folder without tests:** A `Gemfile` folder with no spec or test files (for example a
+  CocoaPods or Fastlane `Gemfile` in a mixed repository) does not block other projects in the
+  repository.
+
+## Before delivery
+
+- Install locked gems before running `temrax deliver` (`bundle install`).
+- Keep `vendor/` and `.bundle/` in `.gitignore` (ignoring only `vendor/bundle/` leaves `vendor/`
+  unignored and triggers `dirty_tree` when installed gems carry their own `.gitignore`).
+- If `spec/spec_helper.rb` enables `config.example_status_persistence_file_path` (commonly
+  `spec/examples.txt`), add that file to `.gitignore` so RSpec runs do not leave an untracked file
+  in the checkout.
+
+## What counts (`rspec-json`)
+
+- Assertion failures, runtime errors, `before(:all)` hook failures, and fixed `pending` examples
+  (which RSpec marks `failed` with exit 1) mark the run failed (`red_evidence`).
+- **Syntax and load errors:** When one spec file fails to parse or load, RSpec can still record
+  earlier examples as `passed` with `failure_count: 0` while setting
+  `errors_outside_of_examples_count > 0`. The `rspec-json` reader adds a failed case whenever
+  `errors_outside_of_examples_count > 0`, so syntax and load errors never look green.
+- **Contradicting counts:** If `summary.example_count`, `summary.failure_count`, or
+  `summary.pending_count` disagrees with `examples`, the report is refused as unreadable.
+- **Empty or all-pending suites:** Zero examples and suites where every example is `pending` or
+  `skip` (`xit`) produce zero passed cases and block the run (`no_results`), never green.

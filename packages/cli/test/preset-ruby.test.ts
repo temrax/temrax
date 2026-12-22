@@ -1,0 +1,218 @@
+// Ruby preset (`docs/technologies/ruby.md`): Bundler + RSpec native JSON setup, `--options .rspec`
+// pinning, Minitest detection strictly by tracked test files (never Gemfile/Gemfile.lock),
+// non-blocking Ruby folders without specs, and real RSpec 3.13.7 report judgement.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { rspecJson } from '../src/commands/formats/rspec-json.ts';
+import { expectedReports, judgeReports } from '../src/commands/judge.ts';
+import { EXIT } from '../src/outcome.ts';
+import { commands, markers } from '../src/presets/ruby.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
+
+const project = (files: Readonly<Record<string, string>>) => ({
+  paths: Object.keys(files).sort(),
+  read: (path: string) => files[path] ?? null,
+});
+
+function initProject(t: TestContext, files: Files) {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, files);
+  return {
+    folder,
+    async init(...options: string[]) {
+      const exit = await run(['init', '--repository', folder, ...options], host);
+      return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+  };
+}
+
+function commandOf(files: Readonly<Record<string, string>>) {
+  const answer = commands(project(files));
+  assert.ok(typeof answer !== 'string', `expected command, got refusal: ${String(answer)}`);
+  assert.equal(answer.commands.length, 1);
+  return { ...answer.commands[0]!, environment: answer.environment };
+}
+
+test('Bundler + RSpec project writes rspec-json command and pins tracked .rspec', () => {
+  assert.deepEqual(markers, ['Gemfile', '.rspec']);
+
+  const withDotRspec = commandOf({
+    Gemfile: 'gem "rspec"\n',
+    'Gemfile.lock': 'GEM\n  specs:\n    minitest (5.26.2)\n    rspec (3.13.2)\n',
+    '.rspec': '--require spec_helper\n',
+    'spec/tax/calculator_spec.rb': '',
+  });
+  assert.equal(withDotRspec.name, 'rspec');
+  assert.equal(withDotRspec.tool, 'bundle');
+  assert.deepEqual(withDotRspec.args, [
+    'exec',
+    'rspec',
+    '--options',
+    '.rspec',
+    '--format',
+    'json',
+    '--out',
+    '{reports}/rspec.json',
+  ]);
+  assert.equal(withDotRspec.format, 'rspec-json');
+  assert.deepEqual(withDotRspec.reports, [{ files: '{reports}/rspec.json' }]);
+  assert.deepEqual(withDotRspec.environment, [
+    'BUNDLE_PATH',
+    'BUNDLE_USER_CONFIG',
+    'GEM_HOME',
+    'GEM_PATH',
+  ]);
+
+  // Without a tracked .rspec file, omit --options.
+  const withoutDotRspec = commandOf({
+    Gemfile: 'gem "rspec"\n',
+    'spec/billing/invoice_spec.rb': '',
+  });
+  assert.deepEqual(withoutDotRspec.args, [
+    'exec',
+    'rspec',
+    '--format',
+    'json',
+    '--out',
+    '{reports}/rspec.json',
+  ]);
+});
+
+test('minitest in Gemfile or Gemfile.lock never stops an RSpec project (Rails/ActiveSupport)', () => {
+  const railsRspec = commandOf({
+    Gemfile: 'gem "rails"\ngem "minitest"\ngem "rspec-rails"\n',
+    'Gemfile.lock': 'GEM\n  specs:\n    activesupport (8.0.0)\n      minitest (>= 5.1)\n',
+    'spec/models/order_spec.rb': '',
+  });
+  assert.equal(railsRspec.tool, 'bundle');
+  assert.equal(railsRspec.format, 'rspec-json');
+});
+
+test('Minitest test files alone, mixed RSpec+Minitest, and RSpec without Gemfile are refused', () => {
+  const minitestOnly = commands(
+    project({
+      Gemfile: 'gem "minitest"\n',
+      'test/tax_test.rb': '',
+    }),
+  );
+  assert.equal(typeof minitestOnly, 'string');
+  assert.match(minitestOnly as string, /Minitest.*minitest-junit.*--test-command/u);
+
+  const minitestPrefix = commands(
+    project({
+      Gemfile: 'gem "minitest"\n',
+      'test/unit/test_tax.rb': '',
+    }),
+  );
+  assert.equal(typeof minitestPrefix, 'string');
+  assert.match(minitestPrefix as string, /Minitest/u);
+
+  const mixed = commands(
+    project({
+      Gemfile: 'gem "rspec"\n',
+      'spec/tax_spec.rb': '',
+      'test/billing_test.rb': '',
+    }),
+  );
+  assert.equal(typeof mixed, 'string');
+  assert.match(mixed as string, /both RSpec.*Minitest/u);
+
+  const noGemfile = commands(
+    project({
+      '.rspec': '--require spec_helper\n',
+      'spec/tax_spec.rb': '',
+    }),
+  );
+  assert.equal(typeof noGemfile, 'string');
+  assert.match(noGemfile as string, /without a Gemfile.*--test-command/u);
+});
+
+test('tracked vendor/ files are ignored and a Ruby folder without specs stops nobody else', async (t) => {
+  assert.deepEqual(
+    commands(
+      project({
+        Gemfile: 'gem "cocoapods"\n',
+        'vendor/bundle/gems/rspec/spec/self_spec.rb': '',
+        'vendor/bundle/gems/minitest/test/self_test.rb': '',
+      }),
+    ),
+    { commands: [], environment: [] },
+  );
+
+  // Solo Gemfile without specs refuses with stack_unknown.
+  const solo = initProject(t, { Gemfile: 'source "https://rubygems.org"\n', 'lib/app.rb': '' });
+  const soloRes = await solo.init();
+  assert.equal(soloRes.exit, EXIT.refused);
+  assert.equal(soloRes.answer.refusal, 'stack_unknown');
+
+  // Untested Gemfile beside a Node project keeps Node without refusing.
+  const mixed = initProject(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/sum.test.js': '',
+    'ios/Gemfile': 'gem "cocoapods"\n',
+  });
+  const mixedRes = await mixed.init();
+  assert.equal(mixedRes.exit, EXIT.passed, JSON.stringify(mixedRes.answer));
+  assert.equal(mixedRes.answer.stack, 'node');
+});
+
+test('no argument holds a character that the Windows command interpreter changes', () => {
+  const command = commandOf({
+    Gemfile: 'gem "rspec"\n',
+    '.rspec': '--require spec_helper\n',
+    'spec/tax_spec.rb': '',
+  });
+  for (const arg of command.args!) assert.doesNotMatch(arg, /["%!^&|<>]/u);
+});
+
+const saved = join(import.meta.dirname, 'fixtures', 'reports', 'ruby');
+
+function judged(file: string, exit: number) {
+  const bytes = readFileSync(join(saved, file));
+  const reportPath = '{reports}/rspec.json';
+  return judgeReports(
+    {
+      schemaVersion: 1,
+      kind: 'command-reports',
+      command: 'rspec',
+      refusal: null,
+      problems: [],
+      exit,
+      process: { runner: 1, parent: 1, command: 1, startedAt: 0, endedAt: 0 },
+      expected: [expectedReports({ files: reportPath }, [])],
+      reports: [
+        {
+          path: reportPath,
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        },
+      ],
+    },
+    rspecJson,
+    () => bytes,
+  );
+}
+
+test('real RSpec 3.13.7 JSON reports are judged accurately through judgeReports', () => {
+  const green = judged('rspec-green.json', 0);
+  assert.deepEqual([green.passed, green.skipped, green.failed, green.problems], [5, 0, [], []]);
+
+  const syntax = judged('rspec-syntax-error-spec.json', 1);
+  assert.equal(syntax.passed, 2);
+  assert.deepEqual(syntax.failed, ['(errors outside of examples)']);
+
+  const empty = judged('rspec-empty-suite.json', 0);
+  assert.deepEqual([empty.passed, empty.skipped, empty.failed], [0, 0, []]);
+
+  const allPending = judged('rspec-all-pending.json', 0);
+  assert.deepEqual([allPending.passed, allPending.skipped, allPending.failed], [0, 3, []]);
+});
