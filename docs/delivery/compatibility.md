@@ -49,8 +49,8 @@ A supplied executable is never evidence of a passed probe.
 | --- | --- |
 | `init` | `--repository --test-command --test-reports --test-folder --test-format --test-environment` |
 | `qa` | None |
-| `roles` | `--json --repository --git` |
-| `roles apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository` |
+| `roles` | `--all --json --repository --git` |
+| `roles apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository --git` |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |

@@ -198,7 +198,9 @@ function modelHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
       ];
     if (entry.priced) return [];
     const stops =
-      entry.access.payment === 'api' && limits.maxBudgetUsd > 0 && limits.budgetPolicy === 'stop';
+      entry.access.payments[0] === 'api' &&
+      limits.maxBudgetUsd > 0 &&
+      limits.budgetPolicy === 'stop';
     return [
       {
         level: 'warning',

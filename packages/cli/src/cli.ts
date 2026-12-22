@@ -39,7 +39,7 @@ const HELP = {
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   roles:
-    'temrax roles [--json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax roles apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.',
+    'temrax roles [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of a role instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax roles apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:

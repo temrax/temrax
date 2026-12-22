@@ -142,6 +142,37 @@ test('what this computer lacks is a warning, and a key it did not look up is unk
   );
 });
 
+test('what pays stands in the order the router tries it', () => {
+  const payments = (file: object, computer: Computer) =>
+    describe(file, computer).roles[0]!.access.payments;
+  assert.deepEqual(payments(example(), READY), ['subscription']);
+
+  const api = example();
+  api.router.route = 'api-first';
+  assert.deepEqual(payments(api, READY), ['api', 'subscription']);
+  // Without the mark of the host or without the client there is nothing to switch to.
+  assert.deepEqual(payments(api, { ...READY, subscriptions: ['google'] }), ['api']);
+  assert.deepEqual(payments(api, { ...READY, clients: { ...READY.clients, codex: false } }), [
+    'api',
+  ]);
+});
+
+test('a role shows the model tried first and names the others, or each with --all', async (t) => {
+  const file = reviewedBy(['openai-review', 'google-review', 'claude-second']);
+  const project = makeProject(t, file);
+  const { text } = await project.show();
+  assert.match(
+    text,
+    /\n {2}review {2}gpt-6\.1-sol:xhigh .*\n {4}2 more, tried in this order: gemini-4-neon:high, claude-fable-5-2:high\n/u,
+  );
+  const all = (await project.show({}, '--all')).text;
+  assert.match(
+    all,
+    /\n {2}review 1 {2}gpt-6\.1-sol:xhigh .*\n {2}review 2 {2}gemini-4-neon:high .*\n {2}review 3 {2}claude-fable-5-2:high /u,
+  );
+  assert.doesNotMatch(all, /more, tried/u);
+});
+
 test('a model without a price, a wrong effort, a short limit and a gap in the paths are named', () => {
   const file = example();
   Object.assign(file.models[0], { model: 'gpt-example', effort: 'xhigh' });

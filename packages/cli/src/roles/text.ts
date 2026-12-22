@@ -62,22 +62,45 @@ const DUTIES = { review: 'reviews', qa: 'plans tests for', work: 'writes' } as c
 
 function readyText({ ready, code }: Access): string {
   if (code !== null) return `not ready (${code})`;
-  return ready === null ? 'unknown, see keys' : 'ready';
+  return ready === null ? 'key unknown' : 'ready';
 }
+const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
 
-function rolesTable(roles: readonly RoleEntry[]): string[] {
-  const lists = new Set(roles.filter(({ place }) => place > 1).map(({ role }) => role));
-  return table([
+/** One line for each role with the model tried first, or with `all` one line for each model. */
+function rolesTable(roles: readonly RoleEntry[], all: boolean): string[] {
+  const later = Map.groupBy(
+    roles.filter(({ place }) => place > 1),
+    ({ role }) => role,
+  );
+  const shown = all ? roles : roles.filter(({ place }) => place === 1);
+  const [head, ...lines] = table([
     ['Role', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
-    ...roles.map((entry) => [
-      lists.has(entry.role) ? `${entry.role} ${entry.place}` : entry.role,
+    ...shown.map((entry) => [
+      all && later.has(entry.role) ? `${entry.role} ${entry.place}` : entry.role,
       unitOf(entry),
       DUTIES[entry.duty] + scopeOf(entry),
       labelOf(entry.provider),
-      entry.access.payment === 'api' ? 'API key' : 'subscription',
+      entry.access.payments.map((payment) => PAYMENTS[payment]).join(', then '),
       readyText(entry.access),
     ]),
   ]);
+  return [
+    head!,
+    ...lines.flatMap((line, index) => {
+      const others = all ? [] : (later.get(shown[index]!.role) ?? []);
+      return others.length === 0
+        ? [line]
+        : [
+            line,
+            `    ${others.length} more, tried in this order: ${others.map(unitOf).join(', ')}`,
+          ];
+    }),
+    ...(roles.some(({ access }) => access.payments.length > 1)
+      ? [
+          '  The subscription takes over when the credit of the key is used up, not when the key is missing.',
+        ]
+      : []),
+  ];
 }
 
 const writerOf = ({ client, family, model }: Pairing['author']) =>
@@ -122,20 +145,20 @@ function limitsLine({ limits }: RoleMatrix): string {
   return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes, ${budget}.`;
 }
 
-function matrixLines(matrix: RoleMatrix): string[] {
+function matrixLines(matrix: RoleMatrix, all = false): string[] {
   const { roles, pairings, shares, hints } = matrix;
   return [
     `  ${SETUPS[matrix.setup]}`,
     ...(pairings.length > 0 ? ['', ...pairingsTable(pairings)] : []),
-    ...(roles.length > 0 ? ['', ...rolesTable(roles), limitsLine(matrix)] : []),
+    ...(roles.length > 0 ? ['', ...rolesTable(roles, all), limitsLine(matrix)] : []),
     ...(shares.length > 0 ? ['', ...sharesTable(matrix)] : []),
     ...(hints.length > 0 ? ['', ...hints.flatMap(hintLines)] : []),
   ];
 }
 
-const readingLines = (reading: Reading) =>
+const readingLines = (reading: Reading, all: boolean) =>
   reading.state === 'read'
-    ? matrixLines(reading.matrix)
+    ? matrixLines(reading.matrix, all)
     : [`  ${reading.cause} (${reading.code})`, `    Next: ${reading.next}`];
 
 function computerLines({ clients, subscriptions, ci, keys }: Computer): string[] {
@@ -169,6 +192,9 @@ export interface Applied {
   readonly fingerprint: string;
   /** The main branch, or `null` when Git has no record of it. */
   readonly main: string | null;
+  readonly inEffect: boolean;
+  /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
+  readonly setupFiles: readonly string[] | null;
 }
 
 // The commands work in PowerShell and in a POSIX shell alike.
@@ -181,14 +207,33 @@ const DELIVERY = [
   'temrax deliver',
 ];
 
-export function appliedText({ changes, notices, matrix, fingerprint, main }: Applied): string {
+// The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
+const setup = (files: readonly string[]) => [
+  `git add ${files.join(' ')}`,
+  'git commit -m "Set up Temrax"',
+  'git push',
+];
+
+function deliveryLines({ main, inEffect, setupFiles }: Applied): string[] {
+  const place = main ?? 'the main branch';
+  if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
+  return [
+    setupFiles
+      ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch:`
+      : `Not in effect yet. To bring the file to ${place}:`,
+    ...(setupFiles ? setup(setupFiles) : DELIVERY).map((line) => `  ${line}`),
+  ];
+}
+
+export function appliedText(applied: Applied): string {
+  const { changes, notices, matrix, fingerprint } = applied;
   if (changes.length === 0)
     return [
       'temrax.config.json has this setup already. Nothing was written.',
       '',
       ...matrixLines(matrix),
       '',
-      'Run temrax roles to see whether it is in effect.',
+      ...deliveryLines(applied),
     ].join('\n');
   return [
     `Written: temrax.config.json (${fingerprint})`,
@@ -200,12 +245,14 @@ export function appliedText({ changes, notices, matrix, fingerprint, main }: App
     'In the working folder now:',
     ...matrixLines(matrix),
     '',
-    `Not in effect yet. To bring the file to ${main ?? 'the main branch'}:`,
-    ...DELIVERY.map((line) => `  ${line}`),
+    ...deliveryLines(applied),
   ].join('\n');
 }
 
-export function rolesText({ inEffect, workingFolder, computer }: RolesReport): string {
+export function rolesText(
+  { inEffect, workingFolder, computer }: RolesReport,
+  all: boolean,
+): string {
   const { branch, commit } = inEffect;
   const place =
     branch === null
@@ -220,11 +267,11 @@ export function rolesText({ inEffect, workingFolder, computer }: RolesReport): s
         ]
       : [
           `In the working folder, not in effect${workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : ''}:`,
-          ...readingLines(workingFolder),
+          ...readingLines(workingFolder, all),
         ];
   return [
     `In effect ${place}:`,
-    ...readingLines(inEffect),
+    ...readingLines(inEffect, all),
     '',
     ...folder,
     '',

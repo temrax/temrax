@@ -193,7 +193,7 @@ again after resolving the cause. See [plan validity](../../docs/design/gate.md#t
 ## `temrax roles`
 
 ```text
-temrax roles [--json] [--repository <checkout>] [--git <file>]
+temrax roles [--all | --json] [--repository <checkout>] [--git <file>]
 ```
 
 Type `temrax roles` in the project folder to see who reviews whom before the first review runs. It
@@ -221,6 +221,12 @@ In effect on origin/main (6691591c68ae, as last fetched):
   Git recorded for `origin`, whatever its name, as of the last `git fetch`.
 - **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
   models of two families needs a reviewer of a third.
+- **Role** shows the model that is tried first. The others follow below it in their order. `--all`
+  gives each its own line.
+- **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
+  over only when the provider reports the credit used up or, for OpenAI and Anthropic, itself
+  unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
+  provider (`--caller-provider`) uses the subscription alone.
 - **On this computer** compares the role with the clients found, the subscriptions you allowed with
   `temrax host` and the keys that are set. It does not check whether a client is signed in.
 - **Keys** appear by name only. A key that is not in the shell is `unknown` when
@@ -238,7 +244,7 @@ are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `roles`
 temrax roles apply --setup verify|review|review-and-qa [--writers <names>]
                    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
                    [--scope repository|<paths>] [--pay subscription|api]
-                   [--expect <fingerprint>] [--repository <checkout>]
+                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
 Writes one of three setups into `temrax.config.json` of the working folder. The command is
@@ -492,11 +498,12 @@ Without an installed copy, write `npx temrax` for `temrax`.
    temrax review run --vcs github --gh <gh> --codex <codex>
                 --repository <checkout> --repository-name <owner/name> --pull-request <n>
                 --role review --authors <authors file> --prompt-file <prompt file>
-                --result <new file>
+                --result <new file> --answer <new file>
    ```
 
    Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
-   format to the prompt. Exit 1 means the reviewer asks for changes: fix, push and review again.
+   format to the prompt. Exit 1 means the reviewer asks for changes. The findings are in the
+   `--answer` file: fix, push and review again with the new head in the author declaration.
 
 To see who would review whom and what is missing on this computer, run [`temrax roles`](#temrax-roles)
 after step 2.

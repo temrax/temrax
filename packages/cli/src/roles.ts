@@ -16,7 +16,12 @@ import { rolesText } from './roles/text.ts';
 import type { Reading, RolesReport } from './roles/text.ts';
 import { gitExecutable } from './settings.ts';
 
-const ROLES_OPTIONS = { '--json': 'flag', '--repository': 'value', '--git': 'value' } as const;
+const ROLES_OPTIONS = {
+  '--all': 'flag',
+  '--json': 'flag',
+  '--repository': 'value',
+  '--git': 'value',
+} as const;
 
 const readingOf = (file: FileRead, computer: Computer): Reading =>
   file.state === 'read'
@@ -62,6 +67,8 @@ export async function roles(argv: readonly string[], host: Host): Promise<ExitCo
   if (argv[0] === 'apply') return applyRoles(argv.slice(1), host);
   const options = parseOptions(argv, ROLES_OPTIONS);
   const answer = await report(checkout(host, options), gitExecutable(host, options), host);
-  host.write(options.flag('--json') ? JSON.stringify(answer) : rolesText(answer));
+  host.write(
+    options.flag('--json') ? JSON.stringify(answer) : rolesText(answer, options.flag('--all')),
+  );
   return answer.exit;
 }

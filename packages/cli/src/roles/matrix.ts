@@ -33,8 +33,14 @@ export interface Profile extends Setup {
 
 export type Duty = 'review' | 'qa' | 'work';
 
+export type Payment = 'subscription' | 'api';
+
 export interface Access {
-  readonly payment: 'subscription' | 'api';
+  /**
+   * What pays for a job, in the order Temrax tries it. A subscription behind the key takes over only
+   * when the provider reports the credit used up or itself unavailable, never for a missing key.
+   */
+  readonly payments: readonly Payment[];
   /** The name of the key an API job reads. */
   readonly keyName: string | null;
   /** `null` when only a job can tell. */
@@ -125,7 +131,7 @@ const qaRequired = (config: EffectiveConfig) =>
 export function effortsOf(
   provider: string,
   model: string,
-  payment: Access['payment'],
+  payment: Payment,
 ): readonly string[] | null {
   if (provider === 'openai') return payment === 'api' ? OPENAI_EFFORTS : CODEX_EFFORTS;
   if (provider === 'anthropic') return CLAUDE_EFFORTS;
@@ -143,18 +149,22 @@ function accessOf(
   const provider = providerOf(profile.provider);
   // A routed worker always runs on the subscription, and Claude in its client on either payment.
   const personal = duty === 'work' || config.router.route === 'subscription-only';
-  const payment = personal ? 'subscription' : 'api';
   const keyName = personal ? null : credentialName(config, profile);
-  const refused = (code: Access['code']) => ({ payment, keyName, ready: false, code }) as const;
-  if (personal && !computer.subscriptions.includes(profile.provider))
-    return refused('subscription_not_personal');
+  const allowed = computer.subscriptions.includes(profile.provider);
+  const hasClient = provider !== null && computer.clients[provider.program];
+  const payments: readonly Payment[] = personal
+    ? ['subscription']
+    : allowed && hasClient
+      ? ['api', 'subscription']
+      : ['api'];
+  const refused = (code: Access['code']) => ({ payments, keyName, ready: false, code }) as const;
+  if (personal && !allowed) return refused('subscription_not_personal');
   const needsClient = personal || profile.provider === 'anthropic';
-  if (provider === null || (needsClient && !computer.clients[provider.program]))
-    return refused('route_unsupported');
-  if (personal) return { payment, keyName, ready: true, code: null };
+  if (provider === null || (needsClient && !hasClient)) return refused('route_unsupported');
+  if (personal) return { payments, keyName, ready: true, code: null };
   const key = keyName === null ? 'not_set' : (computer.keys[keyName] ?? 'unknown');
   if (key === 'not_set') return refused('key_missing');
-  return { payment, keyName, ready: key === 'set' ? true : null, code: null };
+  return { payments, keyName, ready: key === 'set' ? true : null, code: null };
 }
 
 function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
@@ -169,7 +179,7 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
     return (duty === 'review' ? profiles : profiles.slice(0, 1)).map((id, index) => {
       const profile = config.models.find((model) => model.id === id)!;
       const access = accessOf(config, profile, duty, computer);
-      const efforts = effortsOf(profile.provider, profile.model, access.payment);
+      const efforts = effortsOf(profile.provider, profile.model, access.payments[0]!);
       return {
         ...profileOf(profile),
         role,

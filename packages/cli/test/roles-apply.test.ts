@@ -2,13 +2,15 @@
 // chooses, no provider gets more than its role needs, foreign text stays as it is, and a refusal
 // writes nothing.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { EXIT } from '../src/outcome.ts';
 import { describeRoles } from '../src/roles/matrix.ts';
 import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
+import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
@@ -73,6 +75,38 @@ test('the command writes the file the manual shows, says what it means and leave
   const off = await apply(project, '--setup', 'verify');
   assert.match(off, /Check: Review turns off\./u);
   assert.match(off, /OpenAI no longer receives project data\./u);
+});
+
+test('the commands of a first setup bring every file of init to the main branch', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const git = (...args: string[]) =>
+    execFileSync(gitPath(), ['-C', project.folder, ...args], { encoding: 'utf8' });
+  rmSync(join(project.folder, 'temrax.config.json'));
+  writeFileSync(join(project.folder, 'package.json'), '{}');
+  git('add', '--all');
+  git('-c', 'user.name=Example', '-c', 'user.email=e@example.invalid', 'commit', '-qm', 'without');
+  const init = await project.run('init', '--repository', project.folder);
+  assert.equal(init.exit, EXIT.passed, init.text);
+  mkdirSync(join(project.folder, '.claude/skills/own'));
+  writeFileSync(join(project.folder, '.claude/skills/own/SKILL.md'), 'A skill of the project.\n');
+
+  const text = await apply(project, '--setup', 'review', '--writers', 'claude');
+  assert.doesNotMatch(text, /git switch/u);
+  const [, files] = / {2}git add (.*)\n {2}git commit -m "Set up Temrax"\n {2}git push/u.exec(
+    text,
+  )!;
+  git('add', ...files!.split(' '));
+  assert.equal(
+    git('status', '--porcelain', '--untracked-files=all').replace(/^A .*\n/gmu, ''),
+    '?? .claude/skills/own/SKILL.md\n',
+  );
+});
+
+test('once the file is on the main branch the command says it is in effect', async (t) => {
+  const project = makeProject(t, example());
+  const text = await apply(project, '--setup', 'review');
+  assert.match(text, /Nothing was written/u);
+  assert.match(text, /It is in effect on origin\/trunk, as last fetched\./u);
 });
 
 test('a provider receives no more than its role needs, and a narrower scope is marked', async (t) => {

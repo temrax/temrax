@@ -83,3 +83,14 @@ export async function readMain(repository: string, git: string) {
   );
   return { branch: ref.replace('refs/remotes/', ''), commit, file };
 }
+
+/** Whether the commit has a configuration, accepted or not. */
+export async function isCommitted(repository: string, commit: string, git: string) {
+  try {
+    await readConfigSource({ kind: 'base', repository, commit, gitExecutable: git });
+    return true;
+  } catch (error) {
+    if (error instanceof ConfigRefusal && error.code === 'source_unavailable') return false;
+    throw error;
+  }
+}

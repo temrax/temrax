@@ -6,20 +6,20 @@ import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { isAbsolute, join } from 'node:path';
 import { ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
-import { originDefault } from '@temrax/observer';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
-import { enforcingCovers } from '@temrax/verify';
+import { enforcingCovers, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { configuredKeyNames } from '../keys.ts';
 import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
+import { gitExecutable } from '../settings.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { authorsOf, describeRoles, effortsOf } from './matrix.ts';
 import type { RoleMatrix } from './matrix.ts';
-import { checkout, fingerprintOf } from './read.ts';
+import { checkout, fingerprintOf, isCommitted, readMain } from './read.ts';
 import { applyTemplate, exceedsSetups, OWN_FILE, SETUPS } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
@@ -34,7 +34,18 @@ const APPLY_OPTIONS = {
   '--pay': 'value',
   '--expect': 'value',
   '--repository': 'value',
+  '--git': 'value',
 } as const;
+
+/** What `temrax init` writes. Git reads the `*` itself, and skills of the project stay out. */
+const INIT_FILES = [
+  OWN_FILE,
+  'AGENTS.md',
+  'CLAUDE.md',
+  '.claude/settings.json',
+  '.claude/skills/temrax-*',
+  '.agents/skills/temrax-*',
+];
 
 const invalid = (name: string, takes: string) =>
   new CliRefusal('invalid_option', `option ${name} takes ${takes}`);
@@ -286,6 +297,8 @@ export async function applyRoles(argv: readonly string[], host: Host): Promise<E
   if (expected !== undefined && !/^[0-9a-f]{12}$/u.test(expected))
     throw invalid('--expect', 'the fingerprint that temrax roles shows');
   const root = checkout(host, options);
+  // Asked for before the first write: a missing program must not stop the command halfway.
+  const git = gitExecutable(host, options);
   const text = readOwnFile(join(root, OWN_FILE));
   if (expected !== undefined && expected !== fingerprintOf(text)) throw changedMeanwhile();
 
@@ -317,14 +330,20 @@ export async function applyRoles(argv: readonly string[], host: Host): Promise<E
     scope === undefined || scope === 'repository'
       ? []
       : scope.filter((path) => !existsSync(join(root, path)));
-  const main = (await originDefault(root))?.replace('refs/remotes/', '') ?? null;
+  const main = await readMain(root, git);
+  const head = await resolveCommit({ repository: root, git }, 'HEAD');
   host.write(
     appliedText({
       changes,
       notices: noticesOf(before, after, unknown),
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
-      main,
+      main: main.branch,
+      inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
+      setupFiles:
+        head !== null && (await isCommitted(root, head, git))
+          ? null
+          : INIT_FILES.filter((path) => existsSync(join(root, path.replace('*', 'ship')))),
     }),
   );
   return EXIT.passed;
