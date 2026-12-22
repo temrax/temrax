@@ -68,16 +68,9 @@ const gradleBaseArgs = [
   '--no-build-cache',
   // As for Maven: no compiler process may outlive the build.
   '-Pkotlin.compiler.execution.strategy=in-process',
-  // Kotlin leaves an empty `.kotlin/sessions` in the project. Git does not show it, and the next
-  // run would find a changed checkout.
-  '-Pkotlin.project.persistent.dir=build/kotlin-project',
-] as const;
-
-// Kotlin 2.x fails with NoSuchFileException when `kotlin.project.persistent.dir` points to a
-// nested relative folder before `build/` exists; `{reports}` is an existing absolute folder outside
-// the checkout, so Kotlin keeps sessions cleanly out of Git.
-const androidGradleBaseArgs = [
-  ...gradleBaseArgs.slice(0, -1),
+  // Kotlin leaves an empty `.kotlin/sessions` in the project, and Kotlin 2.1 fails with
+  // NoSuchFileException on a nested relative path before `build/` exists. `{reports}` is an
+  // existing absolute folder outside the checkout, so sessions never dirty Git.
   '-Pkotlin.project.persistent.dir={reports}',
 ] as const;
 
@@ -172,7 +165,7 @@ export function commands(project: PresetProject): PresetAnswer {
     return androidOrMultiplatformCommands(project, {
       tool: toolName(gradle, project.paths),
       ...(wrapper ? { wrapper } : {}),
-      baseArgs: androidGradleBaseArgs,
+      baseArgs: gradleBaseArgs,
     });
   }
   const { notRun, runs } = testsOf(project, tool);

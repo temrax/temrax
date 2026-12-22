@@ -252,3 +252,33 @@ test('mixed repository: green Node root plus flavored Android subfolder refuses 
   assert.equal(answer.refusal, 'stack_unsupported');
   assert.match(answer.message, /product flavors \(free\).*testFreeDebugUnitTest/u);
 });
+
+test('React Native layout: green Node root plus android/ without unit tests configures Node and names androidTest', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'react-native-app');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/sum.test.js': '',
+    'android/settings.gradle': 'include ":app"',
+    'android/app/build.gradle': "plugins { id 'com.android.application' }",
+    'android/app/src/main/AndroidManifest.xml': '<manifest/>',
+    'android/app/src/androidTest/java/example/DeviceTest.java': '@Test public void boots() {}',
+  });
+  const exit = await run(['init', '--repository', folder], host);
+  assert.equal(exit, EXIT.passed);
+  const answer = JSON.parse(lines.at(-1)!) as {
+    commands?: readonly { name: string }[];
+    notRun?: readonly { technology: string; folder: string; file: string; reason: string }[];
+  };
+  assert.deepEqual(answer.notRun, [
+    {
+      technology: 'Java or Kotlin',
+      folder: 'android/app',
+      file: 'android/app/build.gradle',
+      reason:
+        'has device tests in "src/androidTest" (connectedAndroidTest needs a device or emulator and is not run)',
+    },
+  ]);
+});

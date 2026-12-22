@@ -77,7 +77,7 @@ test('a Gradle project takes no result from the build cache and leaves no proces
     '--continue',
     '--no-build-cache',
     '-Pkotlin.compiler.execution.strategy=in-process',
-    '-Pkotlin.project.persistent.dir=build/kotlin-project',
+    '-Pkotlin.project.persistent.dir={reports}',
     'check',
   ]);
   assert.deepEqual(
@@ -155,7 +155,7 @@ test('Maven and Gradle side by side are refused with one ready line for each', (
       '--test-environment MAVEN_USER_HOME --test-environment MVNW_REPOURL',
     "temrax init --test-command './gradlew --no-daemon --console=plain --continue " +
       '--no-build-cache -Pkotlin.compiler.execution.strategy=in-process ' +
-      "-Pkotlin.project.persistent.dir=build/kotlin-project check' " +
+      "-Pkotlin.project.persistent.dir={reports} check' " +
       "--test-reports '**/build/test-results/*/TEST-*.xml' --test-environment JAVA_HOME " +
       '--test-environment GRADLE_USER_HOME',
   ]);
