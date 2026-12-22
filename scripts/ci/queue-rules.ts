@@ -164,6 +164,15 @@ export function queueRunsLinux(configuration: string, paths: readonly string[]):
   return !possibleRepair;
 }
 
+/** V repeats exactly the checks the protected base names. CI keeps `static` unless both are there. */
+export function queueRunsStatic(configuration: string): boolean {
+  const base = parseExactJson(configuration);
+  const evidence = isRecord(base) ? base.evidence : undefined;
+  const stack = isRecord(evidence) ? evidence.stack : undefined;
+  const checks = isRecord(stack) ? stack.checks : undefined;
+  return Array.isArray(checks) && ['format', 'typecheck'].every((check) => checks.includes(check));
+}
+
 function stageOf(document: unknown, component: 'queue-gate' | 'verify'): QueueGateStage {
   if (!isRecord(document)) throw new Error(`${CONFIG_FILE} is no JSON object`);
   if (!supportedVersion(document.schemaVersion))

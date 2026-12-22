@@ -127,17 +127,16 @@ function runPlan(
   }
 }
 
-test('a manual start writes the scheduled plan with its own event', () => {
+test('the nightly run and a manual start plan the same full suites', () => {
   function outputs(event: string) {
     const result = runPlan('ubuntu-latest', event, 'refs/heads/main');
     assert.equal(result.status, 0, result.stdout);
     const lines = result.output.trim().split('\n');
     const contract = JSON.parse(lines.shift()!.slice('contract='.length));
     assert.equal(contract.event, event);
-    assert.equal(contract.linuxTests, null);
     for (const job of ['test-part', 'windows-test-part', 'windows-proof'])
       assert.ok(lines.includes(`${job}=true`), job);
-    return { contract: { ...contract, event: undefined }, lines };
+    return { ...contract, event: undefined };
   }
   assert.deepEqual(outputs('workflow_dispatch'), outputs('schedule'));
 });

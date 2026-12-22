@@ -140,7 +140,7 @@ async function admission(config: string | undefined, rules: unknown) {
       head: { sha: 'b'.repeat(40) },
       base: { ref: 'main', sha: 'c'.repeat(40) },
     }),
-    changedPaths: async () => undefined,
+    changedPaths: async () => [],
     baseConfiguration: () => '{}',
     tree: () => ({
       files: [],

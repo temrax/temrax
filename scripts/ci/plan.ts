@@ -9,25 +9,25 @@
 // variable of the same name). The extra output `linux-runner` is the label of the Linux jobs that
 // may use a larger runner (scripts/ci/runner.ts); a value outside the allowed labels fails the plan.
 //
-// Ready pull requests must pass admission and the Windows checks selected from
-// the tested change. Groups keep static, secret and integration checks. The
-// required verifier runs Linux for ordinary groups. Scheduled and manual runs exercise
-// the full Linux matrix on both Node lines and all Windows jobs.
+// A ready pull request passes admission, the format and type checks and the tests near its change
+// (scripts/ci/select.ts). The merge group runs the full suite once, on the content that lands: the
+// required queue verifier runs Linux with the format and type checks, CI runs the secret scan and,
+// where the change can alter their result, Windows and its proof. When the verifier does not run, CI
+// runs its share too. scripts/ci/gate.ts holds each plan to that split.
 //
 // A failed plan writes no output. Every planned job starts only on a successful plan and an
 // explicit `true`, so nothing runs, and `ci-gate` reports the failure red.
 //
 // Threat model: the external boundary is the event file, the rules and pull request answers of the
 // GitHub API and the Git checkout of the commit under test; each is read exactly, and any doubt
-// fails the plan or, for the change set, runs broad. The token only reads.
+// fails the plan or, for the change set of a merge group, leaves the full suite to CI. The token only
+// reads.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
 import {
   OBLIGATIONS,
   WINDOWS_JOBS,
-  minimumOf,
-  testFilesOutput,
   testGitleaksOutput,
   testMatrixOutput,
   windowsMatrixOutput,
@@ -41,6 +41,7 @@ import {
   RULES_OF_MAIN,
   queueGateStage,
   queueRunsLinux,
+  queueRunsStatic,
   queueProblem,
   readRepository,
   repositoryIdOf,
@@ -49,7 +50,7 @@ import {
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { versionOnly } from './version.ts';
-import { select, type RepositoryTree } from './select.ts';
+import { affectsWindows, select, windowsTests, type RepositoryTree } from './select.ts';
 import { TIMES_FILE, isSuiteFile, readTimes, testParts, type Platform } from './test-parts.ts';
 
 const MAIN_BRANCH = 'main';
@@ -144,22 +145,19 @@ export function admit(answer: unknown, event: EventPullRequest): Admission {
   return { admitted: true, reason: `pull request #${event.number} is ready at its current head` };
 }
 
-/** Missing Windows times give uniform weights. Linux keeps Node's five shards in that case. */
+/** The parts of the given files, or of the whole suite. Missing times give uniform weights. */
 function partsFor(
   platform: Platform,
   tree: RepositoryTree,
-  selection: readonly string[] | null = null,
-): string[][] | null {
+  files: readonly string[] = tree.files.filter((file) => isSuiteFile(platform, file)),
+): string[][] {
   let text: string | undefined;
   try {
     text = tree.read(TIMES_FILE[platform]);
   } catch {
     text = undefined;
   }
-  const times = readTimes(text);
-  if (platform === 'linux' && times === undefined) return null;
-  const files = selection ?? tree.files.filter((file) => isSuiteFile(platform, file));
-  return testParts(platform, files, times ?? {});
+  return testParts(platform, files, readTimes(text) ?? {});
 }
 
 function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
@@ -172,7 +170,7 @@ function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
 export async function plan(input: PlanInput, sources: PlanSources): Promise<Contract> {
   const sha = fullSha(input.sha, 'the commit of the run');
-  const base = { version: 5 as const, sha };
+  const base = { version: 6 as const, sha };
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
@@ -195,28 +193,47 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       if (problem !== undefined)
         throw new PlanRefused(`${problem}. Admission requires an active merge queue`);
       const admission = admit(await sources.pullRequest(pullRequest.number), pullRequest);
+      const nothing = {
+        ...base,
+        event: 'pull_request' as const,
+        admission,
+        jobs: jobsFor([]),
+        linuxParts: null,
+        windowsParts: null,
+        typecheck: false,
+        reasons: [admission.reason],
+      };
+      if (!admission.admitted) return nothing;
       // GitHub tests the PR merge commit. Compare that tree with the event base,
       // so an older branch does not inherit unrelated changes from main.
-      const paths = admission.admitted
-        ? await sources.changedPaths(pullRequest.baseSha, sha)
-        : undefined;
-      const release =
-        paths?.includes('packages/cli/package.json') &&
-        (await sources.versionOnly?.(pullRequest.baseSha, sha));
-      const selection = admission.admitted && !release ? select(paths, tree) : undefined;
-      const jobs = jobsFor(WINDOWS_JOBS.filter((name) => selection?.jobs[name]));
+      const paths = await sources.changedPaths(pullRequest.baseSha, sha);
+      if (paths === undefined) throw new PlanRefused('the change set is unreadable');
+      if (
+        paths.includes('packages/cli/package.json') &&
+        (await sources.versionOnly?.(pullRequest.baseSha, sha))
+      )
+        return {
+          ...nothing,
+          versionOnly: true,
+          reasons: [admission.reason, 'Version metadata only'],
+        };
+      const selection = select(paths, tree);
+      const onWindows = windowsTests(selection);
       return {
-        ...base,
-        event: 'pull_request',
-        admission,
-        jobs,
-        linuxTests: null,
-        linuxParts: null,
-        windowsParts: jobs['windows-test-part'] ? partsFor('windows', tree) : null,
-        typecheck: false,
+        ...nothing,
+        jobs: jobsFor([
+          'static',
+          ...(selection.tests.length > 0 ? ['test-part' as const] : []),
+          ...(onWindows.length > 0 ? ['windows-test-part' as const] : []),
+          ...(selection.windows ? ['windows-proof' as const] : []),
+        ]),
+        linuxParts: selection.tests.length > 0 ? partsFor('linux', tree, selection.tests) : null,
+        windowsParts: onWindows.length > 0 ? partsFor('windows', tree, onWindows) : null,
+        typecheck: selection.typecheck,
         reasons: [
           admission.reason,
-          ...(release ? ['Version metadata only'] : (selection?.reasons ?? [])),
+          `${paths.length} changed path(s) select ${selection.tests.length} test file(s), ${onWindows.length} of them on Windows too`,
+          ...(selection.typecheck ? [] : ['Only Markdown changed, so static skips the types']),
         ],
       };
     }
@@ -230,8 +247,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         ...base,
         event: input.eventName,
         admission: null,
-        jobs: jobsFor(minimumOf(input.eventName)),
-        linuxTests: null,
+        jobs: jobsFor(['test-part', ...WINDOWS_JOBS]),
         linuxParts: partsFor('linux', tree),
         windowsParts: partsFor('windows', tree),
         typecheck: false,
@@ -248,8 +264,9 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
       const groupBase = fullSha(textAt(group, 'base_sha'), 'the merge group base');
       const tree = sources.tree();
       const paths = await sources.changedPaths(groupBase, head);
+      const configuration = paths && sources.baseConfiguration(groupBase);
       const verified =
-        paths !== undefined && queueRunsLinux(sources.baseConfiguration(groupBase), paths);
+        paths !== undefined && configuration !== undefined && queueRunsLinux(configuration, paths);
       if (
         verified &&
         paths?.includes('packages/cli/package.json') &&
@@ -259,8 +276,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           ...base,
           event: 'merge_group',
           admission: null,
-          jobs: jobsFor(minimumOf('merge_group')),
-          linuxTests: null,
+          jobs: jobsFor(['static', 'secrets']),
           linuxParts: null,
           windowsParts: null,
           typecheck: false,
@@ -270,27 +286,32 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           ],
         };
       }
-      const selection = select(paths, tree);
-      const linux = selection.jobs['test-part'] && !verified;
+      const onWindows =
+        paths === undefined ? 'the change set is unreadable' : affectsWindows(paths, tree);
+      const jobs = jobsFor(
+        OBLIGATIONS.filter((name) =>
+          WINDOWS_JOBS.includes(name)
+            ? onWindows !== undefined
+            : !verified ||
+              name === 'secrets' ||
+              (name === 'static' && !queueRunsStatic(configuration)),
+        ),
+      );
       return {
         ...base,
         event: 'merge_group',
         admission: null,
-        jobs: {
-          ...selection.jobs,
-          'test-part': linux,
-          'windows-test-part': false,
-          'windows-proof': false,
-        },
-        linuxTests: linux ? selection.linuxTests : null,
-        linuxParts: linux ? partsFor('linux', tree, selection.linuxTests) : null,
-        windowsParts: null,
-        typecheck: selection.typecheck,
+        jobs,
+        linuxParts: verified ? null : partsFor('linux', tree),
+        windowsParts: onWindows === undefined ? null : partsFor('windows', tree),
+        typecheck: jobs.static,
         reasons: [
-          ...selection.reasons,
           verified
-            ? 'The required queue verifier owns Linux execution'
-            : 'CI retains Linux coverage for this group',
+            ? 'The required queue verifier runs the full Linux suite; CI runs what it does not'
+            : 'The queue verifier does not run for this group, so CI runs the full Linux suite',
+          onWindows === undefined
+            ? 'No Windows: no changed path can alter a Windows result'
+            : `Full Windows suite: ${onWindows}`,
         ],
       };
     }
@@ -300,15 +321,14 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
 }
 
 /**
- * The job outputs: the contract, one flag per obligation, the Linux test files and their matrix,
- * the Windows parts and their matrix, and the type check and gitleaks steps. Every output is
- * written; an empty one (no selected files, no Windows parts) GitHub leaves out of `needs`.
+ * The job outputs: the contract, one flag per obligation, the Linux matrix, the Windows parts and
+ * their matrix, and the type check and gitleaks steps. Every output is written; an empty one (no
+ * Windows parts) GitHub leaves out of `needs`.
  */
 export function outputLines(contract: Contract): string[] {
   return [
     `contract=${JSON.stringify(contract)}`,
     ...OBLIGATIONS.map((name) => `${name}=${contract.jobs[name]}`),
-    `test-files=${testFilesOutput(contract)}`,
     `test-matrix=${testMatrixOutput(contract)}`,
     `test-gitleaks=${testGitleaksOutput(contract)}`,
     `windows-parts=${windowsPartsOutput(contract)}`,
@@ -340,7 +360,7 @@ function liveSources(): PlanSources {
 
 /**
  * The paths that differ between two commits of the checkout (fetched in full); a rename counts as
- * both paths. Undefined when either commit is missing or Git fails: the selection then runs broad.
+ * both paths. Undefined when either commit is missing or Git fails.
  */
 function gitChangedPaths(base: string, head: string): readonly string[] | undefined {
   try {
