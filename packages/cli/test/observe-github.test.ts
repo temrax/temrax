@@ -42,6 +42,17 @@ function project(t: TestContext, schemaVersion = 2) {
     answers.timeline.data.repository.pullRequest.headRefOid,
     git(root, null, 'rev-parse', MAIN + '^'),
   );
+  /** The one job of a run, when the test gives its end. */
+  const jobs = (path: string) => {
+    const run = /runs\/(\d+)\/attempts\/\d+\/jobs/u.exec(path)?.[1];
+    const end = run && answers.jobs?.[run];
+    return end
+      ? {
+          total_count: 1,
+          jobs: [{ run_id: Number(run), conclusion: 'success', completed_at: end }],
+        }
+      : undefined;
+  };
   const calls: { args: readonly string[]; input: Uint8Array | null }[] = [];
   const runner: GhRunner = {
     async run(args, input) {
@@ -51,9 +62,8 @@ function project(t: TestContext, schemaVersion = 2) {
           ? args.some((arg) => arg.includes('baseRefName'))
             ? vcs
             : answers.timeline
-          : args.at(-1)!.includes('event=pull_request')
-            ? answers.ci
-            : answers.group;
+          : (jobs(args.at(-1)!) ??
+            (args.at(-1)!.includes('event=pull_request') ? answers.ci : answers.group));
       if (response === null) return { exit: 1, stdout: new Uint8Array() };
       if (response instanceof Error) throw response;
       return { exit: 0, stdout: new TextEncoder().encode(JSON.stringify(response)) };
@@ -129,7 +139,8 @@ test('the registered source measures 24 ready minutes and the wait for CI only o
   assert.equal(delivery.process.aboveTarget, false);
   assert.equal(delivery.process.ciSeconds, null);
   assert.equal(delivery.process.gaps.ciSeconds, 'ci_estimated_only');
-  assert.equal(calls.length, 5);
+  // The query, the pull request, two listings, the group's identities and the jobs of two runs.
+  assert.equal(calls.length, 7);
   assert.deepEqual(gaps, []);
   assert.equal(report.run!.sources.find((item) => item.adapter === adapter)!.read, 3);
   const phases = delivery.time.secondsByPhase;
@@ -222,6 +233,34 @@ test('an explicit completion measures CI even when the last update was later', a
   assert.equal(delivery.time.waitSecondsByReason.ci, (4 + 2 + 10) * 60);
 });
 
+test('a landing through the queue as GitHub reports it has its CI and queue times', async (t) => {
+  const { answers, store, world, observe } = project(t);
+  // After the merge: the queue entry is closed as merged, the run names no pull request, and only
+  // the jobs say when a run ended.
+  answers.timeline.data.repository.pullRequest.timelineItems.nodes.push({
+    kind: 'RemovedFromMergeQueueEvent',
+    createdAt: '2030-01-02T01:43:59Z',
+    reason: 'merged',
+  });
+  answers.ci.workflow_runs[0].pull_requests = [];
+  answers.jobs = {
+    47000000001: '2030-01-02T01:24:00Z',
+    47000000002: '2030-01-02T01:41:00Z',
+  };
+  const { delivery, report, gaps } = await observe();
+  assert.deepEqual(gaps, []);
+  const phases = delivery.time.secondsByPhase;
+  assert.equal(phases.queue, (2 + 10) * 60);
+  assert.equal(phases.group_ci, 6 * 60);
+  assert.equal(phases.ci, (4 + 6) * 60);
+  assert.equal(phases.ci_estimated, undefined);
+  assert.equal(report.timing.totals.group_ci.seconds, 6 * 60);
+  const folder = join(store, '.temrax', 'observation', 'operational', 'journal');
+  const journal = world.listing(folder).map((name) => readFileSync(join(folder, name), 'utf8'));
+  // One earlier entry was dropped. The one that landed is not.
+  assert.equal(journal.join('').match(/pr-11-queue-\d-drop/gu)?.length, 2);
+});
+
 test('later measured completions supersede estimates of the same workflow attempts', async (t) => {
   const { answers, observe } = project(t);
   const initial = await observe();
@@ -246,7 +285,7 @@ test('a draft at merge has an opening and a merge, but no ready duration', async
   pull.isDraft = true;
   pull.timelineItems.nodes = [];
   const { delivery, gaps } = await observe();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.equal(delivery.time.secondsByPhase.opened_to_merge, 44 * 60);
   assert.equal(delivery.time.secondsByPhase.ready_to_merge, undefined);
   assert.equal(delivery.process.readyToMergeSeconds, null);
@@ -289,7 +328,7 @@ test('one unbound run leaves both bound runs and the group estimate in the repor
   const run = answers.ci.workflow_runs[0];
   answers.ci.total_count = 3;
   answers.ci.workflow_runs.push(
-    { ...run, id: 47000000003, pull_requests: [] },
+    { ...run, id: 47000000003, pull_requests: [{ number: 12 }] },
     { ...run, id: 47000000004, completed_at: '2030-01-02T01:23:00Z' },
   );
   const { delivery, gaps } = await observe();
