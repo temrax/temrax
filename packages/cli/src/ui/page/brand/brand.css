@@ -1,0 +1,27 @@
+/* TEMRAX brand tokens v1.0.0 */
+:root {
+  --temrax-orange: #FF5900;
+  --temrax-carbon: #0D1014;
+  --temrax-white: #FFFFFF;
+  --temrax-titanium: #BFC2C7;
+  --temrax-text-secondary-light: #565C65;
+  --temrax-orange-text-light: #B53F00;
+  --temrax-border-light: #E4E7EB;
+  --temrax-border-dark: #30363D;
+  --temrax-font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --temrax-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --temrax-font-weight-regular: 400;
+  --temrax-font-weight-medium: 500;
+  --temrax-font-weight-semibold: 600;
+  --temrax-font-weight-bold: 700;
+  --temrax-bg: var(--temrax-white);
+  --temrax-fg: var(--temrax-carbon);
+  --temrax-muted: var(--temrax-text-secondary-light);
+  --temrax-accent-text: var(--temrax-orange-text-light);
+  --temrax-border: var(--temrax-border-light);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --temrax-bg: var(--temrax-carbon); --temrax-fg: var(--temrax-white); --temrax-muted: var(--temrax-titanium); --temrax-accent-text: var(--temrax-orange); --temrax-border: var(--temrax-border-dark); }
+}
+[data-theme="light"] { --temrax-bg: var(--temrax-white); --temrax-fg: var(--temrax-carbon); --temrax-muted: var(--temrax-text-secondary-light); --temrax-accent-text: var(--temrax-orange-text-light); --temrax-border: var(--temrax-border-light); }
+[data-theme="dark"] { --temrax-bg: var(--temrax-carbon); --temrax-fg: var(--temrax-white); --temrax-muted: var(--temrax-titanium); --temrax-accent-text: var(--temrax-orange); --temrax-border: var(--temrax-border-dark); }
