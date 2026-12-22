@@ -157,14 +157,20 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   put(outputPath('streams'), 'an error');
   put(copyPath('streams', 0), 'a report\n');
   put(outputPath('quiet'), '');
-  const commands = ['long', 'streams', 'quiet'].map((name) => ({ name, format: 'junit-xml' }));
+  const limit = 1024 * 1024;
+  put(copyPath('both', 0), 'r'.repeat(limit + 5));
+  put(outputPath('both'), `${'e'.repeat(limit)}the end`);
+  const commands = ['long', 'streams', 'both', 'quiet'].map((name) => ({
+    name,
+    format: 'junit-xml',
+  }));
   using watch = watchCommands(
     root,
     commands,
     () => undefined,
     () => null,
   );
-  const { commands: [long, streams, ...rest] = [] } = watch.answer({
+  const { commands: [long, streams, both, ...rest] = [] } = watch.answer({
     folder: join(root, 'kept'),
     passed: new Set(),
   });
@@ -172,6 +178,11 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   assert.match(kept, /^\[16 earlier bytes are left out\]\n\.+the end$/u);
   assert.deepEqual([streams!.exit, streams!.problems], [null, ['The command did not finish.']]);
   assert.equal(readFileSync(streams!.output!, 'utf8'), 'a report\nan error');
+  // One limit and one notice at the top, also for two streams.
+  assert.equal(
+    readFileSync(both!.output!, 'utf8'),
+    `[${limit + 12} earlier bytes are left out]\n${'e'.repeat(limit - 7)}the end`,
+  );
   assert.deepEqual(rest, []);
 });
 
