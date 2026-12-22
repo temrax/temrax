@@ -9,9 +9,16 @@ export interface RoundWork {
   readonly order: string;
   readonly pullRequest: number;
   readonly judged: readonly ReviewUnit[];
+  /** The corrected files outside the judged list that reopen a verdict asking for changes. */
+  readonly corrected?: readonly ReviewUnit[];
 }
 
-type Past = RoundWork & { readonly digest: string; readonly legacy?: boolean };
+type Past = RoundWork & {
+  readonly digest: string;
+  readonly legacy?: boolean;
+  /** Such a correction opened this round. */
+  readonly reopened?: boolean;
+};
 
 export interface RoundBudget {
   readonly units: number;
@@ -69,8 +76,11 @@ export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBud
   let units = 1;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
-    delta = changedUnits(item.judged, (entries[i + 1] ?? work).judged);
-    if (delta.length > 0) units++;
+    const next = entries[i + 1];
+    delta = changedUnits(item.judged, (next ?? work).judged);
+    if (!next && work.corrected)
+      delta = [...new Set([...delta, ...work.corrected.map((unit) => unit.path)])].sort();
+    if (delta.length > 0 || next?.reopened) units++;
   }
   return { units, delta, links, history: entries.map((item) => item.digest) };
 }

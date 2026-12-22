@@ -43,6 +43,22 @@ export function changedUnits(before: readonly ReviewUnit[], after: readonly Revi
   return [...changes, ...prior.keys()].sort();
 }
 
+/**
+ * The pull request's own files whose entry differs between the reviewed head and the head now, with
+ * their entries now. Each view starts at the merge base of its head, so its changes are the pull
+ * request's own.
+ */
+export function correctedUnits(before: ContentView, now: ContentView): ReviewUnit[] {
+  const own = [...new Set([...before.changes, ...now.changes].map(({ path }) => path))].sort();
+  const entries = (view: ContentView) =>
+    new Map(viewUnits(view, own, own).judged.map((unit) => [unit.path, unit]));
+  const prior = entries(before);
+  const current = entries(now);
+  return own
+    .map((path) => current.get(path) ?? { path, base: null, candidate: null })
+    .filter(({ path, candidate }) => candidate !== (prior.get(path)?.candidate ?? null));
+}
+
 // A different reviewer is subject to the authors of the same work as well.
 // Repository and pull identity are checked before combining attestations.
 export function declaredFor(
