@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto';
 import fs, {
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -34,7 +36,18 @@ function project(t: TestContext) {
   };
 }
 
-const files = ['temrax.config.json', 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
+const commands = ['temrax-spec', 'temrax-define', 'temrax-ship'].flatMap((name) => [
+  `.claude/skills/${name}/SKILL.md`,
+  `.agents/skills/${name}/SKILL.md`,
+  `.agents/skills/${name}/agents/openai.yaml`,
+]);
+const files = [
+  'temrax.config.json',
+  'AGENTS.md',
+  'CLAUDE.md',
+  '.claude/settings.json',
+  ...commands,
+];
 
 test('init preserves project text and writes the same single-user files only once', async (t) => {
   const p = project(t);
@@ -61,6 +74,33 @@ test('init preserves project text and writes the same single-user files only onc
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, []);
   assert.deepEqual(files.map(p.read), snapshot);
+});
+
+test('the three commands are the same for every client and wait for the user', async (t) => {
+  const p = project(t);
+  assert.equal(await p.init(), EXIT.passed);
+  assert.deepEqual(p.answer().changed, files);
+  const guard = 'disable-model-invocation: true\n';
+  for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
+    const claude = p.read(`.claude/skills/${name}/SKILL.md`);
+    const others = p.read(`.agents/skills/${name}/SKILL.md`);
+    const [, header, text] = claude.split('---\n');
+    assert.match(
+      header!,
+      /^name: temrax-[a-z]+\ndescription: [^\n]+ Runs only when the user calls it\.\n/u,
+    );
+    assert.ok(header!.startsWith(`name: ${name}\n`) && header!.endsWith(guard));
+    assert.equal(others, claude.replace(guard, ''));
+    assert.equal(
+      p.read(`.agents/skills/${name}/agents/openai.yaml`),
+      'policy:\n  allow_implicit_invocation: false\n',
+    );
+    assert.match(text!, new RegExp(`^\\n# ${name.slice('temrax-'.length).toUpperCase()}: `, 'u'));
+  }
+  // Git on Windows can check the files out with other line ends.
+  for (const name of files) writeFileSync(p.path(name), p.read(name).replaceAll('\n', '\r\n'));
+  assert.equal(await p.init(), EXIT.passed);
+  assert.deepEqual(p.answer().changed, []);
 });
 
 test('setup accepts the same instructions before and after Markdown formatting', async (t) => {
@@ -96,17 +136,26 @@ test('init refuses foreign settings or a changed block before writing anything',
     ['.claude/settings.json', '{"permissions":{"allow":[]}}'],
     ['AGENTS.md', '<!-- temrax:start -->\nProject rule\n<!-- temrax:end -->'],
     ['AGENTS.md', '<!-- temrax:end -->'],
+    ['.claude/skills/temrax-spec/SKILL.md', 'Own command'],
+    ['.agents/skills/temrax-ship/SKILL.md', 'Own command'],
+    ['.agents/skills', 'A file in place of the folder'],
   ] as const) {
     const p = project(t);
-    if (name.startsWith('.claude/')) mkdirSync(p.path('.claude'));
+    mkdirSync(dirname(p.path(name)), { recursive: true });
     writeFileSync(p.path(name), text);
     assert.equal(await p.init(), EXIT.refused);
     assert.equal(p.answer().refusal, 'init_conflict');
     assert.equal(p.read(name), text);
     assert.deepEqual(
-      files.filter((f) => existsSync(p.path(f))),
+      [...files, '.agents/skills'].filter(
+        (f) => existsSync(p.path(f)) && lstatSync(p.path(f)).isFile(),
+      ),
       [name],
     );
+    // The same project without the foreign file is set up.
+    rmSync(p.path(name));
+    assert.equal(await p.init(), EXIT.passed);
+    assert.deepEqual(p.answer().changed, files);
   }
 });
 
@@ -179,7 +228,7 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, reason);
     assert.deepEqual(shown, []);
-    for (const file of [...files, '.claude'])
+    for (const file of [...files, '.claude', '.agents'])
       assert.equal(existsSync(join(dir, file)), false, file);
   }
 
@@ -261,6 +310,7 @@ for (const [index, digest] of [
   'c3116cc3650c0b8defc07e3d35d2b92cc56dd159768fd6f48616bb1c82a64741',
   'fc53450893235a8b949d923dd34beaeb629bb61d58035f40328b2c8ea5ddc644',
   'f6a7281aedd24923c56758d9c060bd3e4fcb17c1ad5ad4af3f22a49b0c5555c3',
+  '0cb0d03abe4287e039a9f9172f24fd26c7bb4f71eb2036a80b157a3437b60501',
 ].entries()) {
   test('setup preserves previous layout ' + index + ' but refuses an edit', async (t) => {
     const p = project(t);
@@ -275,7 +325,12 @@ for (const [index, digest] of [
     const path = p.path('AGENTS.md');
     writeFileSync(path, original);
     assert.equal(await p.init(), 0);
-    assert.ok(!p.answer().changed.includes('AGENTS.md'));
+    // An older project gets the commands. Its block stays, and setup says that it is older.
+    assert.deepEqual(
+      p.answer().changed,
+      files.filter((name) => name !== 'AGENTS.md'),
+    );
+    assert.deepEqual(p.answer().outdated, ['AGENTS.md']);
     assert.equal(p.read('AGENTS.md'), original);
     const changed = original.replace('Work on', 'Begin on');
     writeFileSync(path, changed);
