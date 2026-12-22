@@ -11,6 +11,11 @@ Run `temrax init` in the project folder. It recognizes `pom.xml`, `settings.grad
 
 - Maven: `mvn --batch-mode --no-transfer-progress --fail-at-end clean verify`
 - Gradle: `gradle --no-daemon --console=plain --continue --no-build-cache check`
+- Android (default `debug`/`release` build types, no product flavors): `gradle ... testDebugUnitTest`
+  (plus `:<module>:test` for any pure-JVM sibling module in the same build)
+- Kotlin Multiplatform: `gradle ... jvmTest` for `jvm()` targets, `testAndroidHostTest` for
+  `com.android.kotlin.multiplatform.library` with `withHostTest`, and `testDebugUnitTest` for
+  legacy `androidTarget()` + `com.android.library`
 
 A tracked `mvnw` or `gradlew` is used instead of the installed program. Further arguments keep the
 Kotlin compiler inside the build, put Kotlin's project folder below `build/` and turn off Maven's
@@ -21,15 +26,17 @@ If you run the command yourself in PowerShell, put quotes around every argument 
 `-P` and an equals sign, such as `"-Dmaven.build.cache.enabled=false"`. PowerShell otherwise splits it
 at the first dot.
 
-Two kinds of project need a choice:
+Projects that need a choice:
 
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
   line for each. Run the one for the build that counts. Set up this way, Temrax reads every report it
   finds but does not notice a single module that writes none.
-- Kotlin Multiplatform projects keep their tests in other folders. Name the command and the reports.
-
-Android projects are not supported. Their tests need the Android SDK, and each build variant has its
-own test task and report folder.
+- Android projects with `productFlavors`, custom `buildTypes` (beyond `debug` and `release`), or
+  non-debug variant test folders (such as `src/testRelease`) have more than one unit test task.
+  `temrax init` lists the variant choices and prints a command line to copy.
+- Kotlin Multiplatform projects whose targets are hidden behind a convention plugin or have no JVM
+  or Android host target cannot be picked automatically. `temrax init` lists the choices (`jvmTest`,
+  `allTests`, `testDebugUnitTest`, `testAndroidHostTest`) and prints a command line to copy.
 
 ## What counts
 
@@ -46,10 +53,39 @@ If a module has test sources but runs no tests on purpose, or only helpers for o
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
 `"!e2e"`, to each `modules` list whose report is missing.
 
+## Tests your build leaves out
+
+Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` names the tests it finds that
+this does not start, with the folder, the build file and the reason, under `notRun`:
+
+- Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
+  `maven.test.skip.exec` to `true`, or switches Surefire or Failsafe off, also through a property of
+  your own such as `skipE2E`.
+- Gradle: a build added with `includeBuild` has tests, a Cucumber task is not part of `check`, or a
+  folder such as `src/integrationTest` is not.
+- Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
+  `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
+  require a device or emulator and are not run by unit test tasks.
+- Kotlin Multiplatform: platform-specific test folders such as `src/iosTest`, `src/jsTest`, or
+  `src/nativeTest` are not run by `jvmTest` and are named under `notRun`.
+
+To run them as well, let `verify` or `check` start them, or name a second command with
+`--test-command`. If no other test is left, `temrax init` stops and says why.
+
+Temrax reads the build files as text. It does not see a switch that a plugin, a profile or a
+variable sets. Tests that need a running server are part of `check` like all others and fail without
+it. Start the server first, or take the module out of `check`.
+
 ## Environment
 
 The tests receive `JAVA_HOME`. Maven also receives `MAVEN_USER_HOME` and `MVNW_REPOURL`, Gradle
-receives `GRADLE_USER_HOME`. Put memory settings into `.mvn/jvm.config` or `gradle.properties`.
+receives `GRADLE_USER_HOME`, and Android projects also receive `ANDROID_HOME` and
+`ANDROID_SDK_ROOT`. Put memory settings into `.mvn/jvm.config` or `gradle.properties`.
+
+Android local unit tests need the Android SDK installed and its licenses accepted (in headless CI:
+`yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses`), with `ANDROID_HOME` set or
+an untracked `local.properties` naming `sdk.dir`. No emulator or device is required for local unit
+tests.
 
 Credentials from the environment do not reach the tests. If your Maven settings read a password from
 there, download the libraries before Temrax runs.

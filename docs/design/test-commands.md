@@ -270,6 +270,9 @@ Verification refuses these names, compared without case:
   fixture. When it has tests, setup names it as `passedOver` with the options that add its command:
   at most five, and the number of the others as `morePassedOver`. Browser tests with their own
   `package.json` are an example. The only CMake project of a repository is set up there.
+- Tests a preset sees but its command does not start, because the build leaves them out, are listed
+  under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
+  left.
 - A project that already has test commands keeps them.
 - For everything else the caller names the command:
 

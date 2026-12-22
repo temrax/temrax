@@ -40,6 +40,7 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
+import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
@@ -189,6 +190,23 @@ function stackOf(root: string) {
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
 
+const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
+  `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
+
+/** The commands of the presets, and the tests they see but do not start. */
+function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
+  const notRun: TestsNotRun[] = [];
+  try {
+    const projects = notingNotRun(findProjects(paths), notRun);
+    return { ...recognizedCommands(root, paths, adapter, projects), notRun };
+  } catch (error) {
+    // Without any other test the reason is what helps.
+    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown' || notRun.length === 0)
+      throw error;
+    throw new CliRefusal(error.code, [error.message, ...notRun.map(notRunText)].join(' '));
+  }
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -238,7 +256,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   if (named) return withCommands(named);
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
-  const { setup, notCovered, notes: presetNotes } = recognizedCommands(root, paths, adapter);
+  const { setup, notCovered, notes: presetNotes, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
@@ -250,9 +268,10 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       ...withCommands(setup, presetNotes),
       profiles: nextestProfiles(setup.commands, paths),
       passedOver,
+      notRun,
     };
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered, passedOver, presetNotes };
+  return { ...standard, notCovered, passedOver, presetNotes, notRun };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -265,6 +284,7 @@ export async function init(argv: readonly string[], host: Host) {
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const passedOver = selected.passedOver.slice(0, 5);
   const morePassedOver = selected.passedOver.length - passedOver.length;
+  const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -340,6 +360,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(passedOver.length > 0 ? { passedOver } : {}),
       ...(morePassedOver > 0 ? { morePassedOver } : {}),
+      ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(hint === null ? {} : { hint }),
       clients,
@@ -378,6 +399,7 @@ export async function init(argv: readonly string[], host: Host) {
           `Setup gives no test command to a project of its own in a test folder: ${passedOver.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}${morePassedOver > 0 ? ` and ${morePassedOver} more` : ''}. If no other command runs its tests, delete temrax.config.json and run temrax init again with every test command of the project, for example ${passedOver[0]!.example}`,
         ]
       : []),
+    ...notRun.map(notRunText),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
