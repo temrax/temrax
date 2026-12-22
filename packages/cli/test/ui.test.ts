@@ -48,6 +48,7 @@ interface PageFigures {
   money(total: Total): string | null;
   select(model: CostModel, filters: object, now: number): object;
   openRoles(outcome: Outcome): readonly string[];
+  timingOf(outcome: Outcome): { readonly state: string };
   linesOf(
     outcome: Outcome,
     matrix?: CostModel['matrix'],
@@ -84,7 +85,7 @@ interface PageFigures {
   }[];
 }
 const page: PageFigures = runInNewContext(
-  `${read('figures.js')};({ totalOf, money, select, openRoles, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+  `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
 const FACTS = {
@@ -621,6 +622,22 @@ test('an unknown amount paid is no gap of an attempt whose API equivalent is rec
   const second = [sha256('toy-result-paid'), 'usage', 'attempt-1'];
   const tokens = sha256(['router-result', ...second].join('\n'));
   assert.deepEqual(openWith([attempt, attempt], tokens), partial);
+});
+
+test('a missing time leaves the cost complete, and a missing cost leaves the time complete', () => {
+  const stateWith = (dimension: 'time' | 'cost', reason: 'missing_time' | 'missing_cost') => {
+    const about = { adapter: 'github-pull', at: null, context: { delivery: 'TOY.4' } };
+    const gap = event('gap', { dimension, reason, records: 1 }, about);
+    const outcome = costModel(view([gap])).outcomes[3]!;
+    const timed = { ...outcome, startToLandedSeconds: 60, secondsByPhase: { turn: 30 } };
+    return [outcome.complete, outcome.missing, page.timingOf(timed).state];
+  };
+  assert.deepEqual(stateWith('time', 'missing_time'), [true, {}, 'complete']);
+  assert.deepEqual(stateWith('cost', 'missing_cost'), [
+    false,
+    { 'cost/missing_cost': 1 },
+    'complete',
+  ]);
 });
 
 test('a line says what its runs were paid by, and for how many that is known', () => {

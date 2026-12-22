@@ -716,7 +716,8 @@ function whoOf(part: UsageMeasurement['part'], name: string | null) {
 
 /**
  * What is missing for the API equivalent of a change. The page shows nothing else, so an unknown
- * amount paid is no gap here. `unpaid` holds the gaps that say only this.
+ * amount paid is no gap here. `unpaid` holds the gaps that say only this. A missing time is none
+ * either: it hides no usage, and the performance area says by itself which times are known.
  */
 function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) {
   const missing = new Map(Object.entries(coverage.gapEvents));
@@ -725,7 +726,7 @@ function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) 
   const key = 'cost/missing_cost';
   const ignored = coverage.gapEventIds.filter((id) => unpaid.has(id)).length;
   if (ignored > 0) missing.set(key, (missing.get(key) ?? 0) - ignored);
-  return new Map([...missing].filter(([, records]) => records > 0));
+  return new Map([...missing].filter(([gap, records]) => records > 0 && !gap.startsWith('time/')));
 }
 
 function processOf(process: ProcessView | undefined) {
