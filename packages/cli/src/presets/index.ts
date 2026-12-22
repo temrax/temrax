@@ -2,6 +2,7 @@
 // import and one entry each.
 import { posix } from 'node:path';
 import * as cpp from './cpp.ts';
+import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
 import * as elixir from './elixir.ts';
 import * as go from './go.ts';
@@ -28,6 +29,7 @@ export const presets: readonly Preset[] = [
   elixir,
   scala,
   swift,
+  dart,
 ];
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
