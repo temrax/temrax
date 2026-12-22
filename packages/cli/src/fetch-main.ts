@@ -3,6 +3,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS } from './collection.ts';
 
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
 /** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
@@ -17,6 +18,7 @@ const ALONE = {
   GIT_ASKPASS: '',
   SSH_ASKPASS: '',
   GCM_INTERACTIVE: 'never',
+  ...(process.platform === 'win32' ? { SystemRoot: WINDOWS } : {}),
 };
 // Git's helper for the network gives up by itself when nobody is left to end it.
 const SETTINGS = [
@@ -58,10 +60,9 @@ const signIn = (gh: string | undefined) => [
 /** Ends Git with every program it started: its helper for the network would outlive it. */
 function stop(pid: number, done: () => void) {
   if (process.platform === 'win32') {
-    const system = process.env.SystemRoot ?? 'C:\\Windows';
     const args = ['/PID', String(pid), '/T', '/F'];
-    const options = { windowsHide: true, timeout: 5000 };
-    execFile(join(system, 'System32', 'taskkill.exe'), args, options, () => done());
+    const options = { windowsHide: true, timeout: 5000, env: { SystemRoot: WINDOWS } };
+    execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, () => done());
     return;
   }
   try {
@@ -88,11 +89,8 @@ export function fetchMain(
   if (branch === undefined) return Promise.resolve();
   // As in every other Git call of the observer: no variable points Git at another repository.
   const environment = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !/^(?:GIT|GCM)_/iu.test(name)),
+    Object.entries(process.env).filter(([name]) => !/^(?:(?:GIT|GCM)_|SystemRoot$)/iu.test(name)),
   );
-  // The certificates that the GitHub CLI was given. Git knows the same file by another name.
-  const { SSL_CERT_FILE: trusted } = process.env;
-  const certificates = trusted ? { GIT_SSL_CAINFO: trusted } : {};
   const origin = github === null ? 'origin' : `https://github.com/${github}.git`;
   const refspec = `+refs/heads/${branch}:${main}`;
   return new Promise((done) => {
@@ -102,7 +100,7 @@ export function fetchMain(
         [...[...SETTINGS, ...signIn(gh)], ...['fetch', ...ONE_BRANCH, origin, refspec]],
         {
           cwd: repository,
-          env: { ...environment, ...ALONE, ...certificates },
+          env: { ...environment, ...ALONE },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.

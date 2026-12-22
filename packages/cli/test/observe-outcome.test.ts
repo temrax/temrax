@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -32,6 +33,7 @@ import { placesOf } from '../src/places.ts';
 import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
 import { fetchMain } from '../src/fetch-main.ts';
+import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import {
@@ -868,6 +870,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const background = (argv: readonly string[]) => (command = argv);
   const delivered = { checkout: repository, name: 'toy-org/toy-repo', pullRequest: PULL };
   const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  accountHome(t, world.home);
   startCollection({ ...world.host, background }, { ...delivered, ...programs });
   const asked: string[] = [];
   const github = () => ({
@@ -1018,14 +1021,25 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const { port } = server.address() as AddressInfo;
   git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  // A foreign folder that looks like Windows. Its program would leave Git alone.
+  const system = join(world.root, 'foreign', 'System32');
+  mkdirSync(system, { recursive: true });
+  const { SystemRoot } = process.env;
+  if (SystemRoot !== undefined) {
+    copyFileSync(join(SystemRoot, 'System32', 'where.exe'), join(system, 'taskkill.exe'));
+    process.env.SystemRoot = dirname(system);
+    t.after(() => (process.env.SystemRoot = SystemRoot));
+  }
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const programs = { git: gitPath(), gh: join(world.root, 'gh') };
   const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null);
   await first;
+  const began = performance.now();
   t.mock.timers.tick(35_000);
   await fetched;
-  // Git's helper held the connection.
+  // Git's helper held the connection. By itself it would give up after 30 silent seconds.
   await Promise.all(connections);
+  assert.ok(performance.now() - began < 20_000);
 });
 
 test('a Codex session that began elsewhere counts for the change of its mark', async (t) => {
