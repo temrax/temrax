@@ -3,7 +3,17 @@
 import type { ExitCode } from '../outcome.ts';
 import { labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
-import type { Access, Hint, Pairing, RoleEntry, RoleMatrix, Setup } from './matrix.ts';
+import type {
+  Access,
+  Choice,
+  Hint,
+  MatrixRow,
+  Pairing,
+  RoleEntry,
+  RoleMatrix,
+  Setup,
+  Starter,
+} from './matrix.ts';
 
 /** One of the two configurations, as far as it could be read. */
 export type Reading =
@@ -43,6 +53,49 @@ function table(rows: readonly (readonly string[])[]): string[] {
         .join('  ')
         .trimEnd(),
   );
+}
+
+const STARTERS: readonly (readonly [Starter, string])[] = [
+  ['claude-code', 'Claude Code'],
+  ['codex', 'Codex'],
+  ['antigravity', 'Antigravity'],
+  ['temrax', 'Started by Temrax'],
+];
+const CALLER = 'model of the caller';
+
+const choicesOf = (choice: Choice | undefined): readonly string[] =>
+  choice === undefined
+    ? []
+    : [...(choice.callerModel ? [CALLER] : []), ...choice.profiles.map(unitOf)];
+
+/** The whole matrix, a column for each starter. With `all` every further choice has its own line. */
+function matrixTable(rows: readonly MatrixRow[], all: boolean): string[] {
+  const starters = STARTERS.filter(([starter]) => rows.some(({ set }) => set[starter]));
+  const cells = rows.map(({ role, set }) => ({
+    role,
+    choices: starters.map(([starter]) => choicesOf(set[starter])),
+  }));
+  const shortened = !all && cells.some(({ choices }) => choices.some(({ length }) => length > 1));
+  const lines = cells.flatMap(({ role, choices }) =>
+    all
+      ? Array.from({ length: Math.max(...choices.map(({ length }) => length)) }, (_, line) => [
+          line === 0 ? role : '',
+          ...choices.map((list) => list[line] ?? (line === 0 ? '-' : '')),
+        ])
+      : [
+          [
+            role,
+            ...choices.map(([first = '-', ...more]) =>
+              more.length === 0 ? first : `${first} (+${more.length})`,
+            ),
+          ],
+        ],
+  );
+  return [
+    ...table([['Role', ...starters.map(([, name]) => name)], ...lines]),
+    ...(shortened ? ['  (+1) and so on: further choices in their order. --all lists them.'] : []),
+    '  What stands under a client is what this project wants there. Temrax neither starts nor checks it.',
+  ];
 }
 
 const SETUPS = {
@@ -147,8 +200,10 @@ function limitsLine({ limits, roles }: RoleMatrix): string {
 
 function matrixLines(matrix: RoleMatrix, all = false): string[] {
   const { roles, pairings, shares, hints } = matrix;
+  const byClient = matrix.matrix.some(({ set }) => Object.keys(set).some((at) => at !== 'temrax'));
   return [
     `  ${SETUPS[matrix.setup]}`,
+    ...(byClient ? ['', ...matrixTable(matrix.matrix, all)] : []),
     ...(pairings.length > 0 ? ['', ...pairingsTable(pairings)] : []),
     ...(roles.length > 0 ? ['', ...rolesTable(roles, all), limitsLine(matrix)] : []),
     ...(shares.length > 0 ? ['', ...sharesTable(matrix)] : []),

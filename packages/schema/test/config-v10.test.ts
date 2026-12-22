@@ -44,7 +44,39 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
-test('configuration 10 adds only the test commands, environment names and one switch', () => {
+test('only configuration 10 writes down roles of a client, each once and with a model', () => {
+  const text = (clientRoles: unknown, schemaVersion = 10, routed: string[] = []) =>
+    JSON.stringify({
+      schemaVersion,
+      router: { assignments: routed.map((role) => ({ role, profiles: ['large'] })) },
+      models: ['large', 'small'].map((id) => ({
+        ...{ id, provider: 'example', family: 'sample', model: id, effort: 'high' },
+      })),
+      clientRoles,
+    });
+  const architect = { role: 'architect', client: 'codex', profiles: ['large', 'small'] };
+  const helper = { role: 'helper', client: 'claude-code', callerModel: true };
+  const whole = [architect, { ...architect, client: 'antigravity' }, helper];
+  for (const roles of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
+    assert.equal(code(text(roles)), 'accepted');
+  assert.equal(code(text(whole, 10, ['review'])), 'accepted');
+  assert.equal(code(text([architect], 9)), 'invalid_document');
+  for (const [reason, role] of [
+    ['no model', { role: 'architect', client: 'codex' }],
+    ['no profile in the list', { ...architect, profiles: [] }],
+    ['a profile twice', { ...architect, profiles: ['large', 'large'] }],
+    ['a client Temrax does not know', { ...architect, client: 'claude' }],
+    ['a name that is no identifier', { ...architect, role: 'The architect' }],
+    ['a negated switch', { ...helper, callerModel: false }],
+    ['a field nobody knows', { ...architect, effort: 'high' }],
+  ] as const)
+    assert.equal(code(text([role])), 'invalid_document', reason);
+  assert.equal(code(text([architect, { ...architect, profiles: ['small'] }])), 'invalid_document');
+  // One role, one place: Temrax starts what the router assigns.
+  assert.equal(code(text(whole, 10, ['architect'])), 'client_role_routed');
+});
+
+test('configuration 10 adds only the test commands, environment names, one switch and roles of a client', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -56,18 +88,21 @@ test('configuration 10 adds only the test commands, environment names and one sw
     reportPattern,
     modulePattern,
     testCommand,
+    clientRole,
     ...definitions
   } = structuredClone(v10.$defs);
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
+  const { clientRoles, ...properties } = v10.properties;
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  assert.ok(clientRole && clientRoles);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
     {
       ...v10,
       title: v9.title,
-      properties: { ...v10.properties, schemaVersion: { const: 9 } },
+      properties: { ...properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },

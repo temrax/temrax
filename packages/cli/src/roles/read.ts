@@ -57,7 +57,10 @@ export async function readFile(
           state: 'refused',
           code,
           cause: 'Temrax does not accept temrax.config.json.',
-          next: refused,
+          next:
+            code === 'client_role_routed'
+              ? 'Temrax starts a role of clientRoles itself. Set its models in router.assignments only.'
+              : refused,
         };
   }
 }

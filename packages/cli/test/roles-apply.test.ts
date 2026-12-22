@@ -226,6 +226,21 @@ test('text the command has no part in stays byte for byte', async (t) => {
   ]);
 });
 
+test('a setup leaves the roles of the clients and their profiles alone', async (t) => {
+  const file = example();
+  file.schemaVersion = 10;
+  file.clientRoles = [{ role: 'runner', client: 'codex', profiles: ['openai-review'] }];
+  const project = makeProject(t, file);
+  await apply(project, '--setup', 'verify');
+  const { clientRoles, models, router } = fileOf(project);
+  assert.deepEqual(clientRoles, file.clientRoles);
+  assert.deepEqual(
+    models.map(({ id }: { id: string }) => id),
+    ['openai-review'],
+  );
+  assert.equal(router.assignments, undefined);
+});
+
 test('a refusal names its code and writes nothing', async (t) => {
   const project = makeProject(t, verifyOnly);
   const start = textOf(project);

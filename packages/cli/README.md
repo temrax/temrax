@@ -278,8 +278,34 @@ In effect on origin/main (6691591c68ae, as last fetched):
   review or every QA plan.
 
 Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
-are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `roles`, `pairings`,
-`shares`, `limits` and `hints`.
+are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `matrix`, `roles`,
+`pairings`, `shares`, `limits` and `hints`.
+
+### The whole role matrix
+
+Temrax starts reviewers, QA engineers and routed workers. An architect, an implementer, an advisor or
+a helper works in a client that you or an agent start. From configuration version 10 on, a project
+can write these down too:
+
+```json
+"clientRoles": [
+  { "role": "architect", "client": "claude-code", "profiles": ["claude-planner"] },
+  { "role": "helper", "client": "claude-code", "callerModel": true, "profiles": ["claude-small"] },
+  { "role": "helper", "client": "codex", "profiles": ["openai-small"] }
+]
+```
+
+- `role` is a name of your choice. Each role stands once for a client.
+- `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
+  session that calls the role before them.
+- It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
+  instructions that `temrax init` installs tell an agent to take model and effort from here.
+- A role in `router.assignments` is not repeated here (`client_role_routed`): Temrax starts it itself.
+
+`temrax roles` then shows one table with every role, a column for each client and one for Temrax.
+Words of the name decide its place: architect, define, QA, implementer, advisor, co-author, helper,
+runner, review and image. Other roles follow in the order of the file. With `--json` the same table is
+`matrix` in `inEffect` and `workingFolder`.
 
 ## `temrax roles apply`
 

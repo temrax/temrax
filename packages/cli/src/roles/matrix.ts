@@ -1,8 +1,14 @@
 // Who reviews whom, with which model at which effort: a configuration and the facts of this
 // computer, described for a reader. Pure. Every rule is the product's own: the family rule and the
 // choice of profiles of `review run`, the data release of the router and the price catalog.
-import { fromVersion5, fromVersion8, reviewSettings, workSettings } from '@temrax/core/config';
-import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import {
+  clientRoles,
+  fromVersion5,
+  fromVersion8,
+  reviewSettings,
+  workSettings,
+} from '@temrax/core/config';
+import type { ClientRole, EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
 import {
@@ -83,6 +89,22 @@ export interface Pairing {
   readonly code: string | null;
 }
 
+/** What the file sets for a role in one place: the models in the order in which they are tried. */
+export interface Choice {
+  /** The model of the session that calls the role comes before the profiles. */
+  readonly callerModel: boolean;
+  readonly profiles: readonly Profile[];
+}
+
+/** Who starts a role: a client, or Temrax itself. */
+export type Starter = ClientRole['client'] | 'temrax';
+
+/** One role of the whole matrix with what the file sets for it at each starter. */
+export interface MatrixRow {
+  readonly role: string;
+  readonly set: Readonly<Partial<Record<Starter, Choice>>>;
+}
+
 /** What a provider may receive of the project. */
 export interface Share {
   readonly provider: string;
@@ -104,6 +126,9 @@ export interface Hint {
 export interface RoleMatrix {
   readonly schemaVersion: number;
   readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
+  /** The whole matrix: the roles a client starts and those Temrax starts. */
+  readonly matrix: readonly MatrixRow[];
+  /** The roles Temrax starts, with what it needs to start them. */
   readonly roles: readonly RoleEntry[];
   readonly pairings: readonly Pairing[];
   readonly shares: readonly Share[];
@@ -192,6 +217,48 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
       };
     });
   });
+}
+
+// The places of the matrix, first to last. A project names its roles freely, so a word of the name
+// decides. A role without such a word stands at the end.
+const PLACES: readonly (readonly string[])[] = [
+  ['architect'],
+  ['define'],
+  ['qa'],
+  ['implementer', 'work'],
+  ['advisor'],
+  ['co'],
+  ['helper'],
+  ['runner'],
+  ['review'],
+  ['image', 'img'],
+];
+
+function placeOf(role: string, duty: Duty | null): number {
+  const words = [...(duty === null ? [] : [duty]), ...role.split(/[-_]/u)];
+  // An image checker is a review for Temrax and a role of its own for the reader.
+  const isImage = PLACES.at(-1)!.some((word) => words.includes(word));
+  const place = isImage
+    ? PLACES.length - 1
+    : PLACES.findIndex((names) => names.some((name) => words.includes(name)));
+  return place < 0 ? PLACES.length : place;
+}
+
+function rowsOf(config: EffectiveConfig, roles: readonly RoleEntry[]): MatrixRow[] {
+  const chosen = (ids: readonly string[], callerModel = false): Choice => ({
+    callerModel,
+    profiles: ids.map((id) => profileOf(config.models.find((model) => model.id === id)!)),
+  });
+  const rows = new Map<string, Partial<Record<Starter, Choice>>>();
+  const set = (role: string, starter: Starter, choice: Choice) =>
+    rows.set(role, { ...rows.get(role), [starter]: choice });
+  for (const { role, client, callerModel, profiles = [] } of clientRoles(config))
+    set(role, client, chosen(profiles, callerModel));
+  for (const { role, profiles } of config.router.assignments) set(role, 'temrax', chosen(profiles));
+  const dutyOf = (role: string) => roles.find((entry) => entry.role === role)?.duty ?? null;
+  return [...rows]
+    .map(([role, places]) => ({ role, set: places }))
+    .sort((a, b) => placeOf(a.role, dutyOf(a.role)) - placeOf(b.role, dutyOf(b.role)));
 }
 
 // Every family the file knows, and the family of each client Temrax works with: a review of work
@@ -292,6 +359,7 @@ export function describeRoles(config: EffectiveConfig, computer: Computer): Role
   const review = reviewSettings(config).required.length > 0;
   const plans = qaRequired(config).map(({ role }) => role);
   const { maxBudgetUsd, budgetPolicy = 'stop', timeoutMs } = config.router;
+  const roles = rolesOf(config, computer);
   const described = {
     schemaVersion: config.schemaVersion,
     setup: review
@@ -301,7 +369,8 @@ export function describeRoles(config: EffectiveConfig, computer: Computer): Role
       : plans.length > 0
         ? 'qa'
         : 'verify',
-    roles: rolesOf(config, computer),
+    matrix: rowsOf(config, roles),
+    roles,
     pairings: pairingsOf(config),
     shares: (providerDataOf(config.security) ?? []).map((release) => ({
       provider: release.provider,
