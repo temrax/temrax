@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
 // environment variable or repository file moves the key file.
@@ -41,6 +42,15 @@ export function placesOf(home: string): Places {
   };
 }
 
+/** The home folder by its real name, so the CLI's own folders below it are reached without a link. */
+export function realHome(home: string): string {
+  try {
+    return realpathSync.native(home);
+  } catch {
+    return home;
+  }
+}
+
 // The security identifier of the user running the CLI, from the system's own tool.
 function windowsUser(environment: Readonly<Record<string, string | undefined>>): string {
   const system = environment.SystemRoot ?? environment.SYSTEMROOT;
@@ -71,4 +81,22 @@ export function createPrivateFolder(
     [created, '/inheritance:r', '/grant:r', `*${windowsUser(environment)}:(OI)(CI)F`],
     { stdio: 'ignore', windowsHide: true, timeout: 15000 },
   );
+}
+
+/**
+ * Creates `folder`, which lies below the CLI's own root, one level at a time. A link or a file at any
+ * level is refused before anything is made behind it.
+ */
+export function createOwnFolder(
+  root: string,
+  folder: string,
+  platform: NodeJS.Platform,
+  environment: Readonly<Record<string, string | undefined>>,
+): void {
+  let level = root;
+  for (const name of ['', ...relative(root, folder).split(sep)]) {
+    level = join(level, name);
+    if (rootState(platform, level) === 'absent') createPrivateFolder(level, platform, environment);
+    if (rootState(platform, level) !== 'folder') throw new Error('own-folder-refused');
+  }
 }

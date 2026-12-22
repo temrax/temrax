@@ -34,7 +34,8 @@ Version 2 is the first record with a schema. Earlier probe records with
 - `route` and `review run` write it beside their result as `job-record.json`, or at
   `--probe-record` when given.
 - `qa` has no result file. Its result and its job record are only kept in the state folder
-  `router/results`, where the two commands above keep a copy, too.
+  `router/results`, where the two commands above keep a copy, too. Each level of that folder must be a
+  real folder. Behind a link or a file nothing is written, and the output names `result_not_kept`.
 - `doctor --probe-profiles` writes it under the CLI's state, in
   `job-records/doctor-<id>/job-record.json`, and names it in its report (`jobRecord`).
 - A record that cannot be written changes neither the job's result nor its exit (claim 7); the

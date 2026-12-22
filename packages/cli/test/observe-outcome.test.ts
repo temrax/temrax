@@ -2,6 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,8 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -32,6 +35,7 @@ import { makeWorld, MODEL, type World } from './support/world.ts';
 
 const PULL = 3;
 const digest = (digit: string) => digit.repeat(64);
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 type Gate = 'tests' | 'tests + review' | 'red';
 
 function put(file: string, text: string): string {
@@ -208,28 +212,67 @@ test('typed in the project folder, observe needs no option and ends with the cos
   assert.deepEqual([outside.exit, outside.line.refusal], [EXIT.refused, 'missing_option']);
 });
 
+const GITHUB = 'https://github.com/';
+
 /** One reviewed pull request whose own commit is on the main line, with its stored decision. */
-async function reviewed(t: TestContext) {
+async function reviewed(t: TestContext, origin: string | null = `${GITHUB}${REVIEWED_IN}.git`) {
   const p = onPlatform(t);
   const { repository, base, candidate: head } = p.world;
   assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
   const line = p.last();
   const tree = gitIn(repository, ['rev-parse', `${head}^{tree}`]);
   const subject = { repository: REVIEWED_IN, pullRequest: REVIEWED, base, head, tree };
-  store(repository, 'decisions', [decisionText('tests + review', subject)]);
-  gitIn(repository, ['update-ref', 'refs/remotes/origin/main', head]);
-  gitIn(repository, ['remote', 'add', 'origin', `https://github.com/${REVIEWED_IN}.git`]);
+  function land(clone: string) {
+    store(clone, 'decisions', [decisionText('tests + review', subject)]);
+    gitIn(clone, ['update-ref', 'refs/remotes/origin/main', head]);
+  }
+  land(repository);
+  if (origin !== null) gitIn(repository, ['remote', 'add', 'origin', origin]);
+  /** Another clone on this computer, with the same commits and its own landing. */
+  function cloneTo(name: string, address: string | null) {
+    const clone = join(p.world.root, name);
+    gitIn(p.world.root, ['clone', '--quiet', repository, clone]);
+    if (address !== null) gitIn(clone, ['remote', 'set-url', 'origin', address]);
+    land(clone);
+    return clone;
+  }
   const root = join(p.world.root, 'observations');
   mkdirSync(root);
   /** What a new store of its own shows, collected with `options`. */
-  async function collected(options: readonly string[] = []) {
+  async function collected(options: readonly string[] = [], clone = repository) {
     const store = mkdtempSync(join(root, 'store-'));
-    const answer = await typed(t, p.world, repository, {}, ['--root', store, ...options]);
+    const answer = await typed(t, p.world, clone, {}, ['--root', store, ...options]);
     assert.equal(answer.exit, EXIT.passed, JSON.stringify(answer.line));
     const text = readFileSync(join(store, answer.line.reportJson), 'utf8');
-    return { ...answer, report: JSON.parse(text) as ObservationReport };
+    const report: ObservationReport = JSON.parse(text);
+    const [router] = report.run!.sources.filter(({ adapter }) => adapter === 'router-result');
+    /** Router results read, those waited for, and the usages with an amount at the change. */
+    const counts = [
+      router?.read ?? 0,
+      report.run!.routerResultsAwaitingBinding,
+      report.deliveries.reduce((sum, { cost }) => sum + cost.valued, 0),
+    ];
+    return { ...answer, report, counts };
   }
-  return { p, line, repository, subject, collected, own: placesOf(p.world.home).routerResults };
+  const own = placesOf(p.world.home).routerResults;
+  return { p, line, repository, subject, collected, cloneTo, own };
+}
+
+/** Another project of this user. Its identity has nothing in common with this one. */
+const STRANGER = { schemaVersion: 1, name: digest('1'), folder: digest('2') };
+
+/** Puts a changed copy of a kept job beside it, as another run would keep its own. */
+function keepAnother(own: string, kept: string, candidate: string | null, project: object) {
+  const job = randomUUID();
+  const read = (name: string) => JSON.parse(readFileSync(join(own, kept, name), 'utf8'));
+  const result = { ...read('result.json'), job };
+  if (candidate !== null) result.binding.candidate = candidate;
+  const text = JSON.stringify(result);
+  const record = read('job-record.json');
+  Object.assign(record.record, { job, result: sha256(text) });
+  put(join(own, job, 'result.json'), text);
+  put(join(own, job, 'job-record.json'), JSON.stringify(record));
+  put(join(own, job, 'project.json'), JSON.stringify(project));
 }
 
 test('the cost of a review counts without an option, once, and never for another project', async (t) => {
@@ -239,23 +282,20 @@ test('the cost of a review counts without an option, once, and never for another
   assert.deepEqual(more, []);
   const kept = readFileSync(join(own, job!, 'result.json'), 'utf8');
   assert.equal(kept, readFileSync(line.result, 'utf8'));
-  // The user's projects share this folder. This repository does not know the other candidate.
-  const other = JSON.parse(kept);
-  other.binding.candidate = 'e'.repeat(40);
-  put(join(own, 'other', 'result.json'), JSON.stringify(other));
-  const { timing, ...record } = JSON.parse(
-    readFileSync(join(own, job!, 'job-record.json'), 'utf8'),
-  );
-  record.record.result = digest('f');
-  put(join(own, 'other', 'job-record.json'), JSON.stringify({ ...record, timing }));
+  const { timing } = JSON.parse(readFileSync(join(own, job!, 'job-record.json'), 'utf8'));
+  // The user's projects share this folder. Another one can hold the very same commit, and this
+  // repository does not know every commit that was reviewed for it.
+  keepAnother(own, job!, null, STRANGER);
+  const project = JSON.parse(readFileSync(join(own, job!, 'project.json'), 'utf8'));
+  keepAnother(own, job!, 'e'.repeat(40), project);
 
   const first = await typed(t, p.world, repository);
   assert.equal(first.exit, EXIT.passed);
   const [place] = readdirSync(join(placesOf(p.world.home).state, 'observation'));
   const store = join(placesOf(p.world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(
-    readFileSync(join(store, first.line.reportJson), 'utf8'),
-  );
+  const reportOf = (line: { reportJson: string }): ObservationReport =>
+    JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const report = reportOf(first.line);
   // The stand-in used 1,000 input and 200 output tokens, listed at 2 and 10 USD per million.
   assert.equal(p.api.requests, 1);
   const listed = (1000 * 2 + 200 * 10) / 1e6;
@@ -292,6 +332,54 @@ test('the cost of a review counts without an option, once, and never for another
     TEMRAX_OBS_OBSERVATION_ROUTER_JOB_RECORDS: own,
   });
   assert.deepEqual([again.line.appended, again.sentence], [0, first.sentence]);
+  assert.deepEqual(reportOf(again.line).deliveries[0]?.cost, delivery?.cost);
+});
+
+test('a fork that holds the same reviewed commit does not count the review', async (t) => {
+  const { collected, cloneTo } = await reviewed(t);
+  const fork = cloneTo('fork', `${GITHUB}toy-fork/toy-repo.git`);
+  assert.deepEqual((await collected([], fork)).counts, [0, 0, 0]);
+  assert.deepEqual((await collected()).counts, [1, 0, 1]);
+});
+
+test('the clones of one repository count the reviews of all, a renamed one still its own', async (t) => {
+  const { p, repository, collected, cloneTo } = await reviewed(t);
+  // The name of a GitHub repository has no case.
+  const second = cloneTo('second', `git@github.com:${REVIEWED_IN.toUpperCase()}.git`);
+  const args = p.args('run').map((value) => (value === repository ? second : value));
+  assert.equal(await run(args, p.host), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual((await collected([], second)).counts, [2, 0, 2]);
+  assert.deepEqual((await collected()).counts, [2, 0, 2]);
+  gitIn(repository, ['remote', 'set-url', 'origin', `${GITHUB}toy-org/new-name`]);
+  assert.deepEqual((await collected()).counts, [1, 0, 1]);
+});
+
+test('without a GitHub origin a review counts in the clone that ran it, and in no other', async (t) => {
+  const { collected, cloneTo } = await reviewed(t, null);
+  assert.deepEqual((await collected()).counts, [1, 0, 1]);
+  assert.deepEqual((await collected([], cloneTo('second', null))).counts, [0, 0, 0]);
+});
+
+test('naming the folder of the kept results gives the same as naming nothing', async (t) => {
+  const { p, collected, own } = await reviewed(t);
+  const [job] = readdirSync(own);
+  keepAnother(own, job!, null, STRANGER);
+  keepAnother(own, job!, 'e'.repeat(40), STRANGER);
+  const facts = ({ report }: Awaited<ReturnType<typeof collected>>) => [
+    report.deliveries,
+    report.run,
+  ];
+  const unnamed = facts(await collected());
+  const both = (folder: string) => ['--router-results', folder, '--router-job-records', folder];
+  const spellings = [
+    ['--router-results', own],
+    both(`${own}/../results/`),
+    // The folder above holds nothing else, and what lies in the kept one keeps its rule.
+    both(join(own, '..')),
+    ...(p.host.platform === 'win32' ? [both(own.toUpperCase())] : []),
+  ];
+  for (const options of spellings)
+    assert.deepEqual(facts(await collected(options)), unnamed, options.join(' '));
 });
 
 test('folders that the call names replace the kept results', async (t) => {
@@ -374,18 +462,56 @@ test('an earlier decision that blocked another head leaves the review at its cha
   assert.deepEqual(deliveries, report.deliveries);
 });
 
-test('a review whose result cannot be kept ends as before and says so', async (t) => {
-  const p = onPlatform(t);
-  const { state, routerResults } = placesOf(p.world.home);
-  put(join(state, 'router'), 'A file in place of the folder');
-  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
-  const line = p.last();
-  assert.deepEqual([line.status, line.outcome], ['written', 'approve']);
-  const { job, status } = JSON.parse(readFileSync(line.result, 'utf8'));
-  assert.equal(status, 'finished');
-  assert.deepEqual(line.warnings, [{ code: 'result_not_kept', folder: join(routerResults, job) }]);
-  assert.equal(p.verdicts().length, 1);
+test('records that disagree about the role of one result leave one run with an open role', async (t) => {
+  const { p, repository, collected } = await reviewed(t);
+  const [verdict] = p.verdicts();
+  const other = structuredClone(verdict!);
+  Object.assign(other.binding.assignment, { role: 'second-look' });
+  store(repository, 'verdicts', [JSON.stringify(verdict), JSON.stringify(other)]);
+  const { report, counts } = await collected();
+  assert.deepEqual(report.deliveries[0]?.process.roles, [
+    { role: null, client: 'router', model: API_MODEL, effort: 'high' },
+  ]);
+  assert.deepEqual(counts, [1, 0, 1]);
 });
+
+for (const [obstacle, ...place] of [
+  ['file', 'router'],
+  ['link', 'router'],
+  ['link', 'router', 'results'],
+])
+  test(`a ${obstacle} at ${place.join('/')} keeps no copy and changes nothing else of a review`, async (t) => {
+    const p = onPlatform(t);
+    const { state, routerResults } = placesOf(p.world.home);
+    /** The whole answer of a review, its result and its stored verdict. */
+    async function review() {
+      const exit = await run(p.args('run'), p.host);
+      const { result: file, record, warnings, ...line } = p.last();
+      const text = readFileSync(file, 'utf8');
+      const { job, ...result } = JSON.parse(text);
+      const [{ job: ran, ...verdict }] = p.verdicts() as [ReturnType<typeof p.verdicts>[number]];
+      // Two runs differ in the job id, in the two digests that hold it, and in the test's own name
+      // of the result file. Everything else is compared.
+      assert.deepEqual(ran, { id: job, result: sha256(text) });
+      const { digest: _digest, ...round } = record;
+      return { job, warnings, same: { exit, line, round, result, verdict } };
+    }
+    const kept = await review();
+    assert.equal(kept.warnings, undefined);
+    gitIn(p.world.repository, ['update-ref', '-d', 'refs/temrax/verdicts']);
+    rmSync(kept.same.line.probeRecord);
+    rmSync(join(state, 'router'), { recursive: true });
+    const outside = join(p.world.root, 'outside');
+    mkdirSync(outside);
+    const at = join(state, ...place);
+    mkdirSync(dirname(at), { recursive: true });
+    if (obstacle === 'link') symlinkSync(outside, at, 'junction');
+    else writeFileSync(at, 'A file in place of the folder');
+    const { job, warnings, same } = await review();
+    assert.deepEqual(same, kept.same);
+    assert.deepEqual(warnings, [{ code: 'result_not_kept', folder: join(routerResults, job) }]);
+    assert.deepEqual(readdirSync(outside), []);
+  });
 
 test('an unknown cost is named with its reason, never 0', async (t) => {
   for (const [gate, reason] of [
