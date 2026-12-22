@@ -81,6 +81,22 @@ the session served before keep theirs. Git needs neither the worktree nor its re
 commit that was amended. A session is read by its mark also when its file lies with another project.
 The threads that a Codex session starts have names and files of their own and are placed as before.
 
+## Times from the client's own files
+
+Without a hook the same two times come from the session files. A Claude Code turn runs from its
+prompt to the first answer that ends one (`stop_reason` `end_turn` or `stop_sequence`). A further
+prompt sent into a running turn belongs to it. The wait for the user lasts from there to the next
+prompt that somebody typed. A turn that the client started itself, for a finished task or another
+session, was not awaited. A turn that was broken off has no end and no length. The text of a prompt
+is never looked at, and a prompt line with an unknown member is a counted gap (`time/invalid_record`).
+Codex records the start and the end of each turn. There the wait lasts to the next start.
+
+A hook sees more, so from the first turn it marked in a session only hooks count. The file times what
+lies before. Nothing is counted twice. Antigravity names neither, so its working time stays unknown.
+
+A change starts with the first answer or prompt recorded for it. What the user did before is no wait
+for that change. Tests that start after the landing do not count for it.
+
 ## Two boundaries
 
 The [event schema](../../packages/schema/observer-event-v3.schema.json) also defines the

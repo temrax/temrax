@@ -7,7 +7,7 @@ import type {
   TelemetryContext,
   VersionedTelemetrySource,
 } from '@temrax/core/observation';
-import { readTelemetryRecord } from '../src/index.ts';
+import { readTelemetryRecord, type ReadingContext } from '../src/index.ts';
 import { eventsOf, gapsOf, kindsOf, observedAt, recordOf, session, telemetry } from './support.ts';
 
 const record = recordOf('{"example":true}');
@@ -254,6 +254,20 @@ test('a structure reading admits each line whatever client version it names; no 
     ),
     [gap('invalid_record', null)],
   );
+});
+
+test('a structure reading names the old gaps it can read now, only when all of it is admitted', () => {
+  const namedWith = (line: string) => {
+    const readable = new Set<string>();
+    const naming = structure((_, context: ReadingContext) => {
+      context.readable?.add('c'.repeat(64));
+      return [line];
+    });
+    readTelemetryRecord(naming, record, { ...telemetry, readable });
+    return [...readable];
+  };
+  assert.deepEqual(namedWith(usageLine()), ['c'.repeat(64)]);
+  assert.deepEqual(namedWith('{'), []);
 });
 
 test('a structure reading reports the member names of lines outside it, even when it fails', () => {

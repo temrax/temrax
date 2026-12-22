@@ -27,7 +27,14 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
-import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
+import {
+  firstWork,
+  hookActivity,
+  turnSeconds,
+  turnSecondsByRole,
+  waitSeconds,
+  type HookActivity,
+} from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
@@ -38,7 +45,7 @@ import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { architectWindows } from './architect-windows.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
-import { resolvedVersions } from './work-gaps.ts';
+import { readLater, resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -85,6 +92,8 @@ export interface DeliveryAnalysis {
   readonly costShares: Readonly<Record<CostPart, Share>>;
   /** Seconds of closed spans by phase; `delivery` is the work windows. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
+  /** The working time of its sessions by the role they named, `''` for none. No report holds it. */
+  readonly turnSecondsByRole: Readonly<Record<string, number>>;
   readonly waitSecondsByReason: Readonly<Partial<Record<WaitReason, number>>>;
   readonly timeShares: Readonly<Record<SharedPart, Share>>;
   /** Spans that started and did not end. */
@@ -222,7 +231,11 @@ const JOB_RECORD = 'router-job-record';
 /** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, WORK, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
-const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
+const PER_RESPONSE: ReadonlySet<string> = new Set([
+  'claude-transcript',
+  'codex-rollout',
+  'antigravity-transcript',
+]);
 const PPM = 1_000_000n;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The event ids of a router adapter: SHA-256 of adapter, record digest, kind and place. A job
@@ -488,6 +501,7 @@ export function analysisEvents(
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
+  const readSince = readLater(read.events);
   const byStream = new Map(
     [...new Set(read.events.map((event) => event.stream))].map((stream) => {
       const events = read.events.filter((event) => event.stream === stream);
@@ -510,6 +524,7 @@ export function analysisEvents(
         (event) =>
           !replaced.has(event.eventId) &&
           !completed.has(event.eventId) &&
+          !readSince.has(event.eventId) &&
           !(
             event.kind === 'gap' &&
             event.source.adapter === ARCHITECT_SOURCE &&
@@ -802,10 +817,25 @@ function add(map: Map<string, number>, key: string, by: number): void {
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
 function spansOf(
-  delivery: string,
-  own: readonly ObserverEvent[],
+  { delivery, merges }: DeliveryFacts,
+  all: readonly ObserverEvent[],
   activity: HookActivity | undefined,
 ) {
+  // Tests that ran on after the landing decided nothing about it.
+  const landing = merges.reduce((at, merge) => Math.max(at, Date.parse(merge.mergedAt)), -Infinity);
+  const late = new Set(
+    all.flatMap((event) =>
+      event.kind === 'time_span' &&
+      event.payload.phase === 'verification' &&
+      event.payload.edge === 'start' &&
+      event.occurredAt !== null &&
+      merges.length > 0 &&
+      Date.parse(event.occurredAt) > landing
+        ? [event.payload.span]
+        : [],
+    ),
+  );
+  const own = all.filter((event) => event.kind !== 'time_span' || !late.has(event.payload.span));
   const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
   const intervals = events.some(timedSource) ? privateTime(delivery, own).intervals : [];
@@ -815,6 +845,9 @@ function spansOf(
     open: open.length,
   };
 }
+
+/** The roles that a session calls inside its own work. */
+const CALLED: ReadonlySet<string> = new Set(['advisor', 'helper']);
 
 export interface UsageMeasurement {
   readonly delivery?: string;
@@ -891,7 +924,7 @@ export function analyze(
       !session ||
       delivery ||
       run ||
-      role ||
+      (role && !CALLED.has(role)) ||
       cut ||
       units.has(event.eventId) ||
       ambiguous.has(event.eventId) ||
@@ -962,7 +995,9 @@ export function analyze(
       }
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
-      const role = event.context.role ?? units.get(event.eventId)?.role;
+      // Whoever a session calls works for its part of the change.
+      const caller = units.get(event.eventId)?.role;
+      const role = CALLED.has(event.context.role ?? '') ? caller : (event.context.role ?? caller);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
       if (!part && (!known || (known.size === 1 && known.has('work')))) {
         if (role === 'architect') part = 'architect';
@@ -1042,6 +1077,7 @@ export function analyze(
   }
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
   const hooks = hookActivity(events);
+  const worked = firstWork(events);
   const analyses = allFacts.map((delivery): DeliveryAnalysis => {
     const id = delivery.delivery;
     const own = events.filter((event) => event.context.delivery === id);
@@ -1058,7 +1094,7 @@ export function analyze(
             ),
       ]),
     ) as Record<CostPart, ValuationTotal | null>;
-    const spans = spansOf(id, own, hooks.get(id));
+    const spans = spansOf(delivery, own, hooks.get(id));
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',
     );
@@ -1094,13 +1130,13 @@ export function analyze(
       if (event.kind === 'gap') add(entry.gapEvents, gapKey(event), event.payload.records);
     }
     const adapters = new Set(held.map((event) => event.source.adapter));
-    if (hooks.has(id)) adapters.add('claude-hook');
+    if (hooks.get(id)?.hooked) adapters.add('claude-hook');
     const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
       delivery: id,
       processFacts: {
-        ...gitFacts(delivery, own, history),
+        ...gitFacts(delivery, own, history, worked),
         roles: roleRuns(
           held,
           (event) => units.get(event.eventId)?.role,
@@ -1114,6 +1150,7 @@ export function analyze(
         COST_PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
       ) as Record<CostPart, Share>,
       secondsByPhase: spans.secondsByPhase,
+      turnSecondsByRole: turnSecondsByRole(hooks.get(id)),
       waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
         Record<WaitReason, number>
       >,
