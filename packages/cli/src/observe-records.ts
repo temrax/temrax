@@ -4,8 +4,13 @@ import { dirname, join } from 'node:path';
 import type { TelemetryRecord } from '@temrax/core/observation';
 import { vcsAccountKind } from '@temrax/core/vcs';
 import { GitReadFailure, type DeliveryMerge, type storedRecords } from '@temrax/observer';
-import { governanceRefs, parseGovernanceRecord } from '@temrax/schema/governance';
-import { readObserverEvent } from '@temrax/schema/observer-event';
+import {
+  governanceRefs,
+  parseGovernanceRecord,
+  type RoleResult,
+  type Verdict,
+} from '@temrax/schema/governance';
+import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
 import {
   gitMergeSource,
@@ -89,6 +94,16 @@ export interface BoundActivity {
   readonly contract?: string;
 }
 
+/**
+ * Who reviewed or planned a landed pull request, as its stored records name them. Any head of the
+ * pull request counts here, so this shows who worked and never what was approved.
+ */
+export interface StoredRuns {
+  readonly events: ObserverEvent[];
+  /** The kinds with a record that could not be read, so a missing one proves nothing. */
+  readonly unread: Set<'verdict' | 'role-result'>;
+}
+
 /** The stored record of a QA plan. No delivery: its pull request has not landed yet. */
 interface PlanWitness {
   readonly job: string;
@@ -97,6 +112,7 @@ interface PlanWitness {
 
 interface Bindings {
   readonly activities: BoundActivity[];
+  readonly runs: StoredRuns;
   /** By the digest of the job's result. */
   readonly plans: Map<string, PlanWitness>;
   readonly reviews: Map<string, ReviewWitness | null>;
@@ -146,6 +162,7 @@ async function collectStore(
     const records = collection.storedRecords(input.repository, governanceRefs[kind]);
     for await (const { digest, text } of records) {
       if (text === null) {
+        if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
         refuse(collection, adapter, digest, 'invalid_record');
         continue;
       }
@@ -155,6 +172,7 @@ async function collectStore(
       try {
         parsed = parseGovernanceRecord(text, kind);
       } catch {
+        if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
         // Let the versioned reader distinguish an unlisted format from bad bytes.
         collection.lines.push(
           ...readTelemetryRecord(source, record, { ...collection.telemetry, context: {} }),
@@ -163,6 +181,23 @@ async function collectStore(
       }
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
       const landing = landingOf(bindings.merges, binding.pullRequest);
+      const linesFor = (review: Verdict | RoleResult, delivery: string) => {
+        const { role } = review.binding.assignment;
+        const telemetry = { ...collection.telemetry, context: { delivery, role } };
+        return bindings.accounts
+          ? teamReviewLines(text, review.kind, telemetry)
+          : readTelemetryRecord(source, record, telemetry);
+      };
+      if (
+        parsed.kind !== 'gate-decision' &&
+        landing &&
+        binding.repository === input.recordRepository &&
+        (!bindings.accounts || parsed.team)
+      ) {
+        const [run] = linesFor(parsed, landing.delivery).map((line) => readObserverEvent(line));
+        if (run?.kind === 'review_outcome') bindings.runs.events.push(run);
+        else bindings.runs.unread.add(parsed.kind);
+      }
       // A QA plan judges no head: it is made for the merge base, before there is a change. The
       // delivery of its pull request is its own, whatever landed at that base.
       const plan = parsed.kind === 'role-result' && parsed.operation === 'qa' ? parsed.job : null;
@@ -232,10 +267,7 @@ async function collectStore(
         continue;
       }
       try {
-        const telemetry = { ...collection.telemetry, context: { delivery, role } };
-        const lines = bindings.accounts
-          ? teamReviewLines(text, parsed.kind, telemetry)
-          : readTelemetryRecord(source, record, telemetry);
+        const lines = linesFor(parsed, delivery);
         const review =
           parsed.kind === 'verdict'
             ? {
@@ -366,6 +398,7 @@ export async function collectRecords(
 ) {
   const bindings: Bindings = {
     activities: [],
+    runs: { events: [], unread: new Set() },
     plans: new Map(),
     accounts,
     merges,
@@ -410,9 +443,22 @@ export async function collectRecords(
   }
   return {
     reviews: bindings.reviews,
+    /** `null`: no repository name was given, so no store was read. */
+    runs: input.recordRepository === null ? null : bindings.runs,
     plans: bindings.plans,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
+    /**
+     * The delivery of each head that a record of the queue or the pull request's timeline names.
+     * Only the head itself: other work can already stand on the commits below it.
+     */
+    heads: new Map(
+      merges.flatMap(({ commit, delivery }) => {
+        const head = bindings.heads.get(commit);
+        const own = head && head !== commit && bindings.landingsByHead.get(head) === commit;
+        return own ? [[head, delivery] as const] : [];
+      }),
+    ),
     // Router results name the reviewed head, whereas verification names the landed group.
     routerDelivery(candidate: string): string | null {
       const commit = bindings.landingsByHead.get(candidate);

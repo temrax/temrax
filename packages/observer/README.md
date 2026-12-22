@@ -123,6 +123,13 @@ name can be deleted and reused; the commits a reflog records cannot):
   `delivery`, activity `work`) with `context.delivery` and `context.session`; the span id is a
   SHA-256 over the session, a SHA-256 of the worktree folder and the stretch, so no folder, commit
   or branch name leaves.
+- **Landing.** Every figure reads a window up to the last landing of its delivery at the latest
+  (`endAtLanding`). Later usage in the same folder is unattributed. The journal keeps the window as
+  it was collected, so the rule holds for what an earlier version collected as well. The landing is
+  the time of the commit on the main line. A merge queue merges it some minutes later, and usage in
+  between counts for no outcome. The times in the shared records of a team are not ended this way.
+- **Queue.** With `--queue-runs` the queue's record of a landing names the head, so a stretch that
+  held exactly this head binds although the main line moved before the landing.
 
 **Landed heads:** a fast-forward or a merge commit leaves no commit off the main line, so these
 stretches find none. `readLandedLines(repository, merges)` gives the pull request's own commits for
@@ -136,7 +143,7 @@ each merge with a decision, and the collector derives the windows of the session
   by the first rule, the one session that responded in the main folder in the half hour before the
   last commit, or from there to the merge, is bound. Two such sessions leave the usage unattributed.
 - A session serves its merges one after the other: from its start, or its previous landing, to the
-  next one. The last window stays open.
+  next one. The last window stays open in the journal.
 
 Limits: usage of a delivery not merged yet stays unattributed until its merge (a pull request's head
 branch is GitHub's record, not a local one); a squash merge of a head that did not contain the main
@@ -144,7 +151,8 @@ line has another tree, and a merged head the worktree never held (committed else
 pulled into it) gives no window; a worktree removed before the analysis gives none, and time before
 the oldest reflog entry (for example a session's reading before its first branch rename, when the
 worktree's creation was not logged) is in no window. Each limit leaves usage unattributed and
-counted, never attributed by guess.
+counted, never attributed by guess. One limit does not: work in a second worktree, while the session's
+own records keep naming the first one, counts for the first one's delivery until that delivery lands.
 
 `readCommitDeliveries(repository, { commits, merges, main })` binds commits by ancestry, never by
 branch name, so a caller can set `context.delivery` on a review result through the commit it
@@ -188,18 +196,19 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
 
 - `default`: a known merge with the gate's decision on every merge of the delivery. The required gate
   decides to merge only when everything the project requires was green, so the delivery is checked at
-  the `level` the decisions show. Without such a decision: the last verification outcome of the
-  delivery before its last merge (by time; an outcome without time cannot be placed before the merge)
-  is passed, complete and with a valid gate; at least one review assignment (`context.role`,
+  the `level` the decisions show. A merge queue's gate record for exactly the landed commit counts as
+  such a decision (`withQueueDecisions`), also from an observing gate. It names no level unless an
+  approving review is recorded. Without a decision: the last verification outcome of the delivery
+  before its last merge (by time; an outcome without time cannot be placed before the merge) is passed, complete and with a valid gate; at least one review assignment (`context.role`,
   operation `review`; QA and role calls excluded), each with a last outcome that is a finished
   approval with no blocker or major finding. Outcomes without time are ordered only when they all
   agree; otherwise `review_order_unknown`. A verification outcome without time never makes a delivery
   checked, and one that is not green leaves the order unknown (`verification_order_unknown`), since
   it could have been the last.
 - `merged-router-approval` (interim, for a project without its own verification and gate records):
-  merged on the main line; required checks passed, because the main line's ruleset refuses a merge
-  without them (the records cannot show a bypass or a ruleset change, a named limit); and at least
-  one valid approval of the project's router bound to the delivery (`router-result`, operation
+  the gate's decision as above, or merged on the main line; required checks passed, because the main
+  line's ruleset refuses a merge without them (the records cannot show a bypass or a ruleset change, a
+  named limit); and at least one valid approval of the project's router bound to the delivery (`router-result`, operation
   `review`, finished, `approve`, no blocker or major). It judges per delivery: a delivery of several
   pull requests needs per-part bindings to be judged per part.
 
