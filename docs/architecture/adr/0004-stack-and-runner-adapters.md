@@ -24,6 +24,8 @@ Projects differ in path rules, test graphs, tools and capture conditions. Eviden
 
 ## Consequences
 
-The Python example must produce a plan without Playwright. Tier one offers neither impact-based selection nor reuse. Node project tools use the project's Node and compiler. A missing required check blocks the merge. Version 1 ships Node with Vitest and Playwright and Python with pytest.
+The Python example must produce a plan without Playwright. Tier one offers neither impact-based selection nor reuse. Node project tools use the project's Node and compiler. A missing required check blocks the merge. Version 1 ships Node with Vitest and Playwright, Python with pytest and the adapter for project test commands.
+
+A project of any other technology names its own test commands and their reports in the configuration of the base. The adapter `command` runs them as tier one. A new technology needs a preset for `temrax init` and, where its tool writes another format, a report reader. It needs no new adapter. See [project test commands](../../design/test-commands.md).
 
 P4 determines functions per tier, the core/plugin boundary, selection method and the stdio protocol with its first consumer. Whether Python is that consumer and whether dynamic readers are an acceptable residual risk remain open.

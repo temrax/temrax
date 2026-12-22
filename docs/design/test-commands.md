@@ -137,6 +137,7 @@ stands for any folder below `cwd` and for `cwd` itself.
   `report_tracked`.
 - Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind
   a link counts as missing.
+- The search leaves out `.git` and `node_modules`. A report of more than 64 MiB is unreadable.
 - Git must ignore the places in the checkout, as it does with `target/` or `build/`. A new file
   that Git does not ignore ends the run as `tree_changed`.
 
@@ -204,10 +205,13 @@ Verification refuses these names, compared without case:
 
 ## Setup
 
-`temrax init` recognizes a project by its tracked files. It runs nothing of the project.
+`temrax init` recognizes a project by its committed files. It runs nothing of the project.
 
 - A repository with only a Node or only a Python project keeps its adapter and its configuration.
 - A known technology, or several of them, gets one command each from a preset.
+- A project with Node or Python at its root keeps that adapter when another technology in it has no
+  preset yet. Setup then names what it leaves out as `notCovered`.
+- A project that already has test commands keeps them.
 - For everything else the caller names the command:
 
 ```sh
@@ -215,11 +219,19 @@ temrax init --test-command "mvn --batch-mode verify" \
   --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
 
-`--test-format` and `--test-environment` are optional. Repeat both main options in pairs for
-several commands.
+Repeat both options in pairs for several commands. Three more are optional:
 
-- A technology that Temrax recognizes but has no preset for is refused at setup, with the options to
-  fill in.
+- `--test-folder`: the folder a command runs in, once for all commands or once for each
+- `--test-format`: the report format, once for all commands or once for each
+- `--test-environment`: the name of one more variable, as often as needed
+
+A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
+shell, so it refuses a pipe, a variable or a second command. The files of a wrapper such as
+`./mvnw` are found by themselves.
+
+A technology that Temrax recognizes but has no preset for is refused at setup with
+`stack_unsupported` and the options to fill in. A repository without any project it recognizes is
+refused with `stack_unknown`. Setup writes no file then.
 
 A preset is one file in `packages/cli/src/presets/`. It names the files that identify a technology.
 For a project folder it answers the commands and the environment names, or a text that says why it

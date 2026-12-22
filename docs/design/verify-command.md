@@ -39,13 +39,15 @@ store destination, the approval ref and the slot settings all come from `temrax.
 the base commit (`baseConfiguration`). The installed adapter runs out of process through the
 supervisor with the fixed argument vector of `supervisedStackTransport`, which carries the base's
 check kinds; required kinds of an adapter without build and static parts (any but `node`) are refused
-(`checks_unsupported`), never dropped. One step that several groups name is one obligation: its
+(`checks_unsupported`), never dropped. The adapter `command` runs the project's own
+[test commands](test-commands.md), also from the base. One step that several groups name is one obligation: its
 facts from the adapter must agree, else the plan stops (`steps_conflicting`). A destination other than `local` is refused (`store_unsupported`): the CI-artifact
 store belongs to the CI adapter's shard command, which this package does not add.
 
 **Profile.** The explicit environment is a fixed list of variable names per platform, each read once
 from the CLI's own environment (two spellings with different values refuse `environment_ambiguous`);
-the tools are `node`, `python` and `playwright` as given. Nothing else of the CLI's environment
+the tools are `node`, `python` and `playwright` as given. A project with
+[test commands](test-commands.md) adds one tool per command and the variables its base names. Nothing else of the CLI's environment
 reaches a step.
 
 **Listings.** For a test step whose runner lists its cases, the CLI runs the adapter's listing
