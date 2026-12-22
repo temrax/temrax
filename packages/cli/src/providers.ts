@@ -66,7 +66,7 @@ export interface Adapters {
 // command without the local application data folder). Everything else stays behind, so no account,
 // key or endpoint variable and no name the supervisor refuses (such as `ProgramFiles(x86)`) can
 // reach a child; the adapters remove account and key variables once more.
-export const BASE_VARIABLES: Readonly<Record<'win32' | 'posix', readonly string[]>> = {
+const BASE_VARIABLES: Readonly<Record<'win32' | 'posix', readonly string[]>> = {
   win32: [
     'COMPUTERNAME',
     'ComSpec',

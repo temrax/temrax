@@ -78,12 +78,19 @@ already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does 
 role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
 
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
-that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
-program of the project: it inherits a closed list of variables. One that names a place passes only when
-it leads out of the project, and as the full path that was checked. The search path loses every folder inside a checkout, and the Git and the GitHub CLI of the delivery serve it.
-Its fetch starts no hook and no configured credential helper, and moves only `refs/remotes/origin/<main>`. The
-GitHub CLI answers with the sign-in it holds. The fetch gets 35 seconds and is ended with every program it
-started, all questions to GitHub together get 15. The collection then goes on with what is there.
+that blocks, and none after a refusal. The configuration of the base decides whether it does.
+
+It runs no program and reads no configuration of the project. A shell of the project can set any variable,
+so the environment of the run is made and not inherited: home, system folder and search path come from the
+operating system, and the Git and the GitHub CLI of the delivery serve it. A home, a folder of the GitHub CLI
+or certificates that the user keeps elsewhere are used when they lie in no checkout. Tokens of the GitHub CLI,
+proxies and the observer's own variables pass.
+
+Its fetch reads GitHub over HTTPS, also when the origin has an SSH address, and the GitHub CLI answers with
+the sign-in it holds. It starts no hook, no SSH and no configured credential helper, leaves the user's global
+Git configuration aside and moves only `refs/remotes/origin/<main>`. It gets 35 seconds and is ended with
+every program it started. All questions to GitHub together get 15 seconds. The collection then goes on with
+what is there.
 
 These windows replace every other placement of the session from the first mark on. The journal says from when
 (a work window without a delivery), so no later reading takes the session for the architect of another

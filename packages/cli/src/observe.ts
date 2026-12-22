@@ -1295,11 +1295,11 @@ async function readProject(
   base: ReturnType<typeof observeBase>,
 ) {
   const ci = ciChoice(options);
-  if (options.flag('--fetch'))
-    await fetchMain(base.repository, base.main, {
-      git: gitExecutable(host, options),
-      gh: githubProgram(host, options),
-    });
+  if (options.flag('--fetch')) {
+    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const github = await githubOrigin(base.repository, programs.git);
+    await fetchMain(base.repository, base.main, programs, github);
+  }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,

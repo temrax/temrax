@@ -9,12 +9,13 @@ const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
 const FETCH_TIMEOUT_MS = 35_000;
 // A hooks folder that never exists: its parent is this module's own file.
 const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
-// Git, its credential manager and SSH each ask in a way of their own. Nobody is there to answer.
-const SILENT = {
+// Nobody is there to answer a question. The user's own configuration can name programs, and none of it
+// is needed: the GitHub CLI signs in.
+const ALONE = {
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_TERMINAL_PROMPT: '0',
   GIT_ASKPASS: '',
   SSH_ASKPASS: '',
-  SSH_ASKPASS_REQUIRE: 'never',
   GCM_INTERACTIVE: 'never',
 };
 // Git's helper for the network gives up by itself when nobody is left to end it.
@@ -22,7 +23,12 @@ const SETTINGS = [
   ...['http.lowSpeedLimit=1', 'http.lowSpeedTime=30'],
   // Some versions would set `origin/HEAD`, and a bundle brings refs of its own.
   ...['remote.origin.followRemoteHEAD=never', 'fetch.bundleURI='],
-  `core.hooksPath=${noHooksPath}`,
+  ...[`core.hooksPath=${noHooksPath}`, 'core.fsmonitor=false'],
+  // SSH would start what its own configuration names.
+  ...[
+    'protocol.allow=never',
+    ...['https', 'http', 'file'].map((way) => `protocol.${way}.allow=always`),
+  ],
 ].flatMap((setting) => ['-c', setting]);
 // One branch and nothing beside it: no tag, no submodule, no mapping or clean-up that the user
 // configured for a fetch, no other file of Git.
@@ -66,28 +72,32 @@ function stop(pid: number, done: () => void) {
 
 /**
  * Brings the remote-tracking branch up to date and changes nothing else. A failure leaves the
- * collection as it is.
+ * collection as it is. `github` is the project's `owner/name` there: it is read over HTTPS, also when
+ * its origin has an SSH address.
  */
 export function fetchMain(
   repository: string,
   main: string,
-  { git, gh }: { readonly git: string; readonly gh: string | undefined },
+  programs: { readonly git: string; readonly gh: string | undefined },
+  github: string | null,
 ): Promise<void> {
+  const { git, gh } = programs;
   const branch = REMOTE_MAIN.exec(main)?.[1];
   if (branch === undefined) return Promise.resolve();
   // As in every other Git call of the observer: no variable points Git at another repository.
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !/^(?:GIT|GCM)_/iu.test(name)),
   );
+  const origin = github === null ? 'origin' : `https://github.com/${github}.git`;
   const refspec = `+refs/heads/${branch}:${main}`;
   return new Promise((done) => {
     try {
       const child = spawn(
         git,
-        [...[...SETTINGS, ...signIn(gh)], ...['fetch', ...ONE_BRANCH, 'origin', refspec]],
+        [...[...SETTINGS, ...signIn(gh)], ...['fetch', ...ONE_BRANCH, origin, refspec]],
         {
           cwd: repository,
-          env: { ...environment, ...SILENT },
+          env: { ...environment, ...ALONE },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.

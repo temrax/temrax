@@ -924,6 +924,15 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   assert.equal(await collected(), 0);
   const signIn = Buffer.from('toy:example').toString('base64');
   assert.equal(requests.at(-1), `Basic ${signIn}`);
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH.
+  const { length } = requests;
+  git(repository, null, 'config', `url.${address}/.insteadOf`, 'https://github.com/');
+  git(repository, null, 'config', 'core.sshCommand', ask);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  assert.equal(await collected(), 0);
+  assert.ok(requests.length > length);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@example.invalid:toy-org/toy-repo.git');
+  assert.equal(await collected(), 0);
   // Its hooks stay out as well.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
@@ -1011,7 +1020,7 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const programs = { git: gitPath(), gh: join(world.root, 'gh') };
-  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs);
+  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null);
   await first;
   t.mock.timers.tick(35_000);
   await fetched;

@@ -1,148 +1,145 @@
-// What the background run after a delivery inherits. No value that a shell of the project sets may
-// lead it to a program or a configuration of the project (docs/design/client-hooks.md).
+// The environment of the background run after a delivery. A shell of the project can set any variable.
+// None may lead the run to a program or a configuration of the project (docs/design/client-hooks.md).
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
-import { delimiter, dirname, join, parse } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { inheritanceOf, startCollection } from '../src/collection.ts';
-import { BASE_VARIABLES } from '../src/providers.ts';
+import { backgroundEnvironment } from '../src/collection.ts';
 import { git } from './support/observed.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 const windows = process.platform === 'win32';
-const PLACES = [
-  ...['HOME', 'GH_CONFIG_DIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'SHELL'],
-  ...['XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'],
-  ...['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR'],
-  ...(windows ? ['ComSpec', 'SystemRoot', 'windir', 'ProgramData', 'ProgramFiles'] : []),
+const { homedir: account } = userInfo();
+const settings = windows
+  ? join(account, 'AppData', 'Roaming', 'GitHub CLI')
+  : join(account, '.config', 'gh');
+// The variables by which Git, SSH, the GitHub CLI, Node, the C library and Windows find a program or a
+// configuration, and one that nobody knows.
+const NAMES = [
+  ...['HOME', 'USERPROFILE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ProgramFiles'],
+  ...['SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR'],
+  ...['XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'],
+  ...['PATH', 'SHELL', 'ENV', 'BASH_ENV', 'LANG', 'LC_ALL', 'LANGUAGE', 'LOCPATH', 'TERMINFO'],
+  ...['GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL', 'GIT_EXEC_PATH', 'SSH_AUTH_SOCK', 'SSH_ASKPASS'],
+  ...['GH_CONFIG_DIR', 'GH_PATH', 'GH_BROWSER', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_HOME'],
+  ...['NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'OPENSSL_CONF', 'LD_PRELOAD'],
+  ...['LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DBUS_SESSION_BUS_ADDRESS', 'TOY'],
+  ...['TEMRAX_OBS_REPOSITORY', 'TEMRAX_OBS_TOY_ROOT'],
 ];
+const every = (value: string) => Object.fromEntries(NAMES.map((name) => [name, value]));
 
-/** A project with a linked worktree, and a folder beside it. */
+/** A project with a linked worktree, both named so that their parent looks like a configuration. */
 function world(t: TestContext) {
   const { root, host } = makeHost(t);
-  const main = join(root, 'main');
-  const checkout = join(root, 'work');
+  const place = join(root, 'projects');
+  const main = join(place, 'gh');
+  const checkout = join(place, 'GitHub CLI');
   const beside = join(root, 'beside');
-  for (const folder of [main, beside]) mkdirSync(folder);
+  for (const folder of [place, main, beside]) mkdirSync(folder);
   git(main, null, 'init', '--quiet', '--initial-branch=main');
   git(main, null, 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Start');
   git(main, null, 'worktree', 'add', '--quiet', '-b', 'work', checkout);
-  for (const folder of [main, checkout])
-    for (const name of ['config', '..config']) mkdirSync(join(folder, name));
-  const programs = { git: gitPath(), gh: join(root, 'gh') };
-  /** What the background run gets of these variables, from this checkout. */
-  function inherited(environment: Record<string, string>, from = checkout) {
-    let got: Readonly<Record<string, string | undefined>> | undefined;
-    const delivered = { checkout: from, name: 'toy-org/toy-repo', pullRequest: 3, ...programs };
-    const background = (_: readonly string[], given: NonNullable<typeof got>) => {
-      got = given;
-    };
-    startCollection({ ...host, environment, background }, delivered);
-    assert.ok(got, 'the collection started');
-    const { PATH, NoDefaultCurrentDirectoryInExePath, ...rest } = got;
-    assert.equal(NoDefaultCurrentDirectoryInExePath, '1');
-    return { path: PATH!.split(delimiter), rest };
-  }
-  const real = realpathSync.native(beside);
-  return { root, main, checkout, beside: real, inherited, program: programs.git };
-}
-
-const withoutDrive = (path: string) => path.slice(parse(path).root.length - 1);
-
-test('every name that could reach the background run has a rule, and no other one passes', (t) => {
-  for (const name of BASE_VARIABLES.win32) assert.ok(inheritanceOf('win32', name), name);
-  for (const name of BASE_VARIABLES.posix) assert.ok(inheritanceOf('linux', name), name);
-  // The observer reads its own variables by their last part. The store of the project that the host
-  // works for stays behind.
-  const sources = new URL('../src/', import.meta.url);
-  const text = readdirSync(sources)
-    .filter((file) => /^observe.*\.ts$/u.test(file))
-    .map((file) => readFileSync(new URL(file, sources), 'utf8'))
-    .join('\n');
-  const parts = new Set([...text.matchAll(/\{prefix\}([A-Z_]+)/gu)].map(([, part]) => part!));
-  assert.ok(parts.size > 8, [...parts].join(' '));
-  for (const part of [...parts, 'MEASUREMENT_LINE']) {
-    const rule = inheritanceOf('linux', `TEMRAX_OBS_TOY_${part}`);
-    assert.equal(rule === undefined, part === 'ROOT', part);
-  }
-  const { inherited } = world(t);
-  const others = [
-    ...['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'BASH_ENV', 'ENV'],
-    ...['GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL', 'SSH_ASKPASS', 'GH_PATH', 'TEMRAX_OBS_REPOSITORY'],
-    ...['TEMRAX_OBS_TOY_ROOT', 'CLAUDE_PROJECTS', 'GITHUB_REPOSITORY', 'TOY'],
-  ];
-  assert.deepEqual(inherited(Object.fromEntries(others.map((name) => [name, 'toy']))).rest, {});
-});
-
-test('a place passes only outside the project, as the real path, however it is written', (t) => {
-  const { root, main, checkout, beside, inherited } = world(t);
+  for (const folder of [main, checkout]) mkdirSync(join(folder, 'gh'));
+  const made = (environment: Record<string, string>, home = host.home) =>
+    backgroundEnvironment({ platform: process.platform, environment, home }, gitPath());
   const link = (name: string, target: string) => {
     symlinkSync(target, join(root, name), 'junction');
     return join(root, name);
   };
-  const every = (value: string) => Object.fromEntries(PLACES.map((name) => [name, value]));
+  return { root, place, main, checkout, beside, home: realpathSync.native(host.home), made, link };
+}
+
+test('no variable that leads into the project changes the environment, however it is written', (t) => {
+  const { place, main, checkout, beside, home, made, link } = world(t);
+  const plain = made({});
+  assert.deepEqual([plain.HOME, plain.GH_CONFIG_DIR, plain.LC_ALL], [home, settings, 'C']);
+  assert.equal(plain.PATH!.split(delimiter)[0], dirname(gitPath()));
+
   const into = link('into', checkout);
   const inside = [
-    ...['config', '.', '..', join('..', 'work')],
-    ...[checkout, join(checkout, 'config'), join(checkout, '..config'), join(checkout, 'absent')],
-    ...[main, join(main, 'config'), join(beside, '..', 'work', 'config')],
-    ...[into, join(into, 'config'), join(into, 'absent', 'deeper')],
+    ...['.', '..', 'gh', join('..', 'gh'), ''],
+    ...[checkout, join(checkout, 'gh'), join(checkout, 'absent'), main, join(main, 'gh')],
+    ...[into, join(into, 'gh'), join(beside, '..', 'projects', 'gh')],
+    // One good entry does not carry a bad one.
+    [beside, checkout].join(delimiter),
+    `unixexec:path=${join(checkout, 'gh')}`,
   ];
   if (windows) {
     const drive = checkout.slice(0, 2);
     const share = `\\\\localhost\\${drive[0]}$${checkout.slice(2)}`;
-    inside.push(withoutDrive(checkout), checkout.replaceAll('\\', '/'), checkout.toUpperCase());
-    inside.push(`${drive}config`, `\\\\?\\${checkout}`, share, join(share, 'config'));
+    inside.push(checkout.slice(2), checkout.replaceAll('\\', '/'), checkout.toUpperCase(), share);
+    inside.push(`${drive}gh`, `\\\\?\\${checkout}`, join(share, 'gh'), `${main}.\\gh`);
   }
-  for (const value of inside) assert.deepEqual(inherited(every(value)).rest, {}, value);
-  // From the main folder it is the same.
-  assert.deepEqual(inherited(every(main), main).rest, {});
+  for (const value of inside) {
+    assert.deepEqual(made(every(value)), plain, value);
+    // The home itself, as this process found it.
+    assert.equal(made({}, value).HOME, account, value);
+  }
+  // The parent is no part of the project, but what the GitHub CLI looks for below it can be.
+  for (const name of ['XDG_CONFIG_HOME', 'APPDATA'])
+    assert.deepEqual(made({ [name]: place }), plain, name);
+});
 
+test('Windows puts back no variable of the project that the run was not given', (t) => {
+  const { root, checkout, made } = world(t);
+  const show = join(root, 'show.mjs');
+  writeFileSync(show, 'console.log(JSON.stringify(process.env));');
+  const start = join(root, 'start.mjs');
+  writeFileSync(
+    start,
+    `import { spawnSync } from 'node:child_process';
+const env = JSON.parse(process.argv[3]);
+process.stdout.write(spawnSync(process.execPath, [process.argv[2]], { env }).stdout);`,
+  );
+  // The process that delivers has the project's values itself.
+  const names = ['HOME', 'USERPROFILE', 'HOMEPATH', 'TEMP', 'TMP', 'windir', 'APPDATA', 'TOY'];
+  const hostile = Object.fromEntries(names.map((name) => [name, checkout]));
+  const environment = JSON.stringify(made(hostile));
+  const { stdout } = spawnSync(process.execPath, [start, show, environment], {
+    env: { ...hostile, ...(windows ? { SystemRoot: process.env.SystemRoot } : {}) },
+    encoding: 'utf8',
+  });
+  const got: Record<string, string> = JSON.parse(stdout);
+  assert.equal(got.LC_ALL, 'C');
+  assert.deepEqual(
+    Object.entries(got).filter(([, value]) => value.includes('projects')),
+    [],
+  );
+});
+
+test("the user's own places, sign-in and proxies reach the run", (t) => {
+  const { root, beside, home, made, link } = world(t);
+  const real = realpathSync.native(beside);
+  mkdirSync(join(beside, 'gh'));
+  mkdirSync(join(beside, 'GitHub CLI'));
+  const plain = made({});
+  const changed = (environment: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(made(environment)).filter(([name, value]) => plain[name] !== value),
+    );
   const elsewhere = link('elsewhere', beside);
-  const outside = [
-    [beside, beside],
-    [elsewhere, beside],
-    [join(elsewhere, 'absent'), join(beside, 'absent')],
-  ];
-  // Without its drive a path means another folder wherever the program runs.
-  if (windows) outside.push([withoutDrive(beside), beside]);
-  for (const [value, real] of outside)
-    assert.deepEqual(inherited(every(value!)).rest, every(real!), value);
-});
-
-test('Git on Windows finds a home of two variables only outside the project', (t) => {
-  if (!windows) return;
-  const { root, checkout, beside, inherited } = world(t);
-  const pair = (path: string) => ({ HOMEDRIVE: path.slice(0, 2), HOMEPATH: path.slice(2) });
-  assert.deepEqual(inherited(pair(beside)).rest, { HOME: beside });
-  assert.deepEqual(inherited(pair(checkout)).rest, {});
-  assert.deepEqual(inherited(pair(join(beside, 'absent'))).rest, {});
-  const real = realpathSync.native(root);
-  assert.deepEqual(inherited({ ...pair(beside), HOME: root }).rest, { HOME: real });
-});
-
-test('the search path, the sign-in and the folders of the observer pass as far as they may', (t) => {
-  const { checkout, main, beside, inherited, program } = world(t);
-  // As `npx` does, a folder of the project comes first.
-  const folders = [join(checkout, 'config'), main, '.', '', 'config', join(beside, 'absent')];
-  const { path } = inherited({ PATH: [...folders, beside].join(delimiter) });
-  assert.deepEqual(path, [dirname(program), beside]);
+  assert.deepEqual(changed({ GH_CONFIG_DIR: elsewhere }), { GH_CONFIG_DIR: real });
+  assert.deepEqual(changed({ XDG_CONFIG_HOME: beside }), { GH_CONFIG_DIR: join(real, 'gh') });
+  if (windows) {
+    const found = { GH_CONFIG_DIR: join(real, 'GitHub CLI') };
+    assert.deepEqual(changed({ AppData: beside }), found);
+    assert.deepEqual(changed({ AppData: beside.slice(2) }), found);
+  }
+  const homes = [made({}, elsewhere).HOME, made({}, account).HOME, made({}, join(root, 'no')).HOME];
+  assert.deepEqual(homes, [real, account, account]);
+  if (windows) assert.deepEqual([plain.USERPROFILE, plain.HOMEPATH], [home, '']);
 
   const passed = {
     GH_TOKEN: 'example-token',
-    SSH_AUTH_SOCK: join(beside, 'agent'),
     HTTPS_PROXY: 'http://127.0.0.1:9',
+    no_proxy: 'example.invalid',
     DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    SSL_CERT_DIR: [real, home].join(delimiter),
     // The observer only reads there.
-    TEMRAX_OBS_TOY_VERIFY_RESULTS: [beside, join(checkout, 'config')].join(delimiter),
+    TEMRAX_OBS_TOY_VERIFY_RESULTS: beside,
     TEMRAX_OBS_TOY_RECORD_REPOSITORY: 'toy-org/toy-repo',
   };
-  assert.deepEqual(inherited(passed).rest, passed);
-  if (!windows) {
-    const lower = { https_proxy: 'http://127.0.0.1:9' };
-    assert.deepEqual(inherited({ ...lower, home: beside }).rest, lower);
-  }
-  // This address would start a program.
-  const bus = `unixexec:path=${join(checkout, 'config')}`;
-  assert.deepEqual(inherited({ DBUS_SESSION_BUS_ADDRESS: bus }).rest, {});
+  assert.deepEqual(changed(passed), passed);
 });
