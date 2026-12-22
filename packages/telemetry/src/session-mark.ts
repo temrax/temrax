@@ -1,8 +1,21 @@
-import { isUtcTimestamp, readJsonObject, TelemetryRecordRefusal } from './record.ts';
-import { claudeSessionPseudonym } from './claude-transcript.ts';
-import { codexThreadPseudonym } from './codex-rollout.ts';
-import { antigravityConversationPseudonym } from './antigravity-transcript.ts';
+// Loaded on each commit of this repository (scripts/mark-session.ts), so it draws in no schema.
+import { randomUUID } from 'node:crypto';
+import { lstatSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { TelemetryRecord } from '@temrax/core/observation';
+import {
+  isUtcTimestamp,
+  pseudonym,
+  readJsonObject,
+  sha256,
+  TelemetryRecordRefusal,
+} from './record.ts';
+
+// A session has one pseudonym in its file, in a hook record and in a mark.
+export const claudeSessionPseudonym = (id: string) => pseudonym('claude-session', id);
+export const codexThreadPseudonym = (id: string) => pseudonym('codex-thread', id);
+export const antigravityConversationPseudonym = (id: string) =>
+  pseudonym('antigravity-conversation', id);
 
 export type MarkClient = 'claude-code' | 'codex' | 'antigravity';
 
@@ -51,6 +64,15 @@ export function callingSession(
   const [caller, ...others] = named;
   if (!caller || others.length > 0 || !sessionId.test(caller.id)) return null;
   return { client: caller.client, session: clients[caller.client].pseudonym(caller.id) };
+}
+
+/** Keeps a mark as one whole file in an existing folder of its own. A link is no such folder. */
+export function keepSessionMark(folder: string, mark: SessionMark): void {
+  if (!lstatSync(folder).isDirectory()) return;
+  const text = JSON.stringify(mark);
+  const draft = join(folder, `.${randomUUID()}.tmp`);
+  writeFileSync(draft, text, { flag: 'wx', mode: 0o600 });
+  renameSync(draft, join(folder, `${sha256(text)}.json`));
 }
 
 /** The session that a client's own file holds, by its file name. */

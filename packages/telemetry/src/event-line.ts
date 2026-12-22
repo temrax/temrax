@@ -10,6 +10,8 @@ import {
 } from '@temrax/schema/observer-event';
 import { sha256 } from './record.ts';
 
+export { pseudonym } from './record.ts';
+
 type Kind = ObserverEvent['kind'];
 export type PayloadOf<K extends Kind> = Extract<ObserverEvent, { kind: K }>['payload'];
 
@@ -59,10 +61,6 @@ function contextOf(frame: RecordFrame): EventContext {
     ...(frame.client === undefined ? {} : { client: frame.client }),
   };
 }
-
-/** A SHA-256 pseudonym of a client's own identifier, in a namespace per kind of identifier. */
-export const pseudonym = (namespace: string, ...parts: readonly string[]): string =>
-  sha256([namespace, ...parts].join('\n'));
 
 /** One event as a JSON line, not yet checked; `occurredAt` is the source's own time or `null`. */
 export function buildEventLine<K extends Kind>(

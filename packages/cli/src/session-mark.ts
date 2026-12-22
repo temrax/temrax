@@ -1,13 +1,13 @@
 // Who is at work: the commands that show it leave one small mark with the calling client session and
 // the commit it works on. `temrax observe` counts the usage of that session by these marks. A mark is
 // never needed: whatever fails here, the command runs as if there were none (REQ-OBS-001).
-import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { checkedOutCommit } from '@temrax/observer';
 import {
   callingSession,
   hookWorktree,
+  keepSessionMark,
   MARK_BYTES,
   parseSessionMark,
   readRecordFile,
@@ -40,27 +40,15 @@ export async function markSession(host: MarkHost, folder: string): Promise<void>
     const head = await checkedOutCommit(checkout, git, GIT_TIMEOUT_MS);
     if (head === null) return;
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
-    const mark: SessionMark = {
-      schemaVersion: 1,
-      kind: 'session-mark',
-      ...caller,
-      worktree,
-      head,
-      at,
-    };
-    const text = JSON.stringify(mark);
     const folderOfMarks = marksOf(host);
     createPrivateFolder(folderOfMarks, host.platform, host.environment);
     if (rootState(host.platform, folderOfMarks) !== 'folder') return;
-    const draft = join(folderOfMarks, `.${randomUUID()}.tmp`);
-    writeFileSync(draft, text, { flag: 'wx', mode: 0o600 });
-    renameSync(draft, join(folderOfMarks, `${sha256(text)}.json`));
+    const place = { worktree, head, at };
+    keepSessionMark(folderOfMarks, { schemaVersion: 1, kind: 'session-mark', ...caller, ...place });
   } catch {
     // Observation is optional. Even a message could disclose where the project is.
   }
 }
-
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 // The commands that only somebody at work on a change starts. The subcommand names one operation.
 const MARKED = new Set(['deliver', 'qa', 'review run', 'verify run']);

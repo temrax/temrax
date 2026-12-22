@@ -16,6 +16,7 @@ import {
   type JsonRecord,
 } from './record.ts';
 import { clientVersionOf, isInside, outsideMembers, versionFreeIdentity } from './structure.ts';
+import { claudeSessionPseudonym } from './session-mark.ts';
 
 const adapter = 'claude-transcript';
 const adapterVersion = 2;
@@ -122,9 +123,6 @@ const usageKeys = new Set([
 ]);
 const cacheCreationKeys = ['ephemeral_1h_input_tokens', 'ephemeral_5m_input_tokens'];
 const iterationKeys = new Set([...counterKeys, 'cache_creation', 'type', 'model']);
-
-// Pseudonym namespace shared with the hook projection, so both name a session alike.
-export const claudeSessionPseudonym = (sessionId: string) => pseudonym('claude-session', sessionId);
 
 const hasOnlyKeys = (holder: Record<string, unknown>, allowed: ReadonlySet<string>) =>
   Object.keys(holder).every((key) => allowed.has(key));

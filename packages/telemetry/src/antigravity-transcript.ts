@@ -1,3 +1,4 @@
+import { antigravityConversationPseudonym } from './session-mark.ts';
 import type {
   OutsideReading,
   StructureTelemetrySource,
@@ -110,9 +111,6 @@ function decodeTranscript(record: TelemetryRecord, frame: RecordFrame, outside: 
   for (const [step, at] of inputs) lines.push(inputLine(frame, step, at));
   return lines;
 }
-
-export const antigravityConversationPseudonym = (id: string) =>
-  pseudonym('antigravity-conversation', id);
 
 /** The host binds one conversation. Its transcript supplies neither a project nor an end. */
 export function antigravityTranscriptSourceFor(conversation: string): StructureTelemetrySource {
