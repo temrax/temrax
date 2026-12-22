@@ -134,7 +134,8 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
-`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
+`notCovered` names that technology. `notRun` names tests that the project's own build leaves out,
+with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 Run it again to check the installation or to add files that a newer version installs.

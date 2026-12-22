@@ -427,9 +427,11 @@ async function readInbox(
 // A hook session is stored under its pseudonym already.
 const placedSessions = (edges: readonly ObserverEvent[]) =>
   new Set(
-    edges.map(({ context: { client, session } }) =>
-      client === 'claude-code' ? session! : pseudonym('session', session!),
-    ),
+    edges
+      .filter(({ context }) => context.delivery !== undefined)
+      .map(({ context: { client, session } }) =>
+        client === 'claude-code' ? session! : pseudonym('session', session!),
+      ),
   ).size;
 
 function removeStaleTemporaries(folder: string, now: Date): void {

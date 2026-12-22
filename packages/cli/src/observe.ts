@@ -138,6 +138,7 @@ import {
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
+  BACKGROUND_LIMIT_MS,
   collectGitHub,
   githubObservation,
   githubProgram,
@@ -1581,7 +1582,15 @@ async function collectProject(
   const github =
     request.github === null
       ? null
-      : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
+      : await collectGitHub(
+          host,
+          request.github,
+          merges.merges,
+          telemetry,
+          ci,
+          request.repository,
+          options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+        );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1727,7 +1736,8 @@ async function collectProject(
       landed,
       sessions: collected.sessions,
       marks: [
-        ...marks.filter(({ session }) => marked.has(session)),
+        // All of them: a session that began here and marks only another project worked for that one.
+        ...marks,
         ...[...collected.helpers].flatMap(([session, caller]) =>
           marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
         ),

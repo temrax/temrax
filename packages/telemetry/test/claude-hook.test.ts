@@ -164,8 +164,10 @@ test("a mark names a session exactly as the client's own file does", () => {
     );
     const session = events.find((event) => event.context.session)!.context.session;
     assert.deepEqual(callingSession({ [variable]: id }), { client, session });
-    // Empty, malformed, or beside the name of another client: nobody can tell who called.
+    // Empty, malformed, or beside the name of another client: nobody can tell who called. The
+    // result of a routed worker counts its session already.
     for (const environment of [
+      { [variable]: id, ROUTED_BY_TEMRAX: '1' },
       { [variable]: '' },
       { [variable]: `${id} ` },
       { CLAUDE_CODE_SESSION_ID: id, CODEX_THREAD_ID: id, [variable]: id },
