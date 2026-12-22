@@ -11,6 +11,8 @@ decision v1 from that artifact. Its canonical bytes match the local decision at 
 serves both adapters. `merge-212.json` holds the `git-1` landing facts.
 
 `verdict-v1.json` and `role-result-v1.json` use toy assignments and profiles.
+`verdict-v4.json` is the same verdict in the form that `temrax review run` writes, with a content key
+and the tool's revision. The event schema knows one format of a verdict, so its event names `1`.
 `green-record-v1.json` names the SHA-256 digest of the compact JSON of
 `step-record-v1.json`. The tests supply matching run and plan bindings on a verify result.
 

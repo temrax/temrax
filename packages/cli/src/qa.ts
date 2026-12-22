@@ -5,6 +5,7 @@ import { ghCommand } from '@temrax/core';
 import {
   fromVersion8,
   operationSettings,
+  routerReadDefaults,
   type EffectiveConfig,
   type RequiredReview,
 } from '@temrax/core/config';
@@ -45,6 +46,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import { commonFolder, approvalAccount } from './pull-vcs.ts';
 import { defaultTestConcept, qaEngineerRole } from './qa-engineer.ts';
 import { sha256 } from './qa-order.ts';
+import { keeperFor, writeJobRecordOf } from './route-output.ts';
 import { factsBlock, qaFacts } from './review-input.ts';
 import { requireReadRole } from './route-release.ts';
 import { clientSettings } from './settings.ts';
@@ -221,6 +223,19 @@ async function plan(
   );
   const state =
     result.status === 'finished' && 'reportState' in result ? result.reportState : 'blocked';
+  const text = resultText(result);
+  // A job that ran can have cost something, also when it was blocked.
+  const kept = job
+    ? writeJobRecordOf(
+        await keeperFor(host, repo, repository),
+        head.job,
+        null,
+        text,
+        null,
+        job,
+        config.router.readConfinement ?? routerReadDefaults.readConfinement,
+      ).warnings
+    : [];
   const body = result.status === 'finished' && job?.text ? job.text : 'blocked';
   const view = read && 'view' in read ? read.view : null;
   const account =
@@ -268,7 +283,7 @@ async function plan(
           reason: change.reason as 'credit_exhausted' | 'spending_limit' | 'unavailable',
         })) ?? [],
     },
-    job: { id: head.job, result: sha256(resultText(result)) },
+    job: { id: head.job, result: sha256(text) },
     readProfile: job?.readProfile ?? 'strict',
   };
   const digest = await storeQa(repo, record, body);
@@ -276,7 +291,7 @@ async function plan(
     role,
     state,
     digest,
-    warnings: job?.job?.warnings ?? [],
+    warnings: [...(job?.job?.warnings ?? []), ...kept],
     ...(result.status === 'blocked' ? { cause: result.cause } : { plan: body }),
     // The answer was paid for. It is shown and never counts as a plan.
     ...(result.status === 'blocked' && result.cause === 'state_missing' && job?.text
