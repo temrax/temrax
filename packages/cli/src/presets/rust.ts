@@ -65,7 +65,7 @@ function packagesWithTests(project: PresetProject, tracked: ReadonlySet<string>)
     const source = project.read(path);
     if (
       source === null ||
-      /(?:^|[;{}\]])\s*#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|[a-z_]+_test)\s*[\](]/mu.test(
+      /(?:^|[;{}\]])[ \t]*#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|[a-z_]+_test)\s*[\](]/mu.test(
         source,
       )
     )
