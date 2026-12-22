@@ -72,6 +72,8 @@ for (const name of ['verdict-v1', 'verdict-v4'])
         context: { delivery, role: 'review' },
       });
     const [event] = eventsOf(read());
+    // The event keeps the version 1 fields of a verdict, and its schema admits no other version.
+    assert.equal(event!.source.formatVersion, '1');
     assert.equal(event!.occurredAt, null);
     assert.deepEqual(event!.payload, {
       status: 'finished',
