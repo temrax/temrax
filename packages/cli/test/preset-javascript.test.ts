@@ -933,11 +933,12 @@ test('init covers member Playwright and Vitest configs, unique long names, and r
   });
   assert.equal((await watchScriptOk.init()).exit, EXIT.passed);
 
-  // Case 7 + long member name regression (trpc/trpc): duplicate basenames and >32-char names stay unique and valid.
+  // Case 7 + long member name regression + examples/ workspace skip (trpc/trpc):
+  // duplicate basenames and >32-char package names stay unique and valid, while examples/ members do not become commands.
   const sameTailAndLong = project(t, {
     'package.json': JSON.stringify({
       private: true,
-      workspaces: ['apps/*/*', 'examples/*'],
+      workspaces: ['apps/*/*', 'packages/*', 'examples/*'],
       devDependencies: { '@playwright/test': '1.66.1' },
     }),
     'pnpm-lock.yaml': PNPM_LOCK_V9,
@@ -945,8 +946,10 @@ test('init covers member Playwright and Vitest configs, unique long names, and r
     'apps/a/e2e/playwright.config.ts': 'export default {};\n',
     'apps/b/e2e/package.json': '{"name":"b-e2e"}',
     'apps/b/e2e/playwright.config.ts': 'export default {};\n',
-    'examples/next-prisma-websockets-starter/package.json': '{"name":"ws"}',
-    'examples/next-prisma-websockets-starter/playwright.config.ts': 'export default {};\n',
+    'packages/next-prisma-websockets-starter/package.json': '{"name":"ws"}',
+    'packages/next-prisma-websockets-starter/playwright.config.ts': 'export default {};\n',
+    'examples/demo-app/package.json': '{"name":"demo"}',
+    'examples/demo-app/playwright.config.ts': 'export default {};\n',
   });
   const longRes = await sameTailAndLong.init();
   assert.equal(longRes.exit, EXIT.passed, JSON.stringify(longRes.answer));
@@ -955,4 +958,32 @@ test('init covers member Playwright and Vitest configs, unique long names, and r
   assert.ok(names.every((name) => name.length <= 32));
   assert.ok(names.includes('playwright-apps-a-e2e'));
   assert.ok(names.includes('playwright-apps-b-e2e'));
+  assert.ok(!names.some((name) => name.includes('demo')));
+
+  // Single-step script indirection in the same package.json (e.g. excalidraw: "pnpm test:app" -> "vitest").
+  const oneHop = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'pnpm test:app', 'test:app': 'vitest' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  const oneHopRes = await oneHop.init();
+  assert.equal(oneHopRes.exit, EXIT.passed, JSON.stringify(oneHopRes.answer));
+  assert.equal(oneHopRes.answer.stack, 'command');
+  assert.equal(oneHop.stack().commands![0]!.name, 'javascript');
+  assert.ok(oneHop.stack().commands![0]!.args!.includes('vitest'));
+
+  // Two-step script indirection is not followed and refuses cleanly.
+  const twoHop = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'pnpm test:a', 'test:a': 'pnpm test:b', 'test:b': 'vitest' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const twoHopRes = await twoHop.init();
+  assert.equal(twoHopRes.exit, EXIT.refused, JSON.stringify(twoHopRes.answer));
+  assert.equal(twoHopRes.answer.refusal, 'stack_unsupported');
 });

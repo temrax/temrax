@@ -39,6 +39,8 @@ const unsupportedRunners = [
 
 const ignoredNested =
   /(?:^|\/)(?:node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+const ignoredWorkspace =
+  /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)(?:\/|$)/u;
 const jestConfigFile = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
 const vitestConfigFile = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u;
 const playwrightConfigFile = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
@@ -180,7 +182,7 @@ function workspaceFolders(
   for (const path of paths) {
     if (posix.basename(path) !== 'package.json') continue;
     const folder = posix.dirname(path);
-    if (folder === '.' || folder.split('/').includes('node_modules')) continue;
+    if (folder === '.' || ignoredWorkspace.test(folder)) continue;
     if (
       include.some((pattern) => pattern.test(folder)) &&
       !exclude.some((pattern) => pattern.test(folder))
@@ -349,6 +351,56 @@ function filterRunnerArgs(
     args.push(arg);
   }
   return { args, stripped, conflict: null };
+}
+
+const directRunnersAndBuiltins = new Set<string>([
+  'jest',
+  'vitest',
+  'playwright',
+  'node',
+  'bun',
+  'test',
+  'run',
+  'exec',
+  'x',
+  'dlx',
+  ...unsupportedRunners,
+]);
+
+/**
+ * Follows a single script indirection within the same `package.json` (for example
+ * `"test": "pnpm test:app"` -> `"test:app": "vitest"`), strictly one hop and never recursively.
+ */
+function followOneScriptStep(
+  script: string | undefined,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+): { readonly value: string | undefined; readonly followed: boolean } {
+  if (!isRealTestScript(script)) return { value: script, followed: false };
+  const words = commandWords(script);
+  if (words === null) return { value: script, followed: false };
+  let target: string | undefined;
+  if (
+    words.length === 3 &&
+    (words[0] === 'npm' || words[0] === 'pnpm' || words[0] === 'yarn' || words[0] === 'bun') &&
+    words[1] === 'run'
+  ) {
+    target = words[2];
+  } else if (
+    words.length === 2 &&
+    (words[0] === 'pnpm' || words[0] === 'yarn' || words[0] === 'bun')
+  ) {
+    target = words[1];
+  }
+  if (
+    target === undefined ||
+    target.startsWith('-') ||
+    target === selfKey ||
+    directRunnersAndBuiltins.has(target) ||
+    !Object.hasOwn(scripts, target)
+  )
+    return { value: script, followed: false };
+  return { value: scripts[target], followed: true };
 }
 
 function parseScript(script: string | undefined): ParsedScript {
@@ -651,7 +703,10 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     for (const dep of dependenciesOf(manifest)) allDeps.add(dep);
 
   const rootFiles = filesInFolder(paths, '.');
-  const script = scriptOf(rootManifest);
+  const rootScripts = scriptsOf(rootManifest);
+  const rawScript = rootScripts['test'];
+  const resolvedRoot = followOneScriptStep(rawScript, 'test', rootScripts);
+  const script = resolvedRoot.value;
   const parsedRootScript = parseScript(script);
 
   if (isRealTestScript(script) && parsedRootScript.kind === 'shell')
@@ -673,7 +728,12 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
 
   const memberScripts = new Map<string, ParsedScript>();
   for (const member of members) {
-    const memberScript = scriptOf(memberManifests.get(member) ?? null);
+    const memberAllScripts = scriptsOf(memberManifests.get(member) ?? null);
+    const memberScript = followOneScriptStep(
+      memberAllScripts['test'],
+      'test',
+      memberAllScripts,
+    ).value;
     if (!isRealTestScript(memberScript)) continue;
     const parsed = parseScript(memberScript);
     if (parsed.kind === 'shell')
@@ -1102,11 +1162,12 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
 
   const rootScriptFitsLegacyNode =
-    !isRealTestScript(script) ||
-    (rootRunner === 'node' && !rootScriptStripped) ||
-    ((rootRunner === 'vitest' || rootRunner === 'playwright') &&
-      rootExtraArgs.length === 0 &&
-      !rootScriptStripped);
+    !resolvedRoot.followed &&
+    (!isRealTestScript(script) ||
+      (rootRunner === 'node' && !rootScriptStripped) ||
+      ((rootRunner === 'vitest' || rootRunner === 'playwright') &&
+        rootExtraArgs.length === 0 &&
+        !rootScriptStripped));
 
   const keepAdapter =
     manager === 'npm-or-pnpm' &&
