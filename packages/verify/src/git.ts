@@ -237,45 +237,6 @@ export async function mergeBase(
   return commit;
 }
 
-// More entries than a branch of one change has, and few enough for one command line on Windows.
-const REFLOG_ENTRIES = 400;
-
-/** What a branch holds and held on this computer, by its own log. */
-export interface BranchHistory {
-  /** The commits `base` does not hold, amended and rebased ones included. */
-  readonly commits: ReadonlySet<string>;
-  /** Every commit the branch stood on, the one it began at included. */
-  readonly tips: ReadonlySet<string>;
-  /** When the log begins, in seconds since the epoch; `null` without a log. */
-  readonly since: number | null;
-}
-
-export async function branchHistory(
-  target: GitRepository,
-  branch: string,
-  head: string,
-  base: string,
-): Promise<BranchHistory> {
-  const log = await runGit(target, [
-    'log',
-    '--walk-reflogs',
-    `--max-count=${REFLOG_ENTRIES}`,
-    '--date=unix',
-    '--format=%H %gd',
-    `refs/heads/${branch}`,
-    '--',
-  ]);
-  // A branch without a log is known by its head alone.
-  const entries = (log.code === 0 ? decodeText(log.stdout).split('\n') : []).flatMap((line) => {
-    const [, tip, at] = /^([0-9a-f]+) .*@\{([0-9]+)\}$/u.exec(line) ?? [];
-    return tip !== undefined && objectIdPattern.test(tip) ? [{ tip, at: Number(at) }] : [];
-  });
-  const tips = new Set([head, ...entries.map(({ tip }) => tip)]);
-  const args = ['rev-list', '--ignore-missing', ...tips, `^${base}`, '--'];
-  const commits = new Set((await gitText(target, args)).split('\n').filter(Boolean));
-  return { commits, tips, since: entries.at(-1)?.at ?? null };
-}
-
 export interface TreeEntry {
   readonly mode: string;
   readonly object: string;

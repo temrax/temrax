@@ -213,6 +213,46 @@ export function reflog(worktree: string): Promise<string> {
   ]);
 }
 
+/** What a branch holds and held on this computer, by its own reflog. */
+export interface BranchHistory {
+  /** The commits `base` does not hold, amended and rebased ones included. */
+  readonly commits: ReadonlySet<string>;
+  /** Every commit the branch stood on, the one it began at included. */
+  readonly tips: ReadonlySet<string>;
+  /** When the reflog begins, in seconds since the epoch; `null` without one. */
+  readonly since: number | null;
+}
+
+// More entries than a branch of one change has, and few enough for one command line on Windows.
+const BRANCH_ENTRIES = 400;
+
+export async function branchHistory(
+  repository: string,
+  { branch, head, base }: { branch: string; head: string; base: string },
+  git: string,
+): Promise<BranchHistory> {
+  checked(/^[^\s~^:?*[\\]+$/u.test(branch) && fullId.test(head) && fullId.test(base));
+  const args = ['log', '--walk-reflogs', `--max-count=${BRANCH_ENTRIES}`, '--date=unix'];
+  const log = await run(
+    repository,
+    'reflog',
+    [...args, '--format=%H %gd', `refs/heads/${branch}`, '--'],
+    0,
+    git,
+  ).catch((error: unknown) => {
+    if (error instanceof GitReadFailure) return '';
+    throw error;
+  });
+  const entries = log.split('\n').flatMap((line) => {
+    const [, tip, at] = /^([0-9a-f]+) .*@\{([0-9]+)\}$/u.exec(line) ?? [];
+    return tip === undefined ? [] : [{ tip, at: Number(at) }];
+  });
+  const tips = new Set([head, ...entries.map(({ tip }) => tip)]);
+  const list = ['rev-list', '--ignore-missing', ...tips, `^${base}`, '--'];
+  const commits = (await run(repository, 'commits-off-main', list, 0, git)).split('\n');
+  return { commits: new Set(commits.filter(Boolean)), tips, since: entries.at(-1)?.at ?? null };
+}
+
 /** Local and remote-tracking branches whose history contains the commit, with their tips. */
 export function refsContaining(repository: string, commit: string): Promise<string> {
   checked(fullId.test(commit));

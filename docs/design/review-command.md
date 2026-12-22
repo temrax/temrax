@@ -269,6 +269,59 @@ gate as well. A selected profile ineligible after the union gives `profile_not_e
 A different selected profile gives `record_mismatch`. Without a required path list the
 role judges the whole change.
 
+`--author <family>[:<model>]` declares an author without a file. The candidate is the current head. A
+value the configuration cannot place refuses without being repeated, because it would be stored. A
+model that is not named is recorded as `unknown`; the `single-family` mode refuses that.
+
+### The call from a checkout
+
+Without an option that names a place, `status`, `run` and `authorize` find the pull request with
+`project` and `checkoutPull`, the functions of `temrax deliver` and `temrax qa`. The CLI manual lists what
+is taken from where. Three decisions:
+
+- **One role for each call.** A review that asks for changes ends the round for every role, so a second
+  paid job after it would be wasted. Each call also keeps one record, one answer and one exit code.
+- **The base says what is demanded.** The roles come from `deriveRequired` with the configuration of the
+  base tip and the paths between the merge base and the head, as at the gate. A branch cannot switch
+  its own review off. Team mode is refused, because a contract can demand more.
+- **The order is quoted.** Every line of the pull request's text begins with `>`. The task stands before
+  it. The scope and the answer format follow it.
+
+### The authors of a checkout
+
+No model of a family that wrote in a change may review it. The caller of a review is usually the
+writer, so its word alone is a weak source. Temrax reads three kinds of evidence on this computer:
+
+- the marks that client sessions left ([working times](observing-work.md)): on a commit of the branch
+  that the base does not hold, on one that was amended or rebased away and that the branch's reflog
+  still names, with this pull request's number in this project, or, in this worktree since the branch
+  began, on a commit the branch stood on, because work can be marked before its first commit;
+- the calling session itself, also when its mark could not be written;
+- the results of `temrax route --operation work` for a commit of the branch.
+
+Family and model come from the session's own record: every answer in its files and in those of its
+helpers, not the name of the client. The model's name decides through `models` of the base, then
+through the price catalog's provider or the maker's prefix when exactly one family of that provider is
+configured. A date or a window size in the name is ignored.
+
+A session is left out only if it named itself `architect` in this project, for this pull request or for
+none, and named no other role before its marks on the change. The answer counts these under
+`planning`.
+
+Whatever stays open refuses with `authors_unknown` before any call: no writer, a record that is missing,
+broken before its last line or without a model, a model without a family, a mark of a newer
+Temrax, or a client that started another one, so that nobody can say which calls.
+
+Authors of earlier verdicts on the pull request are added, so a correction round cannot forget the
+first author. A stored passing review is checked again against the authors known now. When its
+reviewer shares a family with one of them, `run` refuses with `profile_not_eligible`. The gate reads no
+marks: it judges a review by the authors stored with it.
+
+What leaves no mark is not seen: work by hand in another tool, on another computer, or taken over from
+another branch by cherry-pick or squash.
+
+### Configuration and output
+
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
@@ -318,7 +371,8 @@ base and head.
 
 ## Trust boundaries
 
-External, read exactly: the arguments; the authors file (the strict JSON reader) and the prompt file
+External, read exactly: the arguments; marks, session records and work results of this user (only names
+of models are taken from them); the text of the pull request; the authors file (the strict JSON reader) and the prompt file
 (exact UTF-8); the base configuration (the loader); Git objects and refs (the store, `vcs-local` and
 the merge base); the platform's answers (the readers of `vcs-github`); the reviewer's answer (the
 router's readers). Internal, trusted and out of scope: values passed

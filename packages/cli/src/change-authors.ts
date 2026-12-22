@@ -4,6 +4,7 @@
 // be read ends in a question. `docs/design/review-command.md`, "The authors of a checkout".
 import { lstatSync, realpathSync } from 'node:fs';
 import type { EffectiveConfig } from '@temrax/core/config';
+import { branchHistory } from '@temrax/observer';
 import { bundledCatalog, modelProvider } from '@temrax/pricing';
 import type { DeclaredAuthor } from '@temrax/review';
 import { parseWorkResult } from '@temrax/schema/work-result';
@@ -14,7 +15,7 @@ import {
   startedByClient,
   type SessionMark,
 } from '@temrax/telemetry';
-import { branchHistory, type GitRepository } from '@temrax/verify';
+import type { GitRepository } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { entriesBelow } from './observe.ts';
 import { RESULT_BYTES } from './observe-sources.ts';
@@ -152,7 +153,7 @@ export async function changeAuthors(
   const { repo, name, number, branch, head, base } = change;
   const marks = marksFor(host, change, config);
   const [history, project] = await Promise.all([
-    branchHistory(repo, branch, head, base),
+    branchHistory(repo.repository, { branch, head, base }, repo.git),
     projectIdentity(host.platform, repo.repository, name, repo.git),
   ]);
   const { commits, tips, since } = history;

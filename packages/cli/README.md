@@ -602,31 +602,31 @@ Without an installed copy, write `npx temrax` for `temrax`.
    review reads the configuration of the base commit. For other models, paths or a QA plan see
    [`temrax roles apply`](#temrax-roles-apply).
 
-3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
-   until a review is recorded. For the review the agent writes two files outside the checkout:
-   a prompt that says what to review, and this author declaration:
+3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
+   review is recorded, and names the line to type. The agent runs it in the project folder, on the
+   pushed branch of the pull request:
 
-   ```json
-   {
-     "candidate": "<head commit>",
-     "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]
-   }
+   ```sh
+   temrax review run
    ```
 
-   `kind` is `author`, `co-author` or `writer`, and one entry must be `author`. `family` is that
-   of a profile in `models`; `model` is the model that wrote. After fetching the default branch, the agent
-   runs the review and then `temrax deliver` again:
+   The reviewer reads the change against the title and text of the pull request. Exit 1 means that it
+   asks for changes: the answer lists the findings. Correct them, commit, push and run the same line
+   again. Its `hint` always says what comes next, at the end `temrax deliver`.
 
-   ```text
-   temrax review run --vcs github --gh <gh> --codex <codex>
-                --repository <checkout> --repository-name <owner/name> --pull-request <n>
-                --role review --authors <authors file> --prompt-file <prompt file>
-                --result <new file> --answer <new file>
-   ```
+Temrax knows who wrote the change from the sessions of Claude Code, Codex and Antigravity that ran a
+Temrax command on this branch, and it takes the models from their own records. The answer names them
+under `authors`. When it cannot tell, it asks instead of guessing. Then name every family that wrote
+in the change, as `models` in `temrax.config.json` spells it:
 
-   Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
-   format to the prompt. Exit 1 means the reviewer asks for changes. The findings are in the
-   `--answer` file: fix, push and review again with the new head in the author declaration.
+```sh
+temrax review run --author claude
+```
+
+Do the same when something was written without a Temrax command: by hand with another tool, on another
+computer, or on a branch whose commits you took over. Temrax does not see that. A session that calls
+itself `architect` (`temrax observe session --role architect`) plans and is no author. If its own
+helpers write, let it name `implementer` instead.
 
 To see who would review whom and what is missing on this computer, run [`temrax roles`](#temrax-roles)
 after step 2.
@@ -689,6 +689,9 @@ both `--authors` and `--profile`. Without `--profile` it plans the round and che
 ## `temrax review`
 
 ```text
+temrax review status
+temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>]
+
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
              [--profile <id>] [--authors <file>]
@@ -705,6 +708,31 @@ temrax review run --repository <bare repository> --pull-request <n>
 
 For one user, `temrax deliver` checks required reviews. Use `temrax review run` for a missing
 review role only if delivery reports `assignment_missing`. Then retry delivery.
+
+**Without an option that names a pull request** `status`, `run` and `authorize` take everything from the
+checkout in the current folder, as `temrax deliver` and `temrax qa` do:
+
+- the one open pull request of this branch to the default branch, a draft included, at the pushed
+  commit;
+- the role: the first one that `review.required` of the base demands for the changed files and that has
+  no current passing review. A role with the policy `other-model` comes after the others. One call
+  runs one role. `roles` in the answer names all of them. When none is demanded the status is
+  `not_required`, exit 0;
+- the order: the title and text of the pull request. Each of its lines is marked, so it cannot pass for
+  a part of the reviewer's task or of the answer format;
+- the authors, as [Turn on review](#turn-on-review) describes. With `--author` the caller names them.
+  Either way the authors of earlier verdicts on this pull request still count. In the `single-family`
+  mode `--author` needs the model, too;
+- the client: where its own installer puts it. For Claude Code that is `~/.local/bin`, for the Codex CLI
+  `~/AppData/Local/Programs/OpenAI/Codex/bin` on Windows. Elsewhere both are also looked for in
+  `/usr/local/bin`, `/opt/homebrew/bin` and `/usr/bin`. For another place add `--codex <file>` or
+  `--claude <file>`. An OpenAI model over an API key needs no client.
+
+The result and its job record are kept in `<home>/.temrax/state/router/results`, and nothing is
+written into the checkout. The other options below can be added, for example `--prompt-file` for
+another order. As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
+`--git`, `--ci` or the app options is given, the call names its pull request itself and needs all
+options of the long form, which scripts and team mode use.
 
 The review of one role on one pull request
 ([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the

@@ -83,6 +83,7 @@ import {
   changedPaths,
   gitGovernanceStore,
   mergeBase,
+  resolveCommit,
 } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { ghCommand } from '@temrax/core';
@@ -733,6 +734,11 @@ async function chooseReview(
   request?: Pick<RunRequest, 'override' | 'confinement'>,
 ): Promise<Chosen | null> {
   const { target, pull } = here;
+  if ((await resolveCommit(git(target), pull.base)) === null)
+    throw new CliRefusal(
+      'base_unresolved',
+      'This clone does not have the current default branch yet. Run git fetch and start again.',
+    );
   const config = await baseConfig(target, pull.base, request?.override);
   if (operationSettings(config).mode !== 'single-user')
     throw new CliRefusal(
@@ -1373,9 +1379,10 @@ async function checkStored(
   try {
     await checkSelection(planned, target, authors, firstRole);
   } catch (error) {
-    if (!(error instanceof CliRefusal) || error.code !== 'profile_not_eligible') throw error;
+    const codes = ['no_eligible_profile', 'profile_not_eligible'];
+    if (!(error instanceof CliRefusal) || !codes.includes(error.code)) throw error;
     throw new CliRefusal(
-      error.code,
+      'profile_not_eligible',
       `The review of the role "${target.role}" came from a family that also wrote in this change. If that family wrote nothing, name the writers with --author <family>.`,
     );
   }
