@@ -41,6 +41,22 @@ export const cures = {
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
 } as const;
 
+/** Why the base commit gives no verification, for the stops of `readBase`; `null` for any other. */
+export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
+  switch (stop) {
+    case 'configuration_refused':
+      return detail['code'] === 'source_unavailable'
+        ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
+        : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
+    case 'base_unresolved':
+      return 'This repository has no commit with the ID given to --base. Fetch the base and pass its full ID.';
+    case 'unsafe_git_configuration':
+      return `The Git configuration of this repository can start other programs. Remove these settings: ${String(detail['keys'])}.`;
+    default:
+      return null;
+  }
+}
+
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
 export function runCure(
   reason: string | null,

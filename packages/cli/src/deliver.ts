@@ -14,6 +14,7 @@ import {
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
+import { baseCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
@@ -168,6 +169,7 @@ export async function deliver(argv: readonly string[], host: Host) {
 export async function deliverProject(host: Host, target: Project) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
     // Fetching the base again does not cure what it says about test commands.
     if (
@@ -178,13 +180,15 @@ export async function deliverProject(host: Host, target: Project) {
         error.stop,
         `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
       );
+    if (error instanceof PlanStopped && error.stop === 'configuration_refused')
+      unusable = baseCure(error.stop, error.detail);
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base || base === head)
     throw new CliRefusal(
       'base_changed',
-      'Fetch the current base, include it in this branch and verify again.',
+      unusable ?? 'Fetch the current base, include it in this branch and verify again.',
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
