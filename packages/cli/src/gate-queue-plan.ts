@@ -37,6 +37,7 @@ import { scheduleParts, suiteEnvironment } from './queue-parts.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { placesOf } from './places.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
@@ -346,7 +347,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
   const plannedAt = (host.now ?? (() => new Date()))().toISOString();
   const profileDigest = environmentProfileDigest(environment, tools);
   const places = verifyPlaces(placesOf(host.home).state);
-  for (const folder of [places.root, places.jobs]) mkdirSync(folder, { recursive: true });
+  mkdirSync(places.root, { recursive: true });
   const work = mkdtempSync(join(places.root, 'queue-plan-'));
   try {
     const resolved = await subjectOf({
@@ -425,18 +426,20 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     // The server's plan from a read-only work tree of Q: its files read, none executed.
     const folder = join(work, 'q');
     await writeReadOnlyTree(target, group, folder);
-    const planned = await planCandidate({
-      queueRepository: repository,
-      host,
-      candidate: target,
-      head: group,
-      checkout: folder,
-      base,
-      contract,
-      profile,
-      profileDigest,
-      places,
-    });
+    const planned = await ownCheckout(host, folder, (owned) =>
+      planCandidate({
+        queueRepository: repository,
+        host,
+        candidate: target,
+        head: group,
+        checkout: folder,
+        base,
+        contract,
+        profile,
+        profileDigest,
+        places: owned,
+      }),
+    );
     const binding = planBinding({
       head: group,
       tree,

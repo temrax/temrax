@@ -58,6 +58,8 @@ export const STDOUT_REPORT = '(standard output)';
 export const reportFolder = (name: string) => `.temrax/reports/${name}`;
 export const indexPath = (name: string) => `${reportFolder(name)}.json`;
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
+/** What the command printed, without the standard output when that is the report itself. */
+export const outputPath = (name: string) => `${reportFolder(name)}/output`;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isCount = (value: unknown): value is number =>
@@ -142,7 +144,10 @@ export function judgeReports(
       for (const module of modules)
         if (!places.some((place, number) => place === module && counts[number]! > 0))
           problems.push(
-            `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`,
+            // A build that failed says nothing about a module it did not reach.
+            index.exit === 0
+              ? `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`
+              : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${files}".`,
           );
     }
   const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);

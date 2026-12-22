@@ -126,6 +126,8 @@ function planned(
   return { change, asked };
 }
 
+const ownPlaces = (state: string) => ({ ...verifyPlaces(state), jobs: join(state, 'own') });
+
 const ended = (code: number | null, confirmedEnd = true): ExecutionResult => ({
   started: true,
   code,
@@ -153,7 +155,7 @@ async function inventoryWith(
     environment: {},
     tools: new Map(tools.map((name) => [name, { executable: process.execPath, args: [] }])),
   };
-  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
   assert.equal(answer.outcome, 'answered');
   const steps = answer.outcome === 'answered' ? answer.output.steps : [];
   return {
@@ -180,7 +182,7 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
   mkdirSync(join(passed.checkout, '.temrax/reports'), { recursive: true });
   writeFileSync(foreign, 'foreign');
   const twin = planned(passed.checkout, folder(t));
-  await countInventory(passed.host, twin.change, passed.profile, verifyPlaces(folder(t)));
+  await countInventory(passed.host, twin.change, passed.profile, ownPlaces(folder(t)));
   assert.deepEqual(twin.asked, [['listed']]);
   assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
   // Exit 1 after a valid listing, an unconfirmed end, no exit code, and no tool: failed, never the
@@ -256,7 +258,7 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
       environment: {},
       tools: new Map([['node', { executable: process.execPath, args: ['--no-warnings'] }]]),
     };
-    const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+    const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
     const expected = [
       process.execPath,
       '--no-warnings',
@@ -291,7 +293,7 @@ test('a listing whose report path is a link or an alias does not run and has no 
   mkdirSync(join(root, '.temrax'), { recursive: true });
   // The reports folder is a file: the path cannot be written.
   writeFileSync(join(root, '.temrax', 'reports'), 'not a folder');
-  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
   assert.equal(answer.outcome === 'answered' && answer.output.steps[0]!.outcome, 'failed');
   assert.equal(starts, 0);
 });

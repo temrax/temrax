@@ -1,0 +1,271 @@
+// One verification at a time in a checkout (claim 9 at the job directories of `temrax verify`): a
+// job without a confirmed end blocks its own checkout and no other, a living owner refuses a second
+// one, and an ended one leaves nothing. Processes, folders and job records are real; no network.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { inspect, start } from '@temrax/supervisor/posix';
+import { ownCheckout } from '../src/checkout-owner.ts';
+import { run } from '../src/cli.ts';
+import { placesOf } from '../src/places.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { makeHost } from './support/world.ts';
+
+function world(t: TestContext) {
+  const { host, root, home, lines } = makeHost(t);
+  const checkout = (name: string) => {
+    const path = join(root, name);
+    mkdirSync(path);
+    return path;
+  };
+  const jobRoot = join(placesOf(home).state, 'verify', 'jobs');
+  /** The folders of verifications there are, without the record of the owners. */
+  const folders = () => readdirSync(jobRoot).filter((name) => name !== 'owners');
+  const own = <T>(path: string, during: (jobs: string) => T | Promise<T>) =>
+    ownCheckout(host, path, async ({ jobs }) => during(jobs));
+  /** A verification whose adapter job left records that prove no end. */
+  const leave = (path: string) =>
+    own(path, (jobs) => {
+      mkdirSync(join(jobs, 'adapter', 'generation-1'), { recursive: true });
+      return jobs;
+    });
+  return { host, root, home, lines, checkout, jobRoot, folders, own, leave };
+}
+const busy = { name: 'CliRefusal', code: 'checkout_busy' };
+
+test('two checkouts are owned at the same time, each with job directories of its own', async (t) => {
+  const { checkout, folders, own } = world(t);
+  const [first, second] = [checkout('first'), checkout('second')];
+  await own(first, (left) =>
+    own(second, (right) => {
+      assert.notEqual(left, right);
+      assert.equal(dirname(left), dirname(right));
+    }),
+  );
+  assert.deepEqual(folders(), []);
+});
+
+test('a second verification of the same checkout is refused, however the checkout is named', async (t) => {
+  const { root, checkout, own } = world(t);
+  const path = checkout('project');
+  const link = join(root, 'link');
+  symlinkSync(path, link, 'junction');
+  const refused = () => assert.fail('started beside the first one');
+  await own(path, async () => {
+    for (const name of [path, `${path}/.`, link]) await assert.rejects(own(name, refused), busy);
+    if (process.platform === 'win32') await assert.rejects(own(path.toUpperCase(), refused), busy);
+  });
+  // A refusal takes nothing from the first one, and its end lets the next one start.
+  assert.equal(await own(link, () => 'started'), 'started');
+});
+
+test('of several starts at the same moment exactly one owns the checkout', async (t) => {
+  const { checkout, own } = world(t);
+  const path = checkout('project');
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let refused = 0;
+  const starts = Array.from({ length: 4 }, () =>
+    own(path, () => held).then(
+      () => 'owned',
+      (error: { code?: string }) => {
+        if (++refused === 3) release();
+        return error.code;
+      },
+    ),
+  );
+  assert.deepEqual((await Promise.all(starts)).sort(), [
+    'checkout_busy',
+    'checkout_busy',
+    'checkout_busy',
+    'owned',
+  ]);
+});
+
+test('a job without a confirmed end blocks its checkout and no other', async (t) => {
+  const { root, checkout, folders, own, leave } = world(t);
+  const [path, other] = [checkout('project'), checkout('other')];
+  const jobs = await leave(path);
+  const blocked = {
+    name: 'CliRefusal',
+    code: 'end_unconfirmed',
+    message: new RegExp(basename(jobs), 'u'),
+  };
+  const refused = () => assert.fail('replaced a job without a confirmed end');
+  await assert.rejects(own(path, refused), blocked);
+  // Another checkout works beside it and leaves the folder alone.
+  assert.equal(await own(other, () => 'started'), 'started');
+  assert.deepEqual(folders(), [basename(jobs)]);
+
+  // What the job left reaches the folder after a move, and a new checkout at the old place.
+  const moved = join(root, 'moved');
+  renameSync(path, moved);
+  await assert.rejects(own(moved, refused), blocked);
+  mkdirSync(path);
+  await assert.rejects(own(path, refused), blocked);
+
+  // The operator ended the processes and moved the folder away.
+  renameSync(jobs, join(root, 'aside'));
+  assert.equal(await own(path, () => 'started'), 'started');
+  assert.equal(await own(moved, () => 'started'), 'started');
+});
+
+test(
+  'what a real job left after its keeper was lost blocks its checkout until it is moved away',
+  compiledToyOptions({ skip: process.platform !== 'linux' }),
+  async (t) => {
+    const { root, checkout, folders, own } = world(t);
+    const path = checkout('project');
+    // The job outlives its keeper as an orphan. The test ends it itself.
+    const { listing, orphan } = await own(path, async (jobs) => {
+      const slot = join(jobs, 'listing');
+      mkdirSync(slot, { recursive: true });
+      const ticket = await start(slot, {
+        executable: process.execPath,
+        cwd: path,
+        args: ['-e', 'require("node:fs").writeFileSync("up", ""); setTimeout(() => {}, 120000)'],
+        timeoutMs: 180000,
+      });
+      const until = async (state: string) => {
+        for (const end = Date.now() + 15000; ; await delay(20)) {
+          const seen = inspect(ticket);
+          if (seen.state === state) return seen;
+          assert.ok(Date.now() < end, `the job is ${seen.state}`);
+        }
+      };
+      const running = await until('running');
+      // The keeper knows the process before it lets it work. Only a working one outlives the keeper.
+      for (const end = Date.now() + 15000; !existsSync(join(path, 'up')); await delay(20))
+        assert.ok(Date.now() < end, 'the job did not begin its work');
+      assert.ok('root' in running && running.root);
+      const { pid } = running.root;
+      t.after(() => process.kill(pid, 'SIGKILL'));
+      const keeper = readFileSync(join(slot, 'generation-1', 'keeper'), 'utf8').split('\n');
+      process.kill(Number(keeper[1]), 'SIGKILL');
+      await until('unconfirmed');
+      return { listing: slot, orphan: pid };
+    });
+    await assert.rejects(
+      own(path, () => assert.fail('started beside the orphan')),
+      {
+        code: 'end_unconfirmed',
+      },
+    );
+    assert.equal(process.kill(orphan, 0), true);
+    assert.equal(await own(checkout('other'), () => 'started'), 'started');
+    assert.deepEqual(folders(), [basename(dirname(listing))]);
+    renameSync(dirname(listing), join(root, 'aside'));
+    assert.equal(await own(path, () => 'started'), 'started');
+  },
+);
+
+test('a job from before the folders were divided still blocks every checkout', async (t) => {
+  const { checkout, jobRoot, own } = world(t);
+  const path = checkout('project');
+  mkdirSync(join(jobRoot, 'listing', 'generation-1'), { recursive: true });
+  await assert.rejects(
+    own(path, () => assert.fail('started')),
+    { code: 'end_unconfirmed' },
+  );
+  // An unused one proves nothing against anybody.
+  rmSync(join(jobRoot, 'listing', 'generation-1'), { recursive: true });
+  assert.equal(await own(path, () => 'started'), 'started');
+});
+
+test('an ended owner gives way at once, a living one never by time; its folder goes too', async (t) => {
+  const { home, checkout, folders, own } = world(t);
+  const [path, gone] = [checkout('project'), checkout('gone')];
+  const program = `
+    import { mkdirSync } from 'node:fs';
+    import { join } from 'node:path';
+    const load = (name) => import(new URL(name, ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', '/')).href)}));
+    const { ownCheckout } = await load('checkout-owner.ts');
+    const { processHost } = await load('host.ts');
+    const host = { ...processHost(), home: ${JSON.stringify(home)} };
+    await ownCheckout(host, process.argv[1], async ({ jobs }) => {
+      mkdirSync(join(jobs, 'adapter'), { recursive: true });
+      process.stdout.write('owned');
+      await new Promise(() => setInterval(() => {}, 1000));
+    });`;
+  const start = async (repository: string) => {
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', program, repository], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    t.after(() => child.kill('SIGKILL'));
+    const died = once(child, 'exit').then(() => assert.fail('the owner did not start'));
+    await Promise.race([once(child.stdout, 'data'), died]);
+    died.catch(() => {});
+    return async () => {
+      child.kill('SIGKILL');
+      await once(child, 'exit');
+    };
+  };
+  const [endFirst, endSecond] = [await start(path), await start(gone)];
+  assert.equal(folders().length, 2);
+  await assert.rejects(
+    own(path, () => assert.fail('started beside a living owner')),
+    busy,
+  );
+  await endFirst();
+  await endSecond();
+  // The checkout of the second one no longer exists. The next verification anywhere tidies up.
+  rmSync(gone, { recursive: true });
+  assert.equal(await own(path, () => 'started'), 'started');
+  assert.deepEqual(folders(), []);
+});
+
+test('a record of the owners that does not read exactly is refused and stays', async (t) => {
+  const { checkout, jobRoot, own } = world(t);
+  const path = checkout('project');
+  await own(path, () => null);
+  const file = join(jobRoot, 'owners', 'state.json');
+  const good = JSON.parse(readFileSync(file, 'utf8'));
+  for (const text of ['', '{}', '[]', JSON.stringify({ ...good, owners: [{ path: 'x' }] })]) {
+    writeFileSync(file, text);
+    await assert.rejects(
+      own(path, () => assert.fail('started')),
+      { code: 'state_unreadable' },
+    );
+    assert.equal(readFileSync(file, 'utf8'), text);
+  }
+});
+
+test(
+  'doctor names every folder with a job without a confirmed end',
+  { skip: process.platform === 'win32' && 'inspection would run the recovery of the next start' },
+  async (t) => {
+    const { host, lines, checkout, leave } = world(t);
+    const checkOf = async () => {
+      await run(['doctor'], host);
+      const report = JSON.parse(lines.at(-1)!) as {
+        checks: { id: string; status: string; reason: string; detail: Record<string, unknown> }[];
+        operatorSteps: string[];
+      };
+      return { ...report, jobs: report.checks.find(({ id }) => id === 'jobs.verify')! };
+    };
+    assert.equal((await checkOf()).jobs.status, 'passed');
+    const left = [await leave(checkout('first')), await leave(checkout('second'))];
+    const directories = left.map((folder) => join(folder, 'adapter')).sort();
+    const { jobs, operatorSteps } = await checkOf();
+    assert.deepEqual([jobs.status, jobs.reason], ['blocked', 'end_unconfirmed']);
+    assert.deepEqual((jobs.detail['jobDirectories'] as string[]).toSorted(), directories);
+    for (const directory of directories) {
+      assert.ok(operatorSteps.some((step) => step.includes(directory)));
+      assert.ok(existsSync(directory));
+    }
+  },
+);

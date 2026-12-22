@@ -64,6 +64,7 @@ import {
   type ApprovalStore,
   type CaseCount,
   type ExecutionHost,
+  type GitRepository,
   type ToolCommand,
   type PredictedMerge,
   type Verification,
@@ -72,10 +73,12 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
-import { watchCommands } from './commands/answer.ts';
+import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
+import { cures, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -84,6 +87,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -110,6 +114,7 @@ import {
   verifyPlaces,
   type PlannedChange,
   type Profile,
+  type OwnedPlaces,
   type VerifyPlaces,
 } from './verify-plan.ts';
 
@@ -213,6 +218,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  /** The places of a caller that owns the checkout already. */
+  readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
   readonly operation: Operation;
   readonly known: string | null;
@@ -571,6 +578,43 @@ function runView(verification: Verification, planned: PlannedChange) {
   };
 }
 
+/** What a run without a green result adds to its answer: where the cause stands and what to do. */
+async function causeView(
+  verification: Verification,
+  planned: PlannedChange,
+  places: VerifyPlaces,
+  launchers: BoundLaunchers['report'],
+  commands: CommandWatch,
+) {
+  const { basePlan } = planned;
+  const run = verification.execution;
+  const passed = new Set(
+    run?.outcome === 'executed'
+      ? run.obligations.filter(({ outcome }) => outcome === 'passed').map(({ step }) => step)
+      : [],
+  );
+  const answer = commands.answer({
+    folder: join(places.results, verification.result.run),
+    passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
+  });
+  const { reason, candidate } = verification.result;
+  const cure =
+    reason === 'dirty_tree'
+      ? await untrackedCure(planned.candidate, candidate)
+      : runCure(
+          reason,
+          launchers
+            .filter(({ outcome }) => outcome !== 'bound')
+            .map((entry) => entry.package ?? entry.tool),
+          answer.commands,
+        );
+  return {
+    ...(cure === null ? {} : { hint: cure }),
+    ...(await redSteps(verification, basePlan.steps, places.evidence)),
+    ...answer,
+  };
+}
+
 /** Writes the recorded result's canonical text for `temrax observe`; the store holds the same bytes. */
 function writeResultFile(places: VerifyPlaces, verification: Verification): string | null {
   if (verification.recorded === null) return null;
@@ -636,6 +680,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             refresh: null,
             enforcing,
             queueRepository: request.queueRepository,
+            places: request.places,
             repository: request.repository,
             git: request.git,
             base: request.base,
@@ -659,9 +704,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       },
       async (request, queue) => {
         const { planned, profile, inventory, plan, index, run } = queue;
-        const stateRoot = placesOf(host.home).state;
-        createPrivateFolder(stateRoot, host.platform, host.environment);
-        const places = verifyPlaces(stateRoot);
+        const { places } = request;
         const journal = await journalFolder(planned.candidate, approvalStore(planned).ref, places);
         mkdirSync(journal, { recursive: true });
         const bound = boundLaunchers(request.repository, planned.basePlan, request.tools);
@@ -740,6 +783,18 @@ async function aggregateCi(
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
   };
+  return ownCheckout(host, candidate.repository, (places) =>
+    aggregateIn(places, candidate, host, options, enforcing),
+  );
+}
+
+async function aggregateIn(
+  places: OwnedPlaces,
+  candidate: GitRepository,
+  host: Host,
+  options: ParsedOptions,
+  enforcing: readonly string[],
+): Promise<ExitCode> {
   const program = '/usr/bin/gh';
   const runner = host.github?.(program) ?? ghCommand({ program });
   const vcs = githubAggregate(runner, host.environment);
@@ -762,10 +817,7 @@ async function aggregateCi(
       const approval = request.approval!;
       const environment = stepEnvironment(host.platform, host.environment);
       if (!environment || !(await isWorkingTreeClean(candidate, tip))) return null;
-      const state = placesOf(host.home).state;
-      const places = verifyPlaces(state);
-      createPrivateFolder(state, host.platform, host.environment);
-      for (const folder of [places.evidence, places.jobs, places.results])
+      for (const folder of [places.evidence, places.results])
         mkdirSync(folder, { recursive: true });
       const contract = request.contract;
       const { configuration, profile, profileDigest } = await profileOf(
@@ -1009,6 +1061,46 @@ async function verifyOperation(
   onVerification?: (answer: Verification) => void,
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
+  // Refuse before preparing any local run state. A base that cannot be read is refused below.
+  if (request.operation === 'aggregate') {
+    const base = await readBase(request, request.base).catch(() => null);
+    const refusal = base && localAggregateRefusal(base.config);
+    if (refusal) return blockedAggregate(host, request, refusal.reason);
+  }
+  const operate = (places: OwnedPlaces) =>
+    operateIn(places, host, request, merge, onVerification, onOriginal);
+  return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
+}
+
+function blockedAggregate(
+  host: Host,
+  request: VerifyRequest,
+  reason: string,
+  plan?: PlannedChange,
+): ExitCode {
+  host.write(
+    JSON.stringify({
+      command: 'verify',
+      operation: request.operation,
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'aggregate',
+      reason,
+      plan: plan && planView(plan, request.contract),
+    }),
+  );
+  return EXIT.domainBlocked;
+}
+
+/** The operation in a checkout this process owns, from its first job to its last. */
+async function operateIn(
+  places: OwnedPlaces,
+  host: Host,
+  request: VerifyRequest,
+  merge: PredictedMerge | null,
+  onVerification?: (answer: Verification) => void,
+  onOriginal?: (digest: string) => void,
+): Promise<ExitCode> {
   const operation = request.operation;
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
@@ -1017,8 +1109,6 @@ async function verifyOperation(
       'a variable of the step environment is given twice',
     );
   let profile: Profile = { environment, tools: request.tools };
-  const stateRoot = placesOf(host.home).state;
-  const places = verifyPlaces(stateRoot);
   using reports = verificationReports();
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
@@ -1035,25 +1125,12 @@ async function verifyOperation(
   let journal: string | null = null;
   let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
-    // Planning itself starts the stack adapter. Refuse before preparing any local run state.
-    if (operation === 'aggregate') {
-      const base = await readBase(candidate, request.base);
-      const refusal = localAggregateRefusal(base.config);
-      if (refusal) return blockedAggregate(refusal.reason);
-    }
     try {
       profileDigest = environmentProfileDigest(environment, request.tools);
     } catch {
       throw new CliRefusal('invalid_option', 'a tool cannot be read');
     }
-    createPrivateFolder(stateRoot, host.platform, host.environment);
-    for (const folder of [
-      places.root,
-      places.evidence,
-      places.journal,
-      places.results,
-      places.jobs,
-    ])
+    for (const folder of [places.evidence, places.journal, places.results])
       mkdirSync(folder, { recursive: true });
     const own = await profileOf(host, request, { profile, profileDigest }, places);
     ({ profile, profileDigest } = own);
@@ -1100,7 +1177,8 @@ async function verifyOperation(
         assignment: { candidate: request.assigned!, since: request.base },
         run: runId,
       });
-      if (started.outcome !== 'started') return blockedAggregate(started.reason, planned);
+      if (started.outcome !== 'started')
+        return blockedAggregate(host, request, started.reason, planned);
       window = started.token;
     }
   } catch (error) {
@@ -1128,20 +1206,6 @@ async function verifyOperation(
   } catch (error) {
     await freeWindow();
     throw error;
-  }
-
-  function blockedAggregate(reason: string, plan?: PlannedChange): ExitCode {
-    host.write(
-      JSON.stringify({
-        ...head,
-        exit: EXIT.domainBlocked,
-        outcome: 'blocked',
-        stage: 'aggregate',
-        reason,
-        plan: plan && planView(plan, request.contract),
-      }),
-    );
-    return EXIT.domainBlocked;
   }
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
@@ -1188,6 +1252,7 @@ async function verifyOperation(
             outcome: 'blocked',
             stage: 'inventory',
             reason: 'inventory_missing',
+            hint: cures.notListed,
             plan: view,
             steps: count.steps,
           }),
@@ -1324,7 +1389,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
-        ...commands.answer(),
+        ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null

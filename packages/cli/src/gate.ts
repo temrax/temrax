@@ -55,11 +55,13 @@ import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
+import { untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import {
@@ -79,10 +81,10 @@ import { journalFolder } from './verify-marker.ts';
 import {
   checkedBase,
   installedAdapter,
+  type OwnedPlaces,
   PlanStopped,
   readBase,
   stepEnvironment,
-  verifyPlaces,
 } from './verify-plan.ts';
 
 const PULL_OPTIONS = {
@@ -241,6 +243,7 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
 
 /** Everything one judgement reads beside the stores: verify's recheck sources and the views. */
 async function gateInput(
+  verifying: OwnedPlaces,
   host: Host,
   delivery: GateDelivery,
   checkout: GitRepository,
@@ -252,9 +255,7 @@ async function gateInput(
   initialBase?: string,
 ): Promise<{ readonly input: GateInput; readonly tree: string }> {
   const places = placesOf(host.home);
-  createPrivateFolder(places.state, host.platform, host.environment);
-  const verifying = verifyPlaces(places.state);
-  for (const folder of [verifying.root, verifying.evidence, verifying.journal, verifying.jobs])
+  for (const folder of [verifying.evidence, verifying.journal])
     mkdirSync(folder, { recursive: true });
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
@@ -360,23 +361,26 @@ async function judgeAndMerge(
   out: GateOut,
 ): Promise<ExitCode> {
   await checkCheckout(checkout, merge);
-  const { input, tree } = await gateInput(
-    host,
-    delivery,
-    checkout,
-    configuration,
-    run.pull,
-    run.green,
-    merge,
-  );
-  const refs = snapshotRefs(configuration.config);
-  const step = await runMergeStep({
-    pull: run.pull,
-    vcs: run.vcs,
-    tips: () => refTips(delivery.repository, refs),
-    judge: () => judgeGate(input),
+  return ownCheckout(host, checkout.repository, async (verifying) => {
+    const { input, tree } = await gateInput(
+      verifying,
+      host,
+      delivery,
+      checkout,
+      configuration,
+      run.pull,
+      run.green,
+      merge,
+    );
+    const refs = snapshotRefs(configuration.config);
+    const step = await runMergeStep({
+      pull: run.pull,
+      vcs: run.vcs,
+      tips: () => refTips(delivery.repository, refs),
+      judge: () => judgeGate(input),
+    });
+    return writeMerge(out, step, run.pull, tree);
   });
-  return writeMerge(out, step, run.pull, tree);
 }
 
 function writeMerge(
@@ -507,19 +511,22 @@ async function decideSerialized(
         judge: () =>
           withCheckout(host, delivery, candidate.commit, async (checkout) => {
             await checkCheckout(checkout, candidate.commit);
-            const { input, tree } = await gateInput(
-              host,
-              delivery,
-              checkout,
-              configuration,
-              candidate,
-              run.green,
-              candidate.commit,
-              candidate.tree,
-              run.pull.base,
-            );
-            if (tree !== candidate.tree) throw new AdapterRefusal('tree_mismatch');
-            return judgeGate(input);
+            return ownCheckout(host, checkout.repository, async (verifying) => {
+              const { input, tree } = await gateInput(
+                verifying,
+                host,
+                delivery,
+                checkout,
+                configuration,
+                candidate,
+                run.green,
+                candidate.commit,
+                candidate.tree,
+                run.pull.base,
+              );
+              if (tree !== candidate.tree) throw new AdapterRefusal('tree_mismatch');
+              return judgeGate(input);
+            });
           }),
       };
     },
@@ -752,8 +759,11 @@ async function decide(
   if (expected) {
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-    if (!(await isWorkingTreeClean(delivery.repository, expected.head)))
-      throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
+    if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
+      const cure = await untrackedCure(delivery.repository, expected.head);
+      const changed = 'The checkout changed after verification.';
+      throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
+    }
   }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(

@@ -9,6 +9,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
+import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
@@ -85,6 +86,58 @@ test('a repository with Node and Python tests gets a command for each', async (t
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
   }
+});
+
+test('setup names what keeps the project from being verified and still sets it up', async (t) => {
+  const locked = {
+    version: '4.1.10',
+    resolved: 'https://registry.npmjs.org/vitest/-/tool-4.1.10.tgz',
+    integrity: `sha512-${Buffer.alloc(64, 17).toString('base64')}`,
+    bin: { vitest: 'vitest.mjs' },
+  };
+  const manifest = { scripts: { test: 'vitest run' }, devDependencies: { vitest: '4.1.10' } };
+  const packages = { '': manifest, 'node_modules/vitest': locked };
+  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
+  const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  const rows: [string, Files, string[], string | undefined][] = [
+    ['a readable script with a test', NODE, [], undefined],
+    [
+      'the script that npm init writes',
+      script('echo "Error: no test specified" && exit 1'),
+      [],
+      cures.scriptUnread,
+    ],
+    ['no test file', script('node --test'), [], cures.noNodeTest],
+    [
+      'a test tool that is not installed',
+      {
+        'package.json': JSON.stringify(manifest),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
+        'src/sum.test.js': '',
+      },
+      [],
+      cures.notInstalled(['vitest']),
+    ],
+    ['a Python test', PYTHON, [], undefined],
+    ['no Python test', { 'pyproject.toml': '' }, [], cures.noPythonTest],
+    ['a command on PATH', {}, make('git version'), undefined],
+    ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
+  ];
+  for (const [label, files, options, hint] of rows) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.hint, hint, label);
+    assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
+  }
+  // A runner without a preset is refused before anything is written, so the project can be set up
+  // at once with the command that the message asks for.
+  const other = project(t, { ...NODE, ...script('mocha') });
+  const { exit, answer } = await other.init();
+  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
+  assert.match(String(answer.message), /Name its test command, .*--test-command .*--test-reports/u);
+  assert.ok(other.untouched() && !existsSync(join(other.folder, 'temrax.config.json')));
+  assert.equal((await other.init(...make('git version'))).exit, EXIT.passed);
 });
 
 test('the configuration for Node and Python can be planned', async (t) => {
@@ -591,4 +644,23 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       `${adapter} root (keepAdapter=${String(keepAdapter)}) does not swallow refusals`,
     );
   }
+});
+
+test('the CMake project of a library of headers is found in its test folder', async (t) => {
+  const TESTS = 'project(shop_tests CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
+  const library = { 'include/shop.hpp': '', 'test/CMakeLists.txt': TESTS };
+  const commandsOf = async (files: Files) => {
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed);
+    return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
+  };
+  assert.deepEqual(await commandsOf(library), [['ctest', 'test']]);
+  const both = [
+    ['ctest', 'test'],
+    ['javascript', undefined],
+  ];
+  assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  // A file without a test there changes nothing.
+  const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
+  assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
 });

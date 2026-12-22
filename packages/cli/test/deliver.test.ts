@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -20,6 +21,7 @@ test('one clean checkout supplies the exact update, without any pasted input', a
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.command, 'deliver');
   assert.equal(line.outcome, 'merged');
+  for (const name of ['stage', 'hint', 'failures']) assert.ok(!Object.hasOwn(line, name), name);
   assert.match(line.green, /^[0-9a-f]{64}$/u);
   // The expected pair comes from the two independently committed fixture trees.
   assert.deepEqual(
@@ -102,6 +104,16 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
       { code: 'pull_refused' },
     );
   }
+  // Only a pull request that fits in everything else is said to show another commit.
+  const other = { ...row, head: world.base };
+  for (const [changed, text] of [
+    [other, /shows another commit .* wait a few seconds/u],
+    [{ ...other, draft: true }, /make exactly one .* ready/u],
+  ] as const)
+    await assert.rejects(deliverProject(hostFor([changed]), target), {
+      code: 'pull_refused',
+      message: text,
+    });
   assert.deepEqual(service.advances(), []);
   git(world.work, ['config', '--add', 'remote.origin.url', 'git@github.com:example-org/one.git']);
   await assert.rejects(project(world.host, world.work, gitPath()), { code: 'checkout_refused' });
@@ -131,6 +143,33 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
     assert.deepEqual(service.advances(), []);
   });
 }
+
+test('a stopped delivery says where, why and what to do next', async (t) => {
+  const stopped = async (mode: 'red' | 'unread' | 'untested') => {
+    const { world, target, row, hostFor } = await setup(t, mode);
+    assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+    return world.last();
+  };
+  const { failures, ...red } = await stopped('red');
+  assert.deepEqual(red, {
+    ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
+    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
+  });
+  assert.equal(failures.length, 1);
+  assert.deepEqual(failures[0].failed, ['fails']);
+  assert.ok(isAbsolute(failures[0].details));
+  // The stored report holds the message the test gave.
+  assert.match(readFileSync(failures[0].details, 'utf8'), /Error: failed/u);
+
+  const unread = await stopped('unread');
+  assert.deepEqual([unread.stage, unread.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(unread.detail.runners, [{ runner: 'node', reason: 'script_unread' }]);
+  assert.equal(unread.detail.hint, cures.scriptUnread);
+  const untested = await stopped('untested');
+  assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(untested.detail.runners, []);
+  assert.equal(untested.detail.hint, cures.noNodeTest);
+});
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'python');
@@ -297,6 +336,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const racing = hostFor([row]);
   await assert.rejects(deliverProject(racing, await project(racing, work, gitPath())), {
     code: 'dirty_tree',
+    message: `The checkout changed after verification. ${cures.untracked(['after-lookup'])}`,
   });
   assert.equal(service.advances().length, advances);
   rmSync(late);
@@ -354,6 +394,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
   assert.equal(world.last().reason, 'dirty_tree');
+  assert.equal(world.last().hint, cures.untracked(['foreign-file']));
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);

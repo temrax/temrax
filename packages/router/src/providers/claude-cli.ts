@@ -26,6 +26,7 @@ export interface ClaudeCliOptions {
   // The launcher's base environment; account and key variables are always removed from it.
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly launch: ProcessLauncher;
+  // 0 is a job without a budget: no API call starts, and the subscription has no limit of its own.
   readonly maxBudgetUsd: number | 'warn';
   readonly operations?: readonly Operation[];
   // The host's allowance from `readPersonalHost`: the subscription billing needs one that covers
@@ -397,7 +398,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
   if (
     options.maxBudgetUsd !== 'warn' &&
-    !(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)
+    !(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd >= 0)
   )
     throw invalid('budget');
   const operations = options.operations ?? ['review', 'qa'];
@@ -421,6 +422,9 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
     modelCall: run !== null && run.started,
   });
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
+    // The router starts none either. Without this a caller of its own would pay without a limit.
+    if (options.billing === 'api' && options.maxBudgetUsd === 0)
+      return stated(report('limit_exceeded', { detail: BUDGET_REACHED }), 'not_run');
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
       return stated(
         report('invalid_response', { detail: 'model or effort outside the allowed form' }),
@@ -484,7 +488,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
         }),
         'mismatch',
       );
-    const ceiling = options.maxBudgetUsd === 'warn' ? Infinity : options.maxBudgetUsd;
+    const ceiling = options.maxBudgetUsd === 'warn' ? Infinity : options.maxBudgetUsd || Infinity;
     const maximum = Math.min(ceiling, request.spend?.remainingUsd ?? Infinity);
     const run = await options.launch({
       ...common,

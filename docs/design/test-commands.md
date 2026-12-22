@@ -121,10 +121,11 @@ names what the user has to know, at most 20 entries of each kind:
 
 - `failed`: the failed cases
 - `flaky`: the cases that passed only when the project's own tool ran them again
-- `problems`: a report that is missing or unreadable, with the folder and the way out
+- `problems`: a report that is missing or unreadable, with the folder and the way out. After a
+  command that failed, a module without a report has the exit code there instead: the build may
+  never have reached its tests.
 - `stillRunning`: the processes that were alive ten seconds after the command had ended
-
-The output of a command is not kept. To see a compiler error, run the command in the checkout.
+- `output`: the absolute path of the file with what the command printed, only when it did not pass
 
 A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
 first step of a run may have changed files in the checkout. When a later command writes there too,
@@ -137,6 +138,28 @@ number of such a process in the terminal while it waits.
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
 in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
 does this. `node --test`, Vitest and pytest take no result from a cache.
+
+## The output of a command
+
+A build that does not compile writes no report. Its cause stands only in what the command printed.
+Temrax therefore keeps the output of a command that ended red or blocked, or that was stopped:
+
+- The file is `output-<name>.log` in the folder of the run,
+  `<home>/.temrax/state/verify/results/<run>/`. That is the private state of the user, never the
+  checkout.
+- It holds at most the last mebibyte of the output. When earlier bytes are missing, the first line
+  says how many. When standard output is the report itself, the file holds the last mebibyte of each
+  stream, standard output first.
+- A second attempt replaces the output of the first. A command that printed nothing has no file.
+- A green command leaves no file. While any command runs, its whole output lies in the private
+  report folder of the run, which Temrax deletes at the end.
+
+Test output can contain private data, such as paths, names or values from a test database. The file
+stays on this computer. Temrax names its path in the answer and copies the content nowhere: not into
+a record, the observer journal, a pull request or a comment. Look at the file before you pass it on.
+Temrax does not delete it. You can delete the folder of a run at any time.
+
+Whether the file could be written changes no result.
 
 ## Reports
 
@@ -155,6 +178,9 @@ stands for any folder below `cwd` and for `cwd` itself.
 - A file that matches several entries is read and counted once. It satisfies each of them.
 - Before the command starts, Temrax deletes what an earlier run left at the patterns in the
   checkout. An old report can therefore never count.
+- A folder that disappears during a search, such as the temporary folder of a build daemon, holds no
+  report. One that is there but cannot be read is looked at twice. Then it stops the command before
+  the start, or blocks a run that ended with exit code 0, with its name under `problems`.
 - It deletes only files that Git does not track. A tracked file at such a place refuses the plan as
   `report_tracked`.
 - Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind

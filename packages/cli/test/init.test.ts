@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -461,6 +462,7 @@ test('setup without command-line clients still serves desktop apps and npx users
     command: 'init',
     exit: 0,
     stack: 'node',
+    hint: cures.noNodeTest,
     clients: [],
     hostChecked: false,
     changed: files,

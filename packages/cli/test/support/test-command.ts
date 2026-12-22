@@ -34,10 +34,12 @@ export interface ToolPlan {
   readonly witness?: string;
   /** It leaves a process behind and writes its number to this file outside the checkout. */
   readonly leave?: string;
+  /** A folder it makes unreadable at the end; only where folders have such a mode. */
+  readonly lock?: string;
 }
 
 export const TOOL = `import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 const [file, reports] = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(file, 'utf8'));
@@ -56,6 +58,7 @@ if (plan.leave) {
   left.unref();
   writeFileSync(plan.leave, String(left.pid));
 }
+if (plan.lock) chmodSync(plan.lock, 0);
 process.exitCode = plan.exit ?? 0;
 `;
 

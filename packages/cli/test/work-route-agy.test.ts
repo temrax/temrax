@@ -20,7 +20,7 @@ const arg = name => args[args.indexOf(name)+1];
 const settings = args.includes('--settings') && JSON.parse(fs.readFileSync(arg('--settings'),'utf8'));
 fs.appendFileSync(require('node:path').join(__dirname,'calls'),JSON.stringify({args,input,settings})+'\n');
 if (args[0]==='login') {console.log('Signed in (Google OAuth).');return;}
-const task = JSON.parse(input).message.content;
+const task = JSON.parse(input).message.content.split('\n\n## Answer format')[0];
 const resumed = args.includes('--conversation');
 const id = resumed ? arg('--conversation') : require('node:crypto').randomUUID();
 const send = event => console.log(JSON.stringify(event));

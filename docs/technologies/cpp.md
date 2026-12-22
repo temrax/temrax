@@ -8,6 +8,13 @@ You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship ol
 Meson, Bazel and plain Makefiles have no setup yet. For those, name one command that builds and
 tests, and its reports.
 
+## Check this first
+
+- A test registered with one `add_test` is one case. **Temrax cannot see whether that program ran any
+  test at all.** Use `gtest_discover_tests` or `catch_discover_tests`, so that every test counts.
+- A `Release` build removes `assert`. **Tests that rely on it then pass without checking anything.**
+  Without a preset, Temrax sets no build type and `assert` works.
+
 ## Setup
 
 Run `temrax init` in the project folder. It writes this command into `temrax.config.json`:
@@ -48,6 +55,8 @@ It never leaves out tests without a word. It stops and names the place if it fin
   each project its own command.
 - tests in a Meson project
 
+A library of headers can have its only `CMakeLists.txt` in `test` or `tests`. Setup finds it there.
+
 Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `vendor`, `deps` or
 `subprojects` do not count as your tests.
 
@@ -61,8 +70,7 @@ If you change the test preset later, change the filter in `temrax.config.json` t
   though CTest reports success.
 - Only tests registered with CTest run. If some are registered, Temrax does not notice a test program
   that is not.
-- A test registered with one `add_test` is one case. **Temrax cannot see whether that program ran any
-  test at all.** Use `gtest_discover_tests` or `catch_discover_tests`, so that every test counts.
+- Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
 
 ## Speed
 
@@ -81,12 +89,6 @@ Every run builds from the start.
 The build and the tests receive the variables above except `MAKEFLAGS`, and `CC`, `CXX`,
 `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`, `VCPKG_ROOT`, `INCLUDE` and `LIB`. If your
 presets read others, add their names under `environment` in `temrax.config.json`.
-
-## Limits
-
-- A `Release` build removes `assert`. Tests that rely on it then pass without checking anything.
-  Without a preset, Temrax sets no build type and `assert` works.
-- Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
 
 ## Windows
 

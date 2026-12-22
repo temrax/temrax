@@ -27,6 +27,8 @@ test(
     assert.equal(line.status, 'written');
     assert.equal(line.outcome, 'approve');
     assert.deepEqual(line.findings, { blocker: 0, major: 0, minor: 1 });
+    const text = 'FINDING: minor | in-scope | T1 | example.ts:1 | a name could be clearer | rename';
+    assert.deepEqual(line.findingLines, [{ severity: 'minor', line: text }]);
     assert.deepEqual(line.reasons, []);
     assert.deepEqual(line.report, { status: 'reported' });
     const verdicts = stored(pull, 'refs/temrax/verdicts', 'verdict');
@@ -60,8 +62,14 @@ test(
     const again = pull.lastLine();
     assert.equal(again.status, 'current');
     assert.deepEqual(again.report, { status: 'repeated' });
+    assert.deepEqual(again.findingLines, line.findingLines);
     assert.equal(reviewCalls(pull.stub).length, 1);
     assert.equal(stored(pull, 'refs/temrax/verdicts', 'verdict').length, 1);
+
+    // Without the report, as in another clone, the answer does not pretend that there is none.
+    pull.git(['update-ref', '-d', `refs/temrax/reports/${PULL}`]);
+    assert.equal(await run(pull.args('run'), pull.world.host), EXIT.passed);
+    assert.equal(pull.lastLine().findingLines, null);
   },
 );
 
@@ -116,7 +124,7 @@ test(
     const answer = [
       'VERDICT: REQUEST_CHANGES',
       'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
-      'FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+      '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
       'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
     ].join('\n');
     const pull = await setup(t, answer, { effectLevel: 'observing' });
@@ -127,6 +135,14 @@ test(
     assert.equal(line.wouldBlock, true);
     assert.deepEqual(line.reasons, ['changes_required']);
     assert.deepEqual(line.findings, { blocker: 1, major: 0, minor: 2 });
+    assert.deepEqual(
+      (line.findingLines as { line: string }[]).map((finding) => finding.line),
+      [
+        'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
+        '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+        'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
+      ],
+    );
     const [verdict] = stored(pull, 'refs/temrax/verdicts', 'verdict');
     assert.deepEqual(verdict!.findings, { blocker: 1, major: 0, minor: 2 });
     const report = reportOf(pull, (line.record as { digest: string }).digest);
