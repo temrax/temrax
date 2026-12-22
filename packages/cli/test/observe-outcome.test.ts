@@ -193,6 +193,13 @@ test('typed in the project folder, observe needs no option and ends with the cos
     put(join(state, 'verify', 'results', `${name}`, 'verify-result.json'), JSON.stringify(text));
   const before = world.listing(repository);
   mkdirSync(join(worktree, 'docs'));
+  // Another session named itself for the same commit. This one did not, and counts as before.
+  const environment = {
+    ...world.host.environment,
+    CLAUDE_CODE_SESSION_ID: '1f2e3d4c-0000-4000-8000-00000000000d',
+  };
+  await markCaller({ ...world.host, environment }, ['verify', 'run', '--repository', worktree]);
+  assert.equal(readdirSync(placesOf(world.home).sessionMarks).length, 1);
 
   // The host may name a store for another project. This one never writes into it.
   const foreign = join(world.root, 'foreign-store');
