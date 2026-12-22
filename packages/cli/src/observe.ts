@@ -14,7 +14,7 @@ import {
   observationSettings,
   observationVariablePrefix,
 } from '@temrax/core/observation';
-import type { ObservationSettings, OutsideReading } from '@temrax/core/observation';
+import type { ObservationSettings, OutsideReading, TelemetryFile } from '@temrax/core/observation';
 import {
   analyze,
   ARCHITECT_SOURCE,
@@ -96,6 +96,7 @@ import {
   codexRolloutSource,
   createCodexRolloutReading,
   fileSession,
+  openRecordFile,
   readRecordFile,
   readTelemetryRecord,
   recordGap,
@@ -104,6 +105,7 @@ import {
   routerJobRecordSource,
   routerResultSource,
   TelemetryRecordRefusal,
+  textLines,
   verifyResultSource,
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
@@ -185,7 +187,6 @@ const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
-const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -657,15 +658,24 @@ function tally(collected: Collected, adapter: string): SourceTally {
   return entry;
 }
 
-// One source file within its declared root, or `null` (counted as refused) for a link, a file
-// outside the root or one above the bound.
-function readSource(collected: Collected, adapter: string, root: string, file: string) {
+// Reads one session file within its declared root. A link, a file outside the root and one that
+// cannot be read are counted as refused.
+function readSource(
+  collected: Collected,
+  adapter: string,
+  root: string,
+  file: string,
+  read: (record: TelemetryFile) => void,
+): void {
+  let record;
   try {
-    return readRecordFile(root, file, CLIENT_RECORD_BYTES);
+    record = openRecordFile(root, file);
+    read(record);
   } catch (error) {
     if (!(error instanceof TelemetryRecordRefusal)) throw error;
     tally(collected, adapter).refused += 1;
-    return null;
+  } finally {
+    record?.close();
   }
 }
 
@@ -678,7 +688,6 @@ function readClientRecord(
   read: (outside: OutsideReading) => readonly string[],
 ): void {
   const counts = tally(collected, adapter);
-  counts.read += 1;
   // A line outside a structure reading is a gap in the journal; here only its count and the names
   // of the members that put it there are kept, never a value.
   const outside = (members: readonly string[]) => {
@@ -688,7 +697,9 @@ function readClientRecord(
     for (const name of members) counts.outsideMembers.add(name);
   };
   const starts = new Map<string, { since: string; observation: string }>();
-  for (const line of read(outside)) {
+  const lines = read(outside);
+  counts.read += 1;
+  for (const line of lines) {
     collected.lines.push(line);
     const event = readObserverEvent(line);
     const session = event.context.session;
@@ -711,13 +722,6 @@ const isWorkers = (event: ObserverEvent, workers: ReadonlySet<string>) =>
 
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-const decodeText = (bytes: Uint8Array): string | null => {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-};
 const parseLine = (line: string): unknown => {
   try {
     return JSON.parse(line);
@@ -726,13 +730,20 @@ const parseLine = (line: string): unknown => {
   }
 };
 
+/** What each line of a session file holds, `null` for no JSON. It ends where no text follows. */
+function* parsedLines(record: TelemetryFile): Generator<unknown> {
+  try {
+    for (const { text } of textLines(record)) yield text === null ? null : parseLine(text);
+  } catch (error) {
+    if (!(error instanceof TelemetryRecordRefusal)) throw error;
+  }
+}
+
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutStart(bytes: Uint8Array) {
+function rolloutStart(record: TelemetryFile) {
   const none = { folder: null, parent: null };
-  const end = bytes.indexOf(0x0a);
-  const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
-  const first = text === null ? null : parseLine(text);
+  const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
   const { cwd, source } = first.payload;
@@ -748,11 +759,8 @@ function rolloutStart(bytes: Uint8Array) {
 
 // The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
 // read by exact type only to place the transcript; it is never written anywhere.
-function transcriptFolder(bytes: Uint8Array): string | null {
-  const text = decodeText(bytes);
-  if (text === null) return null;
-  for (const line of text.split('\n')) {
-    const value = parseLine(line);
+function transcriptFolder(record: TelemetryFile): string | null {
+  for (const value of parsedLines(record)) {
     if (!plainObject(value) || !Object.hasOwn(value, 'cwd')) continue;
     const cwd = value.cwd;
     return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
@@ -804,11 +812,11 @@ function readClients(
       tally(collected, source.adapter).refused += 1;
       continue;
     }
-    const record = readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'));
-    if (record !== null)
+    readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'), (record) =>
       readClientRecord(collected, source.adapter, null, (outside) =>
         readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside),
-      );
+      ),
+    );
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
@@ -886,13 +894,13 @@ function readClients(
           tally(collected, claude).refused += 1;
           continue;
         }
-        const record = readSource(collected, claude, request.claudeProjects, found.path);
-        if (record === null) continue;
-        const worktree = placeOf(transcriptFolder(record.bytes), claudeSession(folder, found.path));
-        if (worktree !== undefined)
-          readClientRecord(collected, claude, worktree, (outside) =>
-            readTelemetryRecord(claudeTranscriptSource, record, context, outside),
-          );
+        readSource(collected, claude, request.claudeProjects, found.path, (record) => {
+          const worktree = placeOf(transcriptFolder(record), claudeSession(folder, found.path));
+          if (worktree !== undefined)
+            readClientRecord(collected, claude, worktree, (outside) =>
+              readTelemetryRecord(claudeTranscriptSource, record, context, outside),
+            );
+        });
       }
     }
   }
@@ -908,18 +916,18 @@ function readClients(
         tally(collected, codex).refused += 1;
         continue;
       }
-      const record = readSource(collected, codex, folder, found.path);
-      if (record === null) continue;
       // A rollout of another folder belongs to another project and is not read. A helper works for
       // the change of the thread that started it, which stands before it in the folder.
-      const { folder: started, parent } = rolloutStart(record.bytes);
-      const session = fileSession('codex', basename(found.path));
-      const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
-      const called = session !== null && caller !== undefined && marked.has(caller);
-      if (called && !marked.has(session)) collected.helpers.set(session, caller);
-      const worktree = placeOf(started, called ? caller : session);
-      if (worktree !== undefined)
-        readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
+      readSource(collected, codex, folder, found.path, (record) => {
+        const { folder: started, parent } = rolloutStart(record);
+        const session = fileSession('codex', basename(found.path));
+        const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
+        const called = session !== null && caller !== undefined && marked.has(caller);
+        if (called && !marked.has(session)) collected.helpers.set(session, caller);
+        const worktree = placeOf(started, called ? caller : session);
+        if (worktree !== undefined)
+          readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
+      });
     }
   }
   // These events describe work inside a parent turn. Keep the existing session placements.
