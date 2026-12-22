@@ -24,6 +24,19 @@ test('one clean checkout supplies the exact update, without any pasted input', a
   );
 });
 
+test('a project with its own test command is set up, verified and merged', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'command');
+  const exit = await deliverProject(hostFor([row]), target);
+  const line = JSON.parse(world.world.lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(line.outcome, 'merged');
+  assert.match(line.green, /^[0-9a-f]{64}$/u);
+  assert.deepEqual(
+    service.advances().map((x) => [x.variables.base, x.variables.head]),
+    [[world.base, world.head]],
+  );
+});
+
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
   assert.equal(await run(['deliver', '--green', '0'.repeat(64)], world.host), EXIT.refused);

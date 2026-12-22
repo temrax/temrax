@@ -6,18 +6,37 @@ import type { TestContext } from 'node:test';
 import { stackRequestDigest } from '@temrax/schema/stack-protocol';
 import { stepIdentity } from '@temrax/schema/verify';
 import type { Execution } from '@temrax/supervisor/execution';
+import { run } from '../../src/cli.ts';
 import { project } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
-import { gitPath } from './world.ts';
+import { makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
+import { gitPath, makeHost } from './world.ts';
 import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+
+/** A project that is neither Node nor Python: a tool of its own writes reports to `target/`. */
+const COMMAND_PROJECT: Files = {
+  '.gitignore': '.temrax/\ntarget/\n',
+  'tool.mjs': TOOL,
+  'plan.json': JSON.stringify({ write: { 'target/results.xml': PASSED } }),
+};
+
+/** The configuration `temrax init` writes for a project whose test command the caller names. */
+async function setUp(t: TestContext, files: Files): Promise<string> {
+  const { root, host, lines } = makeHost(t);
+  const folder = makeRepository(root, files);
+  const command = ['--test-command', 'node tool.mjs plan.json', '--test-reports', 'target/*.xml'];
+  assert.equal(await run(['init', '--repository', folder, ...command], host), 0, lines.at(-1));
+  return readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+}
 
 export async function setup(
   t: TestContext,
-  mode: 'pass' | 'python' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
+  mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
 ) {
   const world = await gateWorld(t, {
+    ...(mode === 'command' ? { configText: await setUp(t, COMMAND_PROJECT) } : {}),
     config: {
       required: [],
       gateEffect: 'required',
@@ -37,37 +56,39 @@ export async function setup(
         }
       : {}),
     files:
-      mode === 'python'
-        ? {
-            '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
-            'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
-          }
-        : {
-            ...VERIFIED_PROJECT,
-            ...(mode === 'counted'
-              ? {
-                  '.gitignore': '.temrax/\nnode_modules/\n',
-                  'list.mjs':
-                    "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
-                  // Vitest writes its JSON results next to the JUnit report.
-                  'runner.mjs':
-                    "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
-                    "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
-                    "writeFileSync(json,'{}');\n" +
-                    "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
-                }
-              : {}),
-            'test/a.test.mjs':
-              "import test from 'node:test';\n" +
-              (mode === 'counted'
-                ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
-                  // Vitest rewrites an ignored cache like this one on every run.
-                  "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
-                : '') +
-              (mode === 'red'
-                ? "test('fails',()=>{throw Error('failed')});"
-                : "test('passes',()=>{});"),
-          },
+      mode === 'command'
+        ? COMMAND_PROJECT
+        : mode === 'python'
+          ? {
+              '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
+              'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
+            }
+          : {
+              ...VERIFIED_PROJECT,
+              ...(mode === 'counted'
+                ? {
+                    '.gitignore': '.temrax/\nnode_modules/\n',
+                    'list.mjs':
+                      "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                    // Vitest writes its JSON results next to the JUnit report.
+                    'runner.mjs':
+                      "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
+                      "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
+                      "writeFileSync(json,'{}');\n" +
+                      "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
+                  }
+                : {}),
+              'test/a.test.mjs':
+                "import test from 'node:test';\n" +
+                (mode === 'counted'
+                  ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
+                    // Vitest rewrites an ignored cache like this one on every run.
+                    "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
+                  : '') +
+                (mode === 'red'
+                  ? "test('fails',()=>{throw Error('failed')});"
+                  : "test('passes',()=>{});"),
+            },
   });
   const { work, head, base } = world;
   git(work, ['branch', '-m', 'feature/first']);

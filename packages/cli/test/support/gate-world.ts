@@ -70,6 +70,8 @@ export const DELIVERY: Readonly<Record<string, string>> = {
 export interface GateWorldOptions {
   /** The base configuration; the gate is `required` unless it says otherwise. */
   readonly config?: ConfigOptions;
+  /** The exact text of the base configuration, in place of `config`. */
+  readonly configText?: string;
   readonly delivery?: Readonly<Record<string, string>>;
   /** Further files of the base, such as a project a verify run can test. */
   readonly files?: Readonly<Record<string, string>>;
@@ -180,7 +182,8 @@ export async function gateWorld(
   writeFiles(work, {
     ...BASE_FILES,
     ...options.files,
-    'temrax.config.json': projectText({ gateEffect: 'required', ...options.config }),
+    'temrax.config.json':
+      options.configText ?? projectText({ gateEffect: 'required', ...options.config }),
   });
   const base = commit('Invented base');
   writeFiles(work, options.delivery ?? DELIVERY);

@@ -19,11 +19,12 @@ import {
 import { ConfigRefusal, type EffectiveConfig } from '@temrax/core/config';
 import type { Check, CheckStatus } from './doctor.ts';
 import { roleListCheck } from './doctor-review.ts';
+import { commandsOf, settingsProblem } from './commands/settings.ts';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+import { isInstalledStack, supervisedStackTransport, type InstalledStack } from './stacks.ts';
 import { stepEnvironment } from './verify-plan.ts';
 
 export const VERIFY_DOCTOR_OPTIONS = {
@@ -121,6 +122,8 @@ export async function configurationCheck(request: VerifyDoctorRequest): Promise<
     // Only the `node` adapter has build and static parts; required kinds of another are refused.
     if (settings.stack.adapter !== 'node' && (settings.stack.checks ?? []).length > 0)
       return unusable('checks_unsupported');
+    const commands = settingsProblem(settings.stack);
+    if (commands) return unusable(commands.stop);
     return {
       check: check(id, 'passed', null, detail),
       configuration,
@@ -174,7 +177,7 @@ export async function verifyChecks(
   else if (environment === null) checks.push(...notRun('environment_ambiguous'));
   else {
     const settings = configuration.settings;
-    const adapterName = settings.stack.adapter as 'node' | 'python';
+    const adapterName = settings.stack.adapter as InstalledStack;
     let tree: string;
     let paths: string[];
     try {
@@ -194,6 +197,7 @@ export async function verifyChecks(
             node: host.node,
             adapter: adapterName,
             checks: [...(settings.stack.checks ?? [])],
+            commands: commandsOf(settings.stack),
             cwd: request.candidate.repository,
             environment,
           }).exchange(text),
