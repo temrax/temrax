@@ -34,6 +34,10 @@
         "profiles": ["anthropic-qa"]
       },
       {
+        "role": "image",
+        "profiles": ["openai-image"]
+      },
+      {
         "role": "work-codex",
         "profiles": ["openai-work"]
       },
@@ -62,6 +66,14 @@
       "family": "gpt",
       "model": "gpt-6.1-sol",
       "effort": "xhigh",
+      "credentialName": "TEMRAX_OPENAI_API_KEY"
+    },
+    {
+      "id": "openai-image",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-terra",
+      "effort": "max",
       "credentialName": "TEMRAX_OPENAI_API_KEY"
     },
     {
@@ -293,6 +305,10 @@
       },
       {
         "role": "qa-engineer",
+        "policy": "any"
+      },
+      {
+        "role": "image",
         "policy": "any"
       }
     ],
