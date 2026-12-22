@@ -63,21 +63,47 @@ test('a red command beside a green one is red, wherever the change lies', async 
   const commands = ['api', 'web'].map((name) =>
     command({ name, cwd: name, args: ['../tool.mjs', 'plan.json', '{reports}'] }),
   );
-  const files = (web: string): Files => ({
-    'api/plan.json': JSON.stringify({ write: { 'target/a.xml': PASSED } }),
+  const files = (api: string, web: string): Files => ({
+    'api/plan.json': JSON.stringify({ write: { 'target/a.xml': api } }),
     'web/plan.json': JSON.stringify({ write: { 'target/a.xml': web } }),
   });
   const change = { 'api/value.txt': 'changed\n' };
-  const [red, green] = await Promise.all(
-    [FAILED, PASSED].map((web) =>
-      commandWorld(t, files(web), configuration(commands), change).verify(),
+  const [api, web, green] = await Promise.all(
+    [files(FAILED, PASSED), files(PASSED, FAILED), files(PASSED, PASSED)].map((own) =>
+      commandWorld(t, own, configuration(commands), change).verify(),
     ),
   );
-  assert.equal(red!.line.reason, 'red_evidence');
-  // The first red command ends the run, so the green one may not have started.
-  const answers = new Map(red!.line.commands.map((entry: any) => [entry.name, entry.failed]));
-  assert.deepEqual(answers.get('web'), ['keeps']);
+  for (const [name, { line }] of [
+    ['api', api!],
+    ['web', web!],
+  ] as const) {
+    assert.equal(line.reason, 'red_evidence');
+    assert.equal(line.green, null);
+    // The first red command ends the run, so the green one may not have started.
+    const answers = new Map(line.commands.map((entry: any) => [entry.name, entry.failed]));
+    assert.deepEqual(answers.get(name), ['keeps']);
+  }
   assert.equal(green!.line.outcome, 'passed', JSON.stringify(green!.line));
+});
+
+test('a module without a report is named with the way to take it out', async (t) => {
+  const marks = '{module}/src/*.java';
+  const run = (modules: string[]) =>
+    commandWorld(
+      t,
+      {
+        ...plan({ write: { 'services/a/target/TEST-a.xml': PASSED } }),
+        'services/a/src/A.java': '',
+        'services/legacy/src/B.java': '',
+      },
+      configuration([command({ reports: [{ files: '{module}/target/TEST-*.xml', modules }] })]),
+    ).verify();
+  const [missing, without] = await Promise.all([run([marks]), run([marks, '!services/legacy'])]);
+  assert.equal(missing!.line.reason, 'no_results', JSON.stringify(missing!.line));
+  assert.equal(missing!.line.green, null);
+  const [problem] = missing!.line.commands[0].problems;
+  assert.match(problem, /"services\/legacy" has no report.*add "!services\/legacy"/u);
+  assert.equal(without!.exit, EXIT.passed, JSON.stringify(without!.line));
 });
 
 test('the base decides the command and the variables that judge a change', async (t) => {
@@ -128,17 +154,23 @@ const wrapped = configuration([
 ]);
 
 test('a wrapper script changes only in a pull request of its own', async (t) => {
-  const files = { ...GREEN, ...MVNW };
+  const files = { ...GREEN, ...MVNW, '.mvn/wrapper/maven-wrapper.properties': 'a=b\n' };
+  const { 'plan.json': _, ...scripts } = files;
   const changed = Object.fromEntries(
-    Object.entries(MVNW).map(([name, text]) => [name, text.replace(/\r?\n$/u, ' $&')]),
+    Object.entries(scripts).map(([name, text]) => [name, text.replace(/\r?\n$/u, ' $&')]),
   );
-  const alone = commandWorld(t, files, wrapped, { ...changed, 'src/value.txt': 'changed\n' });
-  const mixed = await alone.verify();
-  assert.equal(mixed.exit, EXIT.domainBlocked);
-  assert.equal(mixed.line.reason, 'wrapper_changed');
-  assert.deepEqual(mixed.line.detail.wrapper, ['mvnw', 'mvnw.cmd']);
-  assert.match(mixed.line.detail.hint, /other changes first/u);
-  assert.equal(existsSync(join(alone.repository, 'target')), false);
+  // Each file of the wrapper alone is enough to hold a mixed change back.
+  await Promise.all(
+    Object.entries(changed).map(async ([name, text]) => {
+      const world = commandWorld(t, files, wrapped, { [name]: text, 'src/value.txt': 'changed\n' });
+      const mixed = await world.verify();
+      assert.equal(mixed.exit, EXIT.domainBlocked);
+      assert.equal(mixed.line.reason, 'wrapper_changed');
+      assert.deepEqual(mixed.line.detail.wrapper, [name]);
+      assert.match(mixed.line.detail.hint, /other changes first/u);
+      assert.equal(existsSync(join(world.repository, 'target')), false);
+    }),
+  );
 
   const only = commandWorld(t, { ...files, 'src/value.txt': 'changed\n' }, wrapped, changed);
   const { exit, line } = await only.verify();
@@ -223,10 +255,11 @@ test(
         }),
       ]);
     const files = { ...GREEN, ...MVNW };
-    const [unsafe, safe] = await Promise.all(
-      ['a%PATH%', 'a b (c)\\'].map((last) => commandWorld(t, files, config(last)).verify()),
+    const [unsafe, ending, safe] = await Promise.all(
+      ['a%PATH%', 'a\\', 'a b (c)'].map((last) => commandWorld(t, files, config(last)).verify()),
     );
     assert.equal(unsafe!.line.reason, 'argument_unsafe');
+    assert.equal(ending!.line.reason, 'argument_unsafe');
     assert.equal(safe!.exit, EXIT.passed, JSON.stringify(safe!.line));
   },
 );
@@ -244,6 +277,7 @@ test('a process that outlives its command is named while the step waits for it',
     const text = Buffer.from(bytes).toString();
     if (stream !== 'stderr' || !text.includes('has ended')) return;
     shown.push(text);
+    assert.equal(world.lines.length, 0, 'the result came before the process had ended');
     // Only the process this test started; the step ends with it.
     process.kill(left());
   };

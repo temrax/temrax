@@ -109,12 +109,19 @@ names what the user has to know, at most 20 entries of each kind:
 - `problems`: a report that is missing or unreadable, with the folder and the way out
 - `stillRunning`: the processes that were alive ten seconds after the command had ended
 
+The output of a command is not kept. To see a compiler error, run the command in the checkout.
+
+A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
+first step of a run may have changed files in the checkout. When a later command writes there too,
+such as a second `target/`, the repeated delivery runs all commands again.
+
 A step ends only when every process it started has ended. A compiler or build daemon therefore holds
 it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
 number of such a process in the terminal while it waits.
 
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
-in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle.
+in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
+does this. `node --test`, Vitest and pytest take no result from a cache.
 
 ## Reports
 
@@ -137,7 +144,8 @@ stands for any folder below `cwd` and for `cwd` itself.
   `report_tracked`.
 - Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind
   a link counts as missing.
-- The search leaves out `.git` and `node_modules`. A report of more than 64 MiB is unreadable.
+- No pattern reaches into `.git` or `node_modules`. Names are compared exactly, also on Windows. A
+  report of more than 64 MiB is unreadable.
 - Git must ignore the places in the checkout, as it does with `target/` or `build/`. A new file
   that Git does not ignore ends the run as `tree_changed`.
 
@@ -176,16 +184,16 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 ## Refusals before anything runs
 
-| Reason                 | Cause                                                                      |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `commands_unsupported` | the adapter `command` has no commands, or another adapter has some         |
-| `format_unknown`       | no installed reader has the name in `format`                               |
-| `tool_missing`         | the tool is not on `PATH` outside the checkout, or the wrapper is missing  |
-| `tool_not_executable`  | the wrapper has no executable bit                                          |
-| `argument_unsafe`      | an argument for a Windows script holds a character the interpreter changes |
-| `folder_missing`       | the change has no tracked file below `cwd`                                 |
-| `report_tracked`       | a tracked file lies where a report is expected                             |
-| `wrapper_changed`      | a wrapper file changed together with another file                          |
+| Reason                 | Cause                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `commands_unsupported` | the adapter `command` has no commands, or another adapter has some                                |
+| `format_unknown`       | no installed reader has the name in `format`                                                      |
+| `tool_missing`         | the tool is not on `PATH` outside the checkout, or the wrapper is missing                         |
+| `tool_not_executable`  | the wrapper has no executable bit                                                                 |
+| `argument_unsafe`      | an argument for a Windows script holds a character the interpreter changes or ends in a backslash |
+| `folder_missing`       | the change has no tracked file below `cwd`                                                        |
+| `report_tracked`       | a tracked file lies where a report is expected                                                    |
+| `wrapper_changed`      | a wrapper file changed together with another file                                                 |
 
 A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
 

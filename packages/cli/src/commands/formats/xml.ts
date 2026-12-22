@@ -10,10 +10,24 @@ export interface XmlElement {
 }
 
 const maximumDepth = 256;
-const startTag = /<([^\s<>/=!?'"&]+)/uy;
-const attributePart = /\s+([^\s<>/=!?'"&]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/uy;
-const tagEnd = /\s*(\/?)>/uy;
-const endTag = /<\/([^\s<>/=!?'"&]+)\s*>/uy;
+const space = '[ \\t\\r\\n]';
+const name = '[\\p{L}_:][\\p{L}\\p{M}\\p{N}_:.\\u00b7\\-]*';
+const startTag = new RegExp(`<(${name})`, 'uy');
+const attributePart = new RegExp(
+  `${space}+(${name})${space}*=${space}*(?:"([^"<]*)"|'([^'<]*)')`,
+  'uy',
+);
+const tagEnd = new RegExp(`${space}*(/?)>`, 'uy');
+const endTag = new RegExp(`</(${name})${space}*>`, 'uy');
+const instruction = new RegExp(`<\\?(?![Xx][Mm][Ll][ \\t\\r\\n?])${name}(?=${space}|\\?>)`, 'uy');
+const declaration = new RegExp(
+  `<\\?xml${space}+version${space}*=${space}*(["'])1\\.[0-9]+\\1` +
+    `(?:${space}+encoding${space}*=${space}*(["'])([A-Za-z][\\w.\\-]*)\\2)?` +
+    `(?:${space}+standalone${space}*=${space}*(["'])(?:yes|no)\\4)?${space}*\\?>`,
+  'uy',
+);
+// What XML 1.0 allows in no place, not even as a reference.
+const noCharacter = /[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/u;
 const predefined: Readonly<Record<string, string>> = {
   lt: '<',
   gt: '>',
@@ -34,17 +48,22 @@ function decode(bytes: Uint8Array): string {
   } catch {
     return refuse('not UTF-8');
   }
-  const encoding = /^<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']/u.exec(text)?.[1];
-  if (
-    encoding !== undefined &&
-    !/^utf-?8$/iu.test(encoding) &&
-    // Another encoding reads the same only while every byte is ASCII.
-    bytes.some((byte) => byte > 0x7f)
-  )
-    refuse('not UTF-8');
+  if (noCharacter.test(text)) refuse('not well formed');
   return text;
 }
 
+/** The length of the XML declaration, 0 without one. */
+function declared(text: string, bytes: Uint8Array): number {
+  if (!/^<\?xml[ \t\r\n?]/u.test(text)) return 0;
+  declaration.lastIndex = 0;
+  const encoding = (declaration.exec(text) ?? refuse('not well formed'))[3];
+  // Another encoding reads the same only while every byte is ASCII.
+  if (encoding !== undefined && !/^utf-?8$/iu.test(encoding) && bytes.some((byte) => byte > 0x7f))
+    refuse('not UTF-8');
+  return declaration.lastIndex;
+}
+
+/** Text or an attribute value with its references resolved. */
 function value(raw: string): string {
   if (!raw.includes('&')) return raw;
   return raw.replace(/&([^;&]*);?/gu, (match, name: string) => {
@@ -53,7 +72,8 @@ function value(raw: string): string {
     const numeric = /^#(?:x([0-9A-Fa-f]{1,6})|([0-9]{1,7}))$/u.exec(name);
     const point = numeric ? parseInt(numeric[1] ?? numeric[2]!, numeric[1] ? 16 : 10) : -1;
     if (point < 0 || point > 0x10ffff) refuse('not well formed');
-    return String.fromCodePoint(point);
+    const character = String.fromCodePoint(point);
+    return noCharacter.test(character) ? refuse('not well formed') : character;
   });
 }
 
@@ -68,7 +88,7 @@ export function readXml(bytes: Uint8Array): XmlElement {
   };
   const open: Open[] = [];
   let root: XmlElement | null = null;
-  let at = 0;
+  let at = declared(text, bytes);
   const match = (pattern: RegExp) => {
     pattern.lastIndex = at;
     const found = pattern.exec(text);
@@ -82,13 +102,20 @@ export function readXml(bytes: Uint8Array): XmlElement {
   };
   while (at < text.length) {
     const next = text.indexOf('<', at);
-    if (open.length === 0 && text.slice(at, next < 0 ? undefined : next).trim() !== '')
+    const between = text.slice(at, next < 0 ? undefined : next);
+    if (open.length === 0 ? /[^ \t\r\n]/u.test(between) : between.includes(']]>'))
       refuse('not well formed');
+    value(between);
     if (next < 0) break;
     at = next;
-    if (text.startsWith('<!--', at)) skipPast('-->', at + 4);
-    else if (text.startsWith('<?', at)) skipPast('?>', at + 2);
-    else if (text.startsWith('<![CDATA[', at)) {
+    if (text.startsWith('<!--', at)) {
+      skipPast('--', at + 4);
+      if (text[at] !== '>') refuse('not well formed');
+      at += 1;
+    } else if (text.startsWith('<?', at)) {
+      if (!match(instruction)) refuse('not well formed');
+      skipPast('?>', at);
+    } else if (text.startsWith('<![CDATA[', at)) {
       if (open.length === 0) refuse('not well formed');
       skipPast(']]>', at + 9);
     } else if (text.startsWith('</', at)) {

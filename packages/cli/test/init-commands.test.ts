@@ -2,15 +2,17 @@
 // presets and the options write, what is refused before a file is written, and that a project with
 // only Node or only Python keeps its configuration byte for byte.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { recognizedCommands } from '../src/commands/setup.ts';
 import { EXIT } from '../src/outcome.ts';
+import type { Preset, PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
-import { commitAll, writeFiles, type Files } from './support/test-command.ts';
+import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
@@ -82,6 +84,56 @@ test('a repository with Node and Python tests gets a command for each', async (t
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
   }
+});
+
+test('the configuration for Node and Python can be planned', async (t) => {
+  const files = { ...NODE, ...PYTHON };
+  const set = project(t, files);
+  assert.equal((await set.init()).exit, EXIT.passed);
+  const world = commandWorld(t, files, JSON.parse(set.read()));
+  // Planning needs the program and does not start it.
+  const tools = join(world.root, 'tools');
+  mkdirSync(tools);
+  for (const name of ['python', 'python.cmd'])
+    writeFileSync(join(tools, name), '', { mode: 0o755 });
+  const PATH = [tools, process.env['PATH']].join(delimiter);
+  const { exit, line } = await world.verify({ PATH }, {}, 'plan');
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(line['outcome'], 'planned');
+});
+
+test('setup places the commands of each preset and joins their variables', () => {
+  const preset = (title: string, answer: PresetAnswer): Preset => ({
+    ...{ title, markers: [] },
+    commands: () => answer,
+  });
+  const toy = (name: string, environment: string[]) =>
+    preset(name, {
+      environment,
+      commands: [
+        {
+          ...{ name, tool: './run', wrapper: ['run', 'lib/'], args: [], format: 'junit-xml' },
+          reports: [{ files: 'out/*.xml' }],
+        },
+      ],
+    });
+  const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
+  const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
+  const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
+  assert.deepEqual(
+    setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),
+    [
+      ['first', 'services/a', ['services/a/run', 'services/a/lib/']],
+      ['second', undefined, ['run', 'lib/']],
+    ],
+  );
+  // A preset that cannot answer says why, and nothing is set up for the others either.
+  const declined = { folder: 'b', preset: preset('Third', 'Name its test command.') };
+  assert.throws(() => recognizedCommands('.', [], null, [own, declined]), {
+    code: 'stack_unsupported',
+    message: 'Found Third in "b". Name its test command.',
+  });
 });
 
 test('the caller names commands, folders, reports and variables', async (t) => {

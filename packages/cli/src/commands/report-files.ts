@@ -1,6 +1,7 @@
 // Finds report files on disk by their patterns. Only real folders are entered: a symbolic link or
 // a junction is neither followed, deleted nor read, so nothing outside the starting folder is ever
-// touched. `.git` and `node_modules` are not searched.
+// touched. No pattern reaches into `.git` or `node_modules`. A name matches only as the folder lists
+// it, so another case or a short Windows name does not lead there either.
 import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -22,24 +23,18 @@ export function findFiles(folder: string, pattern: string): string[] {
     if (seen.has(key)) return;
     seen.add(key);
     const segment = segments[at]!;
-    const here = join(folder, path);
-    const step = (name: string) => {
+    const last = at === segments.length - 1;
+    const anyFolder = segment === '**';
+    const parts = segment.split('*').map((part) => part.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&'));
+    const expression = new RegExp(`^${parts.join('.*')}$`, 'su');
+    if (anyFolder) enter(path, at + 1);
+    for (const name of readdirSync(join(folder, path))) {
+      if (skipped.has(name.toLowerCase()) || !(anyFolder || expression.test(name))) continue;
       const next = path === '' ? name : `${path}/${name}`;
-      const kind = kindOf(join(here, name));
-      if (kind === 'folder' && at < segments.length - 1) enter(next, at + 1);
-      if (kind === 'file' && at === segments.length - 1) found.add(next);
-    };
-    if (segment === '**') {
-      enter(path, at + 1);
-      for (const name of readdirSync(here)) {
-        const next = path === '' ? name : `${path}/${name}`;
-        if (!skipped.has(name) && kindOf(join(here, name)) === 'folder') enter(next, at);
-      }
-    } else if (segment.includes('*')) {
-      const parts = segment.split('*').map((part) => part.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&'));
-      const expression = new RegExp(`^${parts.join('.*')}$`, 'su');
-      for (const name of readdirSync(here)) if (expression.test(name)) step(name);
-    } else step(segment);
+      const kind = kindOf(join(folder, next));
+      if (kind === 'folder' && (anyFolder || !last)) enter(next, anyFolder ? at : at + 1);
+      if (kind === 'file' && last && !anyFolder) found.add(next);
+    }
   };
   if (kindOf(folder) === 'folder') enter('', 0);
   return [...found].sort();

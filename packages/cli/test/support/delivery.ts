@@ -15,18 +15,29 @@ import { makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
 import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
 
-/** A project that is neither Node nor Python: a tool of its own writes reports to `target/`. */
+/**
+ * A project that is neither Node nor Python: a tool of its own writes a report for each of two
+ * commands. Every start of a command leaves a line in a file outside the checkout.
+ */
 const COMMAND_PROJECT: Files = {
-  '.gitignore': '.temrax/\ntarget/\n',
+  '.gitignore': '.temrax/\n',
   'tool.mjs': TOOL,
-  'plan.json': JSON.stringify({ write: { 'target/results.xml': PASSED } }),
+  ...Object.fromEntries(
+    ['unit', 'slow'].map((name) => [
+      `${name}.json`,
+      JSON.stringify({ write: { [`{reports}/${name}.xml`]: PASSED }, witness: '../starts' }),
+    ]),
+  ),
 };
 
 /** The configuration `temrax init` writes for a project whose test command the caller names. */
 async function setUp(t: TestContext, files: Files): Promise<string> {
   const { root, host, lines } = makeHost(t);
   const folder = makeRepository(root, files);
-  const command = ['--test-command', 'node tool.mjs plan.json', '--test-reports', 'target/*.xml'];
+  const command = ['unit', 'slow'].flatMap((name) => [
+    ...['--test-command', `node tool.mjs ${name}.json {reports}`],
+    ...['--test-reports', `{reports}/${name}.xml`],
+  ]);
   assert.equal(await run(['init', '--repository', folder, ...command], host), 0, lines.at(-1));
   return readFileSync(join(folder, 'temrax.config.json'), 'utf8');
 }

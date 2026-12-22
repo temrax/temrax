@@ -29,6 +29,8 @@ export interface RunnableCommand {
   readonly cwd: string;
   /** The file to start: absolute, or relative to `cwd` for a wrapper script. */
   readonly start: string;
+  /** The real file behind `start` when the run was planned; `null` for a wrapper script. */
+  readonly file: string | null;
   readonly args: readonly string[];
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
@@ -36,8 +38,11 @@ export interface RunnableCommand {
 
 const REPORT_FLAG = '--report=';
 const MAXIMUM_REPORT = 64 * 1024 * 1024;
-/** What the Windows command interpreter would change in an argument of a script. */
-export const UNSAFE_FOR_SCRIPTS = /["%!^&|<>\r\n]/u;
+/**
+ * What the Windows command interpreter would change in an argument of a script. A backslash at the
+ * end is among it: the script itself and a program it starts read it before a quote in two ways.
+ */
+export const UNSAFE_FOR_SCRIPTS = /["%!^&|<>\r\n]|\\$/u;
 
 export const isWindowsScript = (file: string) => /\.(?:cmd|bat)$/iu.test(file);
 
@@ -47,7 +52,7 @@ function invocation(file: string, args: readonly string[]) {
     return { file, args: [...args], verbatim: false };
   if (file.includes('%') || args.some((arg) => UNSAFE_FOR_SCRIPTS.test(arg)))
     throw new Error('an argument holds a character the command interpreter changes');
-  const quoted = [file, ...args].map((arg) => `"${arg.replace(/\\+$/u, '$&$&')}"`).join(' ');
+  const quoted = [file, ...args].map((arg) => `"${arg}"`).join(' ');
   return {
     file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'cmd.exe'),
     args: ['/d', '/s', '/c', `"${quoted}"`],
@@ -144,6 +149,8 @@ export async function runCommand(
   const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
+    if (command.file !== null && realpathSync.native(command.start) !== command.file)
+      return refuse(`"${command.start}" leads to another program than when the run was planned.`);
     ran = await start(command, folder, fresh, output);
   } catch (error) {
     return refuse(`${(error as Error).message}.`);

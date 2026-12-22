@@ -11,7 +11,7 @@ import type { StackRequest } from '@temrax/schema/stack-protocol';
 import { run } from '../../src/cli.ts';
 import { commandStack } from '../../src/commands/adapter.ts';
 import { indexPath } from '../../src/commands/judge.ts';
-import { runCommand } from '../../src/commands/run-command.ts';
+import { runCommand, type RunnableCommand } from '../../src/commands/run-command.ts';
 import type { Host } from '../../src/host.ts';
 import { git } from './gate-world.ts';
 import { adapter } from './queue-world.ts';
@@ -27,6 +27,8 @@ export interface ToolPlan {
   /** Files it writes, relative to its folder or below `{reports}/`. */
   readonly write?: Readonly<Record<string, string>>;
   readonly print?: string;
+  /** A file that gets the further arguments as they arrived. */
+  readonly args?: string;
   readonly exit?: number;
   /** A file outside the checkout that gets one line per run. */
   readonly witness?: string;
@@ -44,6 +46,7 @@ for (const [name, text] of Object.entries(plan.write ?? {})) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 }
+if (plan.args) writeFileSync(plan.args, JSON.stringify(process.argv.slice(3)));
 if (plan.print) process.stdout.write(plan.print);
 if (plan.witness)
   appendFileSync(plan.witness, JSON.stringify([file, process.env.JAVA_HOME ?? null]) + '\\n');
@@ -103,23 +106,26 @@ export function makeRepository(root: string, files: Files): string {
   return repository;
 }
 
+/** What the runner starts and the file the plan found behind it. */
+type Program = Pick<RunnableCommand, 'start' | 'file'>;
+
 /** Runs the command runner on a project and asks the adapter what its reports prove. */
 export async function runOnce(
   t: TestContext,
   own: TestCommandConfig,
   files: Files,
-  before: (repository: string, root: string) => void = () => undefined,
+  before: (repository: string, root: string) => Program | void = () => undefined,
 ) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-command-')));
   t.after(() => removeAll(root));
   const repository = makeRepository(root, files);
-  before(repository, root);
+  const program = before(repository, root) ?? { start: process.execPath, file: null };
   const reports = join(root, 'private');
   const index = join(reports, ...indexPath(own.name).split('/'));
   mkdirSync(dirname(index), { recursive: true });
   const { name, cwd = '.', args = [] } = own;
   const exit = await runCommand(
-    { name, cwd, args, start: process.execPath, reports: own.reports, git: gitPath() },
+    { name, cwd, args, ...program, reports: own.reports, git: gitPath() },
     index,
     repository,
   );
@@ -162,9 +168,13 @@ export function commandWorld(t: TestContext, files: Files, config: unknown, chan
     repository,
     base,
     head,
-    async verify(environment: Readonly<Record<string, string>> = {}, own: Partial<Host> = {}) {
+    async verify(
+      environment: Readonly<Record<string, string>> = {},
+      own: Partial<Host> = {},
+      operation: 'run' | 'plan' = 'run',
+    ) {
       const exit = await run(
-        ['verify', 'run', '--repository', repository, '--base', base, '--git', gitPath()],
+        ['verify', operation, '--repository', repository, '--base', base, '--git', gitPath()],
         { ...host, ...own, environment: { ...host.environment, ...environment } },
       );
       return { exit, line: JSON.parse(world.lines.at(-1)!) as Record<string, any> };

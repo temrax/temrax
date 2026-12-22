@@ -176,9 +176,10 @@ export function recognizedCommands(
   root: string,
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
+  projects: readonly FoundProject[] = findProjects(paths),
 ): { readonly setup: CommandSetup | null; readonly notCovered: readonly NotCovered[] } {
   const own = { node: 'JavaScript', python: 'Python' };
-  const found = findProjects(paths).map((project) => ({
+  const found = projects.map((project) => ({
     project,
     answer: project.preset.commands({
       paths: below(project.folder, paths),

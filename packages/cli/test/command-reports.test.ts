@@ -2,7 +2,7 @@
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
@@ -184,6 +184,82 @@ test(
   },
 );
 
+test('no pattern reaches into the data of Git or into installed packages', async (t) => {
+  const branches = (repository: string) => git(repository, ['branch', '--format=%(refname:short)']);
+  for (const files of [
+    '*/refs/heads/*.xml',
+    '.git/refs/heads/*.xml',
+    '.GIT/refs/heads/*.xml',
+    'GIT~1/refs/heads/*.xml',
+    '{module}/refs/heads/*.xml',
+    '**/heads/*.xml',
+    'node_modules/refs/heads/*.xml',
+  ]) {
+    const own = command({ reports: [{ files }] });
+    const old = (repository: string) => {
+      git(repository, ['branch', 'old.xml']);
+      mkdirSync(join(repository, 'node_modules/refs/heads'), { recursive: true });
+      writeFileSync(join(repository, 'node_modules/refs/heads/old.xml'), PASSED);
+    };
+    const { repository, evidence } = await runOnce(t, own, plan({}), old);
+    assert.equal(evidence, 'tool_failed', files);
+    assert.equal(branches(repository), 'main\nold.xml', files);
+    assert.ok(existsSync(join(repository, 'node_modules/refs/heads/old.xml')), files);
+  }
+  // The same pattern finds a report in an ordinary folder.
+  const own = command({ reports: [{ files: '*/refs/heads/*.xml' }] });
+  const next = plan({ write: { 'target/refs/heads/new.xml': PASSED } });
+  assert.deepEqual((await runOnce(t, own, next)).evidence, ONE);
+});
+
+const WINDOWS = process.platform === 'win32';
+/** A script that starts the invented tool with its own arguments. */
+function writeScript(folder: string): string {
+  mkdirSync(folder, { recursive: true });
+  const script = join(folder, WINDOWS ? 'build.cmd' : 'build');
+  const text = WINDOWS
+    ? `@"${process.execPath}" tool.mjs %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" tool.mjs "$@"\n`;
+  writeFileSync(script, text, { mode: 0o755 });
+  return script;
+}
+
+test('a tool behind a link runs only while the link leads to the planned file', async (t) => {
+  const own = command({ args: ['plan.json'] });
+  const green = plan({ write: { 'target/a.xml': PASSED } });
+  for (const [now, expected] of [
+    ['one', ONE],
+    // The other file has the same content, so only its place tells them apart.
+    ['two', 'tool_failed'],
+  ] as const) {
+    const { evidence } = await runOnce(t, own, green, (_, root) => {
+      const file = writeScript(join(root, 'one'));
+      const start = join(root, 'current', basename(writeScript(join(root, 'two'))));
+      symlinkSync(join(root, now), join(root, 'current'), 'junction');
+      return { start, file };
+    });
+    assert.deepEqual(evidence, expected, now);
+  }
+});
+
+test('a script receives every argument as it is written', async (t) => {
+  const given = ['a b', '(c)', '', "it's", 'x\\y', 'k=v,w;z', '-Dkey=a b', 'ü'];
+  const run = (args: string[]) =>
+    runOnce(
+      t,
+      command({ args: ['plan.json', ...args], reports: [{ files: 'target/a.xml' }] }),
+      plan({ write: { 'target/a.xml': PASSED }, args: 'target/args.json' }),
+      (_, root) => {
+        const file = writeScript(join(root, 'tools'));
+        return { start: file, file };
+      },
+    );
+  const { repository, evidence } = await run(given);
+  assert.deepEqual(evidence, ONE);
+  assert.deepEqual(JSON.parse(readFileSync(join(repository, 'target/args.json'), 'utf8')), given);
+  if (WINDOWS) assert.equal((await run(['a\\'])).evidence, 'tool_failed');
+});
+
 test('a report that Git tracks is kept and stops the command', async (t) => {
   const reports = [{ files: 'reports/*.xml' }];
   const files = { 'reports/old.xml': PASSED, ...plan({ write: { 'reports/new.xml': PASSED } }) };
@@ -211,6 +287,7 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
     [`\ufeff${suite(one)}`, 'p'],
     [suite(`<properties><property name="a" value="&lt;"/></properties>${one}`), 'p'],
     [suite(`<testcase/><testcase name="a"/><testcase name="a"/>`), 'ppp'],
+    [suite(`${one}<testcase name="a"><failure/></testcase>`), 'pf'],
     [suite(`<testcase name="a"><system-out><![CDATA[<failure/>]]></system-out></testcase>`), 'p'],
     // Results.
     [suite('<testcase name="a"><failure/></testcase>'), 'f'],
@@ -242,6 +319,29 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
     [suite(one) + suite(one).split('\n')[1], 'refused'],
     [suite('<testcase name="a">'), 'refused'],
     [suite('<testcase name="&unknown;"/>'), 'refused'],
+    // Text and markup XML does not allow, each beside its valid form.
+    ...(
+      [
+        ['a &lt; b &#x41; &#10;', '&undefined;'],
+        ['&amp;', '&'],
+        ['a ] ]&gt;', 'a ]]>'],
+        ['&#9;', '&#27;'],
+        ['\t\r\n', '\u001b[31m'],
+        ['<![CDATA[ & < ]] > ]]>', '<![CDATA[ \u0000 ]]>'],
+        ['<!-- a - b -->', '<!-- a -- b -->'],
+        ['<?tool a?>', '<?xml version="1.0"?>'],
+        ['<a:b-1 c="d"/>', '<1a/>'],
+        ['<a b="c"\n/>', '<a b="c"\u00a0/>'],
+      ] as const
+    ).flatMap(([valid, refused]): [string, string][] => [
+      [suite(`<testcase name="a"><system-out>${valid}</system-out></testcase>`), 'p'],
+      [suite(`<testcase name="a"><system-out>${refused}</system-out></testcase>`), 'refused'],
+    ]),
+    [` ${suite(one)}`, 'refused'],
+    [`${suite(one)}\u00a0`, 'refused'],
+    [suite(one).replace('version="1.0" ', ''), 'refused'],
+    [suite(one).replace('UTF-8', 'ISO-8859-1'), 'p'],
+    [suite('<testcase name="ü"/>').replace('UTF-8', 'ISO-8859-1'), 'refused'],
   ];
   for (const [text, expected] of rows) {
     const order = expected === 'ps' ? ['ps', 'sp'] : [expected];
