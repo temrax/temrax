@@ -252,7 +252,7 @@ test('real Jest reports yield green, red and blocked verdicts through the comman
 test('jest-json refuses all 16 malformed/forged rows and keeps every failure signal red', () => {
   const reader = reportReader('jest-json')!;
 
-  // Nearest permitted case: unmutated two-suite baseline passes cleanly.
+  // Nearest permitted case: unmutated two-suite baseline and a mixed passed+skipped-suite report pass cleanly.
   const baseJudged = judgeBytes(baselineJest());
   assert.deepEqual(
     {
@@ -263,6 +263,55 @@ test('jest-json refuses all 16 malformed/forged rows and keeps every failure sig
       problems: baseJudged.problems,
     },
     { passed: 2, skipped: 2, failed: [], flaky: [], problems: [] },
+  );
+  const mixedSuiteJudged = judgeBytes(
+    baselineJest({
+      numPassedTestSuites: 1,
+      numPendingTestSuites: 1,
+      numTotalTests: 2,
+      numPassedTests: 1,
+      numPendingTests: 1,
+      numTodoTests: 0,
+      testResults: [
+        {
+          name: 'src/sum.test.ts',
+          status: 'passed',
+          assertionResults: [
+            {
+              ancestorTitles: ['sum'],
+              title: 'adds numbers',
+              status: 'passed',
+              invocations: 1,
+              retryReasons: [],
+              failureMessages: [],
+            },
+          ],
+        },
+        {
+          name: 'src/skip.test.ts',
+          status: 'skipped',
+          assertionResults: [
+            {
+              ancestorTitles: ['skip'],
+              title: 'skipped suite case',
+              status: 'pending',
+              invocations: 0,
+              retryReasons: [],
+              failureMessages: [],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    {
+      passed: mixedSuiteJudged.passed,
+      skipped: mixedSuiteJudged.skipped,
+      failed: mixedSuiteJudged.failed,
+      problems: mixedSuiteJudged.problems,
+    },
+    { passed: 1, skipped: 1, failed: [], problems: [] },
   );
 
   // J7: all 16 refusal rows throw UnreadableReport and judge as passed: 0 with an unreadable problem.
@@ -308,6 +357,22 @@ test('jest-json refuses all 16 malformed/forged rows and keeps every failure sig
     ['non-boolean wasInterrupted', baselineJest({ wasInterrupted: 'no' })],
     ['non-object snapshot', baselineJest({ snapshot: 'bad' })],
     ['numTotalTestSuites +1', baselineJest({ numTotalTestSuites: 3 })],
+    ['numPassedTestSuites mismatch', baselineJest({ numPassedTestSuites: 0 })],
+    ['numPendingTestSuites mismatch', baselineJest({ numPendingTestSuites: 1 })],
+    [
+      'skipped suites holding passed assertions',
+      (() => {
+        const green = JSON.parse(fixtureText('jest-green.json')) as {
+          numPassedTestSuites: number;
+          numPendingTestSuites: number;
+          testResults: { status: string }[];
+        };
+        green.numPassedTestSuites = 0;
+        green.numPendingTestSuites = 2;
+        for (const suite of green.testResults) suite.status = 'skipped';
+        return Buffer.from(JSON.stringify(green));
+      })(),
+    ],
     ['numTotalTests +1', baselineJest({ numTotalTests: 5 })],
     ['numPassedTests +1', baselineJest({ numPassedTests: 3 })],
     ['numPendingTests + numTodoTests +1', baselineJest({ numPendingTests: 2 })],

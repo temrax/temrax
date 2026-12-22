@@ -92,9 +92,9 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   if (!Array.isArray(suites)) throw new UnreadableReport('missing "testResults"');
 
   const totalSuites = count(document, 'numTotalTestSuites');
-  count(document, 'numPassedTestSuites');
+  const passedSuites = count(document, 'numPassedTestSuites');
   const failedSuites = count(document, 'numFailedTestSuites');
-  count(document, 'numPendingTestSuites');
+  const pendingSuites = count(document, 'numPendingTestSuites');
   const runtimeErrorSuites = count(document, 'numRuntimeErrorTestSuites', true);
   const totalTests = count(document, 'numTotalTests');
   const passedTests = count(document, 'numPassedTests');
@@ -107,6 +107,9 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   let assertions = 0;
   let passed = 0;
   let skipped = 0;
+  let passedSuiteCount = 0;
+  let skippedSuiteCount = 0;
+  let skippedSuiteHasPassed = false;
 
   for (const suite of suites) {
     if (
@@ -118,14 +121,22 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
     )
       throw new UnreadableReport('invalid suite entry in "testResults"');
 
+    if (suite['status'] === 'skipped') skippedSuiteCount += 1;
+    else if (suite['status'] === 'passed' || suite['status'] === 'focused') passedSuiteCount += 1;
+
     let suiteHasFailure = false;
     for (const assertion of suite['assertionResults']) {
       const parsed = assertionCase(assertion);
       cases.push(parsed);
       assertions += 1;
-      if (parsed.outcome === 'passed') passed += 1;
-      else if (parsed.outcome === 'skipped') skipped += 1;
-      else suiteHasFailure = true;
+      if (parsed.outcome === 'passed') {
+        passed += 1;
+        if (suite['status'] === 'skipped') skippedSuiteHasPassed = true;
+      } else if (parsed.outcome === 'skipped') {
+        skipped += 1;
+      } else {
+        suiteHasFailure = true;
+      }
     }
     // Compile errors, top-level throws and worker exits fail the suite with zero assertion entries.
     if (suite['status'] === 'failed' && !suiteHasFailure)
@@ -143,14 +154,19 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
     cases.push({ id: '(jest run failed)', outcome: 'failed' });
 
   // A red file stays red, whatever its summary counts say. Otherwise contradictions refuse.
-  if (
-    !cases.some((entry) => entry.outcome === 'failed') &&
-    (totalSuites !== suites.length ||
+  if (!cases.some((entry) => entry.outcome === 'failed')) {
+    if (skippedSuiteHasPassed)
+      throw new UnreadableReport('skipped test suite contains passing assertions');
+    if (
+      totalSuites !== suites.length ||
+      passedSuites !== passedSuiteCount ||
+      pendingSuites !== skippedSuiteCount ||
       totalTests !== assertions ||
       passedTests !== passed ||
-      pendingTests + todoTests !== skipped)
-  )
-    throw new UnreadableReport('its totals disagree with its test results');
+      pendingTests + todoTests !== skipped
+    )
+      throw new UnreadableReport('its totals disagree with its test results');
+  }
 
   return cases;
 }
