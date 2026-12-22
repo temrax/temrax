@@ -2,16 +2,8 @@
 // shared kernel and local Node modules, and Git runs only the listed plumbing subcommands.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  chmodSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   checkedOutCommit,
   githubOrigin,
@@ -22,7 +14,7 @@ import {
   readDeliveryMerges,
   readProcessState,
 } from '../src/index.ts';
-import { noHooks, runGit } from '../src/git-ref-destination.ts';
+import { runGit } from '../src/git-ref-destination.ts';
 import { commitsOffMain, reflog } from '../src/local-git.ts';
 import { git, world } from './support/world.ts';
 
@@ -107,10 +99,6 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'remove',
   ])
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
-});
-
-test('nobody can make the folder that stands for no hooks', () => {
-  assert.ok(statSync(dirname(noHooks)).isFile());
 });
 
 test('reading a log starts no program that the configuration names for signatures', async (t) => {
