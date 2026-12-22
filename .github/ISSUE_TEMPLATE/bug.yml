@@ -6,17 +6,31 @@ body:
       value: |
         For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new). Remove secrets, personal information and local paths from public examples.
   - type: input
-    id: revision
+    id: version
     attributes:
-      label: Revision tested
-      description: Which commit did you run?
+      label: Temrax version
+      description: The output of `temrax --version`, or of `npx temrax --version`.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: For example Windows 11, Ubuntu on WSL2 or macOS 15.
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: Claude Code, Codex or Antigravity, in the desktop app or on the command line. Write `none` if you ran Temrax yourself.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Include the relevant component, operating system and commands.
+      description: Include the relevant component and commands.
     validations:
       required: true
   - type: textarea
