@@ -238,3 +238,14 @@ test('a parent test that fails after passing subtests is lost in the report: no 
   assert.equal(result.exit, 1);
   assert.deepEqual(readNodeEvidence(result), { outcome: 'refused', reason: 'inconsistent_exit' });
 });
+
+test('a pass in a second try is no result', () => {
+  const read = (mark: string) =>
+    readNodeEvidence({
+      members: ['a.test.mjs'],
+      report: Buffer.from(`<testsuites><testcase name="a">${mark}</testcase></testsuites>`),
+      exit: 0,
+      root: '/invented',
+    });
+  assert.deepEqual(read('<flakyFailure/>'), { outcome: 'refused', reason: 'unreadable_report' });
+});

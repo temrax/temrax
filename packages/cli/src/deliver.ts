@@ -11,12 +11,13 @@ import {
   repositoryHead,
   verifierLocation,
 } from '@temrax/verify';
+import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitExecutable } from './settings.ts';
-import { checkedBase } from './verify-plan.ts';
+import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
 
 // Never select a project executable through PATH, including a package manager's bin directory.
@@ -164,7 +165,18 @@ export async function deliver(argv: readonly string[], host: Host) {
 export async function deliverProject(host: Host, target: Project) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
-  const configuration = await checkedBase(repo, pull.base).catch(() => null);
+  const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
+    // Fetching the base again does not cure what it says about test commands.
+    if (
+      error instanceof PlanStopped &&
+      (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
+    )
+      throw new CliRefusal(
+        error.stop,
+        `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
+      );
+    return null;
+  });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base || base === head)
     throw new CliRefusal(
@@ -217,9 +229,24 @@ export async function deliverProject(host: Host, target: Project) {
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
-  const verification = await verifyMerge(host, repo, base, repositoryHead(), python, (digest) => {
-    original = digest;
-  });
+  let line = '{}';
+  const verification = await verifyMerge(
+    host,
+    repo,
+    base,
+    repositoryHead(),
+    python,
+    (digest) => {
+      original = digest;
+    },
+    (written) => {
+      line = written;
+    },
+  );
+  // A project with its own test commands sees why one did not run and what each one found.
+  const own = commandsOf(configuration.settings.stack).length > 0;
+  const { reason, detail, commands } = own ? JSON.parse(line) : {};
+  const found = commands === undefined ? {} : { commands };
   const green =
     original ??
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
@@ -234,12 +261,21 @@ export async function deliverProject(host: Host, target: Project) {
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
-            : (verification?.result.reason ?? 'verification_failed'),
+            : (verification?.result.reason ?? reason ?? 'verification_failed'),
+        ...(detail === undefined ? {} : { detail }),
+        ...found,
       }),
     );
     return EXIT.domainBlocked;
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  return gateVerified(host, repo, name, gh, pull, green);
+  const answering: Host =
+    commands === undefined
+      ? host
+      : {
+          ...host,
+          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
+        };
+  return gateVerified(answering, repo, name, gh, pull, green);
 }

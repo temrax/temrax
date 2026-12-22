@@ -3,7 +3,7 @@
 // form starts no adapter.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checksArgument, readAdapterArguments } from '../src/stacks.ts';
+import { checksArgument, commandsArgument, readAdapterArguments } from '../src/stacks.ts';
 
 test('the argument naming required kinds is sorted and names each kind once', () => {
   assert.equal(checksArgument([]), null);
@@ -42,4 +42,32 @@ test('only the fixed argument form starts an adapter', () => {
     ['--checks=build', 'node'],
   ];
   for (const args of refused) assert.equal(readAdapterArguments(args), null, args.join(' '));
+});
+
+test('the argument naming test commands is read exactly as it is written', () => {
+  const commands = [
+    { name: 'api', format: 'junit-xml' },
+    { name: 'web-app', format: 'junit-xml' },
+  ];
+  const argument = '--commands=api:junit-xml,web-app:junit-xml';
+  assert.equal(commandsArgument(commands), argument);
+  assert.deepEqual(readAdapterArguments(['command', argument]), {
+    adapter: 'command',
+    checks: [],
+    commands,
+  });
+  const refused: string[][] = [
+    ['command'],
+    ['command', '--commands='],
+    ['command', '--commands=api'],
+    ['command', '--commands=api:other'],
+    ['command', '--commands=api:junit-xml,'],
+    ['command', '--commands=api:junit-xml,api:junit-xml'],
+    ['command', '--commands=../api:junit-xml'],
+    ['command', '--checks=build'],
+    ['command', argument, '--checks=build'],
+    ['node', argument],
+  ];
+  for (const args of refused) assert.equal(readAdapterArguments(args), null, args.join(' '));
+  assert.throws(() => commandsArgument([]));
 });

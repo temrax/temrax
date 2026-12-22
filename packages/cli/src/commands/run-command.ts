@@ -1,0 +1,215 @@
+// The runner of one test command: `node <this file> <command as JSON> [<tool file>] --report=<file>`
+// in the checkout, inside the supervisor (`docs/design/test-commands.md`). It removes the reports
+// of earlier runs, starts the command, copies the reports it left to the private folder beside the
+// index, writes the index and ends with the exit code of the command. A command that could not be
+// started leaves an index that says why and exit code 0: the run is blocked, never red or green.
+// The tool file among the arguments only binds its content into the environment profile.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { constants } from 'node:os';
+import { join } from 'node:path';
+import type { ReportPlace } from '@temrax/schema/config';
+import { treePaths } from '@temrax/verify';
+import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
+import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
+import { findFiles, trackedAmong } from './report-files.ts';
+
+export interface RunnableCommand {
+  readonly name: string;
+  readonly cwd: string;
+  /** The file to start: absolute, or relative to `cwd` for a wrapper script. */
+  readonly start: string;
+  /** The real file behind `start` when the run was planned; `null` for a wrapper script. */
+  readonly file: string | null;
+  readonly args: readonly string[];
+  readonly reports: 'stdout' | readonly ReportPlace[];
+  readonly git: string;
+}
+
+const REPORT_FLAG = '--report=';
+const MAXIMUM_REPORT = 64 * 1024 * 1024;
+/**
+ * What the Windows command interpreter would change in an argument of a script. A backslash at the
+ * end is among it: the script itself and a program it starts read it before a quote in two ways.
+ */
+export const UNSAFE_FOR_SCRIPTS = /["%!^&|<>\r\n]|\\$/u;
+
+export const isWindowsScript = (file: string) => /\.(?:cmd|bat)$/iu.test(file);
+
+/** The program and arguments that start `file`; a Windows script needs its interpreter. */
+function invocation(file: string, args: readonly string[]) {
+  if (process.platform !== 'win32' || !isWindowsScript(file))
+    return { file, args: [...args], verbatim: false };
+  if (file.includes('%') || args.some((arg) => UNSAFE_FOR_SCRIPTS.test(arg)))
+    throw new Error('an argument holds a character the command interpreter changes');
+  const quoted = [file, ...args].map((arg) => `"${arg}"`).join(' ');
+  return {
+    file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'cmd.exe'),
+    args: ['/d', '/s', '/c', `"${quoted}"`],
+    verbatim: true,
+  };
+}
+
+function start(
+  command: RunnableCommand,
+  folder: string,
+  fresh: string,
+  output: number | null,
+): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
+  const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
+  const args = command.args.map((arg) => arg.replaceAll('{reports}', () => fresh));
+  const { file: program, args: vector, verbatim } = invocation(file, args);
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, vector, {
+      cwd: folder,
+      // The output of a large build would exceed what the supervisor keeps; nothing reads it.
+      stdio: ['ignore', output ?? 'ignore', 'ignore'],
+      windowsHide: true,
+      windowsVerbatimArguments: verbatim,
+    });
+    child.once('error', reject);
+    // `exit`, not `close`: a process the command left behind must not hide its result.
+    child.once('exit', (code, signal) =>
+      resolve({
+        pid: child.pid ?? null,
+        exit: code ?? 128 + (constants.signals[signal!] ?? 0),
+        endedAt: Date.now(),
+      }),
+    );
+  });
+}
+
+/** Runs `command` in the checkout `root` and answers the exit code of the runner. */
+export async function runCommand(
+  command: RunnableCommand,
+  report: string,
+  root: string,
+): Promise<number> {
+  const folder = command.cwd === '.' ? root : join(root, ...command.cwd.split('/'));
+  const own = report.replace(/\.json$/u, '');
+  const fresh = join(own, 'new');
+  const copies = join(own, 'copies');
+  const startedAt = Date.now();
+  const finish = (rest: Partial<ReportIndex>, ran?: Awaited<ReturnType<typeof start>>): number => {
+    const index: ReportIndex = {
+      schemaVersion: 1,
+      kind: 'command-reports',
+      command: command.name,
+      refusal: null,
+      problems: [],
+      exit: ran?.exit ?? null,
+      process: {
+        runner: process.pid,
+        parent: process.ppid,
+        command: ran?.pid ?? null,
+        startedAt,
+        endedAt: ran?.endedAt ?? Date.now(),
+      },
+      expected: [],
+      reports: [],
+      ...rest,
+    };
+    writeFileSync(report, JSON.stringify(index), { flag: 'wx' });
+    return ran?.exit ?? 0;
+  };
+  const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
+
+  rmSync(own, { recursive: true, force: true });
+  mkdirSync(fresh, { recursive: true });
+  mkdirSync(copies);
+  if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);
+
+  const places = command.reports === 'stdout' ? [] : command.reports;
+  const inCheckout = places.filter((place) => !place.files.startsWith(RUN_FOLDER));
+  const tracked = below(
+    command.cwd,
+    await treePaths({ repository: root, git: command.git }, 'HEAD'),
+  );
+  const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
+  const old = new Set(inCheckout.flatMap((place) => findFiles(folder, place.files)));
+  const [kept] = trackedAmong([...old], tracked);
+  if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
+  for (const path of old)
+    try {
+      rmSync(join(folder, path));
+    } catch {
+      return refuse(`the old report "${path}" cannot be deleted.`);
+    }
+
+  const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
+  let ran: Awaited<ReturnType<typeof start>>;
+  try {
+    if (command.file !== null && realpathSync.native(command.start) !== command.file)
+      return refuse(`"${command.start}" leads to another program than when the run was planned.`);
+    ran = await start(command, folder, fresh, output);
+  } catch (error) {
+    return refuse(`${(error as Error).message}.`);
+  } finally {
+    if (output !== null) closeSync(output);
+  }
+
+  const reports: CopiedReport[] = [];
+  const problems: string[] = [];
+  const add = (path: string, bytes: Uint8Array) =>
+    reports.push({
+      path,
+      size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+  // A file two entries match is copied, read and counted once.
+  const found = new Map<string, string>();
+  if (output !== null) found.set(STDOUT_REPORT, join(copies, '0'));
+  for (const { files } of places) {
+    const [base, prefix] = files.startsWith(RUN_FOLDER) ? [fresh, RUN_FOLDER] : [folder, ''];
+    for (const path of findFiles(base, files.slice(prefix.length)))
+      found.set(prefix + path, join(base, path));
+  }
+  for (const [path, file] of found)
+    try {
+      if (lstatSync(file).size > MAXIMUM_REPORT) throw new Error('larger than 64 MiB');
+      const bytes = readFileSync(file);
+      if (path !== STDOUT_REPORT)
+        writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
+      add(path, bytes);
+    } catch (error) {
+      problems.push(`The report "${path}" cannot be read: ${(error as Error).message}.`);
+    }
+  return finish(
+    { expected: command.reports === 'stdout' ? 'stdout' : expected, reports, problems },
+    ran,
+  );
+}
+
+/** Whether `folder` is a real folder at its own name below the checkout, reached without a link. */
+function isRealFolder(root: string, folder: string): boolean {
+  try {
+    return (
+      lstatSync(folder).isDirectory() &&
+      realpathSync.native(folder) === join(realpathSync.native(root), folder.slice(root.length))
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (import.meta.main) {
+  const [text, ...rest] = process.argv.slice(2);
+  const report = rest.at(-1);
+  if (text === undefined || !report?.startsWith(REPORT_FLAG)) process.exitCode = 2;
+  else
+    process.exitCode = await runCommand(
+      JSON.parse(text) as RunnableCommand,
+      report.slice(REPORT_FLAG.length),
+      process.cwd(),
+    );
+}

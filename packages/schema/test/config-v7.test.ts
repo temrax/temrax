@@ -12,6 +12,7 @@ import {
   fromVersion7,
   fromVersion8,
   fromVersion9,
+  fromVersion10,
   parseConfig,
 } from '@temrax/schema/config';
 import schemaV6 from '@temrax/schema/config-v6.schema.json' with { type: 'json' };
@@ -61,7 +62,7 @@ test('version 6 stays frozen and version 7 changes only work, releases and the m
 
 test('claim 8: a complete layer reads, each new field alone is refused in version 6', () => {
   assert.deepEqual(parseConfig(json(document)), document);
-  refused(json({ ...document, schemaVersion: 10 }), 'unsupported_version');
+  refused(json({ ...document, schemaVersion: 11 }), 'unsupported_version');
   refused(json({ schemaVersion: 6, work: {} }));
   refused(json({ schemaVersion: 6, observation: { measurementLine: false } }));
   refused(
@@ -112,9 +113,10 @@ test('feature guards include later versions even before their schemas exist', ()
     fromVersion7,
     fromVersion8,
     fromVersion9,
+    fromVersion10,
   ].entries()) {
     const first = index + 2;
-    for (const schemaVersion of [first - 1, first, 7, 8, 9, 10]) {
+    for (const schemaVersion of [first - 1, first, 7, 8, 9, 10, 11]) {
       assert.equal(guard({ schemaVersion }), schemaVersion >= first, guard.name);
     }
   }

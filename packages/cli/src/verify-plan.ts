@@ -41,6 +41,8 @@ import {
   type Obligation,
   type ToolCommand,
 } from '@temrax/verify';
+import { commandTool } from './commands/adapter.ts';
+import { commandsOf, settingsProblem } from './commands/settings.ts';
 import type { Host } from './host.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
 
@@ -92,14 +94,23 @@ const WINDOWS_NAMES = [
 const POSIX_NAMES = ['HOME', 'LANG', 'LC_ALL', 'LOGNAME', 'PATH', 'TMPDIR', 'USER'] as const;
 
 /**
- * The explicit environment: each name of the platform's list once, under its listed spelling.
- * Windows names compare without case; two spellings with different values are ambiguous (`null`).
+ * The explicit environment: each name of the platform's list once, under its listed spelling, and
+ * the `added` names of the base's configuration. Windows names compare without case; two spellings
+ * with different values are ambiguous (`null`).
  */
 export function stepEnvironment(
   platform: NodeJS.Platform,
   environment: Readonly<Record<string, string | undefined>>,
+  added: readonly string[] = [],
 ): Record<string, string> | null {
-  const names: readonly string[] = platform === 'win32' ? WINDOWS_NAMES : POSIX_NAMES;
+  const fixed: readonly string[] = platform === 'win32' ? WINDOWS_NAMES : POSIX_NAMES;
+  const listed = new Set(fixed.map((name) => name.toLowerCase()));
+  const names = [
+    ...fixed,
+    ...added.filter((name) =>
+      platform === 'win32' ? !listed.has(name.toLowerCase()) : !fixed.includes(name),
+    ),
+  ];
   const chosen: Record<string, string> = {};
   for (const name of names) {
     const values = new Set<string>();
@@ -124,6 +135,14 @@ export type PlanStop =
   | 'store_unsupported'
   | 'adapter_unknown'
   | 'checks_unsupported'
+  | 'commands_unsupported'
+  | 'format_unknown'
+  | 'tool_missing'
+  | 'tool_not_executable'
+  | 'argument_unsafe'
+  | 'folder_missing'
+  | 'report_tracked'
+  | 'wrapper_changed'
   | 'contract_unauthorized'
   | 'contract_superseded'
   | 'adapter_refused'
@@ -179,6 +198,8 @@ export interface PlanInput {
   readonly profile: Profile;
   readonly profileDigest: string;
   readonly places: VerifyPlaces;
+  /** The answer of `checkedBase` for `base`, when the caller already has it. */
+  readonly configuration?: BaseConfiguration;
   /**
    * The commit to plan; the checkout's `HEAD` when absent. The queue run's P plans the group commit
    * in the records repository, whose `HEAD` is something else.
@@ -219,6 +240,7 @@ export function installedAdapter(
       node: host.node,
       adapter,
       checks: [...(configuration.settings.stack.checks ?? [])],
+      commands: commandsOf(configuration.settings.stack),
       cwd: candidate.repository,
       environment: input.profile.environment,
       reportRoot: input.reportRoot,
@@ -264,6 +286,8 @@ export async function checkedBase(
   const checks = [...(settings.stack.checks ?? [])];
   if (settings.stack.adapter !== 'node' && checks.length > 0)
     throw new PlanStopped('checks_unsupported', { checks });
+  const problem = settingsProblem(settings.stack);
+  if (problem !== null) throw new PlanStopped(problem.stop, problem.detail);
   return configuration;
 }
 
@@ -320,7 +344,16 @@ function releaseAdapter(adapter: StackAdapter): StackAdapter {
  */
 export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
-  const configuration = await checkedBase(candidate, base);
+  const configuration = input.configuration ?? (await checkedBase(candidate, base));
+  // A caller without the commands of the base, such as a merge queue, cannot run them.
+  const absent = commandsOf(configuration.settings.stack).find(
+    ({ name }) => !input.profile.tools.has(commandTool(name)),
+  );
+  if (absent)
+    throw new PlanStopped('tool_missing', {
+      command: absent.name,
+      hint: 'This operation does not run project test commands yet.',
+    });
   await checkBoundContract(candidate, configuration, input.contract);
   const head = await resolveCommit(candidate, input.head ?? 'HEAD');
   if (head === null || (input.head !== undefined && head !== input.head))

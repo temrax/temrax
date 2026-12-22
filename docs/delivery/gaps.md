@@ -5,14 +5,22 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 ## Supported projects
 
+- **Other languages and tools.** Any project can name its own
+  [test command](../design/test-commands.md) when that command writes JUnit XML.
+  The whole suite then runs for every change. `temrax init` recognizes Java,
+  Kotlin, .NET, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
+  so it asks for the command. No real project of these languages is qualified.
+- **Project test commands in a merge queue.** A merge queue refuses their plan
+  as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
+  failed cases of a red command but does not show its output.
 - **Jest, Yarn and Bun.** None of them is supported today. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
   script that runs Jest or `bun test` stops the delivery. A project with only a
   Yarn or Bun lockfile is refused when it has a TypeScript configuration or
   requires a build, format check or lint. A plain JavaScript project that uses
   `node --test` passes these checks, but no Yarn or Bun project is qualified.
-  `temrax init` reads neither the test script nor the lockfile, so setup can
-  succeed first.
+  For a project with only Node, `temrax init` reads neither the test script nor
+  the lockfile, so setup can succeed first.
 
 ## Qualification
 

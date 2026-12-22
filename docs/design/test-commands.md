@@ -1,0 +1,260 @@
+# Project test commands
+
+A project that is neither a plain Node nor a plain Python project names its own test commands.
+Temrax runs them, reads the test reports they write and decides from both. This is
+[support tier](../requirements/stack.md) one: the whole suite on every change, no impact selection
+and no evidence reuse.
+
+## Configuration
+
+Configuration version 10 adds `evidence.stack.commands` and `evidence.stack.environment`. They
+belong to the adapter `command`. Temrax reads them from the base commit only. A pull request that
+changes them is still judged by the commands of its base.
+
+A Maven back end with a web front end:
+
+```json
+{
+  "schemaVersion": 10,
+  "evidence": {
+    "stack": {
+      "adapter": "command",
+      "commands": [
+        {
+          "name": "backend",
+          "cwd": "backend",
+          "tool": "./mvnw",
+          "wrapper": ["backend/.mvn/wrapper/", "backend/mvnw", "backend/mvnw.cmd"],
+          "args": ["--batch-mode", "verify"],
+          "format": "junit-xml",
+          "reports": [
+            {
+              "files": "{module}/target/surefire-reports/TEST-*.xml",
+              "modules": ["{module}/src/test/java/**/*Test.java", "!legacy"]
+            },
+            { "files": "{module}/target/failsafe-reports/TEST-*.xml", "optional": true }
+          ]
+        },
+        {
+          "name": "web",
+          "cwd": "frontend",
+          "tool": "npx",
+          "args": [
+            "--no-install",
+            "vitest",
+            "run",
+            "--reporter=junit",
+            "--outputFile={reports}/web.xml"
+          ],
+          "format": "junit-xml",
+          "reports": [{ "files": "{reports}/web.xml" }]
+        }
+      ],
+      "environment": ["JAVA_HOME", "MAVEN_OPTS"]
+    }
+  }
+}
+```
+
+One command that lets its tool choose the file names, as `dotnet test` does:
+
+```json
+{
+  "name": "tests",
+  "tool": "dotnet",
+  "args": ["test", "--logger", "trx", "--results-directory", "{reports}"],
+  "format": "trx",
+  "reports": [{ "files": "{reports}/*.trx" }]
+}
+```
+
+| Field     | Meaning                                                                                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`    | A unique identifier. It names the test step.                                                                                                                    |
+| `cwd`     | The folder the command runs in. The repository root by default.                                                                                                 |
+| `tool`    | A plain program name found on `PATH` outside the checkout, or `./name` for a wrapper script in `cwd`. Never a command line.                                     |
+| `wrapper` | Required with `./name`: the files that make up the wrapper, relative to the repository root. An entry ending in `/` covers a folder. The script is one of them. |
+| `args`    | The arguments. `{reports}` stands for a new, empty folder outside the checkout.                                                                                 |
+| `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
+| `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
+
+There are at most 32 commands. The schema accepts a format it does not know. Verification then
+refuses to start, so a new format needs no new configuration version.
+
+On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds `mvnw.cmd`. Temrax
+starts such a script through the command interpreter. It refuses arguments the interpreter would
+change: `"`, `%`, `!`, `^`, `&`, `|`, `<` and `>`.
+
+## Green, red and blocked
+
+Each command is one test step. Its result follows from the exit code and the reports, in this order:
+
+1. **Red.** The exit code is not 0, or a report names a failed case. A failed case is red even with
+   exit code 0.
+2. **Blocked, `no_results`.** The exit code is 0, but a report is missing or unreadable, or no case
+   passed. A skipped case did not run, so a suite of skipped cases is blocked. A command that could
+   not be started is blocked too.
+3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
+   least one passed.
+
+The change is green only when every command is green. After the first red command the others do not
+run. The rules for a second attempt, the runtime limit and the end of every started process are the
+ones of every test step. See [the verify command](verify-command.md).
+
+The answer of `temrax verify run` and `temrax deliver` has a `commands` list. For each command it
+names what the user has to know, at most 20 entries of each kind:
+
+- `failed`: the failed cases
+- `flaky`: the cases that passed only when the project's own tool ran them again
+- `problems`: a report that is missing or unreadable, with the folder and the way out
+- `stillRunning`: the processes that were alive ten seconds after the command had ended
+
+The output of a command is not kept. To see a compiler error, run the command in the checkout.
+
+A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
+first step of a run may have changed files in the checkout. When a later command writes there too,
+such as a second `target/`, the repeated delivery runs all commands again.
+
+A step ends only when every process it started has ended. A compiler or build daemon therefore holds
+it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
+number of such a process in the terminal while it waits.
+
+Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
+in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
+does this. `node --test`, Vitest and pytest take no result from a cache.
+
+## Reports
+
+Each entry of `reports` has a pattern in `files`. `*` stands for part of a name and `**` for any
+folders. A pattern below `{reports}` looks in the new folder of this run. Any other pattern is
+relative to `cwd` and must name a fixed folder when it has a wildcard. `{module}` at the start
+stands for any folder below `cwd` and for `cwd` itself.
+
+- Every entry must find a file, unless it is marked `"optional": true`. A command needs at least one
+  entry that is not optional. What an optional entry finds counts like everything else.
+- `modules` is a list of patterns that begin with `{module}`. Every folder with a tracked file that
+  matches one of them must have a matching report with at least one case. One module without a report
+  blocks the run. Reports of other folders are read as well.
+- An entry of `modules` that begins with `!` names a folder. That folder and everything below it need
+  no report. `"!."` takes out only `cwd` itself. Use it for a module whose tests are switched off.
+- A file that matches several entries is read and counted once. It satisfies each of them.
+- Before the command starts, Temrax deletes what an earlier run left at the patterns in the
+  checkout. An old report can therefore never count.
+- It deletes only files that Git does not track. A tracked file at such a place refuses the plan as
+  `report_tracked`.
+- Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind
+  a link counts as missing.
+- No pattern reaches into `.git` or `node_modules`. Names are compared exactly, also on Windows. A
+  report of more than 64 MiB is unreadable.
+- Git must ignore the places in the checkout, as it does with `target/` or `build/`. A new file
+  that Git does not ignore ends the run as `tree_changed`.
+
+After the command has ended, Temrax copies all reports to its private folder and writes an index
+with the path, the size and the SHA-256 of each. This index is the one report of the step. Its
+digest in the receipt binds every single report.
+
+The reading of a JUnit report from a project command is more tolerant about form than
+[the readers of the Node and Python runners](stack-runners.md) and as strict about results:
+
+- It accepts a single `testsuite` as the root, foreign attributes and unknown elements. An unknown
+  element that holds a suite, a case, a failure or an error makes the file unreadable.
+- It counts the `testcase` elements itself. Names may repeat and may be missing.
+- A case with a `failure` or an `error` failed, whatever a second run in the project says.
+- A case that has only `flakyFailure` or `flakyError` passed. The answer names it as flaky.
+- A case that its file marks as not run, such as `status="notrun"`, is skipped.
+- A file whose totals name more tests, failures or errors than its cases show is unreadable or red,
+  never green. When the totals name more skipped cases, the difference counts as skipped.
+
+## Wrapper scripts
+
+`mvnw` and `gradlew` lie in the repository, so they come from the change. A pull request that
+touches a file under `wrapper` may touch nothing else. With any other file it is refused as
+`wrapper_changed`. When an upgrade needs both, deliver the changes to the build files first and the
+wrapper after them in its own pull request.
+
+A changed wrapper can do no more than a changed test or build file. All of them run with the same
+rights and could write a false report. They differ in what a reader sees: `gradle-wrapper.jar` is a
+binary that nobody reads inside a feature change. With this rule the command of every ordinary
+change is byte for byte the command of its base. An upgrade of the wrapper stays possible as its own
+visible pull request, and only that one is judged by the new wrapper. Refusing every change would
+leave no way to upgrade.
+
+On Linux and macOS a wrapper needs its executable bit. Without it the plan is refused as
+`tool_not_executable` and names the cure, `git update-index --chmod=+x mvnw`.
+
+## Refusals before anything runs
+
+| Reason                 | Cause                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `commands_unsupported` | the adapter `command` has no commands, or another adapter has some                                |
+| `format_unknown`       | no installed reader has the name in `format`                                                      |
+| `tool_missing`         | the tool is not on `PATH` outside the checkout, or the wrapper is missing                         |
+| `tool_not_executable`  | the wrapper has no executable bit                                                                 |
+| `argument_unsafe`      | an argument for a Windows script holds a character the interpreter changes or ends in a backslash |
+| `folder_missing`       | the change has no tracked file below `cwd`                                                        |
+| `report_tracked`       | a tracked file lies where a report is expected                                                    |
+| `wrapper_changed`      | a wrapper file changed together with another file                                                 |
+
+A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+
+## Environment
+
+A step receives a [fixed list of variables](verify-command.md). `environment` adds names for all
+commands. The configuration holds names only. The value comes from the machine that runs Temrax and
+enters the environment profile as a hash. A name without a value is left out.
+
+Verification refuses these names, compared without case:
+
+- every name that begins with `TEMRAX_`, which covers the credentials the configuration names
+- a name that contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `CREDENTIAL` or `APIKEY`
+- a name with `KEY`, `KEYS`, `PAT`, `PWD`, `AUTH` or `COOKIE` as one of its parts between underscores
+- `NODE_OPTIONS` and every name that begins with `LD_` or `DYLD_`, because they change the program
+  that watches the command
+
+## Setup
+
+`temrax init` recognizes a project by its committed files. It runs nothing of the project.
+
+- A repository with only a Node or only a Python project keeps its adapter and its configuration.
+- A known technology, or several of them, gets one command each from a preset.
+- A project with Node or Python at its root keeps that adapter when another technology in it has no
+  preset yet. Setup then names what it leaves out as `notCovered`.
+- A project that already has test commands keeps them.
+- For everything else the caller names the command:
+
+```sh
+temrax init --test-command "mvn --batch-mode verify" \
+  --test-reports "**/target/surefire-reports/TEST-*.xml"
+```
+
+Repeat both options in pairs for several commands. Three more are optional:
+
+- `--test-folder`: the folder a command runs in, once for all commands or once for each
+- `--test-format`: the report format, once for all commands or once for each
+- `--test-environment`: the name of one more variable, as often as needed
+
+A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
+shell, so it refuses a pipe, a variable or a second command.
+
+Setup takes a `--test-folder` and a `./name` only as Git spells them, the same on every platform. It
+looks for the folder first and then for the script in exactly that folder. It refuses any other
+spelling, such as `./mvnw.CMD` for a tracked `mvnw.cmd`, and names what Git holds. That is intended:
+the configuration also runs where only the exact name opens, and setup never picks a file or a folder
+that the caller did not name. It refuses both in a project without a commit as well.
+
+Setup fills `wrapper` from the committed files. This list names the Windows twin of the script
+whatever its case, because Windows opens it in any case and a change to it must come alone. For
+`./mvnw` and `./gradlew` that is the script, its Windows twin and the folder `.mvn/wrapper/` or
+`gradle/wrapper/`. For any other `./name` it is the script and its Windows twin alone. The result
+names such a script as `scriptOnly`, because setup cannot know which further files it loads. Add
+those under `wrapper` by hand.
+
+A technology that Temrax recognizes but has no preset for is refused at setup with
+`stack_unsupported` and the options to fill in. A repository without any project it recognizes is
+refused with `stack_unknown`. Setup writes no file then.
+
+A preset is one file in `packages/cli/src/presets/`. It names the files that identify a technology.
+For a project folder it answers the commands and the environment names, or a text that says why it
+cannot. It sees and returns paths relative to that folder, and `init` adds the folder. A reader for
+another report format is one file in `packages/cli/src/commands/formats/` and one entry in the list
+beside it. It turns bytes into cases or refuses. It never decides whether a run is green.

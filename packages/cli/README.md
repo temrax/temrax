@@ -96,7 +96,7 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
-`main`. Setup checks for a single supported stack, access to the GitHub project
+`main`. Setup checks for a project it can test, access to the GitHub project
 and a working process launcher before it writes. The explicit directory form
 `temrax init --repository <absolute-directory>` omits those preflight checks.
 The new single-user configuration requires verification and the local gate.
@@ -108,6 +108,17 @@ files even when only desktop apps are installed.
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
 asking the client to deliver a change.
+
+A project with only Node or only Python needs no option. In a repository with both, setup
+writes a test command for each. For any other project name the command and its reports:
+
+```sh
+temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
+```
+
+The result then lists the `commands`. `notCovered` names a technology in the repository that
+no test of the setup covers. See [project test commands](../../docs/design/test-commands.md)
+for the other options and the rules.
 
 Run it again to check the installation. Identical files stay unchanged. A different
 configuration, conflicting settings or an edited procedure block stops setup with
@@ -903,7 +914,8 @@ adapter, the check kinds `evidence.stack.checks` it is started with, the unknown
 level, the store, the approval ref and the slot settings. The candidate's own
 configuration plays no part, and a candidate that changes it together with product code is refused
 at admission (`mixed_change`). Required check kinds of an adapter that has no build and static parts (any but `node`) stop
-the plan (`checks_unsupported`), and so do conflicting facts the adapter gives for one step that
+the plan (`checks_unsupported`), so do
+[test commands](../../docs/design/test-commands.md#refusals-before-anything-runs) that cannot run, and so do conflicting facts the adapter gives for one step that
 several groups name (`steps_conflicting`); doctor blocks on both too. A version-2 contract head
 must be its package's authorized contract in the contract store the base's version-5
 configuration names, judged with its approvers, before any adapter runs; else the plan stops

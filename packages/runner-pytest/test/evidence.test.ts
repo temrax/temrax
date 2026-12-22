@@ -136,6 +136,10 @@ test('pytest entries for whole files are never cases', () => {
     index === 0 ? entry.replace('<skipped message', '<skipped type="pytest.skip" message') : entry,
   );
   assert.equal(reason(read({ report: pytestReport(typed) })), 'unreadable_report');
+  // A pass in a second try is no pass of this run.
+  const retried = kettleReport.replace(/ \/>/u, '><flakyFailure/></testcase>');
+  assert.notEqual(retried, kettleReport);
+  assert.equal(reason(read({ report: retried })), 'unreadable_report');
   // An entry of no member (a package, pytest's internal error) or a second entry of one file.
   const internal = [
     ...kettleCases,

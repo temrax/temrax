@@ -7,6 +7,7 @@ import schemaV6 from '../config-v6.schema.json' with { type: 'json' };
 import schemaV7 from '../config-v7.schema.json' with { type: 'json' };
 import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
+import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -20,6 +21,7 @@ import {
   type OperationSettings,
   type ProviderRelease,
   type ReviewSettings,
+  type TestCommandConfig,
   type WorkSettings,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
@@ -43,6 +45,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [7, compileResultSchema(schemaV7)],
   [8, compileResultSchema(schemaV8)],
   [9, compileResultSchema(schemaV9)],
+  [10, compileResultSchema(schemaV10)],
 ]);
 const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
@@ -88,6 +91,11 @@ export const fromVersion9 = <T extends Versioned>(
   config: T,
 ): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 }> =>
   config.schemaVersion >= 9;
+/** Versions 10 and later can name test commands and environment variables of the stack. */
+export const fromVersion10 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 }> =>
+  config.schemaVersion >= 10;
 
 /** Variable names with this prefix belong to observation. Credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
@@ -249,6 +257,10 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   if (fromVersion4(layer)) checkUnique(layer.evidence?.stack?.checks ?? []);
   if (fromVersion5(layer)) checkGovernance(layer);
   if (fromVersion6(layer)) checkProviderData(layer.security?.providerData ?? []);
+  if (fromVersion10(layer)) {
+    checkTestCommands(layer.evidence?.stack?.commands ?? []);
+    checkEnvironmentNames(layer.evidence?.stack?.environment ?? []);
+  }
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
 
@@ -261,6 +273,86 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
   for (const release of releases) {
     checkUnique(release.operations);
     checkUnique(release.sides);
+  }
+}
+
+const credentialWord = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY/u;
+const credentialParts = new Set(['KEY', 'KEYS', 'PAT', 'PWD', 'AUTH', 'COOKIE']);
+
+/**
+ * Whether a variable may never reach a test command: the name of a credential (Temrax's own all
+ * begin with `TEMRAX_`), or a variable that changes the program watching the command. Names compare
+ * without case, as on Windows.
+ */
+function isWithheldName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    /^(?:TEMRAX_|LD_|DYLD_|NODE_OPTIONS$)/u.test(upper) ||
+    credentialWord.test(upper) ||
+    upper.split('_').some((part) => credentialParts.has(part))
+  );
+}
+
+function checkEnvironmentNames(names: readonly string[]): void {
+  checkUnique(names.map((name) => name.toUpperCase()));
+  if (names.some(isWithheldName)) throw new ConfigRefusal('environment_name');
+}
+
+const isLiteral = (segment: string) => !segment.includes('*');
+
+/**
+ * A report pattern beyond the schema: `**` only as a whole folder, never the file itself, nothing
+ * inside `.git`, and in the checkout a fixed folder name beside every wildcard. Reports of an
+ * earlier run are deleted at these places, so a pattern must say where they lie.
+ */
+function checkReportPattern(pattern: string, inCheckout: boolean): void {
+  const segments = pattern.replace(/^\{(?:reports|module)\}\//u, '').split('/');
+  if (
+    segments.some((segment) => segment.includes('**') && segment !== '**') ||
+    segments.at(-1) === '**' ||
+    segments.some((segment) => segment.toLowerCase() === '.git') ||
+    (inCheckout && !segments.every(isLiteral) && !segments.slice(0, -1).some(isLiteral))
+  )
+    throw new ConfigRefusal('invalid_document');
+}
+
+function checkTestCommands(commands: readonly TestCommandConfig[]): void {
+  checkUnique(commands.map((command) => command.name));
+  for (const { cwd = '.', tool, wrapper, args = [], reports } of commands) {
+    // A wrapper script names its files, and is itself one of them.
+    if (tool.startsWith('./') !== (wrapper !== undefined))
+      throw new ConfigRefusal('invalid_document');
+    if (wrapper) {
+      checkUnique(wrapper);
+      const script = (cwd === '.' ? '' : cwd + '/') + tool.slice(2);
+      if (
+        !wrapper.some((path) => path === script || (path.endsWith('/') && script.startsWith(path)))
+      )
+        throw new ConfigRefusal('invalid_document');
+    }
+    if (reports === 'stdout') continue;
+    checkUnique(reports.map((place) => place.files));
+    if (reports.every((place) => place.optional)) throw new ConfigRefusal('invalid_document');
+    for (const { files, modules, optional } of reports) {
+      checkReportPattern(files, !files.startsWith('{reports}/'));
+      if (modules === undefined) continue;
+      checkUnique(modules);
+      // Modules belong to reports that name them. An optional place cannot demand one.
+      if (
+        optional ||
+        !files.startsWith('{module}/') ||
+        modules.every((pattern) => pattern.startsWith('!'))
+      )
+        throw new ConfigRefusal('invalid_document');
+      for (const pattern of modules)
+        if (!pattern.startsWith('!')) checkReportPattern(pattern, false);
+    }
+    // The new folder of a run exists only for a command that is told about it.
+    if (
+      reports.some((place) => place.files.startsWith('{reports}/')) &&
+      !args.some((arg) => arg.includes('{reports}'))
+    )
+      throw new ConfigRefusal('invalid_document');
   }
 }
 

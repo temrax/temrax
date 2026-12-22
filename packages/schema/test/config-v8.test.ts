@@ -47,5 +47,5 @@ test('QA requirements are optional, closed and available from version 8', () => 
   assert.throws(() => parseConfig(JSON.stringify({ schemaVersion: 7, qa })), {
     code: 'invalid_document',
   });
-  assert.throws(() => parseConfig('{"schemaVersion":10}'), { code: 'unsupported_version' });
+  assert.throws(() => parseConfig('{"schemaVersion":11}'), { code: 'unsupported_version' });
 });
