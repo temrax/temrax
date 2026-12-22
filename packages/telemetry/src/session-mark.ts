@@ -21,7 +21,7 @@ export type MarkClient = 'claude-code' | 'codex' | 'antigravity';
 
 /** One moment at which a client session worked on a commit. It holds no path and no text. */
 export interface SessionMark {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly kind: 'session-mark';
   readonly client: MarkClient;
   /** The session as the client's own records name it, hashed the same way. */
@@ -30,6 +30,18 @@ export interface SessionMark {
   readonly worktree: string | null;
   readonly head: string;
   readonly at: string;
+  /** Version 2, both: what the session says about itself. `null` says nothing. */
+  readonly role?: string | null;
+  readonly pullRequest?: number | null;
+}
+
+/** The configured role that `temrax route` ran a work job for. The result does not hold it. */
+export interface JobMark {
+  readonly schemaVersion: 1;
+  readonly kind: 'job-mark';
+  /** The job as its events name it in `context.run`. */
+  readonly job: string;
+  readonly role: string;
 }
 
 export const MARK_BYTES = 4 * 1024;
@@ -49,6 +61,8 @@ const clients = {
 const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const digest = /^[0-9a-f]{64}$/u;
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+/** Any role name of a project. The configuration does not have to know it. */
+export const markedRole = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /**
  * The session that started this command, or `null`. A client started by another one inherits its
@@ -67,7 +81,7 @@ export function callingSession(
 }
 
 /** Keeps a mark as one whole file in an existing folder of its own. A link is no such folder. */
-export function keepSessionMark(folder: string, mark: SessionMark): void {
+export function keepMark(folder: string, mark: SessionMark | JobMark): void {
   if (!lstatSync(folder).isDirectory()) return;
   const text = JSON.stringify(mark);
   const draft = join(folder, `.${randomUUID()}.tmp`);
@@ -82,24 +96,43 @@ export function fileSession(client: 'claude-code' | 'codex', name: string): stri
   return clients[client].pseudonym(id);
 }
 
-/** Reads a mark in its one closed form. */
-export function parseSessionMark(record: TelemetryRecord): SessionMark {
+const isDigest = (value: unknown): value is string =>
+  typeof value === 'string' && digest.test(value);
+const isRole = (value: unknown): value is string =>
+  typeof value === 'string' && markedRole.test(value);
+const keysOf = {
+  'job-mark 1': ['job', 'role'],
+  'session-mark 1': ['client', 'session', 'worktree', 'head', 'at'],
+  'session-mark 2': ['client', 'session', 'worktree', 'head', 'at', 'role', 'pullRequest'],
+} as const;
+
+/** Reads a mark in one of its closed forms. */
+export function parseMark(record: TelemetryRecord): SessionMark | JobMark {
   const { document } = readJsonObject(record, MARK_BYTES);
-  const { schemaVersion, kind, client, session, worktree, head, at } = document;
+  const form = `${String(document.kind)} ${String(document.schemaVersion)}`;
+  const keys = Object.hasOwn(keysOf, form) ? keysOf[form as keyof typeof keysOf] : null;
   if (
-    Object.keys(document).length !== 7 ||
-    schemaVersion !== 1 ||
-    kind !== 'session-mark' ||
-    typeof client !== 'string' ||
-    !Object.hasOwn(clients, client) ||
-    typeof session !== 'string' ||
-    !digest.test(session) ||
-    !(worktree === null || (typeof worktree === 'string' && digest.test(worktree))) ||
-    typeof head !== 'string' ||
-    !commit.test(head) ||
-    typeof at !== 'string' ||
-    !isUtcTimestamp(at)
+    keys === null ||
+    Object.keys(document).length !== keys.length + 2 ||
+    !keys.every((key) => Object.hasOwn(document, key))
   )
     throw new TelemetryRecordRefusal();
-  return { schemaVersion, kind, client: client as MarkClient, session, worktree, head, at };
+  const { job, client, session, worktree, head, at, role, pullRequest } = document;
+  if (form === 'job-mark 1') {
+    if (!isDigest(job) || !isRole(role)) throw new TelemetryRecordRefusal();
+    return { schemaVersion: 1, kind: 'job-mark', job, role };
+  }
+  if (
+    typeof client !== 'string' ||
+    !Object.hasOwn(clients, client) ||
+    !isDigest(session) ||
+    !(worktree === null || isDigest(worktree)) ||
+    typeof head !== 'string' ||
+    !commit.test(head) ||
+    !isUtcTimestamp(at) ||
+    !(role == null || isRole(role)) ||
+    !(pullRequest == null || (Number.isSafeInteger(pullRequest) && (pullRequest as number) > 0))
+  )
+    throw new TelemetryRecordRefusal();
+  return document as unknown as SessionMark;
 }

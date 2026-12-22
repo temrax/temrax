@@ -7,13 +7,29 @@ import type { Host } from './host.ts';
 // does when somebody types `temrax observe` in its folder.
 const HOST_STORE = new RegExp(`^${observationVariablePrefix}(?:REPOSITORY|[A-Z0-9_]+_ROOT)$`, 'iu');
 
-/** Starts `temrax observe` for a checkout in the background. It never throws. */
-export function startCollection(host: Host, checkout: string): void {
+export interface Delivered {
+  readonly checkout: string;
+  /** `owner/name`, the pull request and the program that asked GitHub for this delivery. */
+  readonly name: string;
+  readonly pullRequest: number;
+  readonly gh: string;
+}
+
+/**
+ * Starts `temrax observe` for a checkout in the background. It fetches the landing and asks GitHub
+ * for the times of this one pull request. It never throws.
+ */
+export function startCollection(host: Host, delivered: Delivered): void {
   try {
     const environment = Object.fromEntries(
       Object.entries(host.environment).filter(([name]) => !HOST_STORE.test(name)),
     );
-    host.background?.(['observe', '--repository', checkout], environment);
+    const { checkout, name, pullRequest, gh } = delivered;
+    const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
+    host.background?.(
+      ['observe', '--repository', checkout, '--fetch', ...github, '--gh', gh],
+      environment,
+    );
   } catch {
     // The delivery is decided. A collection that does not start changes nothing about it.
   }

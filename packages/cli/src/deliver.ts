@@ -169,15 +169,21 @@ export async function deliver(argv: readonly string[], host: Host) {
 }
 
 export async function deliverProject(host: Host, target: Project) {
-  let collects = false;
-  const exit = await decide(host, target, (config) => {
-    collects = collectsAfterDelivery(config);
+  let pullRequest: number | null = null;
+  const exit = await decide(host, target, (config, number) => {
+    if (collectsAfterDelivery(config)) pullRequest = number;
   });
-  if (collects) startCollection(host, target.repo.repository);
+  const { repo, name, gh } = target;
+  if (pullRequest !== null)
+    startCollection(host, { checkout: repo.repository, name, pullRequest, gh });
   return exit;
 }
 
-async function decide(host: Host, target: Project, configured: (config: EffectiveConfig) => void) {
+async function decide(
+  host: Host,
+  target: Project,
+  configured: (config: EffectiveConfig, pullRequest: number) => void,
+) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
@@ -237,7 +243,7 @@ async function decide(host: Host, target: Project, configured: (config: Effectiv
         'Include overlapping changes from main before delivery.',
       );
   }
-  configured(configuration.config);
+  configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)

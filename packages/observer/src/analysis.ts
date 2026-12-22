@@ -874,6 +874,7 @@ export function analyze(
   }
   const deliveryOf = (event: ObserverEvent) =>
     event.context.delivery ?? workDelivery(event) ?? units.get(event.eventId)?.delivery;
+  const roleOf = (event: ObserverEvent) => event.context.role ?? units.get(event.eventId)?.role;
   const attempts = routerAttempts(events);
   // The stored record of a review or a QA plan names the role that its result does not.
   const resultRoles = rolesByResult(events);
@@ -925,7 +926,7 @@ export function analyze(
       if (coveredByWork(event)) {
         measurements?.set(event.eventId, {
           delivery: deliveryOf(event),
-          role: units.get(event.eventId)?.role,
+          role: roleOf(event),
           valuation: 'superseded',
         });
         continue;
@@ -940,7 +941,8 @@ export function analyze(
           role === 'author' ||
           role === 'implementer' ||
           workDelivery(event) ||
-          (role === undefined && units.get(event.eventId)?.delivery)
+          // Whatever else a session calls itself, its window says that it worked on the change.
+          units.get(event.eventId)?.delivery
         )
           part = 'worker';
       }
@@ -951,7 +953,7 @@ export function analyze(
       if (run !== undefined && runsWithResponses.has(run)) {
         measurements?.set(event.eventId, {
           delivery: deliveryOf(event),
-          role: units.get(event.eventId)?.role,
+          role: roleOf(event),
           valuation: 'superseded',
         });
         superseded += 1;
@@ -971,7 +973,7 @@ export function analyze(
     const cut = cutOf(event);
     if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
     const delivery = deliveryOf(event);
-    measurements?.set(event.eventId, { delivery, role: units.get(event.eventId)?.role, valuation });
+    measurements?.set(event.eventId, { delivery, role: roleOf(event), valuation });
     if (delivery === undefined) {
       unattributed.push(valuation);
       continue;

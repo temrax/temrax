@@ -2,7 +2,15 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -288,7 +296,11 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
 });
 
 /** A session that began outside the project and answered at these minutes with this much output. */
-function sessionElsewhere(world: World, answers: Readonly<Record<string, number>>) {
+function sessionElsewhere(
+  world: World,
+  answers: Readonly<Record<string, number>>,
+  session = SESSION_CANARY,
+) {
   const [line] = readFileSync(
     new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
     'utf8',
@@ -298,7 +310,7 @@ function sessionElsewhere(world: World, answers: Readonly<Record<string, number>
   const lines = Object.entries(answers).map(([minute, tokens]) => {
     const entry = JSON.parse(line!);
     Object.assign(entry, {
-      sessionId: SESSION_CANARY,
+      sessionId: session,
       cwd: join(world.root, 'elsewhere'),
       timestamp: `2030-01-02T${minute}:00.000Z`,
       requestId: `request-${minute}`,
@@ -310,7 +322,7 @@ function sessionElsewhere(world: World, answers: Readonly<Record<string, number>
     );
   });
   put(
-    join(world.home, '.claude', 'projects', 'elsewhere', `${SESSION_CANARY}.jsonl`),
+    join(world.home, '.claude', 'projects', 'elsewhere', `${session}.jsonl`),
     lines.join('\n') + '\n',
   );
 }
@@ -336,6 +348,21 @@ test('a session with several changes is divided at the commands it ran for each'
     git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
   };
   git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+
+  // Another session steers both changes and says so. It names the pull requests, not a commit.
+  const steering = '1f2e3d4c-0000-4000-8000-00000000000b';
+  const steer = (minute: string, pull: number) =>
+    run(['observe', 'session', '--role', 'architect', '--pull-request', `${pull}`], {
+      ...world.host,
+      environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: steering },
+      now: () => new Date(`2030-01-02T${minute}:30Z`),
+    });
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(repository);
+  assert.deepEqual([await steer('10:03', 21), await steer('10:13', 22)], [0, 0]);
+  assert.equal(JSON.parse(world.lines.at(-1)!).session, 'marked');
+  process.chdir(before);
 
   // The first change: checked, amended, checked again and landed. Its folder is gone afterwards.
   const first = change('first', '2030-01-02T10:01:00Z');
@@ -364,6 +391,15 @@ test('a session with several changes is divided at the commands it ran for each'
     '10:13': 32 * unit, // before the last check of the second: second
     '10:17': 64 * unit, // after the last landing: no change
   });
+  sessionElsewhere(
+    world,
+    {
+      '10:01': unit, // before it named the first change
+      '10:09': 2 * unit, // before it named the second one, though the first had landed by then
+      '10:15': 4 * unit, // after its last word: no change
+    },
+    steering,
+  );
   const observe = async () => {
     const { exit, line } = await typed(t, world, repository);
     assert.equal(exit, EXIT.passed);
@@ -375,20 +411,73 @@ test('a session with several changes is divided at the commands it ran for each'
   };
   const costs = ({ deliveries, figures }: ObservationReport) => ({
     ...Object.fromEntries(
-      deliveries.flatMap(({ delivery, cost }) =>
-        cost.valued ? [[delivery, Number(cost.maxUsd)]] : [],
+      deliveries.flatMap(({ delivery, cost, costByPart: { worker, architect } }) =>
+        cost.valued ? [[delivery, [Number(worker?.maxUsd), Number(architect?.maxUsd)]]] : [],
       ),
     ),
     none: Number(figures.unattributed.maxUsd),
   });
   // 100,000 output tokens at 0.50 USD per million.
   const usd = (units: number) => (units * unit * 0.5) / 1e6;
-  const expected = { 21: usd(1 + 2 + 4), 22: usd(8 + 32), none: usd(16 + 64) };
-  assert.deepEqual(costs((await observe()).report), expected);
+  // The implementer's cost and the architect's.
+  const expected = {
+    21: [usd(1 + 2 + 4), usd(1)],
+    22: [usd(8 + 32), usd(2)],
+    none: usd(16 + 64 + 4),
+  };
+  const { report } = await observe();
+  assert.deepEqual(costs(report), expected);
+  assert.deepEqual(
+    report.deliveries.find(({ delivery }) => delivery === '21')?.process.roles?.map((r) => r.role),
+    ['architect', 'implementer'],
+  );
 
   // Nothing is needed any more: the folders and the session's own file are gone.
   for (const folder of [first, second]) git(repository, null, 'worktree', 'remove', '-f', folder);
   rmSync(join(world.home, '.claude'), { recursive: true });
   const again = await observe();
   assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
+});
+
+test('a session names its role, and the answer says when no client session called', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const name = async (environment: Record<string, string>, ...args: string[]) => {
+    const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
+    const exit = await run(['observe', 'session', '--repository', repository, ...args], host);
+    const { session, refusal } = JSON.parse(world.lines.at(-1)!);
+    return [exit, session ?? refusal];
+  };
+  const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  assert.deepEqual(await name({}, '--role', 'architect'), [EXIT.passed, 'no_session']);
+  for (const args of [
+    [],
+    ['--role', 'The Architect'],
+    ['--role', 'architect', '--pull-request', '0'],
+  ])
+    assert.deepEqual(await name(caller, ...args), [EXIT.refused, 'invalid_option']);
+  assert.ok(!existsSync(placesOf(world.home).sessionMarks));
+  // Any role of the project's own matrix is a name.
+  assert.deepEqual(await name(caller, '--role', 'implementer-risk'), [EXIT.passed, 'marked']);
+  assert.equal(readdirSync(placesOf(world.home).sessionMarks).length, 1);
+});
+
+test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const landed = git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
+  const known = git(repository, null, 'rev-parse', 'main');
+  const origin = join(world.root, 'origin.git');
+  git(repository, null, 'clone', '--quiet', '--bare', repository, origin);
+  git(origin, null, 'update-ref', 'refs/heads/main', landed);
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', known);
+  const root = join(world.root, 'observations');
+  mkdirSync(root);
+  const collected = async () => {
+    const args = ['--repository', repository, '--root', root, '--fetch'];
+    assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
+    return JSON.parse(world.lines.at(-1)!).deliveries;
+  };
+  git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
+  assert.equal(await collected(), 0);
+  git(repository, null, 'remote', 'set-url', 'origin', origin);
+  assert.equal(await collected(), 1);
 });

@@ -15,6 +15,9 @@ export interface PlacedMark {
   readonly worktree: string | null;
   readonly head: string;
   readonly at: string;
+  /** What the session says about itself. */
+  readonly role?: string | null;
+  readonly pullRequest?: number | null;
 }
 
 export interface MarkInput {
@@ -26,7 +29,7 @@ export interface MarkInput {
   readonly roots: ReadonlyMap<string, string | null>;
 }
 
-type Merge = Pick<DeliveryMerge, 'delivery' | 'mergedAt' | 'commit' | 'tree'>;
+type Merge = Pick<DeliveryMerge, 'delivery' | 'mergedAt' | 'commit' | 'tree' | 'pullRequest'>;
 /** The merge a mark worked for, `null` for none known, 'past' when its commit had landed before. */
 type Aim = Merge | null | 'past';
 
@@ -85,6 +88,13 @@ async function readAims(repository: string, input: MarkInput) {
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
   return (mark: PlacedMark): Aim => {
+    if (mark.pullRequest != null) {
+      // The number means something here only when the mark was left in this project.
+      const here = known.has(mark.head) || (mark.worktree && input.roots.has(mark.worktree));
+      const own = here ? merges.filter((merge) => merge.pullRequest === mark.pullRequest) : [];
+      const open = own.find((merge) => !before(merge.mergedAt, mark.at));
+      return open ?? (own.length > 0 ? 'past' : null);
+    }
     const aim = pick(mark.head, mark.at);
     if (aim !== null || onMain.has(mark.head)) return aim;
     // An amended commit is in no history. Its folder still shows which commit replaced it.
@@ -117,8 +127,33 @@ async function firstHolding(repository: string, head: string, merges: readonly M
 /** A marked session: its name in a client file, and its marks in time with what they were for. */
 export interface MarkedSession {
   readonly id: string;
-  readonly marks: readonly { readonly at: string; readonly aim: Merge | null }[];
+  readonly marks: readonly TimedMark[];
 }
+
+interface TimedMark {
+  readonly at: string;
+  readonly aim: Merge | null;
+  /** The role of the work before this mark, and of the work after it. */
+  readonly role: string;
+  readonly next: string;
+  /** The command that left the mark works on, unlike a session that names a pull request. */
+  readonly runsOn: boolean;
+}
+
+// A session keeps the role it named until it names another one. Its work before the first name was
+// in that role, unless a command of its own shows that it was writing a change by then.
+function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Aim) {
+  let current: string | undefined;
+  return marks
+    .toSorted((a, b) => (before(a.at, b.at) ? -1 : 1))
+    .map((mark) => {
+      const role = current ?? mark.role ?? IMPLEMENTER;
+      current = mark.role ?? role;
+      const runsOn = mark.pullRequest == null;
+      return { at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
+    });
+}
+const IMPLEMENTER = 'implementer';
 
 /** The marked sessions by the name the journal stores. A mark after a landing tells nothing new. */
 export async function readMarkedSessions(
@@ -129,10 +164,7 @@ export async function readMarkedSessions(
   if (input.marks.length === 0) return sessions;
   const aimOf = await readAims(repository, input);
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
-    const marks = own
-      .map((mark) => ({ at: mark.at, aim: aimOf(mark) }))
-      .filter((mark): mark is { at: string; aim: Merge | null } => mark.aim !== 'past')
-      .sort((a, b) => (before(a.at, b.at) ? -1 : 1));
+    const marks = withRoles(own, aimOf).filter((mark): mark is TimedMark => mark.aim !== 'past');
     if (marks.length > 0) sessions.set(pseudonym('session', id), { id, marks });
   }
   return sessions;
@@ -187,24 +219,25 @@ export function markWindows(
       .filter((landing) => !before(marks[0]!.at, landing))
       .reduce(later, start);
     since.set(name, from);
-    const window = (delivery: string, end: string) => {
+    const window = (delivery: string, role: string, end: string) => {
       const start = from;
       if (!before(start, end)) return;
       from = end;
       const place = { session: id, worktree: '', since: start };
-      const both = { span: markSpan(name, delivery, start), delivery, place, ownEnd: true };
+      const span = markSpan(name, delivery, start);
+      const both = { span, delivery, place, role, ownEnd: true };
       lines.push(
         windowEdge(input, { ...both, edge: 'start', at: start }),
         windowEdge(input, { ...both, edge: 'end', at: end }),
       );
     };
-    for (const [index, { at, aim }] of marks.entries()) {
-      if (aim) window(aim.delivery, at);
+    for (const [index, { at, aim, role, next, runsOn }] of marks.entries()) {
+      if (aim) window(aim.delivery, role, at);
       from = later(from, at);
       // The command that lands a change runs on after its mark, and so does the session.
-      const next = marks[index + 1]?.at;
-      if (aim && (next === undefined || !before(next, aim.mergedAt)))
-        window(aim.delivery, aim.mergedAt);
+      const following = marks[index + 1]?.at;
+      if (aim && runsOn && (following === undefined || !before(following, aim.mergedAt)))
+        window(aim.delivery, next, aim.mergedAt);
     }
   }
   return { lines, since };
