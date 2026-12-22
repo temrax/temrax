@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
@@ -15,6 +15,8 @@ import {
 } from './job-record.ts';
 import type { DenyEvidence } from './job-run.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { createOwnFolder, placesOf, realHome } from './places.ts';
+import { PROJECT_FILE, projectIdentity, type ProjectIdentity } from './project-identity.ts';
 import type { JobProbeEntry } from './qualification.ts';
 
 // The output files of a job, checked before it starts, so that no write after a paid job fails for
@@ -52,14 +54,38 @@ export function resultExit(result: Result | WorkResult): ExitCode {
   return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
 }
 
+/** The host whose private state folder keeps a copy of each result, and the project it is of. */
+export interface Keeper {
+  readonly host: Pick<Host, 'home' | 'platform' | 'environment'>;
+  readonly project: ProjectIdentity;
+}
+
+export async function keeperFor(
+  host: Host,
+  target: { readonly repository: string; readonly git: string },
+  name: string | null = null,
+): Promise<Keeper> {
+  const project = await projectIdentity(host.platform, target.repository, name, target.git);
+  return { host, project };
+}
+
 // Keeps the result and its job record below the private state folder, where `temrax observe` finds
-// them without an option. A copy that cannot be written is a warning, never a different result.
-function keepResult(results: string, job: string, result: string, record: string) {
-  const folder = join(results, job);
+// them without an option. A copy that cannot be written, or that would belong to no known project,
+// is a warning, never a different result.
+function keepResult({ host, project }: Keeper, job: string, result: string, record: string) {
+  const folder = join(placesOf(host.home).routerResults, job);
   try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    writeFileSync(join(folder, JOB_RECORD_FILE), record, { flag: 'wx', mode: 0o600 });
-    writeFileSync(join(folder, 'result.json'), result, { flag: 'wx', mode: 0o600 });
+    if (project.name === null && project.folder === null) throw new Error('project-unknown');
+    const { root, routerResults } = placesOf(realHome(host.home));
+    const own = join(routerResults, job);
+    createOwnFolder(root, own, host.platform, host.environment);
+    // The result comes last, so a copy cut short is none.
+    for (const [name, text] of [
+      [PROJECT_FILE, JSON.stringify(project) + '\n'],
+      [JOB_RECORD_FILE, record],
+      ['result.json', result],
+    ] as const)
+      writeFileSync(join(own, name), text, { flag: 'wx', mode: 0o600 });
     return [];
   } catch {
     return [{ code: 'result_not_kept' as const, folder }];
@@ -67,11 +93,11 @@ function keepResult(results: string, job: string, result: string, record: string
 }
 
 // Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
-// the result, and keeps both in `results`. `route`, `review run` and `qa` share it, so all give one
+// the result, and keeps a copy of both. `route`, `review run` and `qa` share it, so all give one
 // form. `qa` has no result file of its own, so its job record is only kept. It answers the file, or
 // null when no record was written; the job's result and exit stay as they are (claim 7).
 export function writeJobRecordOf(
-  results: string,
+  keeper: Keeper,
   jobId: string,
   resultFile: string | null,
   resultText: string,
@@ -142,6 +168,6 @@ export function writeJobRecordOf(
   return {
     file: file !== null && writeJobRecord(file, written) ? file : null,
     record,
-    warnings: keepResult(results, jobId, resultText, jobRecordText(written)),
+    warnings: keepResult(keeper, jobId, resultText, jobRecordText(written)),
   };
 }

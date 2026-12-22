@@ -50,10 +50,10 @@ export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): s
   const verified = report.deliveries.filter((item) => item.state === 'checked');
   const counted = verified.filter((item) => item.cost.valued > 0);
   const left = verified.length - counted.length;
-  // A review alone has a known cost where the writer's client gives no token counts.
+  // Reviews, QA and other checks alone have a known cost where the writer's client gives no token
+  // counts.
   const unwritten = counted.filter(
-    ({ cost, costByPart: { review, qa } }) =>
-      cost.valued === (review?.valued ?? 0) + (qa?.valued ?? 0),
+    ({ costByPart: { worker, architect } }) => !worker?.valued && !architect?.valued,
   ).length;
   const missing = [
     ...(left > 0 ? [`the cost of ${left} more verified ${changes(left)} is unknown`] : []),

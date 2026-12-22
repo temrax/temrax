@@ -18,7 +18,7 @@ import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, type ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { cliBaseEnvironment } from './providers.ts';
-import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
+import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 
 const WORK_OPTIONS = {
@@ -141,7 +141,7 @@ async function execute(
   const { resultFile, answerFile, agy, ...request } = input;
   if (!fromVersion7(project))
     throw new CliRefusal('role_unassigned', 'this project version has no eligible work roles');
-  const { state, routerResults } = placesOf(host.home);
+  const { state } = placesOf(host.home);
   createPrivateFolder(state, host.platform, host.environment);
   const job = randomUUID();
   const { result, text, directory, profile, reason } = await runWork(
@@ -162,7 +162,7 @@ async function execute(
   const file = resultFile ?? join(directory, 'result.json');
   const written = writeResultFile(file, result);
   const record = writeJobRecordOf(
-    routerResults,
+    await keeperFor(host, request),
     job,
     file,
     written,

@@ -6,9 +6,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML.
+  [test command](../design/test-commands.md) when that command writes JUnit XML or TRX.
+  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX.
   The whole suite then runs for every change. `temrax init` recognizes Java,
-  Kotlin, .NET, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
+  Kotlin, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
   so it asks for the command. No real project of these languages is qualified.
 - **Project test commands in a merge queue.** A merge queue refuses their plan
   as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
@@ -91,6 +92,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Identity and configuration.** The author model declaration can use an
   unrecognized alias in single-family mode. The core library accepts assignment
   overrides that the CLI does not forward. Keep control of the host and its settings.
+- **Team cost.** A team report does not yet show a QA run, or a stored review whose
+  result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
   at the merge base. It does not rebuild the plan under today's provider release
   or reject omitted base files. Replan after restricting access. Keep QA inputs

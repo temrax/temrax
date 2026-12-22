@@ -67,6 +67,22 @@ function ask<K extends StackOperation>(
   return parseStackResponse<K>(serveStack('node', root, request), request);
 }
 
+/**
+ * The answer without the one part of it that only an installed Vitest decides: whether its listing
+ * gets the option that Vitest knows from 4.1.0 on. The listing cannot start before the installation.
+ */
+function planOf(answer: ReturnType<typeof ask<'steps'>>) {
+  if (answer.outcome !== 'answered') return answer;
+  const steps = answer.output.steps.map((entry) => ({
+    ...entry,
+    listing: entry.listing && {
+      ...entry.listing,
+      args: entry.listing.args.filter((argument) => argument !== '--staticParse=false'),
+    },
+  }));
+  return { ...answer, output: { steps } };
+}
+
 for (const [group, name, file, version, bin] of [
   ['vitest', 'vitest', 'src/sum.test.ts', '4.1.10', 'vitest.mjs'],
   ['playwright', '@playwright/test', 'e2e/home.spec.ts', '1.61.1', 'cli.js'],
@@ -111,7 +127,7 @@ for (const [group, name, file, version, bin] of [
       evidence,
       JSON.stringify({ lockfileVersion: 3, packages: { [location]: installed } }),
     );
-    assert.deepEqual(steps(), before);
+    assert.deepEqual(planOf(steps()), before);
     for (const other of ['typescript', group === 'vitest' ? '@playwright/test' : 'vitest']) {
       const declared = {
         ...manifest,
@@ -137,7 +153,7 @@ for (const [group, name, file, version, bin] of [
       assert.equal(launcherIdentity(parsed.lockfile, '.', projectTools[alias]).outcome, 'unknown');
       assert.equal(bindLaunchers(root, [tool])[0]?.outcome, 'bound');
       // An unresolvable second test runner still leaves test ownership unknown.
-      if (other === 'typescript') assert.deepEqual(steps(), before);
+      if (other === 'typescript') assert.deepEqual(planOf(steps()), before);
       else assert.equal(steps().outcome, 'refused');
     }
     const [bound] = bindLaunchers(root, [tool]);
@@ -197,7 +213,7 @@ test('a clean pnpm plan identifies each workspace tool and refuses a broken lock
   }
   mkdirSync(join(root, 'node_modules/.pnpm'), { recursive: true });
   writeFileSync(join(root, 'node_modules/.pnpm/lock.yaml'), lock);
-  assert.deepEqual(steps(), before);
+  assert.deepEqual(planOf(steps()), before);
   assert.deepEqual(
     bindLaunchers(root, tools).map(({ outcome }) => outcome),
     ['bound', 'bound', 'bound'],

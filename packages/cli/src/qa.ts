@@ -39,7 +39,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import { commonFolder, approvalAccount } from './pull-vcs.ts';
 import { defaultTestConcept, qaEngineerRole } from './qa-engineer.ts';
 import { sha256 } from './qa-order.ts';
-import { writeJobRecordOf } from './route-output.ts';
+import { keeperFor, writeJobRecordOf } from './route-output.ts';
 import { factsBlock, qaFacts } from './review-input.ts';
 import { requireReadRole } from './route-release.ts';
 import { clientSettings } from './settings.ts';
@@ -207,7 +207,7 @@ async function plan(
   // A job that ran can have cost something, also when it was blocked.
   const kept = job
     ? writeJobRecordOf(
-        placesOf(host.home).routerResults,
+        await keeperFor(host, repo, repository),
         head.job,
         null,
         text,

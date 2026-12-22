@@ -242,7 +242,7 @@ test('a member’s step runs its own Vitest in its folder and writes below it', 
   assert.deepEqual(runner.outputs(memberReport), [memberResults, memberReport]);
   assert.deepEqual(runner.listing(obligation!, memberListing), {
     tool: 'node',
-    args: [launcher, 'list', '--json', '--allowOnly=false'],
+    args: [launcher, 'list', '--json', '--allowOnly=false', '--staticParse=false'],
     cwd: 'packages/alpha',
     report: memberListing,
     stdout: true,
