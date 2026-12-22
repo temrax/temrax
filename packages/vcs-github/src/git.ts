@@ -97,6 +97,7 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
         'commit.gpgSign=false',
         '-c',
         'i18n.commitEncoding=UTF-8',
+        ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
         ...mergeSettings.flatMap((setting) => ['-c', setting]),
         '-C',
         local.repository,

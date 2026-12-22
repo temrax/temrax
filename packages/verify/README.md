@@ -325,7 +325,8 @@ decides:
    `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
    `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
    `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
-   overridden on every call). Anything else (filters, diff and merge drivers, includes,
+   overridden on every call), and the single key `lfs.repositoryformatversion` (written by Git for
+   Windows on clone; every other `lfs.*` key and every filter still refuses). Anything else (filters, diff and merge drivers, includes,
    `core.worktree`, attribute and exclude files, signing, editors, credential helpers, sparse
    checkout, ...) refuses with the keys as Git names them.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
@@ -333,7 +334,9 @@ decides:
 4. `unsupported_submodule`: the head's tree holds a gitlink.
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
-   counts as changed), a link that is not a link to the same target, a file that is not a regular
+   counts as changed), a link that is not a link to the same target (or, when effective
+   `core.symlinks` is `false`, a regular file whose exact raw bytes match the link's blob without
+   line-ending conversion), a file that is not a regular
    file whose bytes match its blob directly or after Git's built-in check-in conversion.
    Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
    core.eol settings. A remaining difference confined to line endings has its own reason,

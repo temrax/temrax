@@ -8,12 +8,14 @@ import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, readdir, readlink, rm } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
-import { checkoutDifference, type TreeDifference } from './checkout.ts';
+import { checkoutDifference, gitBlobDigest, type TreeDifference } from './checkout.ts';
 import { VerifyRefusal } from './refusal.ts';
+
+export { gitBlobDigest };
 
 /** A repository and the Git executable (a full path, never searched for) that reads it. */
 export interface GitRepository {
@@ -97,6 +99,9 @@ export const gitSettings: readonly string[] = [
   // other parents.
   '-c',
   'core.commitGraph=false',
+  // Temrax's own checkouts and inspections on Windows must handle paths beyond MAX_PATH without
+  // editing the repository's or user's Git configuration.
+  ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
 ];
 
 export interface GitAnswer {
@@ -259,19 +264,24 @@ async function treeEntries(target: GitRepository, commit: string): Promise<TreeE
 // Windows records no executable bit; elsewhere the bit must say what the mode says.
 const recordsExecutableBit = process.platform !== 'win32';
 
-// Only this read-only query sees the host configuration. Never carry it over to a
+// Only these read-only queries see the host configuration. Never carry it over to a
 // conversion, even when a named filter is present in the commit.
-async function lineSettings(target: GitRepository) {
+function hostConfig(target: GitRepository, args: readonly string[]): Promise<GitAnswer> {
   const env = gitEnvironment();
   for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
     if (process.env[key] === undefined) delete env[key];
     else env[key] = process.env[key];
   }
-  const answer = await executeGit(
-    target,
-    ['config', '-z', '--get-regexp', '^core\\.(autocrlf|eol)$'],
-    env,
-  );
+  return executeGit(target, args, env);
+}
+
+async function lineSettings(target: GitRepository) {
+  const answer = await hostConfig(target, [
+    'config',
+    '-z',
+    '--get-regexp',
+    '^core\\.(autocrlf|eol)$',
+  ]);
   if (answer.code === 1 && answer.stdout.length === 0) return [];
   if (answer.code !== 0) throw new VerifyRefusal('git_failed');
   const settings = new Map<string, string>();
@@ -284,6 +294,49 @@ async function lineSettings(target: GitRepository) {
   }
   // Repeated keys follow Git's own order, including per-worktree configuration.
   return Array.from(settings, ([key, value]) => ['-c', key + '=' + value]).flat();
+}
+
+/** Whether effective Git configuration explicitly disables symbolic links (`core.symlinks=false`). */
+async function symlinksDisabled(target: GitRepository): Promise<boolean> {
+  const answer = await hostConfig(target, ['config', '--type=bool', '--get', 'core.symlinks']);
+  if (answer.code === 1 && answer.stdout.length === 0) return false;
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const value = decodeText(answer.stdout).trim();
+  if (value === 'false') return true;
+  if (value === 'true') return false;
+  throw new VerifyRefusal('git_failed');
+}
+
+export const TREE_WALK_CONCURRENCY = 32;
+
+/** Runs `work` over `items` with at most `limit` in flight, draining cleanly on error. */
+export async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<void>,
+  stop: () => boolean = () => false,
+): Promise<void> {
+  const workers = Math.min(Math.max(1, limit), items.length);
+  let next = 0;
+  let failure: unknown = null;
+  let failed = false;
+  const run = async () => {
+    while (!failed && !stop()) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await work(items[index]!, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workers }, () => run()));
+  if (failed) throw failure;
 }
 
 async function convertedFiles(target: GitRepository, commit: string, files: readonly TreeEntry[]) {
@@ -307,40 +360,78 @@ async function convertedFiles(target: GitRepository, commit: string, files: read
 }
 
 // Check raw bytes first. Only regular files with a mismatch are candidates for Git's
-// built-in check-in conversion. Links, modes and names always have to match exactly.
+// built-in check-in conversion. Links, modes and names always have to match exactly; with
+// `core.symlinks=false`, Git writes a `120000` link as a plain text file whose raw bytes equal
+// the link target blob.
 async function treeDifference(
   target: GitRepository,
   commit: string,
   entries: readonly TreeEntry[],
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
-  const files: TreeEntry[] = [];
-  const links: { readonly object: string; readonly bytes: Buffer }[] = [];
-  for (const entry of entries) {
-    // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
-    // dropped: a path with a line feed or carriage return cannot be named exactly.
-    if (/[\n\r]/u.test(entry.path)) return 'dirty_tree';
-    const path = join(target.repository, ...entry.path.split('/'));
-    let status: Stats;
-    try {
-      status = await lstat(path);
-    } catch {
-      return 'dirty_tree';
-    }
-    if (entry.mode === '040000') {
-      if (!status.isDirectory()) return 'dirty_tree';
-    } else if (entry.mode === '120000') {
-      if (!status.isSymbolicLink()) return 'dirty_tree';
-      links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
-    } else if (entry.mode === '100644' || entry.mode === '100755') {
-      if (!status.isFile()) return 'dirty_tree';
-      // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
-      const matchesMode =
-        entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
-      if (recordsExecutableBit && !matchesMode) return 'dirty_tree';
-      files.push(entry);
-    } else return 'dirty_tree';
-  }
+  let dirty = false;
+  const allowTextLinks =
+    entries.some((entry) => entry.mode === '120000') && (await symlinksDisabled(target));
+  const fileSlots: (TreeEntry | undefined)[] = new Array(entries.length);
+  await runBounded(
+    entries,
+    TREE_WALK_CONCURRENCY,
+    async (entry, index) => {
+      // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
+      // dropped: a path with a line feed, carriage return or dot segment cannot be checked safely.
+      if (
+        /[\n\r]/u.test(entry.path) ||
+        entry.path
+          .split('/')
+          .some((segment) => segment === '' || segment === '.' || segment === '..')
+      ) {
+        dirty = true;
+        return;
+      }
+      const path = join(target.repository, ...entry.path.split('/'));
+      let status: Stats;
+      try {
+        status = await lstat(path);
+      } catch {
+        dirty = true;
+        return;
+      }
+      if (entry.mode === '040000') {
+        if (!status.isDirectory()) dirty = true;
+      } else if (entry.mode === '120000') {
+        if (status.isSymbolicLink()) {
+          const bytes = await readlink(path, { encoding: 'buffer' });
+          if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;
+        } else if (allowTextLinks && status.isFile()) {
+          if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
+          else {
+            const bytes = await readFile(path);
+            if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;
+          }
+        } else {
+          dirty = true;
+        }
+      } else if (entry.mode === '100644' || entry.mode === '100755') {
+        if (!status.isFile()) {
+          dirty = true;
+          return;
+        }
+        // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
+        const matchesMode =
+          entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
+        if (recordsExecutableBit && !matchesMode) {
+          dirty = true;
+          return;
+        }
+        fileSlots[index] = entry;
+      } else {
+        dirty = true;
+      }
+    },
+    () => dirty,
+  );
+  if (dirty) return 'dirty_tree';
+  const files = fileSlots.filter((entry): entry is TreeEntry => entry !== undefined);
   if (files.length > 0) {
     const hashed = (
       await gitText(
@@ -355,12 +446,6 @@ async function treeDifference(
     if (hashed.length !== files.length) return 'dirty_tree';
     const changed = files.filter((file, index) => file.object !== hashed[index]);
     if (changed.length) difference = await convertedFiles(target, commit, changed);
-  }
-  for (const link of links) {
-    const object = (
-      await gitText(target, ['hash-object', '--no-filters', '--stdin'], link.bytes)
-    ).trim();
-    if (object !== link.object) return 'dirty_tree';
   }
   return (await checkDirectoryEntries(target, entries)) ? difference : 'dirty_tree';
 }
@@ -396,20 +481,29 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
     '',
     ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
   ];
-  for (const folder of folders) {
-    const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
-      withFileTypes: true,
-      encoding: 'buffer',
-    });
-    for (const entry of listing) {
-      // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
-      const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
-      if (folder === '' && name === '.git') continue;
-      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return false;
-      if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
-    }
-  }
-  return missing.size === 0;
+  let ok = true;
+  await runBounded(
+    folders,
+    TREE_WALK_CONCURRENCY,
+    async (folder) => {
+      const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
+        withFileTypes: true,
+        encoding: 'buffer',
+      });
+      for (const entry of listing) {
+        // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
+        const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
+        if (folder === '' && name === '.git') continue;
+        if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
+          ok = false;
+          return;
+        }
+        if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
+      }
+    },
+    () => !ok,
+  );
+  return ok && missing.size === 0;
 }
 
 /**
@@ -516,10 +610,22 @@ export async function trackedEntries(
 }
 export type TrackedEntry = TreeEntry;
 
+/** The sorted paths of every gitlink (submodule) in the commit's tree. */
+export async function gitlinkPaths(target: GitRepository, commit: string): Promise<string[]> {
+  const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  const found: string[] = [];
+  for (const entry of listing.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) throw new VerifyRefusal('git_failed');
+    found.push(entry.slice(tab + 1));
+  }
+  return found.sort();
+}
+
 /** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
 export async function hasGitlink(target: GitRepository, commit: string): Promise<boolean> {
-  const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
-  return listing.split('\0').some((entry) => entry.startsWith('160000 '));
+  return (await gitlinkPaths(target, commit)).length > 0;
 }
 
 // Keys of the repository's own configuration that start no program and move no path; everything
@@ -548,6 +654,8 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Both are overridden on every call.
   'core.hookspath',
   'core.fsmonitor',
+  // Written by Git for Windows' bundled git-lfs on clone; changes nothing about how files are read.
+  'lfs.repositoryformatversion',
 ]);
 const inertSections: ReadonlySet<string> = new Set([
   'branch',
