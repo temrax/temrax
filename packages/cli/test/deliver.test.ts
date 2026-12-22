@@ -56,6 +56,14 @@ test('a project with its own test command goes into the merge queue of main, and
     [world.head],
   );
   assert.deepEqual(service.advances(), []);
+  // The queue takes no branch that is behind main, not even with an unrelated change.
+  row.base = world.commitOn(world.base, { 'docs/other.md': 'Unrelated.\n' }, 'Unrelated change');
+  git(world.work, ['checkout', '--quiet', row.branch]);
+  await assert.rejects(deliverProject(hostFor([row]), target), {
+    code: 'base_changed',
+    message: /through this merge path/u,
+  });
+  assert.equal(service.enqueues().length, 1);
 
   const red = await setup(t, 'failing-command', true);
   assert.equal(await deliverProject(red.hostFor([red.row]), red.target), EXIT.domainBlocked);

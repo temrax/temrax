@@ -11,11 +11,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   The whole suite then runs for every change. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
   so it asks for the command. No real project of these languages is qualified.
-- **Project test commands and a merge queue.** `temrax deliver` runs them on your
-  computer and puts the verified head into the merge queue of GitHub. Your branch
-  must contain the current main. The [server check](../design/queue-gate.md)
-  that runs Temrax inside the queue does not run them yet and refuses their plan
-  as `tool_missing`. Your own CI can test the project there. [Team mode](github-team.md)
+- **Project test commands inside a merge queue.** `temrax deliver` works
+  [with your merge queue](your-merge-queue.md), and your own CI tests the project
+  there. The [server check](../design/queue-gate.md) that runs Temrax inside the
+  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
   requires that check, so it does not support project test commands yet.
 - **Output of a red test command.** The answer names the failed cases of a red
   command but does not show its output.
