@@ -69,6 +69,8 @@ null. A mark of another project counts nothing here and only ends what the sessi
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
 the next mark. This is an estimate, because such a session often works on several changes at once.
+`temrax-spec` and `temrax-define` name theirs before they stop, because planning may start none of the
+commands that leave a mark by themselves.
 
 **A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
 so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
