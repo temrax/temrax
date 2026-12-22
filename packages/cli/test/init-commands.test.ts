@@ -120,7 +120,15 @@ test('setup names untested folders once, relative to the project that owns them'
   const all = recognizedCommands('.', [], null, [project]);
   assert.deepEqual(all.setup?.withoutTests, expected);
   assert.deepEqual(all.notCovered, expected);
-  const mixed = recognizedCommands('.', [], 'node', [project]);
+  const node = {
+    folder: '.',
+    preset: {
+      title: 'JavaScript',
+      markers: ['package.json'],
+      commands: () => ({ commands: [], environment: [] }),
+    } satisfies Preset,
+  };
+  const mixed = recognizedCommands('.', [], 'node', [node, project]);
   assert.deepEqual(mixed.setup?.withoutTests, expected);
   assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'services' }]);
 
@@ -131,7 +139,10 @@ test('setup names untested folders once, relative to the project that owns them'
       commands: () => ({ commands: [], environment: [], withoutTests: ['lib'] }),
     },
   };
-  assert.deepEqual(recognizedCommands('.', [], 'node', [empty]).notCovered, expected);
+  assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
+    setup: null,
+    notCovered: expected,
+  });
   assert.throws(() => recognizedCommands('.', [], null, [empty]), {
     code: 'stack_unknown',
     message: /no test in "services\/lib"/u,
@@ -156,6 +167,7 @@ test('setup places the commands of each preset and joins their variables', () =>
   const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
   const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
   const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.equal(Object.hasOwn(setup!, 'withoutTests'), false);
   assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
   assert.deepEqual(
     setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),

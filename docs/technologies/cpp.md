@@ -34,8 +34,10 @@ the old programs are still there, and CTest runs them and reports success.
 - **Several test presets:** `temrax init` stops and prints one complete command line for each. Run the
   one that counts. The lines build with Ninja. To use another generator, change its name in
   `temrax.config.json`.
-- **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on. With
-  several such options, `temrax init` stops and names them.
+- **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
+  test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
+  With several switches, or an option that only adds tests or cannot be read with certainty,
+  `temrax init` stops, names them and prints the lines to choose from.
 - **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
   `conan install` before Temrax.
 
