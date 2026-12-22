@@ -13,14 +13,13 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { checkProvenance } from '@temrax/verify';
 import { CliRefusal } from './outcome.ts';
 
 const MAXIMUM_PYVENV_BYTES = 64 * 1024;
 const MAXIMUM_SYMLINK_HOPS = 40;
 const HOME_LINE = /^\s*home\s*=(.*)$/u;
-const foldsCase = process.platform === 'win32' || process.platform === 'darwin';
 
 export interface CheckedPythonEnvironment {
   readonly executable: string;
@@ -34,25 +33,12 @@ function missingPython(): never {
   );
 }
 
-function canonicalLocation(path: string): string {
-  const real = realpathSync.native(path);
-  return foldsCase ? real.toLowerCase() : real;
-}
-
-function isWithin(location: string, folder: string): boolean {
-  const between = relative(folder, location);
-  return (
-    between === '' || !(between === '..' || between.startsWith('..' + sep) || isAbsolute(between))
-  );
-}
-
 function checkSymlinkHops(root: string, program: string): void {
-  const realRoot = canonicalLocation(root);
   let current = program;
   for (let hop = 0; hop < MAXIMUM_SYMLINK_HOPS; hop += 1) {
     const status = lstatSync(current);
     if (!status.isSymbolicLink()) return;
-    if (isWithin(canonicalLocation(dirname(current)), realRoot)) missingPython();
+    checkProvenance(root, [{ role: 'adapter', location: dirname(current) }]);
     current = resolve(dirname(current), readlinkSync(current));
   }
   missingPython();

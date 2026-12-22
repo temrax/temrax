@@ -509,11 +509,43 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
           commands: [sampleCommand],
           environment: [],
           keepAdapter: true,
-          notes: ['Install pytest.', 'Install pytest.', '   '],
+          notes: ['', '   ', '\t\n', 'Install pytest.', '  Install pytest.  ', '\r\n'],
         }),
       },
     ]),
     { setup: null, notCovered: [], notes: ['Install pytest.'] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: true,
+          notes: ['', '   '],
+        }),
+      },
+    ]),
+    { setup: null, notCovered: [], notes: [] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: false,
+          notes: ['Handed over.'],
+        }),
+      },
+    ]),
+    {
+      setup: { commands: [sampleCommand], environment: [] },
+      notCovered: [],
+      notes: ['Handed over.'],
+    },
   );
   assert.deepEqual(
     recognizedCommands(root, [], null, [
@@ -522,7 +554,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
         preset: presetOf('Python', {
           commands: [sampleCommand],
           environment: [],
-          notes: ['Install pytest.'],
+          notes: ['Install pytest.', 'Second note.'],
         }),
       },
       {
@@ -530,11 +562,45 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
         preset: presetOf('Python', {
           commands: [sampleCommand],
           environment: [],
-          notes: ['Install pytest.', 'Second note.'],
+          notes: ['Second note.', 'Third note.', '  Install pytest.  '],
         }),
       },
     ]).notes,
-    ['Install pytest.', 'Second note.'],
+    ['Install pytest.', 'Second note.', 'Third note.'],
+  );
+
+  // Notes never mask empty-command refusals or over-limit refusals.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'python', [
+        {
+          folder: '.',
+          preset: presetOf('Python', {
+            commands: [],
+            environment: [],
+            keepAdapter: false,
+            notes: ['Only a hint.'],
+          }),
+        },
+      ]),
+    { code: 'stack_unknown' },
+  );
+  assert.throws(
+    () =>
+      recognizedCommands(
+        root,
+        [],
+        null,
+        Array.from({ length: 33 }, (_, index) => ({
+          folder: `pkg-${index}`,
+          preset: presetOf('Python', {
+            commands: [sampleCommand],
+            environment: [],
+            notes: ['Note'],
+          }),
+        })),
+      ),
+    { code: 'stack_unsupported' },
   );
 
   // A refusal string from the root preset overrides the standard adapter and refuses directly.
@@ -567,6 +633,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
             preset: presetOf(rootTitle, {
               commands: [sampleCommand],
               environment: [],
+              notes: ['Must never swallow refusal.'],
               ...(keepAdapter === undefined ? {} : { keepAdapter }),
             }),
           },

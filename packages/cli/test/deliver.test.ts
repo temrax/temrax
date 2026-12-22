@@ -194,7 +194,13 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
   writeFileSync(join(poisonedVenv, 'pyvenv.cfg'), `home = ${world.work}\n`);
   assert.throws(
     () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: poisonedVenv } }, world.work),
-    { code: 'missing_python' },
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'missing_python' &&
+      !/venv --copies|regular interpreter file/iu.test(error.message) &&
+      !error.message.includes(poisonedVenv) &&
+      !error.message.includes(world.work),
   );
 });
 

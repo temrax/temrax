@@ -21,6 +21,8 @@ test('reportReader registers rspec-json beside existing readers', () => {
   assert.ok(reportReader('junit-xml') !== null);
   assert.ok(reportReader('jest-json') !== null);
   assert.ok(reportReader('trx') !== null);
+  for (const unknown of ['rspec', '__proto__', 'toString', 'constructor'])
+    assert.equal(reportReader(unknown), null, unknown);
 });
 
 test('real RSpec 3.13.7 JSON fixtures parse accurately across every outcome class', () => {
@@ -90,6 +92,24 @@ test('real RSpec reports yield green, red and blocked verdicts through the comma
       { total: 5, passed: 4, failed: 1, skipped: 0 },
     ],
     [
+      'assertion failure with exit 0 stays red',
+      'rspec-red-failure.json',
+      0,
+      { total: 5, passed: 4, failed: 1, skipped: 0 },
+    ],
+    [
+      'fixed pending failure is red',
+      'rspec-fixed-pending.json',
+      1,
+      { total: 1, passed: 0, failed: 1, skipped: 0 },
+    ],
+    [
+      'load error outside examples with exit 0 is red',
+      'rspec-load-error-spec.json',
+      0,
+      { total: 1, passed: 0, failed: 1, skipped: 0 },
+    ],
+    [
       'syntax error outside examples even with exit 0',
       'rspec-syntax-error-spec.json',
       0,
@@ -114,19 +134,64 @@ test('real RSpec reports yield green, red and blocked verdicts through the comma
   }
   const missing = await runOnce(t, rspecCommand, plan({ exit: 0 }));
   assert.equal(missing.evidence, 'tool_failed');
+  const unreadable = await runOnce(
+    t,
+    rspecCommand,
+    plan({ write: { '{reports}/rspec.json': '{not json' }, exit: 0 }),
+  );
+  assert.equal(unreadable.evidence, 'tool_failed');
+});
+
+test('rspecJson handles label fallbacks and combined example plus outside errors', () => {
+  const combined = rspecJson(
+    asBytes({
+      examples: [
+        { description: 'from description', status: 'passed' },
+        { id: './spec/a_spec.rb[1:2]', status: 'failed' },
+        { full_description: '   ', status: 'pending' },
+      ],
+      summary: {
+        example_count: 3,
+        failure_count: 1,
+        pending_count: 1,
+        errors_outside_of_examples_count: 2,
+      },
+    }),
+  );
+  assert.deepEqual(combined, [
+    { id: 'from description', outcome: 'passed' },
+    { id: './spec/a_spec.rb[1:2]', outcome: 'failed' },
+    { id: '(no name)', outcome: 'skipped' },
+    { id: '(errors outside of examples)', outcome: 'failed' },
+  ]);
 });
 
 test('rspecJson refuses malformed input, unknown statuses, passed exceptions and contradicting totals', () => {
   assert.throws(() => rspecJson(Buffer.from([0xff, 0xfe])), UnreadableReport);
+  assert.throws(() => rspecJson(Buffer.from('', 'utf8')), UnreadableReport);
   assert.throws(() => rspecJson(Buffer.from('{not json', 'utf8')), UnreadableReport);
 
   const invalidDocuments: readonly unknown[] = [
     null,
     [],
+    'text',
+    42,
+    true,
     { summary: {} },
     { examples: [] },
+    { examples: null, summary: { example_count: 0, failure_count: 0, pending_count: 0 } },
+    { examples: [null], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
+    { examples: [{}], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
     {
       examples: [{ full_description: 'ok', status: 'weird' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'skipped' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 1 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'PASSED' }],
       summary: { example_count: 1, failure_count: 0, pending_count: 0 },
     },
     {
@@ -142,16 +207,40 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
       summary: { example_count: 1, failure_count: 0, pending_count: 0 },
     },
     {
+      examples: [{ full_description: 'ok', status: 'passed', pending_message: '' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
       examples: [{ full_description: 'ok', status: 'passed' }],
       summary: { example_count: 2, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'passed' }],
+      summary: { example_count: 0, failure_count: 0, pending_count: 0 },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],
       summary: { example_count: 1, failure_count: 1, pending_count: 0 },
     },
     {
+      examples: [{ full_description: 'bad', status: 'failed' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
       examples: [{ full_description: 'ok', status: 'passed' }],
       summary: { example_count: 1, failure_count: 0, pending_count: 1 },
+    },
+    {
+      examples: [{ full_description: 'later', status: 'pending' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [],
+      summary: { example_count: 0.5, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [],
+      summary: { example_count: '0', failure_count: 0, pending_count: 0 },
     },
     {
       examples: [],
@@ -160,6 +249,15 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
         failure_count: 0,
         pending_count: 0,
         errors_outside_of_examples_count: -1,
+      },
+    },
+    {
+      examples: [],
+      summary: {
+        example_count: 0,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: null,
       },
     },
   ];

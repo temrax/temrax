@@ -263,7 +263,10 @@ export function recognizedCommands(
     for (const { answer } of source) {
       if (typeof answer === 'string' || typeof answer !== 'object' || answer === null) continue;
       const list = (answer as { readonly notes?: readonly string[] }).notes ?? [];
-      for (const note of list) if (note.trim().length > 0) set.add(note);
+      for (const note of list) {
+        const trimmed = note.trim();
+        if (trimmed.length > 0) set.add(trimmed);
+      }
     }
     return [...set];
   };
