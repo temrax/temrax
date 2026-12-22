@@ -13,13 +13,14 @@ Answer three questions:
    point that is not met.
 2. Can it cause harm: a wrong result, lost or exposed data, a broken use that worked before, an error
    that nobody notices?
-3. Would a test of this change fail if the behavior broke? A point of the acceptance without such a
-   test is a finding, unless the order says how else it is shown.
+3. Does a test of this project fail if new or changed code stops doing what the acceptance says? A
+   change of settings, text or build files alone needs no test.
 
 Severity:
 
 - blocker: it causes serious harm, or the change misses the purpose of the order.
-- major: it is wrong in a case that real use will meet, or a point of the acceptance is not met.
+- major: it is wrong in a case that real use will meet, a point of the acceptance is not met, or code
+  that the acceptance is about has no test.
 - minor: everything else worth a sentence, such as a case that takes an input nobody would give.
 
 Report only what you can show in a file, with the line and the case in which it goes wrong. A matter
