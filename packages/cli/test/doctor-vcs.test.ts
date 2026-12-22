@@ -146,7 +146,7 @@ async function singleUserCheck(host: Host) {
   return checks[0]!;
 }
 
-test('only a writable, unprotected default main offers the single-user fast-forward', async () => {
+test('only a writable, unprotected default branch offers the single-user fast-forward', async () => {
   const branch = {
     name: 'main',
     target: { oid: 'a'.repeat(40) },
@@ -162,10 +162,14 @@ test('only a writable, unprotected default main offers the single-user fast-forw
   const allowed = await check({});
   assert.equal(allowed.status, 'passed');
   assert.equal(allowed.detail.path, 'fast-forward');
+  assert.equal(allowed.detail.target, 'main');
+  const named = await check({ defaultBranchRef: { ...branch, name: 'release/2.x' } });
+  assert.equal(named.status, 'passed');
+  assert.equal(named.detail.target, 'release/2.x');
   for (const fields of [
     { viewerPermission: 'READ' },
     { viewerPermission: null },
-    { defaultBranchRef: { ...branch, name: 'other' } },
+    { defaultBranchRef: { ...branch, name: 'my main' } },
     { defaultBranchRef: { ...branch, branchProtectionRule: { id: 'rule' } } },
     { defaultBranchRef: { ...branch, refUpdateRule: { __typename: 'RefUpdateRule' } } },
     { defaultBranchRef: { ...branch, rules: { totalCount: 1 } } },

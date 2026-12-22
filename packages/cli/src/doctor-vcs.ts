@@ -158,14 +158,17 @@ export async function platformChecks(
         if (stage.stage === 'required') needsServer = true;
       }
       if (!needsServer) {
-        const target = await readPersonalTarget({ repository: request.repository, runner });
-        if (target !== 'queue') {
-          const available = target === 'fast-forward';
+        const { path, target } = await readPersonalTarget({
+          repository: request.repository,
+          runner,
+        });
+        if (path !== 'queue') {
+          const available = path === 'fast-forward';
           return [
-            finding(VCS_SETTINGS_CHECK, available ? null : target, {
+            finding(VCS_SETTINGS_CHECK, available ? null : path, {
               repository: request.repository,
-              target: 'main',
-              path: available ? target : 'blocked',
+              target,
+              path: available ? path : 'blocked',
             }),
           ];
         }

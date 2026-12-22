@@ -165,6 +165,33 @@ test('an absent configuration on main cannot enable a working-tree note', async 
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).payload.note, 'uncommitted note');
 });
 
+test('observe reads the default branch a clone recorded for origin, before origin/main', async (t) => {
+  const w = makeWorld(t);
+  const { repository, store } = observed(w, config({ namespace: 'main-watch' }));
+  const branch = 'refs/remotes/origin/release/2.x';
+  const emit = async (...more: string[]) => {
+    const kind = ['--kind', 'intervention', '--class', 'correction', '--count', '1'];
+    const target = ['--repository', repository, '--root', store, ...more];
+    const exit = await run(['observe', 'emit', ...target, ...kind], w.host);
+    return [exit, w.output.stderr.split('\n').at(-2) ?? ''] as const;
+  };
+  const inbox = join(store, '.temrax', 'main-watch', 'operational', 'inbox');
+  const events = () => (existsSync(inbox) ? readdirSync(inbox).length : 0);
+  // Without `origin/HEAD` the ref is `origin/main`, which this repository does not have.
+  const before = await emit();
+  assert.equal(events(), 0, before.join(' '));
+  git(repository, null, 'update-ref', branch, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', branch);
+  assert.equal((await emit())[0], 0);
+  assert.equal(events(), 1);
+  // A record that leads out of `origin` is not taken, and a named ref still wins.
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', MAIN);
+  await emit();
+  assert.equal(events(), 1);
+  assert.equal((await emit('--main', branch))[0], 0);
+  assert.equal(events(), 2);
+});
+
 test('emit uses the default main ref and never writes below a checkout', async (t) => {
   const w = makeWorld(t);
   const { repository, store } = observed(w, config({ namespace: 'main-watch' }));

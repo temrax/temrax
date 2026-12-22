@@ -14,6 +14,7 @@ import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { FAILED, makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
 import {
+  defaultBranchAnswer,
   enqueueAnswer,
   landingAnswer,
   ok,
@@ -69,6 +70,7 @@ export async function setup(
     | 'counted' = 'pass',
   /** Whether main has a merge queue. */
   queue = false,
+  main = 'main',
 ) {
   const own = mode === 'command' || mode === 'failing-command';
   const world = await gateWorld(t, {
@@ -144,10 +146,13 @@ export async function setup(
     draft: false,
     head,
     base,
-    ref: 'main',
+    ref: main,
   };
+  // What GitHub reports as the default branch of the repository; a test may switch it.
+  const remote = { main };
   let lastMerge = '';
   let hook: (() => void) | undefined;
+  let landingHook: (() => void) | undefined;
   const service = platform({
     read: () => {
       hook?.();
@@ -155,16 +160,22 @@ export async function setup(
         pullAnswer(
           {
             headRefOid: row.head,
+            baseRefName: row.ref,
             baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
           },
-          queue ? {} : { mergeQueue: null },
+          {
+            ...(queue ? {} : { mergeQueue: null }),
+            defaultBranchRef: { name: remote.main },
+          },
         ),
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
     landing: (n) => {
+      landingHook?.();
       const after = n % 2 === 0;
-      const result = landingAnswer(row.base, row.head, after);
+      const result = landingAnswer(row.base, row.head, after, row.ref);
+      result.data.repository.defaultBranchRef.name = remote.main;
       if (row.base !== base) {
         const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
         const oid = git(work, [
@@ -195,6 +206,7 @@ export async function setup(
       return ok(JSON.stringify(result));
     },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(remote.main, row.base)),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
@@ -293,10 +305,14 @@ export async function setup(
     service,
     target,
     row,
+    remote,
     hostFor,
     listings: () => listings,
-    onRead(fn: () => void) {
+    onRead(fn?: () => void) {
       hook = fn;
+    },
+    onLanding(fn?: () => void) {
+      landingHook = fn;
     },
   };
 }

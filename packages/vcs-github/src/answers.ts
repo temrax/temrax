@@ -22,15 +22,23 @@ export function readAccountAnswer(document: Json, appSlug?: string): string {
   throw invalid();
 }
 
-/** The pull read: the pull request and whether the target branch has a merge queue. */
+/** The default branch and its tip, before a pull request is known. */
+export const DEFAULT_BRANCH_QUERY =
+  'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
+  'defaultBranchRef { name target { oid } } } }';
+
+/**
+ * The pull read: the pull request, the name of the default branch and whether that branch has a
+ * merge queue. Without a branch name GitHub answers the queue of the default branch.
+ */
 export const READ_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!, $target: String!) { ' +
-  'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +
+  'query($owner: String!, $name: String!, $number: Int!) { ' +
+  'repository(owner: $owner, name: $name) { defaultBranchRef { name } mergeQueue { id } ' +
   'pullRequest(number: $number) { id number state isDraft headRefOid baseRefName baseRefOid ' +
   'baseRef { target { oid } } mergeCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'mergeQueueEntry { id } } } }';
 
-/** A direct update is restricted to the default main branch with no effective protection. */
+/** A direct update is restricted to the default branch with no effective protection. */
 const defaultBranch =
   'defaultBranchRef { name target { oid } branchProtectionRule { id } ' +
   'refUpdateRule { __typename } rules(first: 1) { totalCount } }';
@@ -53,8 +61,8 @@ export const MERGE_LANDING_QUERY = landingQuery(
 );
 
 export const ADVANCE_MUTATION =
-  'mutation($repository: ID!, $base: GitObjectID!, $head: GitObjectID!) { updateRefs(input: ' +
-  '{ repositoryId: $repository, refUpdates: [{ name: "refs/heads/main", beforeOid: $base, ' +
+  'mutation($repository: ID!, $ref: GitRefname!, $base: GitObjectID!, $head: GitObjectID!) { ' +
+  'updateRefs(input: { repositoryId: $repository, refUpdates: [{ name: $ref, beforeOid: $base, ' +
   'afterOid: $head, force: false }] }) { clientMutationId } }';
 
 /**
@@ -67,14 +75,14 @@ export const ENQUEUE_MUTATION =
   '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { id } } }';
 
 /**
- * The queue read: the tip of the target branch and every entry of its merge queue, each with its
+ * The queue read: the default branch, its tip and every entry of its merge queue, each with its
  * group commit (`headCommit`, the commit that lands, with its parents), its base commit and its pull
  * request. An entry that waits for its group has neither commit yet.
  */
 export const QUEUE_QUERY =
-  'query($owner: String!, $name: String!, $target: String!, $ref: String!) { ' +
-  'repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } ' +
-  'mergeQueue(branch: $target) { entries(first: 100) { pageInfo { hasNextPage } ' +
+  'query($owner: String!, $name: String!) { ' +
+  'repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } ' +
+  'mergeQueue { entries(first: 100) { pageInfo { hasNextPage } ' +
   'nodes { id position state baseCommit { oid } ' +
   'headCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'pullRequest { number headRefOid state } } } } } }';
@@ -87,9 +95,13 @@ const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
 export const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
 // A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
 export const branchName = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*@\{)[A-Za-z0-9._/-]{1,255}$/u;
+/** Whether Temrax can land on a default branch of this name. */
+export const isBranchName = (name: string): boolean => branchName.test(name);
 
 /** What the platform says about a pull request, read exactly. */
 export interface PlatformPull {
+  /** The name of the repository's default branch now. */
+  readonly target: string;
   /** The pull request's node ID, the handle of the enqueue. */
   readonly node: string;
   readonly state: 'OPEN' | 'CLOSED' | 'MERGED';
@@ -103,7 +115,7 @@ export interface PlatformPull {
   readonly landedOn: string | null;
   /** Whether it has a merge queue entry, which is the entry of its head. */
   readonly queued: boolean;
-  /** Whether the adapter's target branch has a merge queue. */
+  /** Whether the default branch has a merge queue. */
   readonly queue: boolean;
 }
 
@@ -180,7 +192,10 @@ export function isMissingPull(document: Json): boolean {
   if (Object.keys(document).some((key) => key !== 'data' && key !== 'errors')) return false;
   if (!isObject(data) || Object.keys(data).join() !== 'repository') return false;
   const repository = data.repository;
-  if (!isObject(repository) || Object.keys(repository).sort().join() !== 'mergeQueue,pullRequest')
+  if (
+    !isObject(repository) ||
+    Object.keys(repository).sort().join() !== 'defaultBranchRef,mergeQueue,pullRequest'
+  )
     return false;
   if (repository.pullRequest !== null) return false;
   const errors = document.errors;
@@ -196,13 +211,23 @@ export function readOrderAnswer(document: Json) {
   return exactly(nested(repository, 'pullRequest'), 'title', 'body');
 }
 
+/** Reads the answer of `DEFAULT_BRANCH_QUERY`; the caller decides about an unusual name. */
+export function readDefaultBranch(document: Json) {
+  const data = exactly(nested(exactly(document, 'data'), 'data'), 'repository');
+  const repository = exactly(nested(data, 'repository'), 'defaultBranchRef');
+  const branch = exactly(nested(repository, 'defaultBranchRef'), 'name', 'target');
+  return { name: text(branch, 'name', /./u), tip: oidOf(nested(branch, 'target')) };
+}
+
 /** Reads the answer of `READ_QUERY` for pull request `id` exactly; any deviation is `invalid_record`. */
 export function readPullAnswer(document: Json, id: number): PlatformPull {
   const repository = exactly(
     nested(exactly(nested(exactly(document, 'data'), 'data'), 'repository'), 'repository'),
+    'defaultBranchRef',
     'mergeQueue',
     'pullRequest',
   );
+  const target = text(exactly(nested(repository, 'defaultBranchRef'), 'name'), 'name', branchName);
   const queue = optional(repository, 'mergeQueue');
   if (queue !== null && typeof member(exactly(queue, 'id'), 'id') !== 'string') throw invalid();
   const pull = exactly(
@@ -244,6 +269,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
   }
   const entry = optional(pull, 'mergeQueueEntry');
   return {
+    target,
     node: text(pull, 'id', nodeId),
     state,
     draft,
@@ -260,12 +286,14 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
 }
 
 /** Re-read the actual branch and PR before and after the single conditional update.
- * On an indirect merge the first parent can belong to the PR. Read the original base directly. */
+ * On an indirect merge the first parent can belong to the PR. Read the original base directly.
+ * `bound` is the default branch of this delivery. Absent, this answer names it. */
 export function landingRepository(
   document: Json,
   request: MergeRequest,
   landed: string | null,
   needsMerge = false,
+  bound?: string,
 ) {
   const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
@@ -288,18 +316,25 @@ export function landingRepository(
     'mergeCommit',
     ...(needsMerge ? ['potentialMergeCommit'] : []),
   );
-  if (pull.number !== request.id || pull.isCrossRepository !== false || pull.baseRefName !== 'main')
+  const ref = nested(repo, 'defaultBranchRef');
+  const branch = text(ref, 'name', branchName);
+  if (
+    pull.number !== request.id ||
+    pull.isCrossRepository !== false ||
+    pull.baseRefName !== branch ||
+    branch !== (bound ?? branch)
+  )
     throw new AdapterRefusal('wrong_target');
   if (pull.isMergeQueueEnabled !== false) throw new AdapterRefusal('queue_required');
   if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
-  const tip = unprotectedMain(nested(repo, 'defaultBranchRef'));
+  const tip = unprotectedTip(ref);
   if (pull.baseRefOid !== request.base || tip !== (landed ?? request.base))
     throw new AdapterRefusal('stale_base');
   if (pull.isDraft !== false) throw new AdapterRefusal('wrong_state');
   const id = text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
   // An indirect merge can leave an open PR briefly behind the already verified tip.
   if (after && pull.state === 'OPEN' && pull.mergeCommit === null)
-    return { id, pending: true, target: landed };
+    return { id, branch, pending: true, target: landed };
   if (pull.state !== (after ? 'MERGED' : 'OPEN')) throw new AdapterRefusal('wrong_state');
   if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== landed)
     throw new AdapterRefusal('head_mismatch');
@@ -307,7 +342,7 @@ export function landingRepository(
   const target =
     landed ??
     (needsMerge ? checkedMerge(nested(pull, 'potentialMergeCommit'), request) : request.head);
-  return { id, pending: false, target };
+  return { id, branch, pending: false, target };
 }
 
 function checkedMerge(raw: Json, request: MergeRequest) {
@@ -375,11 +410,13 @@ export interface PlatformEntry {
   };
 }
 
-/** What the platform says about the target's merge queue, read exactly. */
+/** What the platform says about the default branch's merge queue, read exactly. */
 export interface PlatformQueue {
-  /** The tip of the target branch. */
+  /** The name of the default branch. */
+  readonly target: string;
+  /** Its tip. */
   readonly tip: string;
-  /** The entries in the answer's order; `null` when the target has no merge queue. */
+  /** The entries in the answer's order; `null` when the branch has no merge queue. */
   readonly entries: readonly PlatformEntry[] | null;
 }
 
@@ -439,19 +476,21 @@ function entryOf(value: unknown): PlatformEntry {
 }
 
 /**
- * Reads the answer of `QUEUE_QUERY` exactly; any deviation, an absent target branch, an answer that
+ * Reads the answer of `QUEUE_QUERY` exactly; any deviation, an absent default branch, an answer that
  * does not show the whole queue, and an entry ID named twice are `invalid_record`.
  */
 export function readQueueAnswer(document: Json): PlatformQueue {
   const repository = exactly(
     nested(exactly(nested(exactly(document, 'data'), 'data'), 'repository'), 'repository'),
-    'ref',
+    'defaultBranchRef',
     'mergeQueue',
   );
-  // The target branch must exist: an absent one is a deviation like any other.
-  const tip = oidOf(nested(exactly(nested(repository, 'ref'), 'target'), 'target'));
+  // The branch must exist: an absent one is a deviation like any other.
+  const branch = exactly(nested(repository, 'defaultBranchRef'), 'name', 'target');
+  const target = text(branch, 'name', branchName);
+  const tip = oidOf(nested(branch, 'target'));
   const queue = optional(repository, 'mergeQueue');
-  if (queue === null) return { tip, entries: null };
+  if (queue === null) return { target, tip, entries: null };
   const entries = exactly(nested(exactly(queue, 'entries'), 'entries'), 'pageInfo', 'nodes');
   if (member(exactly(nested(entries, 'pageInfo'), 'hasNextPage'), 'hasNextPage') !== false)
     throw invalid();
@@ -459,16 +498,15 @@ export function readQueueAnswer(document: Json): PlatformQueue {
   if (!Array.isArray(nodes)) throw invalid();
   const read = nodes.map(entryOf);
   if (new Set(read.map((entry) => entry.id)).size !== read.length) throw invalid();
-  return { tip, entries: read };
+  return { target, tip, entries: read };
 }
 
 export const PERSONAL_QUERY =
   'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
-  `viewerPermission mergeQueue(branch: "main") { id } ${defaultBranch} } }`;
+  `viewerPermission mergeQueue { id } ${defaultBranch} } }`;
 
-function unprotectedMain(branch: Json): string {
+function unprotectedTip(branch: Json): string {
   exactly(branch, 'name', 'target', 'branchProtectionRule', 'refUpdateRule', 'rules');
-  if (branch.name !== 'main') throw new AdapterRefusal('wrong_target');
   if (
     branch.branchProtectionRule !== null ||
     branch.refUpdateRule !== null ||
@@ -487,14 +525,17 @@ export function personalTarget(document: Json) {
     'mergeQueue',
     'defaultBranchRef',
   );
+  const branch = nested(repo, 'defaultBranchRef');
+  const target = text(branch, 'name', /./u);
+  if (!isBranchName(target)) return { path: 'default_branch_unsupported', target: null } as const;
   const permission = repo.viewerPermission;
   if (permission !== 'WRITE' && permission !== 'MAINTAIN' && permission !== 'ADMIN')
-    return 'write_access_required';
+    return { path: 'write_access_required', target } as const;
   const queue = optional(repo, 'mergeQueue');
   if (queue) {
     text(exactly(queue, 'id'), 'id', entryId);
-    return 'queue';
+    return { path: 'queue', target } as const;
   }
-  unprotectedMain(nested(repo, 'defaultBranchRef'));
-  return 'fast-forward';
+  unprotectedTip(branch);
+  return { path: 'fast-forward', target } as const;
 }

@@ -87,13 +87,14 @@ export async function commonFolder(target: GitRepository): Promise<string> {
 
 /**
  * The adapter. GitHub's keeps its reports in the records repository's common Git directory and
- * computes merge trees there.
+ * computes merge trees there. `main` is the default branch a delivery was bound to.
  */
 export async function openVcs(
   host: Host,
   chosen: PullVcsChoice,
   records: GitRepository,
   name: string,
+  main?: string,
 ): Promise<Vcs> {
   if (chosen.vcs === 'local') return openLocalVcs(records.repository);
   let common: string;
@@ -102,7 +103,12 @@ export async function openVcs(
   } catch {
     throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
   }
-  const options = { repository: name, local: records, reports: localReportStore(common) };
+  const options = {
+    repository: name,
+    local: records,
+    reports: localReportStore(common),
+    target: main,
+  };
   if ('appId' in chosen)
     return githubAppVcs({
       ...options,
@@ -122,16 +128,19 @@ export async function readPull(
   records: GitRepository,
   name: string,
   number: number,
+  main?: string,
 ): Promise<PullTarget & { vcs: Vcs }> {
   try {
-    const vcs = await openVcs(host, chosen, records, name);
+    const vcs = await openVcs(host, chosen, records, name, main);
     return { vcs, ...(await vcs.readTarget(number)) };
   } catch (error) {
     if (error instanceof AdapterRefusal) {
       const hint =
         chosen.vcs === 'local' && error.reason === 'invalid_repository'
           ? '. The local adapter needs a bare repository. For a GitHub checkout, pass --vcs github --gh <absolute-path-to-gh>.'
-          : '';
+          : error.reason === 'wrong_target'
+            ? '. The default branch of the repository changed. Start delivery again.'
+            : '';
       throw new CliRefusal(
         'vcs_refused',
         `the pull request could not be read: ${error.reason}${hint}`,

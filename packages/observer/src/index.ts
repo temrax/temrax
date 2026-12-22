@@ -67,6 +67,7 @@ export {
   GitReadFailure,
   gitReadForms,
   knownCommits,
+  originDefault,
   recordAdditions,
   recordBlob,
 } from './local-git.ts';
