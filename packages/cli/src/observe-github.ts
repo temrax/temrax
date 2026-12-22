@@ -81,7 +81,7 @@ async function* readFacts(
   yield { kind: 'timeline' as const, head, ...timeline };
   if (ci === 'none') return;
   const subjects = [
-    { kind: 'ci', event: 'pull_request', head },
+    { kind: 'ci', event: 'pull_request', head, during: timeline },
     { kind: 'group', event: 'merge_group' },
   ] as const;
   for (const subject of subjects) {

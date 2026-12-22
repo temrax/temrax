@@ -268,6 +268,22 @@
       "source": "https://aistudio.google.com/docs/pricing#gemini-4-carbon",
       "retrievedAt": "2026-12-16",
       "notes": "Standard text rates include thinking in output. The bound uses the cache write price announced for 2027-01-12. The output limit is the review budget per response."
+    },
+    "gemini-helium": {
+      "provider": "google",
+      "inputPerMillion": 1.5,
+      "outputPerMillion": 7.5,
+      "reasoningPerMillion": 7.5,
+      "cachedInputPerMillion": 0.075,
+      "cacheWritePerMillion": 1.875,
+      "priorityMultiplier": 1.8,
+      "flexMultiplier": 0.5,
+      "thinkingLevels": ["low", "medium", "high", "xhigh"],
+      "modelVersions": ["gemini-helium"],
+      "maxOutputTokens": 32768,
+      "source": "https://aistudio.google.com/docs/pricing#gemini-helium",
+      "retrievedAt": "2026-12-22",
+      "notes": "Standard text rates ($1.50/$7.50) include thinking in output and apply across the unified 1M context window without a long-context surcharge. Cached input is $0.075 (95% discount); the bound uses the 1.25x cache write rate ($1.875) announced for 2027-01-12. Priority is 1.8x ($2.70/$13.50), flex and batch are 0.5x ($0.75/$3.75). Thinking levels match agy (`gemini-helium-low`..`xhigh`; API also supports minimal). The output limit is the review budget per response."
     }
   }
 }
