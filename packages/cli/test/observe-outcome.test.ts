@@ -654,7 +654,7 @@ test("an advisor's and a helper's cost belongs to the change, and a later readin
   );
   assert.deepEqual(
     first.delivery.process.roles?.map(({ role }) => role),
-    ['advisor', 'helper', 'implementer'],
+    ['advisor', 'author', 'helper'],
   );
   // The file now says how each answer was paid, as a newer client writes it.
   const route = { type: 'api-request-route', provider: 'anthropic', credential: 'login' };
@@ -706,8 +706,8 @@ test('a Codex helper works for the change of the thread that started it', async 
   assert.deepEqual(
     delivery?.process.roles?.map(({ role, client }) => [role, client]),
     [
+      ['author', 'codex'],
       ['helper', 'codex'],
-      ['implementer', 'codex'],
     ],
   );
   assert.equal(report.figures.unattributed.valued, 0);
@@ -765,7 +765,7 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
   const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
   assert.deepEqual(
     delivery?.process.roles?.filter(({ client }) => client === 'antigravity'),
-    [{ role: 'implementer', ...run }],
+    [{ role: 'author', ...run }],
   );
   // 100,000 tokens in at 3 USD and 10,000 out at 15 USD per million, and what the worker's job
   // recorded. Whether the input was written to a cache (3.75 USD) is not known.
