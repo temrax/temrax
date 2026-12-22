@@ -771,8 +771,8 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
-After `rounds_exhausted`, a listed approver can run `temrax review authorize` with the same
-target and role options as `status`. Read the proposed delta and confirm at the terminal. In
+After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 10, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
+options as `status` or with none from the checkout. Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
 account. An empty response cancels. A successful confirmation records one permission in
 `refs/temrax/review-rounds` in the records repository. It grants no approval of the change.

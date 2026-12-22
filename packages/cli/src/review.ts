@@ -769,6 +769,12 @@ async function chooseReview(
 const NO_REVIEWER =
   'Every model of this role belongs to a family that wrote in the change. temrax roles shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 
+/** What the caller can do when the change has used its rounds. */
+function moreRounds(config: EffectiveConfig): string {
+  const listed = mergeGovernanceSettings(config).approvers.length > 0;
+  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? 'A listed approver can allow one more at a terminal with temrax review authorize. ' : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run temrax review run again.`;
+}
+
 const NOT_REQUIRED = {
   command: 'review',
   exit: EXIT.passed,
@@ -1474,6 +1480,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: plan.reason,
       ...answerSummary(answer),
+      ...(here === null ? {} : { hint: moreRounds(config) }),
     });
   }
   const given = declaredAuthors(request.authors, planned);

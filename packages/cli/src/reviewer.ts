@@ -19,8 +19,8 @@ Answer three questions:
 Severity:
 
 - blocker: it causes serious harm, or the change misses the purpose of the order.
-- major: it is wrong in a case that will happen, or a point of the acceptance is not met.
-- minor: everything else worth a sentence.
+- major: it is wrong in a case that real use will meet, or a point of the acceptance is not met.
+- minor: everything else worth a sentence, such as a case that takes an input nobody would give.
 
 Report only what you can show in a file, with the line and the case in which it goes wrong. A matter
 of taste is no finding, and neither is a fault that the change did not touch. Ask for changes when

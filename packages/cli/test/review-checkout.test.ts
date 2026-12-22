@@ -135,6 +135,36 @@ test('a role that needs a first review comes after it and gets another model', a
   assert.equal(JSON.parse(c.api.body).model, 'gpt-6.1-terra', JSON.stringify(second.line));
 });
 
+test('a change that has used its reviews learns how to get another one', async (t) => {
+  for (const approvers of [[], ['Owner-One']]) {
+    const c = reviewCheckout(t, {
+      ...REVIEWED,
+      review: { ...REVIEWED.review, rounds: 1 },
+      mergeGovernance: { ...REVIEWED.mergeGovernance, approvers },
+    });
+    const writer = c.session('claude-code', MODEL);
+    c.api.answer = FINDING;
+    await c.review(writer);
+    c.push({ 'example.ts': 'export const example = 8;\n' });
+    const { exit, line } = await c.review(writer);
+    assert.deepEqual([exit, line.reason.code], [EXIT.domainBlocked, 'rounds_exhausted']);
+    assert.match(line.hint, /used the 1 reviews .* raise "rounds" under "review"/u);
+    assert.equal(line.hint.includes('temrax review authorize'), approvers.length > 0);
+    assert.equal(c.api.requests, 1);
+
+    // The default branch allows more, and this one takes it in.
+    c.local('checkout', '-q', 'main');
+    const config = { ...REVIEWED, review: { ...REVIEWED.review, rounds: 3 } };
+    c.row.base = c.commit({ 'temrax.config.json': JSON.stringify(config) });
+    c.local('checkout', '-q', 'feature');
+    c.local('merge', '-q', '-m', 'Take in main', 'main');
+    c.row.head = c.local('rev-parse', 'HEAD');
+    c.api.answer = APPROVE;
+    const more = await c.review(writer);
+    assert.equal(more.exit, EXIT.passed, JSON.stringify(more.line));
+  }
+});
+
 test('a change without a demanded review needs none, and only the base says what is demanded', async (t) => {
   const paths = ['protected/'];
   const demanding = { ...REVIEWED.review, required: [{ role: 'code-review', paths }] };
