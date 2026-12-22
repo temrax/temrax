@@ -188,7 +188,8 @@ stands for any folder below `cwd` and for `cwd` itself.
 - No pattern reaches into `.git` or `node_modules`. Names are compared exactly, also on Windows. A
   report of more than 64 MiB is unreadable.
 - Git must ignore the places in the checkout, as it does with `target/` or `build/`. A new file
-  that Git does not ignore ends the run as `tree_changed`.
+  that Git does not ignore ends the run as `tree_changed`. In a terminal, `temrax init` names the
+  report places that the rules of the project do not ignore yet.
 
 After the command has ended, Temrax copies all reports to its private folder and writes an index
 with the path, the size and the SHA-256 of each. This index is the one report of the step. Its

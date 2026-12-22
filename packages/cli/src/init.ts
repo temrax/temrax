@@ -22,8 +22,10 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
+import { gitExecutable } from './settings.ts';
 import { passedOverProjects } from './passed-over.ts';
 import { sha256 } from './qa-order.ts';
+import { unignoredReports } from './report-advice.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -195,6 +197,8 @@ function stackOf(root: string) {
 async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
+  const files = await projectFiles(host, root);
+  const { committed, paths } = files;
   const withStack = (stack: object) => ({
     ...configuration,
     evidence: { ...configuration.evidence, stack },
@@ -206,9 +210,8 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     notCovered: [],
     passedOver: [],
     presetNotes: [] as readonly string[],
+    paths,
   };
-  const files = await projectFiles(host, root);
-  const { committed, paths } = files;
   const withCommands = (
     { commands, environment, withoutTests = [] }: CommandSetup,
     presetNotes: readonly string[] = [],
@@ -222,11 +225,11 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
     return {
+      ...standard,
       stack: COMMAND_STACK,
       settings,
       commands,
       notCovered: withoutTests,
-      passedOver: [],
       presetNotes,
     };
   };
@@ -258,7 +261,7 @@ export async function init(argv: readonly string[], host: Host) {
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
   const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, presetNotes } = selected;
+  const { stack, settings, commands, notCovered, presetNotes, paths } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const passedOver = selected.passedOver.slice(0, 5);
   const morePassedOver = selected.passedOver.length - passedOver.length;
@@ -350,7 +353,13 @@ export async function init(argv: readonly string[], host: Host) {
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
-  const reports = reportsInCheckout(commands);
+  const repository = lstatSync(join(root, '.git'), { throwIfNoEntry: false })
+    ? { repository: root, git: gitExecutable(host, parseOptions([], {})) }
+    : null;
+  const reports =
+    changes.length > 0 && reportsInCheckout(commands).length > 0
+      ? await unignoredReports(repository, commands, paths)
+      : [];
   const notes = [
     ...(older.length
       ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
@@ -366,7 +375,7 @@ export async function init(argv: readonly string[], host: Host) {
         : []),
     ...(passedOver.length > 0
       ? [
-          `Temrax does not run the tests of ${passedOver.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}${morePassedOver > 0 ? ` and ${morePassedOver} more` : ''}. To add them, delete temrax.config.json and run temrax init again with every test command of the project, for example ${passedOver[0]!.example}`,
+          `Setup gives no test command to a project of its own in a test folder: ${passedOver.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}${morePassedOver > 0 ? ` and ${morePassedOver} more` : ''}. If no other command runs its tests, delete temrax.config.json and run temrax init again with every test command of the project, for example ${passedOver[0]!.example}`,
         ]
       : []),
     ...(scripts.length > 0
@@ -374,8 +383,10 @@ export async function init(argv: readonly string[], host: Host) {
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
         ]
       : []),
-    ...(changes.length > 0 && reports.length > 0
-      ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
+    ...(reports.length > 0
+      ? [
+          `Git does not ignore the test reports yet: ${reports.join(', ')}. Add them to .gitignore. Temrax refuses a checkout with files that are neither committed nor ignored.`,
+        ]
       : []),
     ...(extended.length > 0
       ? [`Temrax added its part to ${extended.join(', ')}. Everything else in there stays.`]

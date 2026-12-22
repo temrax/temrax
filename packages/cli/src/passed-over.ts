@@ -54,22 +54,20 @@ function hasOwnTools(root: string, folder: string): boolean {
 const runnerOf = ({ tool, args = [] }: TestCommandConfig) =>
   tool === 'npx' ? args.find((word) => !word.startsWith('-')) : tool;
 
-/** Whether `outer` starts the same runner in the same way or for this folder. */
+/** Whether a command of `outer` starts the same runner and names this folder. */
 const runs = (outer: Commands, inner: TestCommandConfig, folder: string) =>
   outer.some(
     (command) =>
       runnerOf(command) === runnerOf(inner) &&
-      (command.args?.join('\n') === inner.args?.join('\n') ||
-        command.args?.some(
-          (word) =>
-            word === folder || word.startsWith(`${folder}/`) || word.includes(`=${folder}/`),
-        )),
+      command.args?.some(
+        (word) => word === folder || word.startsWith(`${folder}/`) || word.includes(`=${folder}/`),
+      ),
   );
 
 /**
  * The passed-over projects that have tests. A project inside another one of the same technology
  * belongs to that one. A JavaScript package often has a runner of its own, so it belongs to an outer
- * package only when it brings no tools or when that one runs its tests.
+ * package only when it brings no tools or when a command of that one names its folder.
  */
 export function passedOverProjects(root: string, paths: readonly string[]): PassedOver[] {
   const known = [...findProjects(paths)];
