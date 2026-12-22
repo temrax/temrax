@@ -21,6 +21,7 @@ Works with Codex, Claude Code and Antigravity.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
+- `ui` collects like `observe` and shows the cost per verified outcome in the browser.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
 - `verify` plans, approves and runs the verification of a checkout against its base.
@@ -68,6 +69,7 @@ variable or repository file moves them.
 | `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files          |
 | `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key   |
 | `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
+| `<home>/.temrax/state/ui`             | The page of `temrax ui`, one file per project, replaced by each call                 |
 
 The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
@@ -1432,3 +1434,58 @@ README lists them. A display per locale is a later phase.
 
 Git runs only the observer's read-only forms (no transport, no user or system configuration); unlike
 `route`, `observe` takes the `git` the search path names, as the observer package does.
+
+## `temrax ui`
+
+```text
+temrax ui [--no-open]
+```
+
+Type `temrax ui` in the project folder. It collects once as `temrax observe` does, writes one HTML
+file to `<home>/.temrax/state/ui/` and opens it in your browser. The page has two areas:
+
+- **Cost per verified outcome:** what a verified outcome cost, which model at which effort delivers it
+  for less, which changes landed verified and why one did not.
+- **Performance:** how long an outcome takes, which model at which effort is fast and passes review,
+  and two setups, two periods or the time before and after a change side by side. The page shows a
+  difference and does not prove its cause.
+
+Each outcome is a row that opens in place. It has a line for every role of the project: architect,
+implementer, advisor and helper, then the roles that `temrax.config.json` names, each with its key. A role
+that you add there appears by itself. A line shows the model, the effort and the cost or the times. "Paid
+by" says whether the runs went over the API or a subscription. The amount is the API equivalent in both
+cases.
+
+What worked stands first. A role is "not used" when its records were read and hold none for this change.
+It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
+block "Measurement" repeats the reason. A cost that is missing is never a zero, and a cost or a time that
+only some runs of a role have says for how many it is known.
+
+"≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
+amount recorded and says for how many outcomes the cost is unknown or partly unknown. An outcome is
+fully measured when its implementer, QA engineer and reviewers each have a cost or are known as not used. A
+figure of its own covers these outcomes alone. Nothing records yet whether an architect, an advisor or a
+helper worked, so these roles do not count here.
+
+A median or an average needs three known values. Below that the page says "too few". The command is
+experimental.
+
+- **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
+  its content policy forbids every request. The page changes nothing. It shows commands to copy.
+- **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
+  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
+- **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
+  on this computer. `--router-results` names another folder for them.
+- **Work counts by its folder and its time.** A session's usage counts for the outcome whose commits its
+  worktree held, up to the landing. What the session does there afterwards belongs to no outcome. Work
+  in a second worktree that the session did not start in or move to is not placed there: it stays at the
+  outcome of the first worktree or without one.
+- **When the collection fails**, the page shows the journal as it is and says so below its title.
+- **Without a browser** (`--no-open`, a remote shell, no desktop) the command names the file and
+  exits 0.
+- **The file is private.** It names pull requests, models and amounts of this project. Look at it before
+  you pass it on.
+
+The options that name the data are those of `observe`. Standard output holds one JSON line:
+`command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
+an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).

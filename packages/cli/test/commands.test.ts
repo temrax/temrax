@@ -75,6 +75,7 @@ test('each command describes its own syntax without touching the host', async (t
     route: '--role',
     doctor: '--git',
     observe: 'hook',
+    ui: '--no-open',
     slot: 'run',
     verify: 'plan',
     review: 'status',
