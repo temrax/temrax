@@ -332,6 +332,15 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
         ['<?tool a?>', '<?xml version="1.0"?>'],
         ['<a:b-1 c="d"/>', '<1a/>'],
         ['<a b="c"\n/>', '<a b="c"\u00a0/>'],
+        // Both ends of what XML 1.0 allows in a name, and the neighbours it does not.
+        ['<a\u00b7/>', '<a\u00b2/>'],
+        ['<\u200c/>', '<\u200b/>'],
+        ['<\u{10000}/>', '<\u{f0000}/>'],
+        ['<a\u0300 b\u2040="c"/>', '<\u0300/>'],
+        ['<\u037f/>', '<\u037e/>'],
+        ['&#00000065;&#x00000041;', '&#00000000;'],
+        ['&#x0010ffff;', '&#x00110000;'],
+        ['&#1114111;', `&#${'9'.repeat(400)};`],
       ] as const
     ).flatMap(([valid, refused]): [string, string][] => [
       [suite(`<testcase name="a"><system-out>${valid}</system-out></testcase>`), 'p'],

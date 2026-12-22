@@ -184,6 +184,7 @@ test('setup finds the files of a known wrapper and says when it knows only the s
   };
   for (const [tool, folder, wrapper, scriptOnly] of [
     ['./mvnw', '.', ['mvnw', 'mvnw.cmd', '.mvn/wrapper/'], undefined],
+    ['./mvnw.cmd', '.', ['mvnw', 'mvnw.cmd', '.mvn/wrapper/'], undefined],
     ['./gradlew', '.', ['gradlew', 'gradlew.bat', 'gradle/wrapper/'], undefined],
     ['./check', 'ci', ['ci/check', 'ci/check.cmd'], ['ci/check']],
   ] as const) {
@@ -194,6 +195,52 @@ test('setup finds the files of a known wrapper and says when it knows only the s
     assert.deepEqual(world.stack().commands![0]!.wrapper, wrapper);
     assert.deepEqual(answer.scriptOnly, scriptOnly);
   }
+});
+
+test('setup lists the wrapper files of the commit, whatever the case of their names', async (t) => {
+  const options = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  const wrapperOf = async (files: Files, tool: string, left: Files = {}) => {
+    const world = project(t, files);
+    writeFiles(world.folder, left);
+    const { exit, answer } = await world.init(...options(tool));
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.scriptOnly, undefined);
+    return world.stack().commands![0]!.wrapper;
+  };
+  const folder = { '.mvn/wrapper/a.properties': '' };
+  for (const tool of ['./mvnw', './mvnw.CMD'])
+    assert.deepEqual(await wrapperOf({ mvnw: '', 'mvnw.CMD': '', ...folder }, tool), [
+      ...['mvnw', 'mvnw.CMD', '.mvn/wrapper/'],
+    ]);
+  assert.deepEqual(await wrapperOf({ gradlew: '', 'GRADLEW.Bat': '' }, './gradlew'), [
+    ...['GRADLEW.Bat', 'gradlew'],
+  ]);
+  // A file that only lies in the folder is not of the commit.
+  const left = { 'mvnw.cmd': '', ...folder };
+  assert.deepEqual(await wrapperOf({ mvnw: '' }, './mvnw', left), ['mvnw']);
+  assert.deepEqual(await wrapperOf({ mvnw: '', ...left }, './mvnw'), [
+    ...['mvnw', 'mvnw.cmd', '.mvn/wrapper/'],
+  ]);
+});
+
+test('a wrapper script is refused before the first commit, a program on PATH is not', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  writeFiles(folder, { mvnw: '', 'mvnw.cmd': '', '.mvn/wrapper/a.properties': '' });
+  const init = (tool: string) =>
+    run(
+      [
+        ...['init', '--repository', folder],
+        ...['--test-command', tool, '--test-reports', 'out/*.xml'],
+      ],
+      host,
+    );
+  assert.equal(await init('./mvnw'), EXIT.refused);
+  assert.match(JSON.parse(lines.at(-1)!).message, /^Commit the project first/u);
+  assert.ok(!existsSync(join(folder, 'temrax.config.json')));
+  assert.equal(await init('mvn'), EXIT.passed, lines.at(-1));
 });
 
 const JAVA: Files = { 'pom.xml': '<project/>' };

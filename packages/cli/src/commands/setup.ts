@@ -90,12 +90,12 @@ const WRAPPER_FOLDERS = new Map([
   ['gradlew', 'gradle/wrapper/'],
 ]);
 
-/** The name of a script without the ending of its Windows twin. */
-const scriptName = (tool: string) => tool.slice(2).replace(/\.(?:cmd|bat)$/u, '');
+/** The name of a script without the ending of its Windows twin. Windows compares names without case. */
+const scriptName = (path: string) => path.toLowerCase().replace(/\.(?:cmd|bat)$/u, '');
 
 /** The files of a wrapper script, from the repository root: what a change delivers alone. */
 function wrapperOf(tool: string, folder: string, paths: readonly string[]): readonly string[] {
-  const name = scriptName(tool);
+  const name = scriptName(tool.slice(2));
   const own = below(folder, paths);
   const prefix = folder === '.' ? '' : `${folder}/`;
   if (!own.includes(tool.slice(2)))
@@ -103,16 +103,18 @@ function wrapperOf(tool: string, folder: string, paths: readonly string[]): read
       'invalid_option',
       `Git tracks no "${prefix}${tool.slice(2)}" for --test-command`,
     );
-  const files = [name, `${name}.cmd`, `${name}.bat`].filter((path) => own.includes(path));
+  const files = own.filter((path) => scriptName(path) === name).sort();
   const loaded = WRAPPER_FOLDERS.get(name);
-  if (loaded !== undefined && own.some((path) => path.startsWith(loaded))) files.push(loaded);
-  return files.map((path) => prefix + path);
+  const folders = own
+    .filter((path) => loaded !== undefined && path.toLowerCase().startsWith(loaded))
+    .map((path) => path.slice(0, loaded!.length));
+  return [...files, ...new Set(folders)].map((path) => prefix + path);
 }
 
 /** The scripts whose further files setup does not know. A change to those is not held back. */
 export const lonelyScripts = (commands: readonly TestCommandConfig[]) =>
   commands
-    .filter(({ tool }) => tool.startsWith('./') && !WRAPPER_FOLDERS.has(scriptName(tool)))
+    .filter(({ tool }) => tool.startsWith('./') && !WRAPPER_FOLDERS.has(scriptName(tool.slice(2))))
     .map(({ cwd, tool }) => (cwd === undefined ? tool.slice(2) : `${cwd}/${tool.slice(2)}`));
 
 /** The commands the caller names, or `null` when no option names one. */
@@ -238,6 +240,16 @@ export function recognizedCommands(
 
 export const noProject = () =>
   new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${HOW}`);
+
+/** Before the first commit nobody knows which files belong to a wrapper script. */
+export function checkCommitted(commands: readonly TestCommandConfig[], committed: boolean): void {
+  const script = commands.find(({ wrapper }) => wrapper !== undefined);
+  if (script && !committed)
+    throw new CliRefusal(
+      'invalid_option',
+      `Commit the project first. Setup lists the files of "${script.tool}" from the commit.`,
+    );
+}
 
 /** Refuses commands that verification would refuse later, before setup writes a file. */
 export function checkCommands(text: string): void {

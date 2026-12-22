@@ -17,6 +17,7 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import {
   checkCommands,
+  checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
   namedCommands,
@@ -133,7 +134,9 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     commands: [],
     notCovered: [],
   };
+  const { committed, paths } = await projectFiles(host, root);
   const withCommands = ({ commands, environment }: CommandSetup) => {
+    checkCommitted(commands, committed);
     const stack = {
       adapter: COMMAND_STACK,
       commands,
@@ -144,7 +147,6 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     return { stack: COMMAND_STACK, settings, commands, notCovered: [] };
   };
 
-  const { committed, paths } = await projectFiles(host, root);
   const named = namedCommands(options, paths);
   if (named) return withCommands(named);
   const kept = ownCommands(root);

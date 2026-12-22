@@ -11,7 +11,12 @@ export interface XmlElement {
 
 const maximumDepth = 256;
 const space = '[ \\t\\r\\n]';
-const name = '[\\p{L}_:][\\p{L}\\p{M}\\p{N}_:.\\u00b7\\-]*';
+// The names of XML 1.0, fifth edition: its productions NameStartChar and NameChar.
+const nameStart =
+  ':A-Z_a-z\\u{c0}-\\u{d6}\\u{d8}-\\u{f6}\\u{f8}-\\u{2ff}\\u{370}-\\u{37d}\\u{37f}-\\u{1fff}' +
+  '\\u{200c}\\u{200d}\\u{2070}-\\u{218f}\\u{2c00}-\\u{2fef}\\u{3001}-\\u{d7ff}' +
+  '\\u{f900}-\\u{fdcf}\\u{fdf0}-\\u{fffd}\\u{10000}-\\u{effff}';
+const name = `[${nameStart}][${nameStart}\\-.0-9\\u{b7}\\u{300}-\\u{36f}\\u{203f}\\u{2040}]*`;
 const startTag = new RegExp(`<(${name})`, 'uy');
 const attributePart = new RegExp(
   `${space}+(${name})${space}*=${space}*(?:"([^"<]*)"|'([^'<]*)')`,
@@ -69,7 +74,7 @@ function value(raw: string): string {
   return raw.replace(/&([^;&]*);?/gu, (match, name: string) => {
     if (!match.endsWith(';')) refuse('not well formed');
     if (Object.hasOwn(predefined, name)) return predefined[name]!;
-    const numeric = /^#(?:x([0-9A-Fa-f]{1,6})|([0-9]{1,7}))$/u.exec(name);
+    const numeric = /^#(?:x([0-9A-Fa-f]+)|([0-9]+))$/u.exec(name);
     const point = numeric ? parseInt(numeric[1] ?? numeric[2]!, numeric[1] ? 16 : 10) : -1;
     if (point < 0 || point > 0x10ffff) refuse('not well formed');
     const character = String.fromCodePoint(point);

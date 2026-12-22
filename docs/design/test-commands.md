@@ -236,7 +236,8 @@ Repeat both options in pairs for several commands. Three more are optional:
 A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
 shell, so it refuses a pipe, a variable or a second command.
 
-Setup fills `wrapper` from the committed files. For `./mvnw` and `./gradlew` that is the script, its
+Setup fills `wrapper` from the committed files, and compares names without case as Windows does. It
+refuses a `./name` in a project without a commit. For `./mvnw` and `./gradlew` that is the script, its
 Windows twin and the folder `.mvn/wrapper/` or `gradle/wrapper/`. For any other `./name` it is the
 script and its Windows twin alone. The result names such a script as `scriptOnly`, because setup
 cannot know which further files it loads. Add those under `wrapper` by hand.
