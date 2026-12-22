@@ -198,18 +198,53 @@ test('CMake or Meson files without a test of the project give no command', () =>
   const untested: readonly Files[] = [
     { 'CMakeLists.txt': `${TOP}add_library(native native.cpp)\n` },
     { 'CMakeLists.txt': `${TOP}# add_test(NAME old COMMAND old)\n` },
-    // A part of another build, and the tests of a copied library.
-    { 'CMakeLists.txt': 'add_test(NAME part COMMAND part)\n' },
-    { 'CMakeLists.txt': TOP, 'third_party/lib/CMakeLists.txt': 'enable_testing()\n' },
+    // The tests of a copied library.
+    {
+      'CMakeLists.txt': TOP,
+      'third_party/lib/CMakeLists.txt': 'enable_testing()\n',
+      'external/lib/test/lib_test.c': '',
+    },
     // Python packages build their native part with Meson and test with Python.
     { 'meson.build': "project('native', 'c')\n", 'pyproject.toml': '' },
   ];
   for (const files of untested) assert.deepEqual(commands(project(files)), NOTHING);
 });
 
-test('Meson with tests is refused in one sentence', () => {
-  const files = { 'meson.build': "project('shop', 'c')\n", 'test/meson.build': "test('a', a)\n" };
-  assert.match(refusalOf(files), /Meson, Bazel or a Makefile.*--test-command.*--test-reports/u);
+test('tests that setup cannot start are refused with their place, never left out', () => {
+  const NAMED = '.*--test-command.*--test-reports';
+  const rows: readonly (readonly [Files, string])[] = [
+    [
+      { 'meson.build': "project('shop', 'c')\n", 'unit/meson.build': "test('a', a)\n" },
+      `Found tests in unit/meson\\.build\\. .*Meson, Bazel or a Makefile${NAMED}`,
+    ],
+    [
+      { 'CMakeLists.txt': TOP, 'billing/invoice_test.cpp': '' },
+      `test code such as billing/invoice_test\\.cpp, .*add_test${NAMED}`,
+    ],
+    [
+      { 'CMakeLists.txt': 'add_test(NAME part COMMAND part)\n' },
+      `Found tests in CMakeLists\\.txt, .*project\\(\\)${NAMED}`,
+    ],
+  ];
+  for (const [files, reason] of rows) assert.match(refusalOf(files), new RegExp(reason, 'u'));
+});
+
+test('a project of its own in a folder gets its own command', () => {
+  const tool = { 'tools/pack/CMakeLists.txt': `${TOP}enable_testing()\nadd_subdirectory(test)\n` };
+  const common = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
+  const one = `--test-command '${common}' --test-reports '{reports}/ctest.xml'`;
+  assert.match(
+    refusalOf({ ...shop, ...tool }),
+    new RegExp(
+      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder '.' --test-folder 'tools/pack'`)}`,
+      'u',
+    ),
+  );
+  // The project adds the folder, by its name or by a variable that may mean it.
+  for (const name of ['tools/pack', '"${folder}"']) {
+    const top = `${shop['CMakeLists.txt']}add_subdirectory(${name})\n`;
+    assert.ok(commandOf({ ...shop, ...tool, 'CMakeLists.txt': top }));
+  }
 });
 
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'cpp');

@@ -2,6 +2,7 @@
 // CTest writes JUnit XML by itself, so it needs no reader. It decides from tracked paths, the CMake
 // files and `CMakePresets.json` alone and starts no process.
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
+import { standaloneFolders, type CMakeFile } from './cmake-folders.ts';
 import type { PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
@@ -35,6 +36,9 @@ const copiedProject =
 const cmakeFile = /(?:^|\/)CMakeLists\.txt$|\.cmake$/u;
 const testRegistration =
   /^[ \t]*(?:enable_testing|include[ \t]*\([ \t]*CTest\b|\w*(?:add|discover)_g?tests?\b)/imu;
+/** Code that looks like a test, by its folder or by its name. */
+const testCode =
+  /(?:^|\/)(?:(?:unit)?[Tt]ests?\/(?:.*\/)?[^/]*|test_[^/]*|[^/]*(?:_(?:unit)?tests?|Tests?))\.(?:c|cc|cpp|cxx)$/u;
 /** An option named after the tests that is off unless somebody asks for it. */
 const testsSwitchedOff =
   /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
@@ -72,16 +76,20 @@ function argumentsOf({ generator, options, configuration, filter }: TestBuild): 
 const needsQuotes = /[\s"'|&;<>$`()]/u;
 
 /**
- * A line to copy. A refusal is printed as JSON, which would escape double quotes, so a generator
- * with a blank in its name becomes Ninja, and a filter that needs quotes is left out: more tests
- * run then, never fewer.
+ * A line to copy, with one command for each folder. A refusal is printed as JSON, which would escape
+ * double quotes, so a generator with a blank in its name becomes Ninja, and a filter that needs
+ * quotes is left out: more tests run then, never fewer.
  */
-function setupLine(build: TestBuild): string {
-  const filter = build.filter.some((word) => needsQuotes.test(word)) ? [] : build.filter;
-  const words = argumentsOf({ ...build, filter }).map((word) =>
-    word === build.generator && needsQuotes.test(word) ? 'Ninja' : word,
-  );
-  return `\`temrax init --test-command 'ctest ${words.join(' ')}' --test-reports '${REPORT}'\``;
+function setupLine(builds: readonly TestBuild[], folders: readonly string[] = []): string {
+  const commands = builds.map((build) => {
+    const filter = build.filter.some((word) => needsQuotes.test(word)) ? [] : build.filter;
+    const words = argumentsOf({ ...build, filter }).map((word) =>
+      word === build.generator && needsQuotes.test(word) ? 'Ninja' : word,
+    );
+    return `--test-command 'ctest ${words.join(' ')}' --test-reports '${REPORT}'`;
+  });
+  const places = folders.map((folder) => `--test-folder '${folder}'`);
+  return `\`temrax init ${[...commands, ...places].join(' ')}\``;
 }
 
 const LINE_HELP =
@@ -105,7 +113,7 @@ function choosePreset({ usable, misnamed }: TestPresets): string {
   const lines = usable.map((preset) =>
     needsQuotes.test(preset.name)
       ? `The name ${preset.name} needs quotes, so it has no ready line.`
-      : `For ${preset.name} run ${setupLine(preset)}.`,
+      : `For ${preset.name} run ${setupLine([preset])}.`,
   );
   return `CMakePresets.json has more than one test preset. Choose the one that counts. ${lines.join(' ')} ${misnamed.length > 0 ? `${SAME_NAME} Not so: ${misnamed.join(', ')}. ` : ''}${LINE_HELP}`;
 }
@@ -122,7 +130,7 @@ function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): Te
   if (paths.some((path) => /^conanfile\.(?:txt|py)$/u.test(path)))
     return (
       'This project gets its libraries from Conan. Run `conan install` first, then ' +
-      `${setupLine(commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release'))} ` +
+      `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
   const switches = new Set(
@@ -132,7 +140,7 @@ function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): Te
   if (switches.size > 1)
     return (
       `The tests are switched off by the options ${[...switches].join(', ')}. ` +
-      `Run ${setupLine(build)} without those that do not belong to it. ${LINE_HELP}`
+      `Run ${setupLine([build])} without those that do not belong to it. ${LINE_HELP}`
     );
   return build;
 }
@@ -140,20 +148,40 @@ function chooseBuild({ paths, read }: PresetProject, own: readonly string[]): Te
 const nothingToTest: PresetAnswer = { commands: [], environment: [] };
 
 export function commands(project: PresetProject): PresetAnswer {
-  const { paths, read } = project;
-  const textsOf = (kind: RegExp) =>
-    paths.flatMap((path) =>
-      kind.test(path) && !copiedProject.test(path) ? [read(path) ?? ''] : [],
-    );
-  const top = read('CMakeLists.txt');
-  if (top === null || !/^[ \t]*project\s*\(/imu.test(top))
-    return textsOf(/(?:^|\/)meson\.build$/u).some((text) => /^[ \t]*test\s*\(/mu.test(text))
-      ? 'Temrax sets up CMake projects with CTest only. For Meson, Bazel or a Makefile name one command that builds and tests with --test-command and its JUnit reports with --test-reports.'
-      : nothingToTest;
-  const own = textsOf(cmakeFile);
-  if (!own.some((text) => testRegistration.test(text))) return nothingToTest;
-  const build = chooseBuild(project, own);
+  const paths = project.paths.filter((path) => !copiedProject.test(path));
+  const code = paths.find((path) => testCode.test(path));
+  if (!paths.includes('CMakeLists.txt')) {
+    const meson = paths
+      .filter((path) => /(?:^|\/)meson\.build$/u.test(path))
+      .find((path) => /^[ \t]*test\s*\(/mu.test(project.read(path) ?? ''));
+    const found = meson ?? code;
+    return found === undefined
+      ? nothingToTest
+      : `Found tests in ${found}. Temrax sets up CMake projects with CTest only. For Meson, Bazel or a Makefile name one command that builds and tests with --test-command and its JUnit reports with --test-reports.`;
+  }
+  const own: readonly CMakeFile[] = paths
+    .filter((path) => cmakeFile.test(path))
+    .map((path) => ({ path, text: project.read(path) ?? '' }));
+  const registered = own.filter(({ text }) => testRegistration.test(text));
+  if (registered.length === 0)
+    return code === undefined
+      ? nothingToTest
+      : `Found test code such as ${code}, but no test is registered with CTest. Register it with add_test or gtest_discover_tests. Or name another test command with --test-command and its reports with --test-reports.`;
+  const folders = standaloneFolders(own, registered);
+  if (folders.length === 0)
+    return `Found tests in ${registered[0]!.path}, but no CMakeLists.txt with a project() call above them. ${NAME_IT}`;
+  const build = chooseBuild(
+    project,
+    own.map(({ text }) => text),
+  );
   if (typeof build === 'string') return build;
+  if (folders.length > 1 || folders[0] !== '.') {
+    const builds = folders.map((folder) => (folder === '.' ? build : commonBuild()));
+    return (
+      `Found CMake projects with tests of their own in ${folders.join(', ')}. No CMakeLists.txt above adds ` +
+      `them with add_subdirectory. To test each of them run ${setupLine(builds, folders)}. ${LINE_HELP}`
+    );
+  }
   return {
     commands: [
       {

@@ -39,6 +39,16 @@ the old programs are still there, and CTest runs them and reports success.
 - **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
   `conan install` before Temrax.
 
+It never leaves out tests without a word. It stops and names the place if it finds:
+
+- test code, but no test that is registered with CTest
+- a CMake project of its own in a folder that no other `CMakeLists.txt` adds. The printed line gives
+  each project its own command.
+- tests in a Meson project
+
+Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `vendor`, `deps` or
+`subprojects` do not count as your tests.
+
 If you change the test preset later, change the filter in `temrax.config.json` too.
 
 ## What counts
@@ -47,6 +57,8 @@ If you change the test preset later, change the filter in `temrax.config.json` t
 - A failed test, a crash and a test that exceeds its time limit are red.
 - Disabled and skipped tests count as skipped. A run without a single passed test is blocked, even
   though CTest reports success.
+- Only tests registered with CTest run. If some are registered, Temrax does not notice a test program
+  that is not.
 - A test registered with one `add_test` is one case. **Temrax cannot see whether that program ran any
   test at all.** Use `gtest_discover_tests` or `catch_discover_tests`, so that every test counts.
 
