@@ -261,10 +261,11 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
-The default format is `temrax-observation-report/3`. Read `format` before interpreting a
-report. `temrax observe --report-version 3` includes the delivery process and comparisons
-in JSON and Markdown. For earlier readers use `--report-version 2` or `reportVersion2(report)`.
-The projection omits both additions and keeps the original figures and measurement line.
+The default format is `temrax-observation-report/4`. Read `format` before interpreting a
+report. `temrax observe --report-version 3` leaves out its timing details and keeps the delivery
+process and comparisons in JSON and Markdown. For earlier readers use `--report-version 2` or
+`reportVersion2(report)`. That projection omits both and keeps the original figures and measurement
+line.
 
 Reports use one stream's analysis and fixed English identifiers (record 0014 decision 11).
 They contain measurements and identifiers, including fingerprints. A run is named
@@ -353,6 +354,8 @@ Named gaps, each with its records and, where it applies, its adapter or key:
 `renderReport(report, levels)` gives English Markdown with every identifier in backticks. It names
 the level of a delivery beside its state (`outcomeLevels(analysis)`), for which the closed JSON
 format has no member. An exact amount stands in full, a range rounded outward to cents, an upper bound as `≤`, an unknown as `` `unknown` ``.
+`outcomeLine(report, levels)` gives the one sentence `temrax observe` ends with: the cost per checked
+delivery rounded outward to cents, the level and what is missing, or `unknown` with the reason.
 `reportJson(report)` gives the JSON. `writeReport(root, settings, report, levels)` writes both as new
 files, `<stream>/reports/<UTC time>.md` and `.json`, below the namespace; every folder level passes
 the namespace's real-path check, so a link stops the write before any file, and an existing report

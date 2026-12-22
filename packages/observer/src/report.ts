@@ -617,7 +617,7 @@ export function buildReport(given: ReportInput): ObservationReport {
 }
 
 // Markdown rendering: English, every state and gap by its fixed id in backticks.
-const cents = (text: string | null, up: boolean) => {
+export const cents = (text: string | null, up: boolean) => {
   if (text === null) return null;
   const [whole, fraction] = text.split('.') as [string, string];
   const value = BigInt(whole + fraction.slice(0, 2));

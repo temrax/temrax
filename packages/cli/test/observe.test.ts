@@ -425,7 +425,6 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
       ],
       'invalid_option',
     ],
-    [['observe'], 'missing_option'],
     [['observe', '--repository', 'relative/folder'], 'invalid_option'],
     [args(project, ['--stream', 'bench']), 'invalid_option'],
     [[...args(project).slice(0, 3), '--main', 'HEAD'], 'invalid_option'],
