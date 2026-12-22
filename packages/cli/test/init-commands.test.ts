@@ -695,6 +695,9 @@ const SHOP: Files = {
   'src/test/java/SumTest.java':
     'import org.junit.jupiter.api.Test;\nclass SumTest { @Test void sum() {} }\n',
 };
+const DOTNET =
+  '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+  '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk"/></ItemGroup></Project>';
 const PLAYWRIGHT: Files = {
   'package.json': JSON.stringify({
     scripts: { test: 'playwright test' },
@@ -704,6 +707,29 @@ const PLAYWRIGHT: Files = {
 };
 const placesOf = (entries: readonly { technology: string; folder: string }[] | undefined) =>
   entries?.map(({ technology, folder }) => [technology, folder]);
+
+test('setup asks to ignore only the test reports that Git would list', async (t) => {
+  const maven = '"target/surefire-reports/TEST-*.xml" of each module';
+  const own = ['--test-command', 'git version', '--test-reports', 'out/*.xml'];
+  const api = moved('api', SHOP);
+  for (const [what, files, options, advice] of [
+    ['nothing is ignored', SHOP, [], maven],
+    ['the usual rule', { ...SHOP, '.gitignore': 'target/\n' }, [], undefined],
+    ['a rule for the root alone', { ...SHOP, ...api, '.gitignore': '/target/\n' }, [], maven],
+    ['a rule of the module', { ...api, 'api/.gitignore': 'target/\n' }, [], undefined],
+    ['a module below a folder', api, [], `${maven} in "api"`],
+    ['a named command', { 'a.txt': '' }, own, '"out/*.xml"'],
+    ['a named command and a rule', { '.gitignore': 'out\n' }, own, undefined],
+    ['reports outside the checkout', { 'Demo.csproj': DOTNET }, [], undefined],
+  ] as [string, Files, string[], string | undefined][]) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
+    const line = world.shown[0]!.split('\n').find((text) => text.startsWith('Git does not ignore'));
+    if (advice === undefined) assert.equal(line, undefined, what);
+    else assert.ok(line?.includes(advice) && !line.includes('{'), `${what}: ${line}`);
+  }
+});
 
 test('setup names a project of its own in a test folder and shows how to add it', async (t) => {
   const world = project(t, {
@@ -727,7 +753,7 @@ test('setup names a project of its own in a test folder and shows how to add it'
   );
   assert.match(
     world.shown[0]!,
-    /does not run the tests of JavaScript in "tests\/e2e", Python in "tests"\. .*--test-command "npx /u,
+    /no test command to .*: JavaScript in "tests\/e2e", Python in "tests"\. If no other command runs its tests, .*--test-command "npx /u,
   );
 
   // The example adds the project.
@@ -765,9 +791,8 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
   const rows: [string, Files][] = [
     ['no tests', { ...SHOP, 'tests/requirements.txt': '', 'tests/package.json': '{}' }],
     ['the module type of a Node project', { ...NODE, 'test/package.json': '{"type":"module"}' }],
-    ['the command of the outer package', { ...NODE, ...moved('test/unit', NODE) }],
     [
-      'a folder that the outer package runs',
+      'a folder that a command of the outer package names',
       {
         ...moved('test/unit', { ...NODE, ...script('node --test') }),
         ...script('node --test test/unit/a.js'),
@@ -790,11 +815,12 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
     assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
     assert.equal(answer.passedOver, undefined, what);
   }
-  // Another runner or other files of the same runner are named.
+  // A project of its own is named beside another runner and beside the same one.
   for (const [folder, inner] of [
     ['test', PLAYWRIGHT],
     ['tests/e2e', PLAYWRIGHT],
     ['tests/e2e', { ...NODE, ...script('node --test') }],
+    ['test/unit', NODE],
   ] as const) {
     const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
     assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
