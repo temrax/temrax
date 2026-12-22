@@ -36,7 +36,8 @@ The collector never looks up a folder from a stored marker or transcript.
 
 A hook marks a client's time. A session mark says for which commit a session worked, and needs no
 hook of a client. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start, and
-the Git hook `post-commit` of this repository leaves one for each commit. The client names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+the Git hook `post-commit` of this repository leaves one for each commit. The client names its session
+in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
@@ -44,7 +45,7 @@ A mark is one file in `<home>/.temrax/state/session-marks`. The one of a commit 
 `schemaVersion` 1, `kind` (`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session
 and the worktree are the digests a hook record holds. No path, name or text is kept. All projects of a
 host share the folder, because a session can serve several. A command waits until Git has named the
-commit and the project, ten seconds at most, and runs the same without a mark.
+commit and the project, twenty seconds at most, and runs the same without a mark.
 
 The collector reads the marks of each session in time:
 
@@ -77,13 +78,16 @@ so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events 
 
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
-program of the project: the search path loses every folder inside a checkout, and the Git and the GitHub CLI
-of the delivery serve it. Its fetch starts no hook and no configured credential helper. The GitHub CLI answers
-with the sign-in it holds.
+program of the project: it inherits a closed list of variables, the search path loses every folder inside a
+checkout, and the Git and the GitHub CLI of the delivery serve it. Its fetch starts no hook and no configured
+credential helper, and moves only `refs/remotes/origin/<main>`. The GitHub CLI answers with the sign-in it
+holds. The fetch gets 35 seconds and all questions to GitHub together 15. Then every program they started is
+ended and the collection goes on with what is there.
 
-These windows replace every other placement of the session from the first mark on. The landings that
-the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a
-commit that was amended. A session is read by its mark also when its file lies with another project.
+These windows replace every other placement of the session from the first mark on. The journal says from when
+(a work window without a delivery), so no later reading takes the session for the architect of another
+change either. The landings that the session served before keep theirs. Git needs neither the worktree nor
+its reflog, except for a commit that was amended. A session is read by its mark also when its file lies with another project.
 The threads that a Codex session starts have names and files of their own and are placed as before.
 
 ## Two boundaries

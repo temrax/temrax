@@ -5,7 +5,7 @@ import { fixtureObject } from '../../telemetry/test/support.ts';
 import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema/observer-event';
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { GhRunner } from '@temrax/ci-github-actions';
@@ -13,8 +13,9 @@ import type { ObservationReport } from '@temrax/observer';
 import { groupTimes } from '../src/observe-timing.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { markCaller } from '../src/session-mark.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
-import { makeWorld } from './support/world.ts';
+import { makeWorld, MODEL } from './support/world.ts';
 
 const repository = 'toy-owner/toy-repo';
 const options = ['--github-repository', repository];
@@ -609,4 +610,49 @@ test('two review rounds and a dropped entry survive replay and the team projecti
       }),
     ),
   );
+});
+
+test('a session is no architect of an open pull request once its marks name another change', async (t) => {
+  const { world, root, observe } = project(t);
+  const session = '1f2e3d4c-0000-4000-8000-000000000001';
+  const folder = realpathSync.native(root);
+  const [line] = readFileSync(
+    new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
+    'utf8',
+  )
+    .split('\n')
+    .filter((text) => text.includes('"assistant"'));
+  // Answers in the main checkout before, twice during and after the time the pull request was open.
+  const answers = ['00:50', '01:05', '01:20', '01:50'].map((minute) => {
+    const entry = JSON.parse(line!);
+    const timestamp = `2030-01-02T${minute}:00.000Z`;
+    Object.assign(entry, { sessionId: session, cwd: folder, timestamp, requestId: minute });
+    Object.assign(entry.message, { id: minute, model: MODEL });
+    // Only the output costs something: 100,000 tokens at 0.50 USD per million.
+    return JSON.stringify(entry, (key, value) =>
+      typeof value === 'number' ? (key === 'output_tokens' ? 100_000 : 0) : value,
+    );
+  });
+  const place = join(world.home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-'));
+  mkdirSync(place, { recursive: true });
+  writeFileSync(join(place, `${session}.jsonl`), answers.join('\n') + '\n');
+  const costs = async () => {
+    const { delivery, report, line } = await observe();
+    const { architect } = delivery.costByPart;
+    return [Number(architect?.maxUsd ?? 0), report.figures.unattributed.valued, line.appended];
+  };
+  const [guessed, open] = await costs();
+  assert.equal(guessed, 0.1);
+  // Then it says what it worked for: a change that has not landed. Nothing is guessed any more.
+  await markCaller(
+    {
+      ...world.host,
+      environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session },
+      now: () => new Date('2030-01-02T01:55:00Z'),
+    },
+    ['verify', 'run', '--repository', join(world.root, 'wt-toy-two')],
+  );
+  const [marked, unattributed] = await costs();
+  assert.deepEqual([marked, unattributed], [0, open! + 2]);
+  assert.deepEqual(await costs(), [0, unattributed, 0]);
 });

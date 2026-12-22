@@ -138,6 +138,7 @@ import {
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
+  BACKGROUND_LIMIT_MS,
   collectGitHub,
   githubObservation,
   githubProgram,
@@ -1567,7 +1568,15 @@ async function collectProject(
   const github =
     request.github === null
       ? null
-      : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
+      : await collectGitHub(
+          host,
+          request.github,
+          merges.merges,
+          telemetry,
+          ci,
+          request.repository,
+          options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+        );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {

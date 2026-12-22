@@ -28,7 +28,7 @@ import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { namesProject, projectIdentity } from '../src/project-identity.ts';
+import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
@@ -543,8 +543,22 @@ for (const [obstacle, ...place] of [
     }
     const kept = await review();
     assert.equal(kept.warnings, undefined);
-    gitIn(p.world.repository, ['update-ref', '-d', 'refs/temrax/verdicts']);
-    rmSync(kept.same.line.probeRecord);
+    const again = () => {
+      gitIn(p.world.repository, ['update-ref', '-d', 'refs/temrax/verdicts']);
+      rmSync(kept.same.line.probeRecord);
+    };
+    again();
+    // Called by a client session it is the same review, and leaves one mark for the reviewed commit.
+    const { sessionMarks } = placesOf(p.world.home);
+    assert.ok(!existsSync(sessionMarks));
+    const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+    const called = { ...p.host, environment: { ...p.host.environment, ...caller } };
+    assert.deepEqual((await review(called)).same, kept.same);
+    const [mark, ...marks] = readdirSync(sessionMarks);
+    assert.deepEqual(marks, []);
+    const { head } = JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8'));
+    assert.equal(head, gitIn(p.world.repository, ['rev-parse', 'HEAD']));
+    again();
     rmSync(join(state, 'router'), { recursive: true });
     const outside = join(p.world.root, 'outside');
     mkdirSync(outside);
@@ -552,13 +566,10 @@ for (const [obstacle, ...place] of [
     mkdirSync(dirname(at), { recursive: true });
     if (obstacle === 'link') symlinkSync(outside, at, 'junction');
     else writeFileSync(at, 'A file in place of the folder');
-    // The store of the marks is broken as well, and now a client session calls.
-    put(placesOf(p.world.home).sessionMarks, 'A file in place of the folder');
-    const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
-    const { job, warnings, same } = await review({
-      ...p.host,
-      environment: { ...p.host.environment, ...caller },
-    });
+    // The store of the marks is broken as well.
+    rmSync(sessionMarks, { recursive: true });
+    put(sessionMarks, 'A file in place of the folder');
+    const { job, warnings, same } = await review(called);
     assert.deepEqual(same, kept.same);
     assert.deepEqual(warnings, [{ code: 'result_not_kept', folder: join(routerResults, job) }]);
     assert.deepEqual(readdirSync(outside), []);
@@ -833,7 +844,19 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const known = git(repository, null, 'rev-parse', 'main');
   const origin = join(world.root, 'origin.git');
   git(repository, null, 'clone', '--quiet', '--bare', repository, origin);
-  git(origin, null, 'update-ref', 'refs/heads/main', landed);
+  // Another pull request has landed since. The collection asks about the delivered one only.
+  const tree = git(repository, null, 'rev-parse', `${landed}^{tree}`);
+  const later = git(
+    origin,
+    '2030-01-02T04:00:00Z',
+    'commit-tree',
+    tree,
+    '-p',
+    landed,
+    '-m',
+    'Next (#9)',
+  );
+  git(origin, null, 'update-ref', 'refs/heads/main', later);
   // What else is new there is not asked for.
   git(origin, null, 'update-ref', 'refs/heads/other', landed);
   git(origin, null, 'update-ref', 'refs/tags/new', landed);
@@ -863,6 +886,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'status', '--porcelain'),
   ];
   const untouched = local();
+  // What the user set for a fetch by hand would move, make or delete other refs.
+  git(repository, null, 'update-ref', 'refs/remotes/origin/gone', known);
+  untouched[0] = local()[0]!;
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
   // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
@@ -899,11 +925,19 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   // Its hooks stay out as well.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
+  for (const [name, value] of [
+    ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+    ['remote.origin.fetch', '+refs/heads/main:refs/heads/copy'],
+    ['remote.origin.tagOpt', '--tags'],
+    ['fetch.prune', 'true'],
+    ['fetch.pruneTags', 'true'],
+  ])
+    git(repository, null, 'config', '--add', name!, value!);
   git(repository, null, 'remote', 'set-url', 'origin', origin);
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
-  assert.equal(await collected(), 1);
+  assert.equal(await collected(), 2);
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
@@ -1026,6 +1060,7 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
   });
   const job = join(placesOf(world.home).routerResults, work.job);
   put(join(job, 'result.json'), JSON.stringify(work));
+  put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
 
   const { line } = await typed(t, world, repository);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));

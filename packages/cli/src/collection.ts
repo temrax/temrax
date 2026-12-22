@@ -5,10 +5,20 @@ import { delimiter, dirname, isAbsolute } from 'node:path';
 import { observationVariablePrefix } from '@temrax/core/observation';
 import type { Host } from './host.ts';
 import { insideCheckout } from './observe-root.ts';
+import { cliBaseEnvironment } from './providers.ts';
 
 // The host can name one store for the project it works for. This project keeps its own place, as it
 // does when somebody types `temrax observe` in its folder.
 const HOST_STORE = new RegExp(`^${observationVariablePrefix}(?:REPOSITORY|[A-Z0-9_]+_ROOT)$`, 'iu');
+const OBSERVATION = new RegExp(`^${observationVariablePrefix}`, 'iu');
+// What Git, SSH and the GitHub CLI need for the user's sign-in and the way to the network. No other
+// variable passes: some make a program load code, such as `NODE_OPTIONS` or `LD_PRELOAD`.
+const CONNECTION = new Set([
+  ...['APPDATA', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN'],
+  ...['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'],
+  ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'],
+  ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
+]);
 
 export interface Delivered {
   readonly checkout: string;
@@ -34,13 +44,13 @@ function searchPath(path: string, git: string): string {
 
 /** What the collection inherits: no store of another project, and no program of this one. */
 function backgroundEnvironment({ platform, environment }: Host, git: string) {
-  const isPath = (name: string) => (platform === 'win32' ? name.toUpperCase() : name) === 'PATH';
-  const path = Object.entries(environment).find(([name]) => isPath(name))?.[1] ?? '';
+  const base = cliBaseEnvironment(platform, environment);
+  const passes = (name: string) =>
+    CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
   return {
-    ...Object.fromEntries(
-      Object.entries(environment).filter(([name]) => !HOST_STORE.test(name) && !isPath(name)),
-    ),
-    PATH: searchPath(path, git),
+    ...base,
+    ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
+    PATH: searchPath(base.PATH ?? '', git),
     // Windows would look for a program in the working folder first.
     NoDefaultCurrentDirectoryInExePath: '1',
   };
