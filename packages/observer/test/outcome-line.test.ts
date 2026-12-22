@@ -26,7 +26,7 @@ function sentence(
       delivery,
       state: 'checked',
       cost: { valued: valued[index], gaps },
-      costByPart: { review: { valued: reviews }, qa: null },
+      costByPart: { worker: { valued: valued[index]! - reviews }, architect: null },
     })),
   } as unknown as ObservationReport;
   const known = new Map(levels.map((level, index) => [names[index], level]));
