@@ -1,7 +1,7 @@
 # Releasing
 
-A commissioned patch with unchanged names has one owner stop at the protected GitHub deployment.
-Other releases also need explicit tag approval.
+A commissioned patch or next minor with unchanged names has one owner stop at the protected
+GitHub deployment. Other releases also need explicit tag approval.
 
 ## What ships
 
@@ -104,6 +104,7 @@ base. Only the exact patch rewrite of the existing manifests and internal pins, 
 lockfile specifiers, new notes and optional README version substitutions qualifies.
 The PR needs no QA plan or review for that diff. Any ambiguity, extra file, mode change
 or unrelated edit keeps normal checks. The same selection applies to the merge group.
+A minor version PR always keeps the normal checks, including its QA plan and review.
 Do no local work that repeats CI.
 
 - Admission binds the current head and the active queue rules. The candidate workflow
@@ -132,10 +133,12 @@ PR number, SHA its full merge commit, C the candidate run ID and F the final run
 Keep protected tags immutable. Only the owner approves the deployment on GitHub.
 The agent shares the account and must never approve or bypass the protection.
 
-### Patch on the current line
+### Patch or next minor
 
-For a positive patch number with the same names and publishers, the owner's release
-order authorizes one final tag on that exact merge. Check the order is still current.
+For a later patch on the published line or the next minor (1.0.x to 1.1.0), with the same
+names and publishers, the owner's release order authorizes one final tag on that exact
+merge. Check the order is still current. A patch PR must be the pure version change. For a
+minor the checker reads the manifests, notes and workflow texts at SHA instead.
 
 ```sh
 node scripts/release-check.ts inspect PR SHA vX.Y.Z
@@ -160,11 +163,11 @@ Report `VERIFIED` only for the successful, approved run. Record time from last p
 merge through publication and owner stops in the PR. Private account settings and
 cryptographic provenance signatures remain unchecked.
 
-### Major, minor or new names
+### Major, skipped minor or new names
 
-Use the candidate path, including for 1.0.0. Inspect before asking the owner to approve
-both exact tags on SHA. Only a successful candidate and original artifact authorize
-the final tag on the same revision.
+Use the candidate path. Inspect before asking the owner to approve both exact tags on
+SHA. Only a successful candidate and original artifact authorize the final tag on the
+same revision.
 
 ```sh
 node scripts/release-check.ts inspect PR SHA vX.Y.Z-rc.N
@@ -203,10 +206,11 @@ Withhold approval until every existing version has the exact expected digest.
 
 ## Recovery
 
-A failed patch proof spends the version. Do not repeat a job, move a tag or publish
-by hand. Correct the problem and use the next patch only after confirming publication
-was skipped. If publication started, stop and report the registry state. A failed
-registry job leaves the release unverified and never authorizes a second publication.
+A failed proof on the short path spends the version. Do not repeat a job, move a tag or
+publish by hand. Correct the problem and use the next patch, 1.1.1 after a failed 1.1.0,
+only after confirming publication was skipped. If publication started, stop and report
+the registry state. A failed registry job leaves the release unverified and never
+authorizes a second publication.
 
 On the candidate path only, a single interrupted setup job across both runs may be
 repeated once. Require GitHub step evidence that all product work was skipped, all

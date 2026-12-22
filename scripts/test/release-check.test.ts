@@ -630,7 +630,7 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
     observe(parseCheck(['inspect', '42', sha, 'v1.2.3-rc.1']), inputs, reads),
     /single final tag/,
   );
-  assert.throws(() => parseCheck(['inspect', '42', sha, 'v1.2.0']));
+  assert.throws(() => parseCheck(['inspect', '42', sha, 'v2.0.0']));
   assert.throws(() => parseCheck(['compare', ...direct, '13', '14']));
   assert.throws(() =>
     checkRefs(inspect.cut, sha + '\trefs/heads/main\n' + sha + '\trefs/tags/v1.2.3-rc.1'),
@@ -679,6 +679,64 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
   records.set('actions/runs/14/approvals', []);
   await assert.rejects(read('verify'), /deployment review/);
 });
+
+// The rule in docs/delivery/releasing.md: with unchanged names, a later patch or the next
+// minor takes one final tag. The published line here is 1.2.2.
+test('the next minor takes one final tag, a skipped minor, a major or changed names do not', async () => {
+  const { api, records } = examples();
+  records.set('actions/workflows/release.yml/runs?event=push', list('workflow_runs', [preceding]));
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  const inspect = (tag: string, packages = set) =>
+    observe(
+      parseCheck(['inspect', '42', sha, tag]),
+      { set: packages, notes: 'release notes' },
+      {
+        api,
+        archive: () => assert.fail('unexpected archive read'),
+        refs: () => {},
+        now,
+        npm: async (url) =>
+          url.endsWith('added')
+            ? Response.json({ error: 'Not found' }, { status: 404 })
+            : Response.json(npmRecord(indexOf(url), false)),
+      },
+    );
+  const next = await inspect('v1.3.0');
+  assert.equal(next.status, 'INSPECTED');
+  assert.equal(next.candidate, '');
+  for (const tag of ['v1.4.0', 'v1.3.1', 'v1.2.0', 'v1.1.0'])
+    await assert.rejects(inspect(tag), /next minor/, tag);
+  for (const tag of ['v2.0.0', 'v2.1.0', 'v01.3.0', 'v1.03.0'])
+    await assert.rejects(async () => inspect(tag), /next minor|candidate procedure/, tag);
+  const added = { folder: 'added', directory: '', manifest: { name: '@temrax/added', version } };
+  await assert.rejects(inspect('v1.3.0', [...set, added]), /HTTP 404/);
+  await assert.rejects(inspect('v1.3.0', [set[1]!]), /removed package/);
+});
+
+test('a failed minor proof spends the version and the next patch follows it', () => {
+  const { api, records, final } = examples();
+  const spent = { ...final.run, status: 'completed', conclusion: 'failure' };
+  const jobs = final.jobs.map((job) => ({
+    ...job,
+    status: 'completed',
+    conclusion:
+      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+    steps: [],
+  }));
+  records.set(
+    'actions/workflows/release.yml/runs?event=push',
+    list('workflow_runs', [spent, preceding]),
+  );
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  records.set('actions/runs/14/attempts/1/jobs', list('jobs', jobs));
+  const inspect = (tag: string) => checkHistory(api, parseCheck(['inspect', '42', sha, tag]).cut);
+  assert.equal(inspect('v1.3.1'), '1.2.2');
+  assert.throws(() => inspect('v1.3.0'), /already used/);
+  assert.throws(() => inspect('v1.4.0'), /unresolved prior release/);
+  jobs.at(-1)!.conclusion = 'failure';
+  assert.throws(() => inspect('v1.3.1'), /publication may have started/);
+});
+
 const darwin = ['@temrax/keeper-darwin-arm64', '@temrax/keeper-darwin-x64'];
 const old = [
   'temrax',

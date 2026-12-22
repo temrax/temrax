@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { patchAfter } from '../../packages/verify/src/version-diff.ts';
 import { archiveLimit } from './artifact.ts';
 import {
   checkUpload,
@@ -506,6 +507,12 @@ export function checkDeployment(
   );
 }
 
+// The short path continues the published line with a later patch or opens the next minor.
+function continues(published: string, next: string) {
+  const [major, minor] = published.split('.');
+  return patchAfter(published, next) || next === [major, BigInt(minor!) + 1n, 0].join('.');
+}
+
 // A competing push or another attempt can invalidate a snapshot while we read npm.
 export function checkHistory(read: Get, cut: Cut) {
   const pushes = (file: string) =>
@@ -545,7 +552,7 @@ export function checkHistory(read: Get, cut: Cut) {
   let next = cut.final;
   for (const prior of history) {
     if (prior === last) break;
-    const patch = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)$/;
+    const patch = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
     const before = patch.exec(prior.head_branch),
       after = patch.exec(next);
     assert(
@@ -585,6 +592,12 @@ export function checkHistory(read: Get, cut: Cut) {
       /^v\d+\.\d+\.\d+$/.test(last.head_branch),
     'no successful preceding release',
   );
+  // Judge the first version after the published one. Only its spent proofs lie in between.
+  if (!cut.candidate)
+    assert(
+      continues(last.head_branch.slice(1), next.slice(1)),
+      'expected a pure patch or the next minor on the published line',
+    );
   assert(
     !candidates.some(
       (r) =>
