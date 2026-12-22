@@ -288,7 +288,7 @@ test('discovered PHP test files without a config file or tests/ folder are refus
   assert.match(String(mixedRes.answer.message), /src\/InvoiceTest\.php/u);
   assert.match(String(mixedRes.answer.message), /--test-command/u);
 
-  // Root Node adapter with the same PHP folder does not stay silent either: it lists api as notCovered.
+  // Root Node adapter with the same PHP folder refuses instead of swallowing the PHP refusal.
   const rootNode = initProject(t, {
     'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'test/sum.test.js': '',
@@ -296,8 +296,10 @@ test('discovered PHP test files without a config file or tests/ folder are refus
     'api/src/InvoiceTest.php': '<?php',
   });
   const rootNodeRes = await rootNode.init();
-  assert.equal(rootNodeRes.exit, EXIT.passed, JSON.stringify(rootNodeRes.answer));
-  assert.deepEqual(rootNodeRes.answer.notCovered, [{ technology: 'PHP', folder: 'api' }]);
+  assert.equal(rootNodeRes.exit, EXIT.refused, JSON.stringify(rootNodeRes.answer));
+  assert.equal(rootNodeRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(rootNodeRes.answer.message), /PHP in "api"/u);
+  assert.match(String(rootNodeRes.answer.message), /src\/InvoiceTest\.php/u);
 });
 
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'php');

@@ -18,6 +18,10 @@ export class TelemetryRecordRefusal extends Error {
 export const sha256 = (value: string | Uint8Array): string =>
   createHash('sha256').update(value).digest('hex');
 
+/** A SHA-256 pseudonym of a client's own identifier, in a namespace per kind of identifier. */
+export const pseudonym = (namespace: string, ...parts: readonly string[]): string =>
+  sha256([namespace, ...parts].join('\n'));
+
 const reservedKeys = new Set(['__proto__', 'constructor', 'prototype']);
 
 // JSON.parse keeps the last of two equal keys; a record that relies on that is not read. Syntax

@@ -330,6 +330,25 @@ test('a head the queue landed on a moved base binds its window and review throug
   assert.ok(toy(withRecord).cost.valued > toy(without).cost.valued);
 });
 
+test('work in the same folder after the landing belongs to no outcome', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const before = reportOf(project.store, last(world));
+  // The session goes on in its worktree on the day after TOY.1 landed, on the same branch.
+  const transcript = transcriptOf(world, project);
+  const text = readFileSync(transcript, 'utf8');
+  const later = text.replaceAll('2030-01-02T', '2030-01-04T').replaceAll('example-', 'later-');
+  writeFileSync(transcript, text + later);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const after = reportOf(project.store, last(world));
+  const toy = (report: ObservationReport) =>
+    report.deliveries.find((item) => item.delivery === 'TOY.1')!;
+  assert.deepEqual(toy(after).cost, toy(before).cost);
+  const loose = (report: ObservationReport) => report.figures.unattributed.valued;
+  assert.equal(loose(after), loose(before) + 2);
+});
+
 test('a repository the host names as a link is refused before anything is read', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

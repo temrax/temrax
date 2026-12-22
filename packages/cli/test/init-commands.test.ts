@@ -104,48 +104,67 @@ test('the configuration for Node and Python can be planned', async (t) => {
 });
 
 test('setup names untested folders once, relative to the project that owns them', () => {
-  const project = {
-    folder: 'services',
+  const project = (folder: string, names: string[], withoutTests: string[], title = 'Example') => ({
+    folder,
     preset: {
-      title: 'Example',
+      title,
       markers: [],
       commands: () => ({
-        commands: [{ name: 'check', tool: 'test', format: 'junit-xml', reports: 'stdout' }],
+        commands: names.map((name) => ({
+          name,
+          tool: 'test',
+          format: 'go-json',
+          reports: 'stdout' as const,
+        })),
         environment: [],
-        withoutTests: ['lib'],
+        withoutTests,
       }),
     } satisfies Preset,
-  };
-  const expected = [{ technology: 'Example', folder: 'services/lib' }];
-  const all = recognizedCommands('.', [], null, [project]);
-  assert.deepEqual(all.setup?.withoutTests, expected);
-  assert.deepEqual(all.notCovered, expected);
-  const node = {
-    folder: '.',
-    preset: {
-      title: 'JavaScript',
-      markers: ['package.json'],
-      commands: () => ({ commands: [], environment: [] }),
-    } satisfies Preset,
-  };
-  const mixed = recognizedCommands('.', [], 'node', [node, project]);
-  assert.deepEqual(mixed.setup?.withoutTests, expected);
-  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'services' }]);
+  });
+  const api = project('services/api', ['unit', 'integration'], ['internal/db', 'cmd/tool']);
+  const root = project('.', ['root'], ['scripts']);
+  const empty = project('libs/old', [], ['pkg']);
+  const all = recognizedCommands('.', [], null, [api, root, empty]);
+  assert.deepEqual(
+    all.setup?.commands.map(({ name, cwd }) => [name, cwd]),
+    [
+      ['unit', 'services/api'],
+      ['integration', 'services/api'],
+      ['root', undefined],
+    ],
+  );
+  assert.deepEqual(all.setup?.withoutTests?.map(({ folder }) => folder).sort(), [
+    'libs/old/pkg',
+    'scripts',
+    'services/api/cmd/tool',
+    'services/api/internal/db',
+  ]);
+  assert.deepEqual(all.notCovered, all.setup?.withoutTests);
 
-  const empty = {
-    ...project,
-    preset: {
-      ...project.preset,
-      commands: () => ({ commands: [], environment: [], withoutTests: ['lib'] }),
-    },
-  };
+  const node = project('.', [], [], 'JavaScript');
+  const service = project('service', ['check'], ['legacy', 'old']);
+  const mixed = recognizedCommands('.', [], 'node', [node, service]);
+  assert.deepEqual(mixed.setup?.withoutTests, [
+    { technology: 'Example', folder: 'service/legacy' },
+    { technology: 'Example', folder: 'service/old' },
+  ]);
+  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'service' }]);
   assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
     setup: null,
-    notCovered: expected,
+    notCovered: [{ technology: 'Example', folder: 'libs/old/pkg' }],
   });
-  assert.throws(() => recognizedCommands('.', [], null, [empty]), {
+  assert.throws(() => recognizedCommands('.', [], null, [project('svc/api', [], ['pkg'])]), {
     code: 'stack_unknown',
-    message: /no test in "services\/lib"/u,
+    message: /no test in "svc\/api\/pkg"/u,
+  });
+
+  const declined = {
+    folder: 'b',
+    preset: { title: 'Third', markers: [], commands: () => 'Name its test command.' },
+  };
+  assert.throws(() => recognizedCommands('.', [], 'node', [node, api, declined]), {
+    code: 'stack_unsupported',
+    message: 'Found Third in "b". Name its test command.',
   });
 });
 
@@ -463,8 +482,132 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
-  // A technology without a preset does not take the adapter away either.
-  const other = project(t, { ...NODE, 'ios/Gemfile': '' });
-  assert.deepEqual((await other.init()).answer.notCovered, [{ technology: 'Ruby', folder: 'ios' }]);
-  assert.equal(other.read(), NODE_BEFORE);
+  // A refused second technology is never swallowed by a root Node or Python adapter.
+  for (const [label, rootFiles] of [
+    ['Node plus refused second technology', NODE],
+    ['Python plus refused second technology', PYTHON],
+  ] as const) {
+    const blocked = project(t, { ...rootFiles, 'ios/Gemfile': '' });
+    const res = await blocked.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), /Found Ruby in "ios"\./u, label);
+    assert.ok(
+      blocked.untouched() && !existsSync(join(blocked.folder, 'temrax.config.json')),
+      label,
+    );
+  }
+});
+
+test('recognizedCommands honors keepAdapter and lets root presets replace or refuse standard adapters', (t) => {
+  const { root } = makeHost(t);
+  const presetOf = (title: string, answer: PresetAnswer): Preset => ({
+    title,
+    markers: ['marker'],
+    commands: () => answer,
+  });
+  const sampleCommand = {
+    name: 'jest',
+    tool: 'npx',
+    args: ['--no-install', 'jest'],
+    format: 'jest-json',
+    reports: [{ files: '{reports}/jest.json' }],
+  };
+
+  // Explicit keepAdapter: true and omitted keepAdapter keep the root adapter.
+  for (const answer of [
+    { commands: [sampleCommand], environment: [], keepAdapter: true },
+    { commands: [sampleCommand], environment: [] },
+  ] as const) {
+    assert.deepEqual(
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', answer) },
+      ]),
+      { setup: null, notCovered: [] },
+    );
+  }
+
+  // keepAdapter: false hands over to the preset's commands without cwd for both Node and Python.
+  for (const [adapter, rootTitle] of [
+    ['node', 'JavaScript'],
+    ['python', 'Python'],
+  ] as const) {
+    const handedOver = recognizedCommands(root, [], adapter, [
+      {
+        folder: '.',
+        preset: presetOf(rootTitle, {
+          commands: [sampleCommand],
+          environment: ['PLAYWRIGHT_BROWSERS_PATH'],
+          keepAdapter: false,
+        }),
+      },
+    ]);
+    assert.deepEqual(
+      handedOver,
+      {
+        setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
+        notCovered: [],
+      },
+      `${adapter} keepAdapter: false hands over commands`,
+    );
+
+    // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
+    assert.throws(
+      () =>
+        recognizedCommands(root, [], adapter, [
+          {
+            folder: '.',
+            preset: presetOf(rootTitle, { commands: [], environment: [], keepAdapter: false }),
+          },
+        ]),
+      { code: 'stack_unknown' },
+      `${adapter} keepAdapter: false with empty commands throws stack_unknown`,
+    );
+  }
+
+  // A refusal string from the root preset overrides the standard adapter and refuses directly.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', 'Yarn PnP is not supported.') },
+      ]),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Yarn PnP is not supported/u.test(error.message),
+  );
+
+  // Refusals are always surfaced before checking whether a root adapter stays, for keepAdapter
+  // true, false, or omitted, and every refused technology is named.
+  for (const [adapter, rootTitle, keepAdapter] of [
+    ['node', 'JavaScript', true],
+    ['node', 'JavaScript', false],
+    ['node', 'JavaScript', undefined],
+    ['python', 'Python', true],
+    ['python', 'Python', false],
+  ] as const) {
+    assert.throws(
+      () =>
+        recognizedCommands(root, [], adapter, [
+          {
+            folder: '.',
+            preset: presetOf(rootTitle, {
+              commands: [sampleCommand],
+              environment: [],
+              ...(keepAdapter === undefined ? {} : { keepAdapter }),
+            }),
+          },
+          { folder: 'api', preset: presetOf('PHP', 'Found unstartable PHP tests.') },
+          { folder: 'core', preset: presetOf('.NET', 'Cannot resolve TargetFrameworks.') },
+        ]),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'stack_unsupported' &&
+        /Found PHP in "api"\. Found unstartable PHP tests\./u.test(error.message) &&
+        /Found \.NET in "core"\. Cannot resolve TargetFrameworks\./u.test(error.message),
+      `${adapter} root (keepAdapter=${String(keepAdapter)}) does not swallow refusals`,
+    );
+  }
 });

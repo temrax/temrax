@@ -11,7 +11,14 @@ The digest, result readers and verification witnesses use the original bytes.
 A marked result can therefore name a candidate while the reader reports
 `source/invalid_record`. It supplies no measurements or approval.
 
-`--router-results` selects the reader by the exact version of `result.json`.
+Without `--router-results` the command reads the copies that `temrax review run`, `temrax qa` and
+`temrax route` keep in the private state folder `router/results`. All projects of a user share that
+folder, and two of them can hold the same commit. So each command writes `project.json` beside its
+copy with two digests: `name`, the repository on GitHub that `origin` names, else the name the call
+gives, and `folder`, the common Git folder of the clone. `observe` reads a copy when one of the two is
+its own, and nothing else of that folder, also when a call names it. The binding comes after that:
+this repository must know the commit, and for `temrax qa` it must hold the stored QA record.
+Another named folder replaces it. The reader is selected by the exact version of `result.json`.
 Version 1 keeps its reader and probe accounting. Version 2 goes to a separate
 `router-work-result` adapter and must pass `parseWorkResult`. A malformed record
 gives `source/invalid_record`, an unsupported version `source/unknown_format_version`.
