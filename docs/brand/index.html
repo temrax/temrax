@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" class="tx" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Merge evidence · Temrax</title>
+  <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="brand.css">
+  <link rel="stylesheet" href="temrax-ui.css">
+</head>
+<body>
+  <header class="tx-bar">
+    <div class="tx-wrap tx-row tx-between">
+      <img class="tx-logo tx-dark-art" src="logos/svg/temrax-horizontal-dark.svg"
+           width="1212" height="354" alt="Temrax">
+      <img class="tx-logo tx-light-art" src="logos/svg/temrax-horizontal-light.svg"
+           width="1212" height="354" alt="Temrax">
+      <span class="tx-muted tx-mono">Example · PR #184</span>
+    </div>
+  </header>
+  <main class="tx-wrap tx-stack">
+    <div class="tx-intro">
+      <p class="tx-kicker">Sample report</p>
+      <h1>Merge evidence</h1>
+      <p class="tx-muted">The base branch changed after the tests ran. Verify the updated change before merging.</p>
+    </div>
+    <section class="tx-panel" aria-labelledby="checks">
+      <h2 class="tx-pad" id="checks">Checks</h2>
+      <div class="tx-scroll" role="region" aria-labelledby="checks" tabindex="0">
+        <table class="tx-table">
+          <caption class="tx-sr">Evidence for pull request 184</caption>
+          <thead>
+            <tr>
+              <th scope="col">Check</th><th scope="col">Result</th>
+              <th scope="col">Evidence</th><th scope="col" class="tx-num">Duration <span class="tx-case">(s)</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Unit tests</th>
+              <td><span class="tx-state tx-warn"><span aria-hidden="true">△</span>Stale</span></td>
+              <td class="tx-long">Base branch changed · <code>verify_stale</code></td>
+              <td class="tx-num">86.4</td>
+            </tr>
+            <tr>
+              <th scope="row">Code review</th>
+              <td><span class="tx-state tx-ok"><span aria-hidden="true">✓</span>Approved</span></td>
+              <td class="tx-long">Both required reviewers approved the change.</td>
+              <td class="tx-num"><span aria-hidden="true">—</span><span class="tx-sr">Not applicable</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

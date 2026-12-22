@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" class="tx" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Temrax · HTML interface reference</title>
+  <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="brand.css">
+  <link rel="stylesheet" href="temrax-ui.css">
+  <link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header class="tx-bar">
+  <div class="tx-wrap tx-row tx-between">
+    <div class="brand tx-row">
+      <img class="tx-logo tx-dark-art" src="logos/svg/temrax-horizontal-dark.svg" width="1212" height="354" alt="Temrax">
+      <img class="tx-logo tx-light-art" src="logos/svg/temrax-horizontal-light.svg" width="1212" height="354" alt="Temrax">
+      <span>UI reference</span>
+    </div>
+    <nav class="tx-row tx-screen" aria-label="Reference sections">
+      <a href="#example">Table</a>
+      <a href="#identity">Identity</a>
+      <a href="#colours">Colours</a>
+    </nav>
+    <button class="tx-btn tx-screen" id="theme" type="button" aria-label="Switch to light theme">
+      <svg class="tx-dark-art" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      <svg class="tx-light-art" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>
+      <span>Light</span>
+    </button>
+  </div>
+</header>
+<main class="tx-wrap">
+  <section id="example" class="tx-stack" aria-labelledby="title">
+    <div class="tx-row tx-between hero">
+      <div class="tx-intro">
+        <p class="tx-kicker">Sample report <span>/</span> PR #184</p>
+        <h1 id="title">Merge evidence</h1>
+        <p class="tx-muted">The base branch changed after verification. Run the tests again before merging.</p>
+      </div>
+      <button id="csv" type="button" class="tx-btn tx-primary tx-screen" aria-label="Export CSV of visible checks">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        Export CSV
+      </button>
+    </div>
+    <section class="tx-panel" aria-labelledby="checks">
+      <div class="tx-pad tx-row tx-between toolbar">
+        <h2 id="checks">Checks</h2>
+        <div class="tx-row tx-screen filters">
+          <label class="search">
+            <span class="tx-sr">Search checks and evidence</span>
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+            <input class="tx-input" type="search" id="query" placeholder="Search checks" autocomplete="off">
+          </label>
+          <label><span class="tx-sr">Filter by result</span>
+            <select id="filter" class="tx-input">
+              <option value="">All results</option>
+              <option>Approved</option><option>Passed</option><option>Stale</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="tx-scroll" role="region" aria-labelledby="checks" tabindex="0">
+        <table class="tx-table" id="evidence">
+          <caption class="tx-sr">Sample evidence for pull request 184. Use column buttons to sort.</caption>
+          <thead><tr><th scope="col"><button type="button" class="tx-sort">Check<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"></svg></button></th><th scope="col"><button type="button" class="tx-sort">Result<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"></svg></button></th><th scope="col">Evidence</th><th scope="col" class="tx-num"><button type="button" class="tx-sort">Duration <span class="tx-case">(s)</span><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"></svg></button></th><th scope="col" class="tx-num"><button type="button" class="tx-sort">Time (UTC)<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"></svg></button></th></tr></thead>
+          <tbody><tr><th scope="row">Code review</th><td><span class="tx-state tx-ok"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/><path d="m5 8 2 2 4-4"/></svg>Approved</span></td><td class="tx-long">Both required reviewers approved.</td><td class="tx-num" data-value=""><span aria-hidden="true">—</span><span class="tx-sr">Not applicable</span></td><td class="tx-num">14:31:05</td></tr>
+<tr><th scope="row">Integration tests</th><td><span class="tx-state tx-warn"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M8 1.5 15 14H1Z M8 6v3.5 M8 12v.1"/></svg>Stale</span></td><td class="tx-long">Base branch changed · <code>verify_stale</code></td><td class="tx-num">237.1</td><td class="tx-num">14:28:12</td></tr>
+<tr><th scope="row">Lint</th><td><span class="tx-state tx-ok"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/><path d="m5 8 2 2 4-4"/></svg>Passed</span></td><td class="tx-long">No lint errors.</td><td class="tx-num">2.8</td><td class="tx-num">14:34:38</td></tr>
+<tr><th scope="row">Type check</th><td><span class="tx-state tx-ok"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/><path d="m5 8 2 2 4-4"/></svg>Passed</span></td><td class="tx-long">No type errors.</td><td class="tx-num">19.2</td><td class="tx-num">14:34:57</td></tr>
+<tr><th scope="row">Unit tests</th><td><span class="tx-state tx-warn"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M8 1.5 15 14H1Z M8 6v3.5 M8 12v.1"/></svg>Stale</span></td><td class="tx-long">Base branch changed · <code>verify_stale</code></td><td class="tx-num">86.4</td><td class="tx-num">14:26:08</td></tr></tbody>
+        </table>
+      </div>
+      <div hidden id="empty" class="tx-pad tx-row">
+        <span>No checks match these filters.</span>
+        <button class="tx-btn" id="reset" type="button">Clear filters</button>
+      </div>
+      <div class="tx-pad tx-row tx-between foot">
+        <span role="status" id="count">5 of 5 checks</span>
+        <label class="tx-row tx-screen"><input id="density" type="checkbox">Compact rows</label>
+      </div>
+    </section>
+  </section>
+  <section id="identity" class="tx-stack" aria-labelledby="id-title">
+    <div class="tx-intro">
+      <p class="tx-kicker">Identity</p>
+      <h2 id="id-title">Logo and type</h2>
+    </div>
+    <div class="pair">
+      <figure class="tx-panel art dark">
+        <img src="logos/svg/temrax-horizontal-dark.svg" alt="Temrax on Carbon" width="1212" height="354">
+        <figcaption>Dark surface</figcaption>
+      </figure>
+      <figure class="tx-panel art light">
+        <img src="logos/svg/temrax-horizontal-light.svg" alt="Temrax on white" width="1212" height="354">
+        <figcaption>Light surface</figcaption>
+      </figure>
+    </div>
+    <div class="pair type">
+      <div><h3>Inter <span class="tx-muted"> · 400 / 500 / 600 / 700</span></h3>
+        <p>Agents build. Evidence decides.</p>
+      </div>
+      <div><h3>JetBrains Mono <span class="tx-muted"> · 400</span></h3>
+        <p><code>verify_stale · e94a620 · 86.4 s</code></p>
+      </div>
+    </div>
+  </section>
+  <section id="colours" class="tx-stack" aria-labelledby="col-title">
+    <div class="tx-intro">
+      <p class="tx-kicker">Design tokens</p>
+      <h2 id="col-title">Brand colours</h2>
+      <p class="tx-muted tx-screen">Select a swatch to copy its hex value.</p>
+    </div>
+    <div class="swatches"><button type="button" style="--swatch:#FF5900" aria-label="Copy Temrax Orange #FF5900" data-name="Temrax Orange"><span>Temrax Orange</span><code>#FF5900</code></button>
+<button type="button" style="--swatch:#0D1014" aria-label="Copy Carbon Black #0D1014" data-name="Carbon Black"><span>Carbon Black</span><code>#0D1014</code></button>
+<button type="button" style="--swatch:#FFFFFF" aria-label="Copy Pure White #FFFFFF" data-name="Pure White"><span>Pure White</span><code>#FFFFFF</code></button>
+<button type="button" style="--swatch:#BFC2C7" aria-label="Copy Titanium Grey #BFC2C7" data-name="Titanium Grey"><span>Titanium Grey</span><code>#BFC2C7</code></button>
+<button type="button" style="--swatch:#565C65" aria-label="Copy Graphite Grey #565C65" data-name="Graphite Grey"><span>Graphite Grey</span><code>#565C65</code></button>
+<button type="button" style="--swatch:#30363D" aria-label="Copy Dark Border #30363D" data-name="Dark Border"><span>Dark Border</span><code>#30363D</code></button>
+<button type="button" style="--swatch:#E4E7EB" aria-label="Copy Light Border #E4E7EB" data-name="Light Border"><span>Light Border</span><code>#E4E7EB</code></button>
+<button type="button" style="--swatch:#B53F00" aria-label="Copy Orange on Light #B53F00" data-name="Orange on Light"><span>Orange on Light</span><code>#B53F00</code></button></div>
+    <div class="tx-sr" role="status" id="copyStatus"></div>
+  </section>
+</main>
+<footer class="tx-wrap tx-row tx-between tx-muted">
+  <span>Temrax HTML style guide · 1.0</span>
+  <a class="tx-screen" href="#example">Back to table ↑</a>
+</footer>
+<script src="demo.js"></script>
+</body>
+</html>
