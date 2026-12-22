@@ -41,14 +41,32 @@ const exampleIn = (text: string) =>
   /--test-command "[^"]+"(?: --test-[a-z]+ (?:"[^"]+"|[a-z-]+))*/u.exec(text)?.[0] ??
   '--test-command "..." --test-reports "..."';
 
-/** Whether a package brings scripts or tools. One that only sets the module type does not. */
-function hasOwnTools(root: string, folder: string): boolean {
+// The text of the JavaScript preset always shows Jest.
+const playwrightExample =
+  '--test-command "npx --no-install playwright test --reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/playwright" --test-reports stdout';
+
+function manifestOf(root: string, folder: string) {
   try {
     const manifest = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
-    return ['scripts', 'dependencies', 'devDependencies'].some((name) => name in manifest);
+    return typeof manifest === 'object' ? manifest : null;
   } catch {
-    return true;
+    return null;
   }
+}
+
+/** Whether a package brings scripts or tools. One that only sets the module type does not. */
+function hasOwnTools(root: string, folder: string): boolean {
+  const manifest = manifestOf(root, folder);
+  return (
+    manifest === null ||
+    ['scripts', 'dependencies', 'devDependencies'].some((name) => name in manifest)
+  );
+}
+
+function usesPlaywright(root: string, folder: string): boolean {
+  const { dependencies, devDependencies } = manifestOf(root, folder) ?? {};
+  const tools = { ...dependencies, ...devDependencies };
+  return '@playwright/test' in tools && !('jest' in tools);
 }
 
 const runnerOf = ({ tool, args = [] }: TestCommandConfig) =>
@@ -89,7 +107,12 @@ export function passedOverProjects(root: string, paths: readonly string[]): Pass
       if (answer.every((command) => runs(outer, command, folder))) continue;
     }
     known.push(project);
-    const example = typeof answer === 'string' ? exampleIn(answer) : optionsOf(answer[0]!);
+    const example =
+      typeof answer !== 'string'
+        ? optionsOf(answer[0]!)
+        : preset.title === 'JavaScript' && usesPlaywright(root, folder)
+          ? playwrightExample
+          : exampleIn(answer);
     passedOver.push({
       technology: preset.title,
       folder,
