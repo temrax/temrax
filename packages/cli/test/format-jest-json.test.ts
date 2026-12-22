@@ -375,7 +375,23 @@ test('jest-json refuses all 16 malformed/forged rows and keeps every failure sig
     ],
     ['numTotalTests +1', baselineJest({ numTotalTests: 5 })],
     ['numPassedTests +1', baselineJest({ numPassedTests: 3 })],
-    ['numPendingTests + numTodoTests +1', baselineJest({ numPendingTests: 2 })],
+    ['numPendingTests +1', baselineJest({ numPendingTests: 2 })],
+    [
+      'numPendingTests and numTodoTests swap on jest-mixed-skipped',
+      (() => {
+        const mixed = JSON.parse(fixtureText('jest-mixed-skipped.json')) as {
+          numPendingTests: number;
+          numTodoTests: number;
+        };
+        mixed.numPendingTests = 2;
+        mixed.numTodoTests = 0;
+        return Buffer.from(JSON.stringify(mixed));
+      })(),
+    ],
+    [
+      'numPendingTests and numTodoTests reverse swap',
+      baselineJest({ numPendingTests: 0, numTodoTests: 2 }),
+    ],
     ['numTotalTests -1', baselineJest({ numTotalTests: 3 })],
   ];
   for (const [label, bytes] of refused) {

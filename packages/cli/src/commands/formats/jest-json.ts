@@ -20,7 +20,10 @@ function count(record: Record<string, unknown>, field: string, optional = false)
   return value;
 }
 
-function assertionCase(entry: unknown): ReportCase {
+function assertionCase(entry: unknown): {
+  readonly testCase: ReportCase;
+  readonly kind: 'passed' | 'failed' | 'pending' | 'todo';
+} {
   if (!isRecord(entry)) throw new UnreadableReport('assertion entry is not an object');
   const { title, ancestorTitles, status, invocations, retryReasons, failureMessages } = entry;
   if (
@@ -41,15 +44,22 @@ function assertionCase(entry: unknown): ReportCase {
     throw new UnreadableReport('invalid assertion "failureMessages"');
 
   const id = [...(ancestorTitles as string[]), title].filter(Boolean).join(' > ') || '(no name)';
-  if (status === 'failed') return { id, outcome: 'failed' };
-  if (skippedStatuses.has(status)) return { id, outcome: 'skipped' };
+  if (status === 'failed') return { testCase: { id, outcome: 'failed' }, kind: 'failed' };
+  if (skippedStatuses.has(status))
+    return {
+      testCase: { id, outcome: 'skipped' },
+      kind: status === 'todo' ? 'todo' : 'pending',
+    };
   if (status !== 'passed') throw new UnreadableReport(`unknown assertion status "${status}"`);
   if (invocations === 0) throw new UnreadableReport('passed assertion with zero invocations');
   const flaky =
     (invocations !== undefined && invocations > 1) ||
     (retryReasons !== undefined && retryReasons.length > 0) ||
     (failureMessages !== undefined && failureMessages.length > 0);
-  return flaky ? { id, outcome: 'passed', flaky: true } : { id, outcome: 'passed' };
+  return {
+    testCase: flaky ? { id, outcome: 'passed', flaky: true } : { id, outcome: 'passed' },
+    kind: 'passed',
+  };
 }
 
 function suiteLabel(name: string): string {
@@ -106,7 +116,8 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   const cases: ReportCase[] = [];
   let assertions = 0;
   let passed = 0;
-  let skipped = 0;
+  let pending = 0;
+  let todo = 0;
   let passedSuiteCount = 0;
   let skippedSuiteCount = 0;
   let skippedSuiteHasPassed = false;
@@ -126,14 +137,16 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
 
     let suiteHasFailure = false;
     for (const assertion of suite['assertionResults']) {
-      const parsed = assertionCase(assertion);
-      cases.push(parsed);
+      const { testCase, kind } = assertionCase(assertion);
+      cases.push(testCase);
       assertions += 1;
-      if (parsed.outcome === 'passed') {
+      if (kind === 'passed') {
         passed += 1;
         if (suite['status'] === 'skipped') skippedSuiteHasPassed = true;
-      } else if (parsed.outcome === 'skipped') {
-        skipped += 1;
+      } else if (kind === 'pending') {
+        pending += 1;
+      } else if (kind === 'todo') {
+        todo += 1;
       } else {
         suiteHasFailure = true;
       }
@@ -163,7 +176,8 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
       pendingSuites !== skippedSuiteCount ||
       totalTests !== assertions ||
       passedTests !== passed ||
-      pendingTests + todoTests !== skipped
+      pendingTests !== pending ||
+      todoTests !== todo
     )
       throw new UnreadableReport('its totals disagree with its test results');
   }
