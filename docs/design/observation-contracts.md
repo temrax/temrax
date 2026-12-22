@@ -296,19 +296,28 @@ wait reason. Repeated copies count once and carry a null client version if the c
 on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
 two event IDs. These observations create no delivery window and imply no session shutdown.
 
-### Antigravity input observations
+### Antigravity observations
 
-Use `temrax observe --antigravity-conversation <folder>` once per conversation belonging to
-this project. Give the absolute conversation folder ending in `brain/<conversation-id>`.
-Without the option, the host can supply the same folders as a path list in the observation
-namespace's `ANTIGRAVITY_CONVERSATIONS` variable. With neither, the source is off. The collector
-opens only `.system_generated/logs/transcript.jsonl` in each selected folder. It installs no hook
-and never searches for conversations or follows references to children.
+A conversation that left a [mark](client-hooks.md#marks-of-the-commands) in this project is read by
+itself, from the `brain` folder of the Antigravity app or its command line. The collector compares only
+the names of the other folders. `temrax observe --antigravity-conversation <folder>` adds one that left
+none. Give the absolute conversation folder ending in `brain/<conversation-id>`. The host can supply
+the same folders as a path list in the observation namespace's `ANTIGRAVITY_CONVERSATIONS` variable.
+Without a mark its usage belongs to no outcome. The collector opens only
+`.system_generated/logs/transcript.jsonl` in each folder. It installs no hook and follows no
+references to children.
 
 The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
 with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
 content and attachment metadata. A malformed input or an unexpected member gives a gap.
 The report masks unknown names. Model responses and tool calls supply no input or end.
+
+Each `PLANNER_RESPONSE` gives one `usage` at its `created_at`, once per `step_index`. Its
+`input_tokens` leave cached input out, so `cache_read_tokens` are added. The effort stands behind the
+model's name, as in `gemini-4-neon-high`. A response without counts, with an unknown member or with
+two different readings of one step is a `usage` gap. A `CHECKPOINT` has counts and no model, so its
+cost is a gap (`cost/missing_cost`). How the client was signed in is not recorded. A conversation of
+a worker that `temrax route` started is left out, because the work result counts it.
 
 Each distinct input gives one version 2 `time_span` start in phase `input` at the recorded
 instant. The client is `antigravity` and `clientVersion` is `null`. The conversation ID yields

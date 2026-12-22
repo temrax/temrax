@@ -40,7 +40,7 @@ function unknownReason({ deliveries, figures }: ObservationReport): string {
     return `The usage recorded for ${them} has no known price or no token counts.`;
   return figures.unattributed.valued > 0
     ? `Sessions of this project were found, but none can be tied to ${them}.`
-    : `No Claude Code or Codex session on this computer belongs to ${them}. Antigravity gives no token counts.`;
+    : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.`;
 }
 
 export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): string {
