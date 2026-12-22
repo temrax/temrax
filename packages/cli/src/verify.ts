@@ -64,6 +64,7 @@ import {
   type ApprovalStore,
   type CaseCount,
   type ExecutionHost,
+  type GitRepository,
   type ToolCommand,
   type PredictedMerge,
   type Verification,
@@ -72,6 +73,7 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
@@ -112,6 +114,7 @@ import {
   verifyPlaces,
   type PlannedChange,
   type Profile,
+  type OwnedPlaces,
   type VerifyPlaces,
 } from './verify-plan.ts';
 
@@ -215,6 +218,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  /** The places of a caller that owns the checkout already. */
+  readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
   readonly operation: Operation;
   readonly known: string | null;
@@ -675,6 +680,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             refresh: null,
             enforcing,
             queueRepository: request.queueRepository,
+            places: request.places,
             repository: request.repository,
             git: request.git,
             base: request.base,
@@ -698,9 +704,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       },
       async (request, queue) => {
         const { planned, profile, inventory, plan, index, run } = queue;
-        const stateRoot = placesOf(host.home).state;
-        createPrivateFolder(stateRoot, host.platform, host.environment);
-        const places = verifyPlaces(stateRoot);
+        const { places } = request;
         const journal = await journalFolder(planned.candidate, approvalStore(planned).ref, places);
         mkdirSync(journal, { recursive: true });
         const bound = boundLaunchers(request.repository, planned.basePlan, request.tools);
@@ -779,6 +783,18 @@ async function aggregateCi(
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
   };
+  return ownCheckout(host, candidate.repository, (places) =>
+    aggregateIn(places, candidate, host, options, enforcing),
+  );
+}
+
+async function aggregateIn(
+  places: OwnedPlaces,
+  candidate: GitRepository,
+  host: Host,
+  options: ParsedOptions,
+  enforcing: readonly string[],
+): Promise<ExitCode> {
   const program = '/usr/bin/gh';
   const runner = host.github?.(program) ?? ghCommand({ program });
   const vcs = githubAggregate(runner, host.environment);
@@ -801,10 +817,7 @@ async function aggregateCi(
       const approval = request.approval!;
       const environment = stepEnvironment(host.platform, host.environment);
       if (!environment || !(await isWorkingTreeClean(candidate, tip))) return null;
-      const state = placesOf(host.home).state;
-      const places = verifyPlaces(state);
-      createPrivateFolder(state, host.platform, host.environment);
-      for (const folder of [places.evidence, places.jobs, places.results])
+      for (const folder of [places.evidence, places.results])
         mkdirSync(folder, { recursive: true });
       const contract = request.contract;
       const { configuration, profile, profileDigest } = await profileOf(
@@ -1048,6 +1061,20 @@ async function verifyOperation(
   onVerification?: (answer: Verification) => void,
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
+  const operate = (places: OwnedPlaces) =>
+    operateIn(places, host, request, merge, onVerification, onOriginal);
+  return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
+}
+
+/** The operation in a checkout this process owns, from its first job to its last. */
+async function operateIn(
+  places: OwnedPlaces,
+  host: Host,
+  request: VerifyRequest,
+  merge: PredictedMerge | null,
+  onVerification?: (answer: Verification) => void,
+  onOriginal?: (digest: string) => void,
+): Promise<ExitCode> {
   const operation = request.operation;
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
@@ -1056,8 +1083,6 @@ async function verifyOperation(
       'a variable of the step environment is given twice',
     );
   let profile: Profile = { environment, tools: request.tools };
-  const stateRoot = placesOf(host.home).state;
-  const places = verifyPlaces(stateRoot);
   using reports = verificationReports();
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
@@ -1085,14 +1110,7 @@ async function verifyOperation(
     } catch {
       throw new CliRefusal('invalid_option', 'a tool cannot be read');
     }
-    createPrivateFolder(stateRoot, host.platform, host.environment);
-    for (const folder of [
-      places.root,
-      places.evidence,
-      places.journal,
-      places.results,
-      places.jobs,
-    ])
+    for (const folder of [places.evidence, places.journal, places.results])
       mkdirSync(folder, { recursive: true });
     const own = await profileOf(host, request, { profile, profileDigest }, places);
     ({ profile, profileDigest } = own);

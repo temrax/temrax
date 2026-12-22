@@ -72,7 +72,9 @@ import { ciChoice } from './ci.ts';
 import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { verifyJobDirectories } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
 import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -717,6 +719,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(
         jobsCheck(id, nativeJobReport(jobDirectory, host, work.snapshot(id)), steps, host.platform),
       );
+    checks.push(verifyJobsCheck(host, places.state, work, steps));
     if (settings.wsl !== undefined) {
       if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
       else {
@@ -1046,6 +1049,31 @@ function jobsCheck(
       `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
     );
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
+function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
+  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
+    .map((jobDirectory, index) =>
+      nativeJobReport(jobDirectory, host, work.snapshot(`jobs.verify-${index}`)),
+    )
+    // A verification that ended meanwhile removed its folder.
+    .filter(({ jobDirectory }) => existsSync(jobDirectory));
+  const left = reports.filter((report) => {
+    const { status, reason } = jobDirectoryVerdict(report);
+    return status === 'blocked' && reason !== 'job_active';
+  });
+  const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
+  if (first !== undefined)
+    return {
+      ...first,
+      detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
+    };
+  const inspected = { jobDirectories: reports.length };
+  return host.platform === 'win32' && reports.length > 0
+    ? check('jobs.verify', 'not_run', 'windows_recovers_on_start', inspected)
+    : check('jobs.verify', 'passed', null, inspected);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.

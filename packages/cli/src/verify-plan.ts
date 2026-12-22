@@ -54,6 +54,13 @@ export interface VerifyPlaces {
   readonly evidence: string;
   readonly journal: string;
   readonly results: string;
+  /** The parent of the job directories of all verifications. */
+  readonly jobRoot: string;
+}
+
+/** The places of a verification that owns its checkout (`checkout-owner.ts`): only it has jobs. */
+export interface OwnedPlaces extends VerifyPlaces {
+  /** The folder of its own job directories. */
   readonly jobs: string;
 }
 
@@ -64,7 +71,7 @@ export function verifyPlaces(state: string): VerifyPlaces {
     evidence: join(root, 'evidence'),
     journal: join(root, 'journal'),
     results: join(root, 'results'),
-    jobs: join(root, 'jobs'),
+    jobRoot: join(root, 'jobs'),
   };
 }
 
@@ -200,7 +207,7 @@ export interface PlanInput {
   readonly contract: ContractHead;
   readonly profile: Profile;
   readonly profileDigest: string;
-  readonly places: VerifyPlaces;
+  readonly places: OwnedPlaces;
   /** The answer of `checkedBase` for `base`, when the caller already has it. */
   readonly configuration?: BaseConfiguration;
   /**
@@ -231,7 +238,7 @@ export function installedAdapter(
   tree: string,
   input: {
     readonly profile: Pick<Profile, 'environment'>;
-    readonly places: VerifyPlaces;
+    readonly places: OwnedPlaces;
     readonly reportRoot?: string;
   },
 ): StackAdapter {
@@ -617,7 +624,7 @@ export async function countInventory(
   host: Host,
   planned: PlannedChange,
   profile: Profile,
-  places: VerifyPlaces,
+  places: OwnedPlaces,
   options?: { readonly requireConfirmedEnd?: boolean; readonly exact?: boolean },
 ): Promise<StackResult<'inventory'>> {
   const checkout = planned.candidate.repository;

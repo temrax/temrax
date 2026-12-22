@@ -35,6 +35,7 @@ import { requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -211,7 +212,7 @@ export async function verifyMarker(
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
   createPrivateFolder(stateRoot, host.platform, host.environment);
-  for (const folder of [places.root, places.evidence, places.journal, places.jobs])
+  for (const folder of [places.root, places.evidence, places.journal])
     mkdirSync(folder, { recursive: true });
 
   let configuration: BaseConfiguration;
@@ -246,25 +247,25 @@ export async function verifyMarker(
       // The adapter answers for the checkout's files: they must be exactly HEAD's tree.
       if (!(await isWorkingTreeClean(candidate, checkout)))
         return answer(EXIT.domainBlocked, { outcome: 'stale', reason: 'dirty_tree', detail: [] });
-      const adapter = installedAdapter(
-        host,
-        candidate,
-        configuration,
-        await treeOf(candidate, checkout),
-        { profile: { environment }, places },
-      );
+      const tree = await treeOf(candidate, checkout);
+      const commit = checkout;
       const approvalRef = configuration.settings.git.approvalRef;
-      const checked = await recheck({
-        repository: candidate,
-        store: { ...candidate, ref: approvalRef },
-        evidence: localEvidenceStore(places.evidence),
-        journal: await journalFolder(candidate, approvalRef, places),
-        green: green!,
-        candidate: checkout,
-        base,
-        adapter,
-        checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
-      });
+      const checked = await ownCheckout(host, repository, async (owned) =>
+        recheck({
+          repository: candidate,
+          store: { ...candidate, ref: approvalRef },
+          evidence: localEvidenceStore(places.evidence),
+          journal: await journalFolder(candidate, approvalRef, places),
+          green: green!,
+          candidate: commit,
+          base,
+          adapter: installedAdapter(host, candidate, configuration, tree, {
+            profile: { environment },
+            places: owned,
+          }),
+          checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
+        }),
+      );
       return checked.outcome === 'holds'
         ? answer(EXIT.passed, {
             outcome: 'holds',

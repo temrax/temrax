@@ -186,7 +186,7 @@ test('actual candidate scope requires a pure patch and the project queue in sing
   write(regular, '');
   write(release, '');
   git('add', '--', 'package.json', regular, release);
-  const places = verifyPlaces(world.state);
+  const places = { ...verifyPlaces(world.state), jobs: join(world.state, 'verify', 'jobs', 'own') };
   mkdirSync(places.jobs, { recursive: true });
   const profile = { environment: {}, tools: new Map() };
   async function checkSelection(team: boolean) {
