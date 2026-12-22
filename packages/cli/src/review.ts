@@ -68,6 +68,7 @@ import {
   refusedResult,
   ROUTES,
   routerLimits,
+  STATE_FORMAT,
   writeResultFile,
 } from '@temrax/router';
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
@@ -1241,8 +1242,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     await withQa(host, target, planned, brief, profiles[0]?.provider),
     scopeBlock(target.role, plan, review.rounds),
   );
-  // A role call states its report state on the first line instead of a verdict.
-  const prompt = target.operation === 'review' ? scopedPrompt(scoped, ANSWER_FORMAT) : scoped;
+  const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
