@@ -717,6 +717,15 @@ function reportBody(
   });
 }
 
+/** The findings of a verdict as its report lists them, `null` when this report does not have them. */
+function reportedFindings(record: Recorded, text: string | null) {
+  if (record.kind !== 'verdict') return {};
+  const { blocker, major, minor } = record.findings;
+  // The report puts every line of the answer into a list item of its own.
+  const found = findingLines(text?.replace(/^- /gmu, '') ?? null);
+  return { findingLines: found.length === blocker + major + minor ? found : null };
+}
+
 function ineligible(): never {
   throw new CliRefusal(
     'profile_not_eligible',
@@ -1178,9 +1187,15 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     const answer = recordAnswer(stored.record, config);
     const body = reportBody(stored.digest, stored.record, null, answer, config, request.locale);
     const reported = await report(planned, stored, body);
+    const kept = await localReport(
+      await commonFolder(git(target)),
+      target.number,
+      stored.digest,
+    ).catch(() => null);
     return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
       status: 'current',
       ...recordSummary(stored.digest, stored.record, config),
+      ...reportedFindings(stored.record, kept),
       ...answerSummary(answer),
       report: reported,
     });
@@ -1323,6 +1338,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     status: 'written',
     repeated: written.repeated,
     ...recordSummary(written.digest, record, config),
+    ...reportedFindings(record, body),
     ...answerSummary(answer),
     report: reported,
     ...files,

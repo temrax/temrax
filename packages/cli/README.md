@@ -581,7 +581,8 @@ authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 a
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
-line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
+line, the number of `findings`, the `findingLines` with `severity` and text (null when the report
+of an earlier review is not in this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
 `reasons`, `wouldBlock`, `report`, `result`, `answer` and, after a job, `probeRecord` (the file, or
 null without the option).
 

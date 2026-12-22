@@ -303,7 +303,7 @@ export async function init(argv: readonly string[], host: Host) {
     ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(notCovered.length > 0
       ? [
-          `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+          `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
         ]
       : []),
     ...(scripts.length > 0
