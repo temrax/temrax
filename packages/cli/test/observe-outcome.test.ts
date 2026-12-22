@@ -28,7 +28,7 @@ import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { namesProject, projectIdentity } from '../src/project-identity.ts';
+import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import type { CostModel } from '../src/ui/cost-model.ts';
@@ -608,7 +608,10 @@ for (const [obstacle, ...place] of [
 
 test('an unknown cost is named with its reason, never 0', async (t) => {
   for (const [gate, reason] of [
-    ['tests', 'No Claude Code or Codex session on this computer belongs to the verified change.'],
+    [
+      'tests',
+      'No session of Claude Code, Codex or Antigravity on this computer belongs to the verified change.',
+    ],
     ['red', 'This computer holds no proof that everything the project requires was green'],
   ] as const) {
     const { world, repository } = project(t, gate, false);
@@ -618,20 +621,24 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
   }
 });
 
-/** A session that began in a folder and answered at these minutes with this much output. */
+/**
+ * A session that began in a folder and answered at these minutes with this much output. The
+ * user asked for each answer 20 seconds before.
+ */
 function sessionElsewhere(
   world: World,
   answers: Readonly<Record<string, number>>,
   session = SESSION_CANARY,
   folder = join(world.root, 'elsewhere'),
 ) {
-  const [line] = readFileSync(
+  const lines = readFileSync(
     new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
     'utf8',
-  )
-    .split('\n')
-    .filter((text) => text.includes('"assistant"'));
-  const lines = Object.entries(answers).map(([minute, tokens]) => {
+  ).split('\n');
+  const [question, line] = lines;
+  const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
+    const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
+    const prompt = { ...JSON.parse(question!), sessionId: session, timestamp: asked };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: session,
@@ -639,18 +646,23 @@ function sessionElsewhere(
       timestamp: `2030-01-02T${minute}:00.000Z`,
       requestId: `request-${minute}`,
     });
-    Object.assign(entry.message, { id: `message-${minute}`, model: MODEL });
+    Object.assign(entry.message, {
+      id: `message-${minute}`,
+      model: MODEL,
+      stop_reason: 'end_turn',
+    });
     // Only the output costs something.
-    return JSON.stringify(entry, (key, value) =>
+    const answer = JSON.stringify(entry, (key, value) =>
       typeof value === 'number' ? (key === 'output_tokens' ? tokens : 0) : value,
     );
+    return [JSON.stringify(prompt), answer];
   });
-  put(
+  return put(
     join(
       ...[world.home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-')],
       `${session}.jsonl`,
     ),
-    lines.join('\n') + '\n',
+    entries.join('\n') + '\n',
   );
 }
 
@@ -827,6 +839,24 @@ for (const inside of [false, true])
         ?.process.roles?.map((r) => r.role),
       ['architect', 'author'],
     );
+    // Seconds of work and of waiting for the user, and from the first question to the landing.
+    // Nobody waits for the user while either session works, so the first two add up to the third.
+    assert.deepEqual(
+      report.deliveries
+        .filter(({ delivery }) => delivery in expected)
+        .map(({ process: { secondsByPhase, waitSecondsByReason, startToMergeSeconds } }) => [
+          secondsByPhase?.turn,
+          waitSecondsByReason?.owner,
+          startToMergeSeconds,
+        ]),
+      [
+        // Three answers of the implementer and one of the architect, from 09:59:40 to 10:07:00.
+        [4 * 20, 440 - 4 * 20, 440],
+        // The same for the second, from 10:02:40 to 10:16:00. The architect waited for the user
+        // while the implementer went back to the first change.
+        [4 * 20, 800 - 4 * 20, 800],
+      ],
+    );
 
     // Nothing is needed any more: the folders and the session's own file are gone.
     git(repository, null, 'worktree', 'remove', '-f', first);
@@ -952,6 +982,168 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   assert.deepEqual(
     asked.filter((call) => !/number=3\b|pulls\/3\b/u.test(call)),
     [],
+  );
+});
+
+test("an advisor's and a helper's cost belongs to the change, and a later reading adds facts once", async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const unit = 100_000;
+  const answers = { '02:50': unit, '02:52': 2 * unit, '02:54': 4 * unit };
+  const file = sessionElsewhere(world, answers);
+  const lines = readFileSync(file, 'utf8').trim().split('\n');
+  // The second answer is a helper's. The third asked the advisor, whose answer costs as much.
+  const helped = { ...JSON.parse(lines[3]!), isSidechain: true, agentId: 'example-agent' };
+  const advised = JSON.parse(lines[5]!);
+  const [own] = advised.message.usage.iterations;
+  advised.message.usage.iterations = [own, { ...own, type: 'advisor_message', model: MODEL }];
+  const text = [...lines.slice(0, 3), JSON.stringify(helped), lines[4], JSON.stringify(advised)];
+  writeFileSync(file, text.join('\n') + '\n');
+
+  const observe = async () => {
+    const { line } = await typed(t, world, repository);
+    const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const store = join(placesOf(world.home).state, 'observation', place!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(store, line.reportJson), 'utf8'),
+    );
+    const [delivery] = report.deliveries;
+    return { line, delivery: delivery!, report };
+  };
+  const first = await observe();
+  assert.equal(
+    Number(first.delivery.costByPart.worker?.maxUsd),
+    ((1 + 2 + 4 + 4) * unit * 0.5) / 1e6,
+  );
+  assert.deepEqual(
+    first.delivery.process.roles?.map(({ role }) => role),
+    ['advisor', 'author', 'helper'],
+  );
+  // The file now says how each answer was paid, as a newer client writes it.
+  const route = { type: 'api-request-route', provider: 'anthropic', credential: 'login' };
+  const paid = JSON.stringify({ ...route, sessionId: SESSION_CANARY });
+  writeFileSync(file, [paid, ...text].join('\n') + '\n');
+  const second = await observe();
+  assert.equal(second.line.appended, 4);
+  assert.deepEqual(second.delivery, first.delivery);
+  assert.deepEqual(second.report.gaps, first.report.gaps);
+  assert.equal((await observe()).line.appended, 0);
+});
+
+test('a Codex helper works for the change of the thread that started it', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const [caller, helper, foreign] = [1, 2, 3].map(
+    (digit) => `01a2c3d4-0000-7000-8000-00000000000${digit}`,
+  );
+  const environment = { ...world.host.environment, CODEX_THREAD_ID: caller };
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  // The threads worked an hour before the change landed.
+  const rollout = readFileSync(
+    new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const keep = (thread: string, parent: string | null) => {
+    const [meta, ...lines] = structuredClone(rollout);
+    Object.assign(meta.payload, { id: thread, session_id: thread, cwd: world.root });
+    if (parent !== null)
+      meta.payload.source = { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } };
+    const text = [meta, ...lines].map((line) => JSON.stringify(line)).join('\n');
+    put(
+      join(world.home, '.codex', 'sessions', `rollout-2030-01-02T04-00-00-${thread}.jsonl`),
+      text.replaceAll('example-model-b', MODEL).replaceAll('02T04:00', '02T02:00') + '\n',
+    );
+  };
+  keep(caller!, null);
+  keep(helper!, caller!);
+  // A helper of a thread that did not work here is not read at all.
+  keep(foreign!, foreign!.replace('3', '9'));
+  const { line } = await typed(t, world, repository);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  assert.deepEqual(
+    delivery?.process.roles?.map(({ role, client }) => [role, client]),
+    [
+      ['author', 'codex'],
+      ['helper', 'codex'],
+    ],
+  );
+  assert.equal(report.figures.unattributed.valued, 0);
+  const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
+  assert.equal(read?.read, 2);
+});
+
+test('a marked Antigravity conversation counts for its change, one of a routed worker only once', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const [author, worker, unmarked] = [1, 2, 3].map(
+    (digit) => `0a1b2c3d-0000-4000-8000-00000000000${digit}`,
+  );
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  for (const conversation of [author, worker]) {
+    const environment = { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: conversation };
+    await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  }
+  const answer = {
+    ...{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' },
+    ...{ created_at: '2030-01-02T02:00:10Z', model: 'gemini-4-neon-high' },
+    ...{ input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 10_000 },
+  };
+  for (const [conversation, client] of [
+    [author, 'antigravity'],
+    [worker, 'antigravity-cli'],
+    [unmarked, 'antigravity-cli'],
+  ])
+    put(
+      join(
+        ...[world.home, '.gemini', client!, 'brain', conversation!],
+        ...['.system_generated', 'logs', 'transcript.jsonl'],
+      ),
+      JSON.stringify(answer) + '\n',
+    );
+  // The worker's own result counts its conversation: 5,000 tokens in and 750 out.
+  const work = JSON.parse(
+    readFileSync(new URL('../../schema/test/fixtures/v2/work.json', import.meta.url), 'utf8'),
+  );
+  Object.assign(work, { job: '0a1b2c3d-0000-4000-8000-000000000009', conversation: worker });
+  Object.assign(work.attempts[0], { model: 'gemini-4-carbon', apiEquivalentCostUsd: 0.035 });
+  const head = git(worktree, null, 'rev-parse', 'HEAD');
+  Object.assign(work.binding, {
+    delivery: String(PULL),
+    base: git(worktree, null, 'rev-parse', 'HEAD~2'),
+    head,
+  });
+  const job = join(placesOf(world.home).routerResults, work.job);
+  put(join(job, 'result.json'), JSON.stringify(work));
+  put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
+
+  const { line } = await typed(t, world, repository);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
+  assert.deepEqual(
+    delivery?.process.roles?.filter(({ client }) => client === 'antigravity'),
+    [{ role: 'author', ...run }],
+  );
+  // 100,000 tokens in at 3 USD and 10,000 out at 15 USD per million, and what the worker's job
+  // recorded. Whether the input was written to a cache (3.75 USD) is not known.
+  const { maxUsd, valued } = delivery!.costByPart.worker!;
+  assert.equal(valued, 2);
+  assert.equal(Number(maxUsd).toFixed(3), (0.375 + 0.15 + 0.035).toFixed(3));
+  assert.equal(report.figures.unattributed.valued, 0);
+  assert.equal(
+    report.run!.sources.find(({ adapter }) => adapter === 'antigravity-transcript')?.read,
+    2,
   );
 });
 

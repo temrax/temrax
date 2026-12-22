@@ -76,6 +76,7 @@ import {
   teamAccount,
   readObserverEvent,
   type ObservationStream,
+  type ObserverEvent,
 } from '@temrax/schema/observer-event';
 import {
   readRouterJobRecord,
@@ -639,6 +640,10 @@ interface Collected {
   readonly workResults: Map<string, string>;
   readonly sessions: SessionPlace[];
   readonly filePlaces: { observation: string; session: string; worktree: string | null }[];
+  /** The conversations of routed workers. Their results count them already. */
+  readonly workers: Set<string>;
+  /** The helpers of marked Codex threads, with the thread whose marks count for them. */
+  readonly helpers: Map<string, string>;
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -701,6 +706,9 @@ function readClientRecord(
   }
 }
 
+const isWorkers = (event: ObserverEvent, workers: ReadonlySet<string>) =>
+  event.context.session !== undefined && workers.has(event.context.session);
+
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const decodeText = (bytes: Uint8Array): string | null => {
@@ -720,14 +728,22 @@ const parseLine = (line: string): unknown => {
 
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutFolder(bytes: Uint8Array): string | null {
+function rolloutStart(bytes: Uint8Array) {
+  const none = { folder: null, parent: null };
   const end = bytes.indexOf(0x0a);
   const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
   const first = text === null ? null : parseLine(text);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
-    return null;
-  const cwd = first.payload.cwd;
-  return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
+    return none;
+  const { cwd, source } = first.payload;
+  const subagent = plainObject(source) ? source.subagent : null;
+  const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  return {
+    folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
+    // The thread that started this one as its helper.
+    parent: typeof parent === 'string' ? fileSession('codex', `${parent}.jsonl`) : null,
+  };
 }
 
 // The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
@@ -744,6 +760,23 @@ function transcriptFolder(bytes: Uint8Array): string | null {
   return null;
 }
 
+/** The folders of the marked Antigravity conversations. The others are only listed by name. */
+function markedConversations(host: Host, marked: ReadonlySet<string>): string[] {
+  if (marked.size === 0) return [];
+  return ['antigravity', 'antigravity-cli'].flatMap((client) => {
+    const brain = join(host.home, '.gemini', client, 'brain');
+    let names: string[];
+    try {
+      names = readdirSync(brain);
+    } catch {
+      return [];
+    }
+    return names
+      .filter((name) => marked.has(fileSession('antigravity', name) ?? ''))
+      .map((name) => join(brain, name));
+  });
+}
+
 function readClients(
   host: Host,
   request: ObserveRequest,
@@ -752,8 +785,12 @@ function readClients(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
-  // Each named folder binds exactly one conversation. No discovery or Git work window.
-  for (const folder of new Set(request.antigravityConversations)) {
+  // Each named folder binds exactly one conversation. Of the client's own folders only those that a
+  // mark names are opened.
+  for (const folder of new Set([
+    ...request.antigravityConversations,
+    ...markedConversations(host, marked),
+  ])) {
     const id = basename(folder);
     const source = antigravityTranscriptSourceFor(folds(host.platform) ? id.toLowerCase() : id);
     const logs = join(folder, '.system_generated', 'logs');
@@ -873,11 +910,14 @@ function readClients(
       }
       const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
-      // A rollout of another folder belongs to another project and is not read.
-      const worktree = placeOf(
-        rolloutFolder(record.bytes),
-        fileSession('codex', basename(found.path)),
-      );
+      // A rollout of another folder belongs to another project and is not read. A helper works for
+      // the change of the thread that started it, which stands before it in the folder.
+      const { folder: started, parent } = rolloutStart(record.bytes);
+      const session = fileSession('codex', basename(found.path));
+      const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
+      const called = session !== null && caller !== undefined && marked.has(caller);
+      if (called && !marked.has(session)) collected.helpers.set(session, caller);
+      const worktree = placeOf(started, called ? caller : session);
       if (worktree !== undefined)
         readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
@@ -991,6 +1031,7 @@ async function readResults(
   let awaiting = 0;
   for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
+    if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
       candidate === null
         ? (witnesses.plans.get(digest)?.delivery ?? null)
@@ -1514,6 +1555,8 @@ async function collectProject(
     workResults: new Map(),
     sessions: [],
     filePlaces: [],
+    helpers: new Map(),
+    workers: new Set(),
     tallies: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
@@ -1661,6 +1704,8 @@ async function collectProject(
   let privateRefusals = 0;
   for (const line of collected.lines) {
     const event = JSON.parse(line);
+    if (event?.source?.adapter === 'antigravity-transcript' && isWorkers(event, collected.workers))
+      continue;
     const { status } = inbox.emit(event);
     emitted[status] += 1;
     if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
@@ -1688,7 +1733,12 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
-      marks: marks.filter(({ session }) => marked.has(session)),
+      marks: [
+        ...marks.filter(({ session }) => marked.has(session)),
+        ...[...collected.helpers].flatMap(([session, caller]) =>
+          marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
+        ),
+      ],
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)

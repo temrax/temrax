@@ -20,8 +20,13 @@ const input = {
 const reply = { ...input, step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL' };
 const record = (...steps: object[]) =>
   recordOf(steps.map((step) => JSON.stringify(step)).join('\n') + '\n');
-const read = (...steps: object[]) =>
+const readAll = (...steps: object[]) =>
   eventsOf(readTelemetryRecord(source, record(...steps), telemetry));
+// The answers have a test of their own at the end.
+const read = (...steps: object[]) =>
+  readAll(...steps).filter(
+    (event) => !(event.kind === 'gap' && ['usage', 'cost'].includes(event.payload.dimension)),
+  );
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
 test('only the explicit input supplies an instant, even when model steps repeat it', () => {
@@ -36,7 +41,7 @@ test('only the explicit input supplies an instant, even when model steps repeat 
       stream: 'operational',
       source: {
         adapter: 'antigravity-transcript',
-        adapterVersion: 1,
+        adapterVersion: 2,
         formatVersion: 'structure-1',
         clientVersion: null,
       },
@@ -171,4 +176,60 @@ test('an unfinished tail and invalid UTF-8 give version 2 gaps without a client 
     assert.equal(gap!.source.clientVersion, null);
     assert.equal(gap!.kind, 'gap');
   }
+});
+
+test('each answer counts once with its model, effort and every input token', () => {
+  const answer = {
+    ...reply,
+    step_index: 4,
+    model: 'gemini-4-neon-high',
+    input_tokens: 200,
+    cache_read_tokens: 3000,
+    output_tokens: 40,
+    thinking: 'Invented thought',
+  };
+  const { content, media, ...step } = answer;
+  const facts = (...steps: object[]) =>
+    readAll(...steps).map((event) =>
+      event.kind === 'usage' && event.schemaVersion === 2
+        ? [event.payload.model, event.payload.effort]
+        : event.payload,
+    );
+  const [usage, ...others] = readAll(step, step);
+  assert.deepEqual(others, []);
+  assert.ok(usage?.kind === 'usage');
+  assert.equal(usage.occurredAt, input.created_at);
+  assert.deepEqual(usage.payload, {
+    provider: 'google',
+    model: 'gemini-4-neon',
+    billing: null,
+    tokens: { input: 3200, cachedInput: 3000, cacheWrite: null, output: 40, reasoning: null },
+    effort: 'high',
+    contextWindow: null,
+    contextTokens: 3200,
+    cacheWriteTiers: null,
+  });
+  assert.deepEqual(facts({ ...step, model: 'claude-opus-5-5-xhigh' }), [
+    ['claude-opus-5-5', 'xhigh'],
+  ]);
+  assert.deepEqual(facts({ ...step, model: 'gemini-helium' }), [['gemini-helium', null]]);
+
+  // Every doubt is one gap and never a zero.
+  const gap = (dimension: string, reason: string) => ({ dimension, reason, records: 1 });
+  const { input_tokens, cache_read_tokens, output_tokens, model, ...uncounted } = step;
+  assert.deepEqual(facts(uncounted), [gap('usage', 'missing_usage')]);
+  for (const change of [
+    { output_tokens: 1.5 },
+    { cache_read_tokens: undefined },
+    { model: 'unknown-model-high' },
+    { created_at: 'yesterday' },
+    { example_member: 1 },
+    { step_index: 'four' },
+  ])
+    assert.deepEqual(facts({ ...step, ...change }), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(facts(step, { ...step, output_tokens: 41 }), [gap('usage', 'invalid_record')]);
+  const { model: _, thinking, ...counted } = step;
+  assert.deepEqual(facts({ ...counted, type: 'CHECKPOINT', source: 'SYSTEM' }), [
+    gap('cost', 'missing_cost'),
+  ]);
 });
