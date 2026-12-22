@@ -231,6 +231,7 @@ test('the text of the pull request is the order and cannot pass for the task or 
   c.api.answer = 'It looks fine to me.';
   const silent = await c.review(writer);
   assert.deepEqual([silent.exit, silent.line.cause], [EXIT.jobBlocked, 'verdict_missing']);
+  assert.match(silent.line.hint, /did not finish.* Run temrax review run once more/u);
   assert.deepEqual(c.verdicts(), []);
 
   const text = JSON.parse(c.api.body).input as unknown;

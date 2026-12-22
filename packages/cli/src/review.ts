@@ -769,6 +769,9 @@ async function chooseReview(
 const NO_REVIEWER =
   'Every model of this role belongs to a family that wrote in the change. temrax roles shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 
+const UNFINISHED =
+  'The review did not finish, and it used none of the reviews this change may have. Run temrax review run once more. If it ends the same way, run temrax doctor.';
+
 /** What the caller can do when the change has used its rounds. */
 function moreRounds(config: EffectiveConfig): string {
   const listed = mergeGovernanceSettings(config).approvers.length > 0;
@@ -1625,7 +1628,9 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
             job.result.status === 'blocked' &&
             job.result.cause === 'request_refused'
           ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
-          : {}),
+          : here === null
+            ? {}
+            : { hint: UNFINISHED }),
       round: plan.round,
       ...files,
     });
