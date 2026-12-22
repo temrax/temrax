@@ -648,84 +648,31 @@ for (const inside of [false, true])
     };
     git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
 
-    // Another session steers both changes and says so. It names the pull requests, not a commit.
-    const steering = '1f2e3d4c-0000-4000-8000-00000000000b';
-    const steer = (minute: string, pull: number) =>
-      run(['observe', 'session', '--role', 'architect', '--pull-request', `${pull}`], {
-        ...world.host,
-        environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: steering },
-        now: () => new Date(`2030-01-02T${minute}:30Z`),
-      });
-    const before = process.cwd();
-    t.after(() => process.chdir(before));
-    process.chdir(repository);
-    assert.deepEqual([await steer('10:03', 21), await steer('10:14', 22)], [0, 0]);
-    assert.equal(JSON.parse(world.lines.at(-1)!).session, 'marked');
-    process.chdir(before);
-
-    // The first change: checked, amended, checked again and landed.
-    const first = change('first', '2030-01-02T10:01:00Z');
-    await mark(first, '10:02');
-    git(
-      first,
-      '2030-01-02T10:03:00Z',
-      'commit',
-      '--quiet',
-      '--no-gpg-sign',
-      '--amend',
-      '-m',
-      'New',
-    );
-    await mark(first, '10:05');
-    squash(first, '2030-01-02T10:07:00Z', 21);
-    // The second one starts at the new main line, and a third one never lands.
-    git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
-    const second = change('second', '2030-01-02T10:09:00Z');
-    await mark(second, '10:10');
-    await mark(change('third', '2030-01-02T10:11:00Z'), '10:12');
-    // A command of the steering session on that commit keeps the role it named.
-    await mark(second, '10:13', steering);
-    await mark(second, '10:14');
-    squash(second, '2030-01-02T10:16:00Z', 22);
-    // Its folder and its branch are gone before anybody collects.
-    git(repository, null, 'worktree', 'remove', '-f', second);
-    git(repository, null, 'branch', '--quiet', '-D', 'second');
-    // A check of the main line after the landing is no work on another change.
-    await mark(repository, '10:18');
-
-    // Two files that hold no mark: a write cut short, and a version of a later Temrax.
-    const marks = placesOf(world.home).sessionMarks;
-    put(join(marks, `${digest('a')}.json`), '{"schemaVersion":2,"kind":"session-ma');
-    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":3,"kind":"session-mark"}');
-
     // Each answer costs a different power of two, so a sum names its answers.
     const unit = 100_000;
     const answers = {
       '10:00': unit, // reading before the first change: first
-      '10:04': 2 * unit, // after the amended commit was checked: first
+      '10:03': 128 * unit, // before a check of the second, which lands later: second
+      '10:04': 2 * unit, // before the amended commit was checked: first
       '10:06': 4 * unit, // while the first change lands: first
       '10:08': 8 * unit, // after that landing: second
       '10:11': 16 * unit, // before the check of the third: no landed change
       '10:13': 32 * unit, // before the last check of the second: second
       '10:17': 64 * unit, // after the last landing: no change
     };
-    sessionElsewhere(
-      world,
-      answers,
-      SESSION_CANARY,
-      inside ? realpathSync.native(first) : undefined,
-    );
-    // A session without a mark that began at the same place outside is none of this project's.
-    sessionElsewhere(world, answers, '1f2e3d4c-0000-4000-8000-00000000000c');
-    sessionElsewhere(
-      world,
-      {
-        '10:01': unit, // before it named the first change
-        '10:09': 2 * unit, // before its command for the second one, though the first had landed
-        '10:15': 4 * unit, // after its last word: no change
-      },
-      steering,
-    );
+    const words = {
+      '10:01': unit, // before it named the first change
+      '10:09': 2 * unit, // before its command for the second one, though the first had landed
+      '10:15': 4 * unit, // after its last word: no change
+    };
+    // 100,000 output tokens at 0.50 USD per million.
+    const usd = (units: number) => (units * unit * 0.5) / 1e6;
+    // The implementer's cost and the architect's.
+    const expected = {
+      21: [usd(1 + 2 + 4), usd(1)],
+      22: [usd(128 + 8 + 32), usd(2)],
+      none: usd(16 + 64 + 4),
+    };
     const observe = async () => {
       const { exit, line } = await typed(t, world, repository);
       assert.equal(exit, EXIT.passed);
@@ -743,14 +690,75 @@ for (const inside of [false, true])
       ),
       none: Number(figures.unattributed.maxUsd),
     });
-    // 100,000 output tokens at 0.50 USD per million.
-    const usd = (units: number) => (units * unit * 0.5) / 1e6;
-    // The implementer's cost and the architect's.
-    const expected = {
-      21: [usd(1 + 2 + 4), usd(1)],
-      22: [usd(8 + 32), usd(2)],
-      none: usd(16 + 64 + 4),
+    /** What both sessions have said by then. */
+    const talk = (until = '24:00') => {
+      const said = (all: Readonly<Record<string, number>>) =>
+        Object.fromEntries(Object.entries(all).filter(([minute]) => minute <= until));
+      const folder = inside ? realpathSync.native(join(world.root, 'first')) : undefined;
+      sessionElsewhere(world, said(answers), SESSION_CANARY, folder);
+      sessionElsewhere(world, said(words), steering);
     };
+
+    // Another session steers both changes and says so. It names the pull requests, not a commit.
+    const steering = '1f2e3d4c-0000-4000-8000-00000000000b';
+    const steer = (minute: string, pull: number) =>
+      run(['observe', 'session', '--role', 'architect', '--pull-request', `${pull}`], {
+        ...world.host,
+        environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: steering },
+        now: () => new Date(`2030-01-02T${minute}:30Z`),
+      });
+    const before = process.cwd();
+    t.after(() => process.chdir(before));
+    process.chdir(repository);
+    assert.deepEqual([await steer('10:03', 21), await steer('10:14', 22)], [0, 0]);
+    assert.equal(JSON.parse(world.lines.at(-1)!).session, 'marked');
+    process.chdir(before);
+
+    // The first change: checked, amended, checked again and landed. The second one had a word between.
+    const first = change('first', '2030-01-02T10:01:00Z');
+    const second = change('second', '2030-01-02T10:01:30Z');
+    await mark(first, '10:02');
+    await mark(second, '10:03');
+    git(
+      first,
+      '2030-01-02T10:03:00Z',
+      'commit',
+      '--quiet',
+      '--no-gpg-sign',
+      '--amend',
+      '-m',
+      'New',
+    );
+    await mark(first, '10:05');
+    squash(first, '2030-01-02T10:07:00Z', 21);
+    // `temrax deliver` collects after each landing, so one of the two worlds collects here, too.
+    if (inside) {
+      talk('10:06');
+      const { report } = await observe();
+      assert.deepEqual(costs(report), { 21: expected[21], none: usd(128) });
+    }
+    // A third one starts at the new main line and never lands.
+    git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+    await mark(second, '10:10');
+    await mark(change('third', '2030-01-02T10:11:00Z'), '10:12');
+    // A command of the steering session on that commit keeps the role it named.
+    await mark(second, '10:13', steering);
+    await mark(second, '10:14');
+    squash(second, '2030-01-02T10:16:00Z', 22);
+    // Its folder and its branch are gone before anybody collects.
+    git(repository, null, 'worktree', 'remove', '-f', second);
+    git(repository, null, 'branch', '--quiet', '-D', 'second');
+    // A check of the main line after the landing is no work on another change.
+    await mark(repository, '10:18');
+
+    // Two files that hold no mark: a write cut short, and a version of a later Temrax.
+    const marks = placesOf(world.home).sessionMarks;
+    put(join(marks, `${digest('a')}.json`), '{"schemaVersion":2,"kind":"session-ma');
+    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":3,"kind":"session-mark"}');
+
+    talk();
+    // A session without a mark that began at the same place outside is none of this project's.
+    sessionElsewhere(world, answers, '1f2e3d4c-0000-4000-8000-00000000000c');
     const { report } = await observe();
     assert.deepEqual(costs(report), expected);
     const read = report.run!.sources.find(({ adapter }) => adapter === 'claude-transcript');
@@ -820,7 +828,9 @@ test('a session names its role, and the answer says when no client session calle
   assert.deepEqual(await name({}, '--role', 'architect'), [EXIT.passed, 'no_session']);
   for (const args of [
     [],
+    ['--role', ''],
     ['--role', 'The Architect'],
+    ['--role', 'architect', '--pull-request', '21x'],
     ['--role', 'architect', '--pull-request', '0'],
   ])
     assert.deepEqual(await name(caller, ...args), [EXIT.refused, 'invalid_option']);
@@ -844,6 +854,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const origin = join(world.root, 'origin.git');
   git(repository, null, 'clone', '--quiet', '--bare', repository, origin);
   git(origin, null, 'update-ref', 'refs/heads/main', landed);
+  // What else is new there is not asked for.
+  git(origin, null, 'update-ref', 'refs/heads/other', landed);
+  git(origin, null, 'update-ref', 'refs/tags/new', landed);
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', known);
   // The very command that `temrax deliver` starts, with a GitHub that does not answer.
   let command: readonly string[] = [];
@@ -864,7 +877,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     return deliveries;
   };
   const local = () => [
-    git(repository, null, 'for-each-ref', 'refs/heads'),
+    git(repository, null, 'for-each-ref', '--exclude=refs/remotes/origin/main'),
     git(repository, null, 'rev-parse', 'HEAD'),
     git(repository, null, 'status', '--porcelain'),
   ];
@@ -1099,12 +1112,47 @@ test('a mark counts for its own project only, not for a fork with the same commi
     const report: ObservationReport = JSON.parse(
       readFileSync(join(store, line.reportJson), 'utf8'),
     );
-    return report.deliveries[0]!.costByPart.worker!.valued;
+    const source = report.run!.sources.find(({ adapter }) => adapter === 'claude-transcript');
+    return [source?.read, report.deliveries[0]!.costByPart.worker!.valued];
   };
   sessionElsewhere(world, { '02:50': 100_000, '02:54': 100_000 });
   await mark(clone('fork', 'another-org'), '2030-01-02T02:52:00Z');
-  assert.equal(await observe(), 0);
+  assert.deepEqual(await observe(), [0, 0]);
   // Another clone of the same repository is the same project. The work before the fork's mark stays out.
   await mark(clone('second', 'Toy-Org'), '2030-01-02T02:56:00Z');
-  assert.equal(await observe(), 1);
+  assert.deepEqual(await observe(), [1, 1]);
+});
+
+test('a Codex session that began elsewhere counts for the change of its mark', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const thread = '01a2c3d4-0000-7000-8000-000000000001';
+  const environment = { ...world.host.environment, CODEX_THREAD_ID: thread };
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  // It worked an hour before the change landed.
+  const rollout = readFileSync(
+    new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+    'utf8',
+  )
+    .replaceAll('example-thread-1', thread)
+    .replaceAll('"/work/example-project"', JSON.stringify(world.root))
+    .replaceAll('example-model-b', 'gpt-6.1-sol')
+    .replaceAll('02T04:00', '02T02:00');
+  put(
+    join(world.home, '.codex', 'sessions', `rollout-2030-01-02T04-00-00-${thread}.jsonl`),
+    rollout,
+  );
+  const { line } = await typed(t, world, repository);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  assert.deepEqual(
+    delivery?.process.roles?.map(({ role, client }) => [role, client]),
+    [['author', 'codex']],
+  );
+  // 2,500 tokens in, 1,800 of them cached, and 90 out, at 2, 0.10 and 10 USD per million.
+  const listed = (700 * 2 + 1800 * 0.1 + 90 * 10) / 1e6;
+  assert.equal(Number(delivery!.costByPart.worker!.maxUsd).toFixed(6), listed.toFixed(6));
+  assert.equal(report.figures.unattributed.valued, 0);
 });

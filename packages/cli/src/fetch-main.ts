@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
 const FETCH_TIMEOUT_MS = 60_000;
+// Git's own helper outlives a stopped Git, so it gives up by itself when the server falls silent.
+const PATIENCE = ['-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=30'];
 // A hooks folder that never exists: its parent is this module's own file.
 const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
 // Git, its credential manager and SSH each ask in a way of their own. Nobody is there to answer.
@@ -32,8 +34,9 @@ export function fetchMain(repository: string, git: string, main: string): Promis
     execFile(
       git,
       [
-        ...['-c', `core.hooksPath=${noHooksPath}`, 'fetch', '--quiet', '--no-tags'],
-        ...['--no-recurse-submodules', '--no-auto-maintenance', '--no-write-fetch-head'],
+        ...['-c', `core.hooksPath=${noHooksPath}`, ...PATIENCE],
+        ...['fetch', '--quiet', '--no-tags', '--no-recurse-submodules'],
+        ...['--no-auto-maintenance', '--no-write-fetch-head'],
         'origin',
         `+refs/heads/${branch}:${main}`,
       ],

@@ -41,6 +41,8 @@ export interface GateDecisionFacts {
 export type DecisionReader = (text: string) => GateDecisionFacts | null;
 
 export interface StoredDecision extends GateDecisionFacts {
+  /** SHA-256 of the record, its name in the store. */
+  readonly digest: string;
   /** When the store took the record; the record itself holds no time. */
   readonly decidedAt: string | null;
 }
@@ -90,7 +92,7 @@ export async function readDecisions(
       // A record is read only under its own digest, by the exact reader of its kind.
       const decision = text === null ? null : read(text);
       if (decision === null || !fullId.test(decision.head)) refused += 1;
-      else decisions.push({ ...decision, decidedAt: times.get(digest) ?? null });
+      else decisions.push({ ...decision, digest, decidedAt: times.get(digest) ?? null });
     }
   } catch (error) {
     if (error instanceof GitReadFailure) return { decisions: [], refused: 0 };
