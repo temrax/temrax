@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 5, source: '9f2cfb292453dc4bfe5b68e2226458e146cd85a5f6650d061e943007c22a2f36' },
+    { version: 6, source: 'fe56ebf3d6d1db7fae54bc7eb2044b4230302e8882b1ec457bb46e2c1166a24c' },
   );
 });
 
@@ -300,6 +300,16 @@ test('the real key carries the argument builder digest, the probe prompt and the
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
+  assert.notEqual(qualificationBuilder(true), expected);
+  assert.notEqual(codexBuilderDigest(true), codexBuilderDigest());
+  assert.equal(
+    qualificationBuilder(true),
+    builderDigest({
+      codex: codexBuilderDigest(true),
+      prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }, true),
+      criteria: PROBE_CRITERIA_VERSION,
+    }),
+  );
   const bin = join(folder(t), 'bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'codex.exe'), 'invented client');

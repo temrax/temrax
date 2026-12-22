@@ -121,6 +121,8 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     bound.requestSha256 !== createHash('sha256').update(request.prompt).digest('hex') ||
     bound.requestSha256 !== binding.requestSha256 ||
     bound.viewSha256 !== binding.viewSha256 ||
+    bound.attachments.length !== binding.attachments.length ||
+    bound.attachments.some((digest, index) => digest !== binding.attachments[index]) ||
     bound.base !== binding.base ||
     bound.candidate !== binding.candidate
   )
@@ -129,7 +131,8 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     return refused('prompt_limit_exceeded');
   const images = request.images ?? 0;
   if (!Number.isSafeInteger(images) || images < 0) return refused('invalid_request');
-  if (images > limits.imageLimit) return refused('image_limit_exceeded');
+  if (Math.max(images, request.bound.imageCheck?.pictures.length ?? 0) > limits.imageLimit)
+    return refused('image_limit_exceeded');
 
   let guard: FileWorkspaceGuard | undefined;
   if (request.operation === 'qa' && request.qa) {
@@ -189,6 +192,7 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     limit = 'answer_limit_exceeded';
 
   let result = dispatchedResult({
+    imageExpectations: request.bound.imageCheck?.count,
     head,
     binding,
     dispatched,
