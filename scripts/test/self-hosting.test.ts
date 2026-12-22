@@ -293,7 +293,7 @@ test('assignments stay within the approved data release and workers cannot take 
       provider: 'openai',
       operations: ['review', 'role', 'work'],
       sides: ['base', 'candidate'],
-      attachments: false,
+      attachments: true,
     },
     {
       provider: 'anthropic',
