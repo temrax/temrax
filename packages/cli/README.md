@@ -206,8 +206,10 @@ allow `qa` and the base side in that provider's release. Install the native clie
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
-again after resolving the cause. With the cause `state_missing`, `unusableAnswer` holds the text of
-the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
+again after resolving the cause. `message` names the reason of a run
+that was refused, such as a missing client. Without `router.maxBudgetUsd` no paid API call starts,
+and the message names the field. The subscription needs none.
+With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 
 ## `temrax route`
 

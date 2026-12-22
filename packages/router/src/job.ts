@@ -248,6 +248,9 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
       channel,
       billing,
     })),
-    message: null,
+    message:
+      dispatched.cause === 'budget' && limits.budgetUsd.job === 0
+        ? 'No paid API call starts without a budget. Set "maxBudgetUsd" under "router" in temrax.config.json, for example 10 for at most 10 USD in each job. The subscription needs none.'
+        : null,
   };
 }
