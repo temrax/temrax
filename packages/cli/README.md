@@ -132,8 +132,9 @@ writes a test command for each. For any other project name the command and its r
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
 
-The result then lists the `commands`. `notCovered` names a technology in the repository that
-no test of the setup covers. See [project test commands](../../docs/design/test-commands.md)
+The result then lists the `commands`. A refusal from any technology stops setup before writing
+files; when an earlier setup keeps its root adapter alongside another covered technology,
+`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 When the project cannot be verified as it stands, setup still writes its files and says so at once.
