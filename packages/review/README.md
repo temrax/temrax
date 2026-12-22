@@ -79,8 +79,10 @@ The [design note](../../docs/design/review-command.md) describes these pure func
 - `recordReasons(record, settings)` and `domainAnswer(reasons, effectLevel)`: why a record blocks,
   and whether that blocks under the verdict's effect level (`observing` never blocks and says
   `wouldBlock`).
+- `correctedUnits(before, now)`: the pull request's own files whose entry differs between two heads,
+  each view read from its merge base. They reopen a verdict that asks for changes.
 - `roundBudget(work, history)` counts transitions in the judged entries across linked pull requests
-  in store order. It returns charged units, the delta and the history to bind to a permission.
+  in store order, and one unit for a round that a correction outside them reopened. It returns charged units, the delta and the history to bind to a permission.
 - `planRound(input)`: the next round of a role on a pull request, its required items and delta, or
   `current` while the newest record is effective, or `rounds_exhausted`. `scopeBlock` and
   `scopedPrompt` name the round in the request.

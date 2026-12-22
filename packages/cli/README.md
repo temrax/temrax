@@ -481,14 +481,17 @@ for `role`) and plan the round:
 
 - no record: round 1, which requires every changed item of the view;
 - the newest record is effective for the pull request now: no job runs, and that record answers;
+- the newest verdict asks for changes and another file of the pull request itself was corrected since
+  the reviewed head: round n + 1 as below, with the corrected files as its delta, even when
+  `review.required` does not list them;
 - the newest verdict has a changed content key or the role result is stale: round n + 1 by the same role, which requires the delta's view items and, unless it is the
   last round under `review.shortCheck`, every changed item;
 - a change above the budget gives `rounds_exhausted` before dispatch.
 
 The number on the report is the sequence for that role and operation in this pull request.
 The first assessment costs one unit of `review.rounds`. Each change to the judged entries
-costs another unit, including a return to an earlier state. Empty commits and dependency-only
-refreshes cost none. A replacement pull request keeps the history through a shared judged
+costs another unit, including a return to an earlier state, and so does a round reopened by a
+correction outside them. Empty commits and dependency-only refreshes cost none. A replacement pull request keeps the history through a shared judged
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 

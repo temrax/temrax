@@ -23,7 +23,7 @@ async function review(
   t: TestContext,
   paths: string[] = [source],
   extra: Record<string, string> = {},
-  options: { rounds?: number; contract?: ReturnType<typeof repositoryHead> } = {},
+  options: { rounds?: number; contract?: ReturnType<typeof repositoryHead>; red?: boolean } = {},
 ) {
   const p = onPlatform(t, {
     ...CONFIG,
@@ -49,7 +49,9 @@ async function review(
       contract,
       [],
     );
-  assert.equal(await run(p.args('run', declared), p.host), EXIT.passed, JSON.stringify(p.last()));
+  if (options.red) p.api.answer = 'VERDICT: REQUEST_CHANGES';
+  const exit = options.red ? EXIT.domainBlocked : EXIT.passed;
+  assert.equal(await run(p.args('run', declared), p.host), exit, JSON.stringify(p.last()));
   assert.equal(p.last().status, 'written');
   assert.equal(p.api.requests, 1);
   const read = (...args: string[]) => git(p.world.repository, args);
@@ -59,7 +61,7 @@ async function review(
   assert.match(digest, /^[a-f0-9]{64}$/u);
   assert.deepEqual(
     (await decide(p, { contract: recordDigest(contract ?? repositoryHead()) })).inputs.verdicts,
-    [digest],
+    options.red ? [] : [digest],
   );
   if (contract) {
     assert.equal(await run(p.args('status', declared), p.host), EXIT.passed);
@@ -73,8 +75,9 @@ async function review(
     assert.equal(await run(p.args('status'), p.host), EXIT.passed);
     assert.equal(p.last().plan.status, 'current');
     assert.equal(p.last().plan.digest, digest);
-    assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(await run(p.args('run'), p.host), exit, JSON.stringify(p.last()));
     assert.equal(p.last().status, 'current');
+    if (options.red) assert.deepEqual(p.last().reasons, ['changes_required']);
     assert.equal(p.last().record.digest, digest);
     assert.equal(p.last().report.status, 'repeated');
     assert.equal(p.api.requests, 1);
@@ -83,7 +86,11 @@ async function review(
     assert.equal(p.verdicts()[0]?.schemaVersion, 4);
     assert.equal(p.verdicts().length, 1);
     const decision = await decide(p);
-    assert.deepEqual(decision.inputs.verdicts, [digest], JSON.stringify(decision.reasons));
+    assert.deepEqual(
+      decision.inputs.verdicts,
+      options.red ? [] : [digest],
+      JSON.stringify(decision.reasons),
+    );
     assert.deepEqual(decision.subject, {
       repository: NAME,
       pullRequest: PULL,
@@ -92,7 +99,22 @@ async function review(
       tree: read('rev-parse', p.head + '^{tree}'),
     });
   };
-  return { p, read, digest, current };
+  const rebase = () => {
+    read('checkout', '--quiet', '--detach', p.tip);
+    read(...author, 'cherry-pick', p.head);
+    p.head = read('rev-parse', 'HEAD');
+  };
+  const forget = (head: string) => {
+    // The test repository owns only this disposable branch pointing to the original head.
+    read('update-ref', '-d', 'refs/heads/moved-2', head);
+    read('reflog', 'expire', '--expire=now', '--all');
+    read('prune', '--expire=now');
+    assert.equal(
+      read('cat-file', '--batch-check', '--batch-all-objects').includes(head + ' commit '),
+      false,
+    );
+  };
+  return { p, read, digest, current, rebase, forget };
 }
 
 async function decide(p: Platform, fields: Partial<Parameters<typeof judgeGate>[0]> = {}) {
@@ -120,7 +142,7 @@ async function decide(p: Platform, fields: Partial<Parameters<typeof judgeGate>[
 
 for (const operation of ['empty commit', 'rebase', 'merge of main'] as const) {
   test('review keeps its original digest and starts no job after ' + operation, async (t) => {
-    const { p, read, current } = await review(t);
+    const { p, read, current, rebase, forget } = await review(t);
     const head = p.head;
     if (operation === 'empty commit') {
       p.head = read(...author, 'commit-tree', head + '^{tree}', '-p', head, '-m', 'same tree');
@@ -130,11 +152,8 @@ for (const operation of ['empty commit', 'rebase', 'merge of main'] as const) {
         'packages/c/src/other.ts': 'export {};\n',
         [unrelated]: 'export const a = 2;\n',
       });
-      if (operation === 'rebase') {
-        read('checkout', '--quiet', '--detach', p.tip);
-        read(...author, 'cherry-pick', head);
-        p.head = read('rev-parse', 'HEAD');
-      } else {
+      if (operation === 'rebase') rebase();
+      else {
         const merged = await mergeCommit(
           { repository: p.world.repository, git: gitPath() },
           p.tip,
@@ -149,18 +168,41 @@ for (const operation of ['empty commit', 'rebase', 'merge of main'] as const) {
     assert.equal(read('rev-parse', head + ':' + source), read('rev-parse', p.head + ':' + source));
     await current();
     if (operation === 'rebase') {
-      // The test repository owns only this disposable branch pointing to the original head.
-      read('update-ref', '-d', 'refs/heads/moved-2', head);
-      read('reflog', 'expire', '--expire=now', '--all');
-      read('prune', '--expire=now');
-      assert.equal(
-        read('cat-file', '--batch-check', '--batch-all-objects').includes(head + ' commit '),
-        false,
-      );
+      forget(head);
+      await current();
+      // An approval never reopens for a file outside the judged list, so its head is not needed.
+      p.head = p.commitOn(p.head, { 'docs/note.md': 'added' });
       await current();
     }
   });
 }
+
+test('a red review survives a rebase and names the cause once its head is needed and gone', async (t) => {
+  const note = 'docs/note.md';
+  const { p, digest, current, rebase, forget } = await review(
+    t,
+    [source],
+    { [note]: 'wrong' },
+    { red: true },
+  );
+  const reviewed = p.head;
+  p.tip = p.commitOn(p.tip, { 'docs/elsewhere.md': 'unrelated' });
+  rebase();
+  await current();
+  forget(reviewed);
+  await current();
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  for (const action of ['status', 'run'] as const) {
+    assert.equal(await run(p.args(action), p.host), EXIT.jobBlocked, JSON.stringify(p.last()));
+    assert.equal(p.last().cause, 'git_read_failed');
+    if (action === 'status') assert.equal(p.last().plan, null);
+    else assert.equal(p.last().status, 'job_blocked');
+  }
+  assert.equal(p.api.requests, 1);
+  assert.equal(p.verdicts().length, 1);
+  const decision = await decide(p);
+  assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'changes_requested'));
+});
 
 for (const redRound of [true, false])
   test('the latest round wins after a revert, changes requested: ' + redRound, async (t) => {
@@ -454,15 +496,40 @@ test('the gate retains an earlier author conflict only for matching work', async
   );
 });
 
+const retired = JSON.stringify({
+  ...CONFIG,
+  models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
+  router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+  review: { ...CONFIG.review, required: [{ role: 'code-review', paths: [source] }] },
+});
+
+test('a red refresh by a new reviewer survives the merge of its base and costs nothing later', async (t) => {
+  const note = 'docs/note.md';
+  const { p } = await review(t, [source], { [note]: 'wrong' }, { red: true });
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': retired });
+  assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const refresh = p.verdicts().find((v) => v.binding.assignment.round === 2)!;
+  assert.deepEqual([refresh.binding.base, refresh.binding.head], [p.tip, p.head]);
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.deepEqual([p.last().plan.status, p.last().plan.digest], ['current', digest]);
+  // Only the first assessment was charged, so the correction is the second of two units.
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  const { status, round, delta } = p.last().plan;
+  assert.deepEqual([status, round, delta], ['review', 3, [note]]);
+});
+
 test('retiring a reviewer ID stales the verdict and admits the replacement', async (t) => {
   const { p, digest } = await review(t);
-  const config = {
-    ...CONFIG,
-    models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
-    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: [source] }] },
-  };
-  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': retired });
   const current = await decide(p);
   assert.ok(
     current.reasons.some((r) => r.code === 'record_stale' && r.record === digest),

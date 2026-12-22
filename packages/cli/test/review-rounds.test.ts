@@ -50,6 +50,7 @@ function setup(t: TestContext, team = false, rounds = 2) {
     shown: '',
     expectClaim: false,
     role: false,
+    delta: file,
   };
   const read = (...args: string[]) => git(p.world.repository, args);
   const records = () =>
@@ -75,7 +76,7 @@ function setup(t: TestContext, team = false, rounds = 2) {
         state.shown = text;
       },
       ask: async () => {
-        assert.ok(state.shown.includes(file));
+        assert.ok(state.shown.includes(state.delta));
         state.asked++;
         return state.reply;
       },
@@ -222,6 +223,160 @@ test('review counts changes across Git movements and a replacement, then spends 
   p.tip = second;
   p.head = p.commitOn(second, edit(4));
   await check(7, 1);
+});
+
+test('a correction outside the judged files reopens a red verdict for one unit each', async (t) => {
+  const { p, state, read, records, invoke, check, exhausted, config } = setup(t);
+  const note = 'docs/note.md';
+  const finding = '\nFINDING: major | docs/note.md:1 | wrong statement';
+  const repo = { repository: p.world.repository, git: gitPath() };
+  const decide = async () => {
+    const merged = await mergeCommit(repo, p.tip, p.head);
+    assert.ok('commit' in merged);
+    const answer = await judgeGate({
+      git: repo,
+      subject: {
+        repository: NAME,
+        pullRequest: 7,
+        base: p.tip,
+        head: p.head,
+        merge: merged.commit,
+      },
+      contract: recordDigest(repositoryHead()),
+      green: null,
+      verification: null,
+      viewOf: pairViews(p.host, placesOf(p.world.home), repo),
+    });
+    assert.equal(answer.status, 'decided', JSON.stringify(answer));
+    return answer.decision;
+  };
+  const blocked = async (digest: string) => {
+    const { inputs, reasons } = await decide();
+    assert.deepEqual(inputs.verdicts, []);
+    const own = reasons.filter((reason) => reason.record === digest);
+    assert.deepEqual(
+      own.map((reason) => reason.code),
+      ['changes_requested'],
+    );
+  };
+  const finds = async (round: number, line: string) => {
+    p.api.answer = line + finding;
+    const answer = await invoke('run', EXIT.domainBlocked);
+    assert.equal(answer.status, 'written');
+    assert.equal(answer.record.round, round);
+    assert.equal(p.api.requests, round);
+    return answer.record.digest as string;
+  };
+
+  p.head = p.commitOn(p.head, { [note]: 'wrong' });
+  const first = await finds(1, 'VERDICT: REQUEST_CHANGES');
+  const judged = p.head;
+  const same = async () => {
+    const answer = await invoke('run', EXIT.domainBlocked);
+    assert.deepEqual([answer.status, answer.record.digest], ['current', first]);
+    assert.equal(p.api.requests, 1);
+  };
+  p.head = read(...author, 'commit-tree', judged + '^{tree}', '-p', judged, '-m', 'unchanged');
+  await same();
+  p.head = judged;
+  const land = async (path: string, text: string) => {
+    p.tip = p.commitOn(p.tip, { [path]: text });
+    const merged = await mergeCommit(repo, p.tip, p.head);
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+  };
+  await land('docs/elsewhere.md', 'unrelated');
+  await same();
+
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  await blocked(first);
+  // The base assigns another reviewer but keeps the first one configured, so round 2 counts.
+  const next = { ...config.models.find((model) => model.id === 'sol')!, id: 'next' };
+  const assigned = {
+    ...config,
+    models: [...config.models, next],
+    router: { ...config.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+  };
+  await land('temrax.config.json', JSON.stringify(assigned));
+  const plan = (await invoke('status', EXIT.passed)).plan;
+  assert.deepEqual([plan.status, plan.round, plan.delta], ['review', 2, [note]]);
+  // An approving line with a finding of a fix level asks for changes too.
+  const second = await finds(2, 'VERDICT: APPROVE');
+  await blocked(second);
+
+  const reopened = p.head;
+  p.head = p.commitOn(reopened, edit(2));
+  await exhausted();
+  p.head = p.commitOn(reopened, { [note]: 'corrected twice' });
+  const granted = p.head;
+  await exhausted();
+  state.delta = note;
+  await invoke('authorize', EXIT.passed);
+  p.head = p.commitOn(granted, { [note]: 'corrected after the permission' });
+  await exhausted();
+  await invoke('authorize', EXIT.domainBlocked);
+  p.head = granted;
+  assert.deepEqual((await invoke('status', EXIT.passed)).plan.scope, [`candidate:${note}`]);
+  p.api.answer = 'VERDICT: APPROVE';
+  state.expectClaim = true;
+  await check(3, 3);
+  assert.equal(records().length, 2);
+  const approved = p.last().record.digest;
+  p.head = p.commitOn(p.head, { [note]: 'edited after the approval' });
+  const answer = await invoke('run', EXIT.passed);
+  assert.deepEqual([answer.status, answer.record.digest], ['current', approved]);
+  assert.equal(p.api.requests, 3);
+  assert.deepEqual((await decide()).inputs.verdicts, [approved]);
+});
+
+test('the fix levels of the base decide whether a verdict reopens, not whether it was charged', async (t) => {
+  const { p, config, invoke, exhausted } = setup(t);
+  const note = 'docs/note.md';
+  const levels = async (...fixLevels: string[]) => {
+    const review = { ...config.review, fixLevels };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify({ ...config, review }) });
+    const merged = await mergeCommit(
+      { repository: p.world.repository, git: gitPath() },
+      p.tip,
+      p.head,
+    );
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+  };
+  p.head = p.commitOn(p.head, { [note]: 'wrong' });
+  p.api.answer = 'VERDICT: APPROVE\nFINDING: major | docs/note.md:1 | wrong statement';
+  await invoke('run', EXIT.domainBlocked);
+  await levels('blocker', 'minor');
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  await levels('blocker', 'major');
+  p.api.answer = 'VERDICT: REQUEST_CHANGES';
+  const again = await invoke('run', EXIT.domainBlocked);
+  assert.deepEqual([again.status, again.record.round], ['written', 2]);
+  await levels('blocker', 'minor');
+  p.head = p.commitOn(p.head, { [note]: 'corrected twice' });
+  await exhausted();
+});
+
+test('the limit holds while a withheld configuration on the base names another reviewer effort', async (t) => {
+  const withheld = (effort: string) => ({
+    ...CONFIG,
+    models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, effort } : model)),
+    security: { ...CONFIG.security, exclude: ['temrax.config.json'] },
+    review: { ...CONFIG.review, rounds: 2, required: [{ role: 'code-review', paths: [file] }] },
+  });
+  const p = onPlatform(t, withheld('medium'));
+  const fork = p.commitOn(p.world.base, { [file]: 'export const x = 0;\n' });
+  p.head = p.commitOn(fork, { ...edit(1), 'docs/note.md': 'wrong' });
+  p.tip = p.commitOn(fork, { 'temrax.config.json': JSON.stringify(withheld('high')) });
+  p.api.answer = 'VERDICT: REQUEST_CHANGES';
+  const seen = [];
+  for (const round of [1, 2, 3]) {
+    assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked, JSON.stringify(p.last()));
+    seen.push(p.last().record?.round ?? p.last().reason.code);
+    p.head = p.commitOn(p.head, { 'docs/note.md': 'correction ' + round });
+  }
+  assert.deepEqual(seen, [1, 2, 'rounds_exhausted']);
 });
 
 test('terminal grant uses the base list and a failed start still spends it', async (t) => {

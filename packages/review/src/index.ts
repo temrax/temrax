@@ -1,4 +1,10 @@
-export { contentKey, compareContent, declaredFor, reviewedFiles } from './content.ts';
+export {
+  contentKey,
+  compareContent,
+  correctedUnits,
+  declaredFor,
+  reviewedFiles,
+} from './content.ts';
 export type { ContentView, ReviewContent } from './content.ts';
 export { assignReview, releasedPaths } from './assignment.ts';
 export { checkUsedProfile } from './used-profile.ts';
