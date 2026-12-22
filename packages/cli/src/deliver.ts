@@ -288,16 +288,19 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
       entry.branch === branch &&
       isSameRepo(entry, name),
   );
-  if (sameRepo.length === 0) throw genericPullRefusal(purpose, main);
-  if (sameRepo.length > 1) {
-    const listed = sameRepo
-      .map((entry) => `#${entry.number} (to ${safeBranch(entry.ref) ?? 'another branch'})`)
-      .join(', ');
-    throw new CliRefusal(
-      'pull_refused',
-      `Found ${sameRepo.length}${sameRepo.length >= PULLS_PER_PAGE ? '+' : ''} open pull requests for ${branchLabel}: ${listed}. Keep only one open pull request to ${main} in the same repository and try again.`,
-    );
+  if (rows.length > 1) {
+    if (sameRepo.length > 1) {
+      const listed = sameRepo
+        .map((entry) => `#${entry.number} (to ${safeBranch(entry.ref) ?? 'another branch'})`)
+        .join(', ');
+      throw new CliRefusal(
+        'pull_refused',
+        `Found ${sameRepo.length}${sameRepo.length >= PULLS_PER_PAGE ? '+' : ''} open pull requests for ${branchLabel}: ${listed}. Keep only one open pull request to ${main} in the same repository and try again.`,
+      );
+    }
+    throw genericPullRefusal(purpose, main);
   }
+  if (sameRepo.length !== 1) throw genericPullRefusal(purpose, main);
 
   const pull = sameRepo[0]!;
   if (pull.ref !== main) {

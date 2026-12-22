@@ -993,7 +993,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const projectDir =
       verifyRequest?.candidate.repository ??
       (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
-    const projectConfig = base?.read?.config ?? installed ?? readProjectConfig(projectDir);
+    const projectConfig = verifyRequest
+      ? (base?.read?.config ?? null)
+      : (installed ?? readProjectConfig(projectDir));
     const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
     const operatorSteps = [
       ...steps,

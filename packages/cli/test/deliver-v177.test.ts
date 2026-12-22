@@ -17,7 +17,13 @@ import type { StackAdapter } from '@temrax/core/evidence';
 import { mergeCommit } from '@temrax/vcs-github';
 import { changedPaths, localEvidenceStore, recheck } from '@temrax/verify';
 import { run } from '../src/cli.ts';
-import { baseImpactBeforeVerify, checkoutPull, deliverProject, project } from '../src/deliver.ts';
+import {
+  baseImpactBeforeVerify,
+  checkDefaultBranch,
+  checkoutPull,
+  deliverProject,
+  project,
+} from '../src/deliver.ts';
 import type { DoctorReport } from '../src/doctor.ts';
 import { gateVerified } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
@@ -449,16 +455,61 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
   );
   assert.equal(closedCalls, 0);
 
-  // T25e: fork PR triggers 0 closed calls and stays pull_refused.
+  // T25e: fork PR (alone or paired with a same-repo PR) triggers 0 closed calls and stays pull_refused.
+  for (const mixed of [
+    [{ ...row, source: 'another/fork' }],
+    [row, { ...row, source: 'another/fork' }],
+  ]) {
+    await assert.rejects(
+      checkoutPull(
+        hostFor(mixed, [], () => closedCalls++),
+        target,
+        'deliver',
+      ),
+      { code: 'pull_refused' },
+    );
+  }
+  assert.equal(closedCalls, 0);
+
+  // T25/T26 on qa: multiple open PRs, wrong target, and already-merged PR all refuse with exact guidance.
   await assert.rejects(
     checkoutPull(
-      hostFor([{ ...row, source: 'another/fork' }], [], () => closedCalls++),
+      hostFor([
+        { ...row, number: 5, ref: 'develop' },
+        { ...row, number: 6, ref: 'main' },
+      ]),
       target,
-      'deliver',
+      'qa',
     ),
-    { code: 'pull_refused' },
+    { code: 'pull_refused', message: /#5 \(to develop\), #6 \(to main\)/u },
   );
-  assert.equal(closedCalls, 0);
+  await assert.rejects(checkoutPull(hostFor([{ ...row, number: 8, ref: 'main' }]), target, 'qa'), {
+    code: 'pull_refused',
+    message: /#8 targets main, not the default branch develop/u,
+  });
+  await assert.rejects(
+    checkoutPull(
+      hostFor(
+        [],
+        [
+          {
+            number: 4,
+            state: 'closed',
+            merged: '2026-12-22T22:00:00Z',
+            branch: row.branch,
+            source: NAME,
+            target: NAME,
+            head: target.head,
+            ref: 'develop',
+            commit: COMMIT_B,
+          },
+        ],
+      ),
+      target,
+      'qa',
+    ),
+    { code: 'pull_refused', message: /#4 to develop is already merged .*Nothing left to deliver/u },
+  );
 
   // T26a: 0 open PRs + same-repo merged closed PR -> names #4, commit, "Nothing left to deliver".
   closedCalls = 0;
@@ -669,6 +720,30 @@ test('T28 & T29: github_unavailable separates auth vs network vs uncertain and n
         return true;
       },
     );
+
+    // 4b. Flag-free init (`checkDefaultBranch`) & `qa` also separate auth vs network vs uncertain.
+    for (const [mode, mustMatch, mustNotMatch] of [
+      ['auth4', /gh auth login|signed in/iu, /internet|network/iu],
+      ['network', /internet|network/iu, /gh auth login|sign-in|signed in/iu],
+      ['uncertain404', /internet/iu, /RAW-STDERR-CANARY/u],
+    ] as const) {
+      const stub = runStub(mode);
+      const stubHost = { ...hostFor([]), github: () => stub };
+      await assert.rejects(checkDefaultBranch(stubHost, target), (err: unknown) => {
+        assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
+        assert.match(err.message, mustMatch);
+        assert.doesNotMatch(err.message, mustNotMatch);
+        checkNoLeak(err.message);
+        return true;
+      });
+      await assert.rejects(checkoutPull(stubHost, target, 'qa'), (err: unknown) => {
+        assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
+        assert.match(err.message, mustMatch);
+        assert.doesNotMatch(err.message, mustNotMatch);
+        checkNoLeak(err.message);
+        return true;
+      });
+    }
 
     // 5. >1 MiB stderr settles cleanly without failing and classifies network.
     const noisy = await runStub('noisy').run(['api'], null, 16384);
@@ -885,6 +960,71 @@ test('T31 & T32: temrax doctor reports missing test-command tools as findings wi
       process.chdir(prevCwd);
     }
   }
+});
+
+test('T24: existing behind-base refusals preserved on non-main default branch with 0 test starts', async (t) => {
+  const { world, service, row, hostFor } = await setup(t, 'command', 'develop');
+  const { work } = world;
+  const startsFile = join(world.world.root, 'starts');
+
+  // 1. Unfetched base SHA -> exit 3 base_changed.
+  row.base = '1'.repeat(40);
+  const unfetchedHost = hostFor([row]);
+  await assert.rejects(
+    deliverProject(unfetchedHost, await project(unfetchedHost, work, gitPath())),
+    {
+      code: 'base_changed',
+    },
+  );
+
+  // 2. temrax.config.json changed on develop -> exit 3 base_changed naming develop.
+  const cfgText = readFileSync(join(work, 'temrax.config.json'), 'utf8');
+  row.base = world.commitOn(world.base, { 'temrax.config.json': cfgText + '\n' }, 'Config change');
+  git(work, ['checkout', '--quiet', row.branch]);
+  const cfgHost = hostFor([row]);
+  await assert.rejects(deliverProject(cfgHost, await project(cfgHost, work, gitPath())), {
+    code: 'base_changed',
+    message: /configuration of develop/u,
+  });
+
+  // 3. Merge conflict on authored file -> exit 1 merge_refused (judgements: 0).
+  row.base = world.commitOn(world.base, { 'src/a.ts': 'export const a = 42;\n' }, 'Conflict');
+  git(work, ['checkout', '--quiet', row.branch]);
+  const conflictHost = hostFor([row]);
+  const exit = await deliverProject(conflictHost, await project(conflictHost, work, gitPath()));
+  const answer = world.last();
+  assert.equal(exit, EXIT.domainBlocked);
+  assert.equal(answer.outcome, 'merge_refused');
+  assert.equal(answer.merge.refused, 'merge_conflict');
+  assert.equal(answer.judgements, 0);
+
+  // 4. Overlapping clean merge on authored file -> exit 3 base_changed naming develop.
+  const baseWithOverlap = world.commitOn(
+    world.base,
+    { 'src/overlap.txt': 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n' },
+    'Seed overlap file',
+  );
+  const overlappingHead = world.commitOn(
+    baseWithOverlap,
+    { 'src/overlap.txt': 'HEAD1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n' },
+    'Head overlap',
+  );
+  const overlappingBase = world.commitOn(
+    baseWithOverlap,
+    { 'src/overlap.txt': 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nBASE8\n' },
+    'Base overlap',
+  );
+  git(work, ['checkout', '--quiet', '-B', row.branch, overlappingHead]);
+  row.head = overlappingHead;
+  row.base = overlappingBase;
+  const overlapHost = hostFor([row]);
+  await assert.rejects(deliverProject(overlapHost, await project(overlapHost, work, gitPath())), {
+    code: 'base_changed',
+    message: /overlapping changes from develop/u,
+  });
+
+  assert.equal(existsSync(startsFile), false);
+  assert.equal(service.advances().length, 0);
 });
 
 test('T33: no new CLI options accepted on deliver or qa', async (t) => {
