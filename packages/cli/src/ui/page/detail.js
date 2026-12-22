@@ -85,6 +85,8 @@ const UNSURE = {
   open: 'The change has not landed yet, and stored records are tied to it only then.',
   earlier: 'The first record of this kind belongs to a later change.',
 };
+const MORE_REVIEWS =
+  'No verdict was stored before this change landed, so another review of it may have left no record.';
 const NO_RESULT =
   'A stored record names the run, but the result with its tokens was not found on this computer.';
 const NO_JOB_TIME = 'No job record with a start and an end was found on this computer.';
@@ -388,6 +390,7 @@ function measurementOfRow(outcome) {
       { name, why: unpaid },
     ];
   });
+  if (mayLackReviews(outcome)) unknown.push({ name: ROLES.review, why: MORE_REVIEWS });
   const unpaidReview = outcome.work.some(({ role, cost }) => role === 'review' && cost === null);
   return block(
     'Measurement',
