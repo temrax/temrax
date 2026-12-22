@@ -134,6 +134,36 @@ test('K1, K6: one dispatch retains exact requested bytes after cleanup and reuse
   assert.equal(calls.length, 5);
 });
 
+test('K6: swapping the same two pictures at the same head needs a new judgement', async (t) => {
+  const files = tool(both);
+  files['tool.mjs'] += `
+import {existsSync} from 'node:fs';
+if (existsSync('../swap')) {
+  writeFileSync(join(folder,'hero.png'),plan.images['other.jpg'],'base64');
+  writeFileSync(join(folder,'other.jpg'),plan.images['hero.png'],'base64');
+}
+`;
+  const world = commandWorld(t, files, baseConfig());
+  const { calls, check } = checker(world);
+  assert.equal((await world.verify()).exit, 0);
+  const first = await check();
+  assert.equal(first.exit, 0);
+  assert.equal((await check()).line.reused, true);
+  writeFileSync(join(world.root, 'swap'), '');
+  assert.equal((await world.verify()).exit, 0);
+  const second = await check();
+  assert.equal(second.exit, 0);
+  assert.notEqual(second.line.job, first.line.job);
+  assert.equal(calls.length, 2);
+  for (const [body, a, b] of [
+    [calls[0]!, writing, jpeg],
+    [calls[1]!, jpeg, writing],
+  ] as const) {
+    const start = body.indexOf(a.toString('base64'));
+    assert.ok(start >= 0 && body.indexOf(b.toString('base64')) > start);
+  }
+});
+
 for (const [assigned, attachments, code] of [
   [false, true, 'role_unassigned'],
   [true, false, 'attachments_unreleased'],

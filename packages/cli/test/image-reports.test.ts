@@ -43,6 +43,7 @@ test('C3: collection reads only explicit complete claims and regular files in th
     '[]',
     '"text"',
     'null',
+    valid + '\n' + valid,
     valid.replace('{', '{"id":"other",'),
     ...Object.keys(hero).flatMap((key) =>
       [undefined, '  ', true].map((value) => JSON.stringify({ ...hero, [key]: value })),

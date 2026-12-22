@@ -89,6 +89,7 @@ test('D1: the entire answer must have one closed decision in each requested posi
         { decision: 'YES' },
         { extra: true },
         { position: 1 },
+        { position: '0' },
       ].map((change) => [{ ...yes, ...change }, second, third]),
     ].map((value) => JSON.stringify(value)),
   ])
