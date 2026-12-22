@@ -561,6 +561,42 @@ test('an advisor and a helper have lines of their own under the session that cal
   assert.deepEqual(cost, costModel(view()).outcomes[1]!.cost);
 });
 
+test('only the sessions of a change prove that nobody planned it, advised or helped', () => {
+  const { lines, measurements, ...rest } = view();
+  const session = 'd'.repeat(64);
+  const provenWith = (adapterVersion: number, role: string, ...more: ObserverEvent[]) => {
+    const read = analysisEvents(lines).events.map((item) =>
+      item.kind === 'usage' && item.context.delivery === 'TOY.4'
+        ? readObserverEvent(
+            JSON.stringify({
+              ...{ ...item, source: { ...item.source, adapterVersion } },
+              context: { ...item.context, session },
+            }),
+          )
+        : item,
+    );
+    const said = [...measurements].map(
+      ([id, item]) => [id, item.delivery === 'TOY.4' ? { ...item, role } : item] as const,
+    );
+    const { absence } = costModel({
+      ...{ ...rest, lines: journal([...read, ...more]) },
+      measurements: new Map(said),
+    }).outcomes[3]!;
+    return [absence.architect, absence.advisor, absence.helper];
+  };
+  // A session that says nothing goes as the author, and an older reader knew no advisor.
+  assert.deepEqual(provenWith(3, 'author'), [undefined, 'unused', 'unused']);
+  assert.deepEqual(provenWith(2, 'author'), [undefined, undefined, undefined]);
+  assert.deepEqual(provenWith(2, 'implementer'), ['unused', undefined, undefined]);
+  // An answer that nobody could read may have been the one that asked for advice.
+  const refused = event(
+    'gap',
+    { dimension: 'usage', reason: 'invalid_record', records: 1 },
+    { adapter: 'claude-transcript', context: { session } },
+  );
+  assert.deepEqual(provenWith(3, 'implementer', refused), ['unused', undefined, undefined]);
+});
+
 test('an unknown amount paid is no gap of an attempt whose API equivalent is recorded', () => {
   const outcome = { operation: 'review', status: 'finished', verdict: 'approve' } as const;
   const findings = { blocker: 0, major: 0, minor: 0 };
