@@ -31,13 +31,14 @@ import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hoo
 import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
+import { withQueueDecisions } from './queue-decisions.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
 import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { architectWindows } from './architect-windows.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
-import { resolvedVersions } from './work-gaps.ts';
+import { readLater, resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -487,6 +488,7 @@ export function analysisEvents(
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
   const resolved = resolvedWorkGaps(read.events, windows);
+  const readSince = readLater(read.events);
   const byStream = new Map(
     [...new Set(read.events.map((event) => event.stream))].map((stream) => {
       const events = read.events.filter((event) => event.stream === stream);
@@ -509,6 +511,7 @@ export function analysisEvents(
         (event) =>
           !replaced.has(event.eventId) &&
           !completed.has(event.eventId) &&
+          !readSince.has(event.eventId) &&
           !(
             event.kind === 'gap' &&
             event.source.adapter === ARCHITECT_SOURCE &&
@@ -818,6 +821,10 @@ function spansOf(
 export interface UsageMeasurement {
   readonly delivery?: string;
   readonly role?: string;
+  /** The part of the delivery's cost it counts in, `null` when it is none of them. */
+  readonly part?: CostPart | null;
+  /** The digest of the review result this call belongs to. */
+  readonly result?: string;
   readonly valuation: Valuation | 'superseded';
 }
 
@@ -836,18 +843,19 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
 ): Analysis {
-  const facts = readList(
+  const given = readList(
     input.deliveries,
     (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
     'deliveries',
   );
-  if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
+  if (new Set(given.map((item) => item.delivery)).size !== given.length)
     throw new TypeError('each delivery may appear once');
   const { events, windows, architect, refused, duplicates, conflicting } = analysisEvents(
     input.journalLines,
     undefined,
-    input.singleUser === true ? facts : [],
+    input.singleUser === true ? given : [],
   );
+  const facts = withQueueDecisions(given, events);
   const units = new Map(attributedUnits(input.attribution));
   const history = observedHistory(
     copyHistory(input.history === undefined ? [] : input.history),
@@ -975,6 +983,7 @@ export function analyze(
         measurements?.set(event.eventId, {
           delivery: deliveryOf(event),
           role: units.get(event.eventId)?.role,
+          result: attempts.get(event.eventId)?.result,
           valuation: 'superseded',
         });
         superseded += 1;
@@ -994,7 +1003,13 @@ export function analyze(
     const cut = cutOf(event);
     if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
     const delivery = deliveryOf(event);
-    measurements?.set(event.eventId, { delivery, role: units.get(event.eventId)?.role, valuation });
+    measurements?.set(event.eventId, {
+      delivery,
+      role: units.get(event.eventId)?.role,
+      part,
+      result: attempts.get(event.eventId)?.result,
+      valuation,
+    });
     if (delivery === undefined) {
       unattributed.push(valuation);
       continue;

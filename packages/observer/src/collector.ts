@@ -42,7 +42,7 @@ import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
-import { workGapLinks } from './work-gaps.ts';
+import { readLaterNotes, workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
@@ -81,6 +81,8 @@ export interface CollectOptions {
   readonly assignmentRoles?: readonly string[];
   /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
   readonly workResults?: ReadonlyMap<string, string>;
+  /** The ids of the gaps that an older reader would have left for what was read this turn. */
+  readonly readable?: ReadonlySet<string>;
   /** Git evidence for the session markers of this stream, including earlier collections. */
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
@@ -304,6 +306,13 @@ async function readInbox(
       read.olderReadingKept++;
       disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
     }
+  }
+  if (options.readable?.size) {
+    const own = journal.entries
+      .map(({ event }) => event)
+      .filter((event) => event.stream === stream);
+    for (const note of readLaterNotes(own, options.readable, observedAt))
+      if (!known.has(note.eventId)) add(note);
   }
   // Only admitted markers participate. Compute the intersections against this exact
   // journal tip, so a replay and a compare-and-swap retry see the same evidence.
