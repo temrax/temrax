@@ -80,7 +80,16 @@ in other stacks from introducing a .NET requirement on their own. Setup also
 checks projects outside a solution's membership. It looks for test SDKs,
 test adapters or `IsTestProject` and literal
 `TargetFramework` or `TargetFrameworks` values, including declarations in nearby
-`Directory.Build.props` and `Directory.Build.targets`. Check the commands printed
+`Directory.Build.props` and `Directory.Build.targets`. A literal project
+property overrides the corresponding default in `Directory.Build.props`.
+Setup follows a literal [parent props import](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
+with `GetPathOfFileAbove` and a parent path relative to `MSBuildThisFileDirectory`.
+It does not evaluate MSBuild expressions. If a test project needs a conditional
+`IsTestProject`, setup names the file that defines it. A packable helper
+referencing only NUnit among the test packages needs an explicit
+`<IsTestProject>true</IsTestProject>` if it also hosts tests.
+
+Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
 configurations stay in place. The limit is 32 commands across the repository.
 

@@ -52,6 +52,7 @@ function usesNativePlatform(project: PresetProject): boolean {
 
 const properties = new Set([
   'istestproject',
+  'ispackable',
   'istestapplication',
   'targetframework',
   'targetframeworks',
@@ -95,6 +96,24 @@ function classicPackages(project: PresetProject, path: string): boolean {
   });
 }
 
+// Only the literal parent lookup documented by MSBuild. Never evaluate an
+// import or walk outside the list of tracked files supplied by setup.
+function parentLevels(root: XmlElement): number {
+  for (const child of root.children) {
+    if (child.name !== 'Import') continue;
+    const path = child.attributes.get('Project');
+    if (!path) continue;
+    const condition = child.attributes.get('Condition');
+    if (condition && condition.trim() !== "'' != " + path) continue;
+    const match =
+      /^\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*('?)Directory\.Build\.props\1\s*,\s*('?)\$\(MSBuildThisFileDirectory\)(\.\.(?:\/\.\.)*)\/?\2\s*\)\)$/u.exec(
+        path.replaceAll('\\', '/'),
+      );
+    if (match) return match[3]!.split('/').length;
+  }
+  return 0;
+}
+
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
 function declarations(text: string) {
@@ -134,33 +153,50 @@ function declarations(text: string) {
     for (const child of element.children) collect(child, conditional);
   }
   collect(root, false);
-  return { sdk, packages, values, testReference };
+  return { sdk, packages, values, testReference, parent: parentLevels(root) };
 }
 
-function settings(project: PresetProject, path: string) {
+function projectDeclarations(project: PresetProject, path: string) {
   const read = (file: string) => {
     const text = project.read(file);
     if (!text) throw new Unclear(file);
-    return declarations(text);
+    return { file, ...declarations(text) };
   };
   const own = read(path);
   const sources = [own];
-  for (const name of ['Directory.Build.props', 'Directory.Build.targets']) {
-    const closest = project.paths
-      .filter(
-        (file) =>
-          (file === name || file.endsWith('/' + name)) &&
-          path.startsWith(file.slice(0, -name.length)),
-      )
-      .sort((a, b) => b.length - a.length)[0];
-    if (closest) sources.push(read(closest));
+  const folders = path.split('/').slice(0, -1);
+  // The project overrides its nearest props, which can itself import defaults.
+  for (let depth = folders.length; depth >= 0;) {
+    const props = [...folders.slice(0, depth), 'Directory.Build.props'].join('/');
+    if (!project.paths.includes(props)) {
+      depth--;
+      continue;
+    }
+    const item = read(props);
+    sources.push(item);
+    if (!item.parent) break;
+    depth -= item.parent;
   }
+  for (let depth = folders.length; depth >= 0; depth--) {
+    const file = [...folders.slice(0, depth), 'Directory.Build.targets'].join('/');
+    if (!project.paths.includes(file)) continue;
+    const late = read(file);
+    return { own, sources: [...sources, late], late };
+  }
+  return { own, sources, late: undefined };
+}
+
+function settings(project: PresetProject, path: string) {
+  const { own, sources, late } = projectDeclarations(project, path);
+  const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
   function value(name: string): string | undefined {
-    const literals = sources
-      .map((item) => item.values.get(name.toLowerCase()))
-      .filter((item) => item !== undefined);
-    if (literals.length > 1 || literals[0] === '?') throw new Unclear(name);
-    return literals[0];
+    const key = name.toLowerCase();
+    const source = sourceOf(key);
+    if (!source) return undefined;
+    const literal = source.values.get(key);
+    if (late && source !== late && late.values.has(key)) throw new Unclear(late.file + ' ' + name);
+    if (literal === '?') throw new Unclear(source.file + ' ' + name);
+    return literal;
   }
   function flag(name: string) {
     const literal = value(name);
@@ -169,13 +205,19 @@ function settings(project: PresetProject, path: string) {
   }
   const has = (name: string) => sources.some((item) => item.packages.has(name));
   const mstest = own.sdk === 'mstest.sdk';
-  const tests =
-    flag('IsTestProject') ??
-    (mstest ||
-      [...testPackages].some(has) ||
-      (!own.sdk && (sources.some((item) => item.testReference) || classicPackages(project, path))));
-  if (!tests || (mstest && flag('IsTestApplication') === false)) return null;
+  const packages = [...testPackages].filter(has);
+  const classic =
+    !own.sdk && (sources.some((item) => item.testReference) || classicPackages(project, path));
+  const marker = sourceOf('istestproject');
+  const detected = mstest || classic || packages.length > 0;
+  // A shared condition for test projects also reaches unrelated applications.
+  if (!detected && marker !== own && marker?.values.get('istestproject') === '?') return null;
+  const explicit = flag('IsTestProject');
+  if (!(explicit ?? detected) || (mstest && flag('IsTestApplication') === false)) return null;
   if (!own.sdk) return 'classic';
+  // A packable helper can use NUnit assertions without hosting a test suite.
+  if (!explicit && !mstest && packages.length === 1 && has('nunit') && flag('IsPackable'))
+    return null;
   const native = usesNativePlatform(project);
   const vstest = flag('UseVSTest');
   if (!native && (flag('TestingPlatformDotnetTestSupport') || (mstest && !vstest)))

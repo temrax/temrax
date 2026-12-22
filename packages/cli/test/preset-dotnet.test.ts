@@ -594,6 +594,71 @@ test('classic refusal beside Node gives a working explicit setup line for a trac
   assert.deepEqual(entry.reports, [{ files: reports }]);
 });
 
+test('project targets override shared defaults even when the same value appears twice', () => {
+  for (const target of ['net8.0', 'net10.0']) {
+    const files = {
+      'tests/Directory.Build.props':
+        '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+      'tests/Shop/Shop.csproj': project('xunit').replace('net10.0', target),
+    };
+    assert.equal(configured(files).commands[0]!.args?.[3], target);
+  }
+});
+
+test('a conditional test flag in shared props names its source and the affected test project', () => {
+  const files = {
+    'Directory.Build.props':
+      '<Project><PropertyGroup><IsTestProject Condition="check">true</IsTestProject></PropertyGroup></Project>',
+    'AppHost/AppHost.csproj': library,
+  };
+  assert.equal(configured(files).commands.length, 0);
+  const refusal = setup({ ...files, 'test/Shop.Test.csproj': project('xunit') });
+  assert.ok(typeof refusal === 'string');
+  assert.match(refusal, /Shop\.Test\.csproj.*Directory\.Build\.props.*IsTestProject/u);
+  assert.doesNotMatch(refusal, /AppHost/u);
+  const override = project('xunit').replace(
+    '<PropertyGroup>',
+    '<PropertyGroup><IsTestProject>true</IsTestProject>',
+  );
+  assert.equal(configured({ ...files, 'test/Shop.Test.csproj': override }).commands.length, 1);
+});
+
+test('a literal parent import supplies a target to tests but a packable NUnit helper is a library', () => {
+  const sdk = (extra: string) =>
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="NUnit"/></ItemGroup>' +
+    extra +
+    '</Project>';
+  const pack = '<PropertyGroup><IsPackable>true</IsPackable></PropertyGroup>';
+  const testSdk = '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup>';
+  const files = {
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>',
+    'tests/Common/Common.csproj': sdk(pack),
+    'tests/Suite/Suite.csproj': sdk(pack + testSdk),
+  };
+  for (const args of [
+    'Directory.Build.props, $(MSBuildThisFileDirectory)..',
+    "'Directory.Build.props', '$(MSBuildThisFileDirectory)../'",
+  ]) {
+    const properties =
+      '<Project><Import Project="$([MSBuild]::GetPathOfFileAbove(' +
+      args +
+      '))"/><PropertyGroup><IsPackable>false</IsPackable></PropertyGroup></Project>';
+    const answer = configured({ ...files, 'tests/Directory.Build.props': properties });
+    assert.equal(answer.commands.length, 1);
+    assert.deepEqual(answer.commands[0]!.args?.slice(1, 4), [
+      './tests/Suite/Suite.csproj',
+      '-f',
+      'net11.0',
+    ]);
+  }
+  const refusal = setup({
+    ...files,
+    'tests/Directory.Build.props': '<Project><Import Project="$(Unknown)" /></Project>',
+  });
+  assert.ok(typeof refusal === 'string' && refusal.includes('Suite.csproj'));
+});
+
 test('untracked tests and a stray solution leave standard setup byte-identical', async (t) => {
   for (const [files, python] of [
     [{ 'package.json': '{}' }, false],
