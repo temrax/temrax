@@ -262,11 +262,13 @@ async function cachedRun(
   });
   const input = (overrides: Partial<ExecutionInput> = {}) =>
     w.input(scripts, { run: newRun(), ...overrides });
-  const result = await runVerification({
-    inventory,
-    admission: { ...admission, approval },
-    execution: input({ adapter }),
-  });
+  const verify = () =>
+    runVerification({
+      inventory,
+      admission: { ...admission, approval },
+      execution: input({ adapter }),
+    });
+  const result = await verify();
   assert.equal(result.result.verdict, 'passed', JSON.stringify(result.result));
   assert.ok(result.green);
   const index = await indexJournals(w.journalRoot, '', w.store, store);
@@ -277,9 +279,9 @@ async function cachedRun(
     const { outcome } = terminal.record;
     return inputs?.before === inputs?.after ? [] : [{ first: dispatch.sequence === 1, outcome }];
   });
-  const starts = w.witnessed.length;
-  assert.equal(starts, index.length);
+  assert.equal(w.witnessed.length, index.length);
   return {
+    verify,
     green: result.green,
     cache,
     installed,
@@ -287,6 +289,7 @@ async function cachedRun(
     journal: join(w.journalRoot, index[0]!.run, 'journal'),
     /** The toy adapter rejects any inventory call, so an answer also shows that none was made. */
     async lookup() {
+      const starts = w.witnessed.length;
       const green = await deliveryGreen({ admission, execution: input() });
       assert.equal(w.witnessed.length, starts);
       return green;
@@ -337,6 +340,38 @@ test(
     assert.equal(await run.lookup(), null);
   },
 );
+
+for (const refusal of ['interrupted', 'failed'] as const) {
+  test(
+    'a newer ' + refusal + ' second command rules out the earlier pass with identical files',
+    async (t) => {
+      let secondRun = false;
+      let position = 0;
+      const run = await cachedRun(
+        t,
+        (file) => {
+          const first = ++position === 1;
+          writeFileSync(file, first ? 'first' : 'last');
+          if (first || !secondRun) return;
+          if (refusal === 'interrupted') return () => ({ throws: new Error('lost execution') });
+          return ends(1, toyReport({ passed: 2, failed: 1 }));
+        },
+        { groups: commands },
+      );
+      assert.equal(await run.lookup(), run.green);
+      assert.equal(readFileSync(run.cache, 'utf8'), 'last');
+      secondRun = true;
+      position = 0;
+      const next = await run.verify();
+      assert.ok(position >= 2);
+      assert.equal(next.green, null);
+      assert.equal(next.result.verdict, refusal === 'failed' ? 'failed' : 'blocked');
+      if (refusal === 'interrupted') assert.equal(next.result.reason, 'interrupted');
+      assert.equal(readFileSync(run.cache, 'utf8'), 'last');
+      assert.equal(await run.lookup(), null);
+    },
+  );
+}
 
 test('a command cannot hide a change between writers by restoring the final bytes', async (t) => {
   let gap = false;
