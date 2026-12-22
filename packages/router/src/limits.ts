@@ -30,7 +30,7 @@ export type LimitCause =
   | 'time_limit_exceeded';
 
 export const ROUTER_LIMIT_DEFAULTS: RouterLimits = {
-  limits: { jobTimeoutMs: 60_000, promptBytes: 1_048_576, answerBytes: 131_072 },
+  limits: { jobTimeoutMs: 1_800_000, promptBytes: 1_048_576, answerBytes: 131_072 },
   budgetPolicy: 'stop',
   budgetUsd: { job: 0 },
   imageLimit: 8,

@@ -172,6 +172,18 @@
       "retrievedAt": "2026-11-08",
       "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $12.50, 1h cache writes $20, cache hits $0.25. Full 1M context at standard pricing."
     },
+    "claude-opus-5-6": {
+      "provider": "anthropic",
+      "inputPerMillion": 4,
+      "outputPerMillion": 20,
+      "reasoningPerMillion": 20,
+      "cachedInputPerMillion": 0.2,
+      "cacheWrite5mPerMillion": 5,
+      "cacheWrite1hPerMillion": 8,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-12-22",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $5, 1h cache writes $8, cache hits $0.20. Full 1M context at standard pricing; fast mode ($8/$40) is not part of this entry."
+    },
     "claude-opus-5-5": {
       "provider": "anthropic",
       "inputPerMillion": 4,
@@ -183,6 +195,18 @@
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "retrievedAt": "2026-11-08",
       "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $5, 1h cache writes $8, cache hits $0.20. Full 1M context at standard pricing; fast mode ($8/$40) is not part of this entry."
+    },
+    "claude-sonnet-5-6": {
+      "provider": "anthropic",
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "reasoningPerMillion": 10,
+      "cachedInputPerMillion": 0.1,
+      "cacheWrite5mPerMillion": 2.5,
+      "cacheWrite1hPerMillion": 4,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-12-22",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $2.50, 1h cache writes $4, cache hits $0.10. Full 1M context at standard pricing."
     },
     "claude-sonnet-5-5": {
       "provider": "anthropic",

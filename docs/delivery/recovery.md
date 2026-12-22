@@ -18,8 +18,8 @@ is down, prepare locally and wait. Never extend an exception to a second PR.
   For a defective required control with an observing mode, the owner can choose a pin return
   or a rule PR lowering just that control to `observing`. For the router, change
   `router.effectLevel` and its `delivery.stages` record in [temrax.config.json](../../temrax.config.json)
-  together. Update the stage tables in [README.md](../../README.md#component-maturity) and
-  [self-hosting.md](self-hosting.md#stage-plan) in the same PR.
+  together. Update the stage plan in [self-hosting.md](self-hosting.md#stage-plan) in the same
+  PR.
 - **A control lets a defect through.** A later test, review or [main audit](../../.github/workflows/main-audit.yml)
   contradicts a pass. Identify the affected commits, stop relying on that pass and alert the
   owner. If a merge turned `main` red, only the fix or revert may land, within 60 minutes

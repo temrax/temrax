@@ -539,7 +539,8 @@ The result and job record formats stay unchanged.
 `RouterLimits` has the shape of the settings `router.limits.*` (`jobTimeoutMs`, `promptBytes`,
 `answerBytes`), `router.budgetUsd.*` (`job`) and `router.imageLimit`. Configuration version 1
 carries `router.timeoutMs` and `router.maxBudgetUsd`; `routerLimits(config.router)` maps them and
-takes the other limits from `ROUTER_LIMIT_DEFAULTS`. Each exceedance is a cause in the result:
+takes the other limits from `ROUTER_LIMIT_DEFAULTS`. Without `router.timeoutMs` a job has 30
+minutes (1800000 ms). Each exceedance is a cause in the result:
 `prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
 job's deadline passes, also for an answer that completed after it; `budget_exceeded` when the API
 attempts have spent the job budget (no further API attempt starts, and the job halts before any

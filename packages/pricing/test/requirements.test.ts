@@ -132,6 +132,19 @@ test('REQ-PRICE-001: the bundled catalog is dated, schema-checked and gives a ha
   );
 });
 
+test('REQ-PRICE-001: Claude Opus 5.6 and Sonnet 5.6 are priced from the bundled catalog', () => {
+  // 1000 tokens each of plain input, cache read, 5-minute write, 1-hour write and output.
+  // Opus: 4000 + 200 + 5000 + 8000 + 20000; Sonnet: 2000 + 100 + 2500 + 4000 + 10000 micro-USD.
+  const usage = tokens(4000, 1000, 1000, 1000, 1000);
+  for (const [model, usd] of [
+    ['claude-opus-5-6', 0.0372],
+    ['claude-sonnet-5-6', 0.0186],
+  ] as const) {
+    const cost = attemptCost(usage, priceEntry(bundledCatalog, model), 'subscription');
+    assert.equal(cost.apiEquivalentUsd, usd);
+  }
+});
+
 test('REQ-PRICE-001: the JSON Schema states the fields the reader accepts', () => {
   const schema = catalogSchema as Schema;
   assert.deepEqual(Object.keys(schema.properties), ['schemaVersion', 'models']);

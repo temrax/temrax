@@ -2,176 +2,141 @@
 
 **Agents build. Evidence decides.**
 
-Temrax is an open-source project in the category **Verifiable Agentic Delivery**. Its aim is to let a reader trace a delivery decision back to the revision reviewed, the checks that ran and the results they produced.
+Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.
 
-**Engineered to deliver.** Our manifesto is **Intelligence is probabilistic. Delivery must be verifiable.** The development principle is **Self-hosting. Self-observing. Empirically evaluated.**
+It verifies that tests, independent code reviews and required approvals still apply to the exact change about to merge.
 
-Temrax is still before 1.0. The [acceptance standard](docs/architecture/adr/0015-test-bench.md) for the [tested cases](docs/requirements/claims.md) is **mechanics proven, effect not yet measured**. The effect on delivery quality, time and cost remains an open question.
+Works with Codex, Claude Code and Antigravity.
+
+[Quickstart](#installation) · [CLI reference][cli] · [Client trials](docs/delivery/client-runs.md) · [Release notes][release] · [Apache 2.0](LICENSE)
+
+## The tests passed. Then `main` changed.
+
+Your agent fixes a bug that lets customers order more items than you have in stock.
+The tests pass. A second pull request changes how you count inventory and merges first.
+Can you still use the original test result?
+
+Temrax reads the merge policy from the base branch. It runs the required checks or reuses
+a matching result, then checks the evidence against the proposed merge.
+
+<!-- prettier-ignore -->
+| What changed | How the gate responds |
+| --- | --- |
+| A non-overlapping change on `main` affects the tests | Stops with `verify_stale`. Include the new base and verify again. |
+| An empty commit gives the same code a new commit ID | Can reuse the passing run if the tree, contract, plan, inputs, tools, environment and records still match in this checkout. |
+| A required reviewer requests changes | Stops with `changes_requested`, even if every test passed. |
+
+[See the delivery tests](packages/cli/test/deliver.test.ts) · [Inspect the gate decisions](packages/gate/test/bench-table.test.ts)
 
 ## Installation
 
-These instructions use [Temrax 0.10.6][release]. For an earlier installation,
-follow the instructions for [0.10.3](https://github.com/temrax/temrax/blob/v0.10.3/README.md#installation),
-[0.10.2](https://github.com/temrax/temrax/blob/v0.10.2/README.md#installation),
-[0.10.1](https://github.com/temrax/temrax/blob/v0.10.1/README.md#installation),
-[0.10.0](https://github.com/temrax/temrax/blob/v0.10.0/README.md#installation)
-or [0.9.0](https://github.com/temrax/temrax/blob/v0.9.0/README.md#installation)
-until you upgrade. Use Node.js 24.x from 24.12.0 or 26.x, Git and a signed-in
-GitHub CLI. Install Git and GitHub CLI in their standard locations.
-If Temrax is already installed, `temrax --version` or `temrax -v` shows its version.
+Use Node.js 24.x (24.12.0 or later) or 26.x with npm. Install Git and GitHub CLI in their
+standard locations and sign in to GitHub CLI.
+
+Run [Temrax 1.0.0][release] directly from npm to see the options without starting a delivery.
+
+```sh
+npx temrax@1.0.0 deliver --help
+```
 
 ## First pull request
 
-Start in the trusted root of an existing GitHub project on its current `main`.
-This example uses Vitest, an npm version 3 lockfile and an unprotected default
-branch you can update. Run
+Use a trusted test repository where you can update the unprotected default branch, `main`.
+Keep existing branch protections in place. This example uses TypeScript, Vitest and a
+`package-lock.json` with `lockfileVersion` 3. See [other stacks and platforms](#support-matrix).
+
+### 1. Set up the repository
+
+Start at the repository root on the current `main`, with no local copy of Temrax installed.
 
 ```sh
-npx temrax@0.10.6 init
+npx temrax@1.0.0 init
 ```
 
-Check the package name and version at the npm prompt. Setup detects the stack
-and client commands on PATH, then checks GitHub access and process supervision.
-Setup writes the project files even if it finds no client command.
-It writes instructions for Codex and [Antigravity](https://antigravity.google/docs/rules/)
-in `AGENTS.md`. Claude Code imports them through `CLAUDE.md` and gets local read
-restrictions. Setup preserves existing instructions and stops on conflicting settings.
-A successful interactive setup shows the next step. Review the four setup files.
-New single-user projects require verification and the gate. If the launcher
-check fails, run [doctor][doctor]. Temrax checks the launcher in a private
-work folder under `~/.temrax/state/tmp`. If the check reports other accounts
-can write there, inspect the folder permissions before retrying.
+Review `temrax.config.json`, `AGENTS.md`, `CLAUDE.md` and `.claude/settings.json`.
+Commit and push just those setup files to `main`. The default single-user configuration
+requires verification and a [local merge gate](docs/design/gate.md). Code reviews are opt-in.
 
-For help without starting a delivery, use `npx temrax@0.10.6 deliver --help`.
+### 2. Give your agent a task
 
-Open the project in your client and give it a task such as
-“Check the setup and push those files to main. Then fix the empty-cart total,
-test it and deliver the change. Stop if a check refuses the delivery.”
+Adapt this prompt to your project. Asking for delivery authorizes the agent to merge.
 
-The agent installs locked dependencies in a clean checkout, obtains any required
-reviews and runs [`temrax deliver`](packages/cli/README.md#temrax-deliver)
-from a trusted installation outside the project. It can use
-`npx temrax@0.10.6 deliver` when the project has no local copy.
-Temrax finds the ready pull request, verifies the pushed commit and passes the
-result to the gate. A moved base requires a fresh check. On `update_unconfirmed`,
-inspect GitHub before writing again.
+> Fix the stock check. With four items available, ordering five must fail without changing
+> stock. Ordering four must succeed and leave zero. Test both cases, open a pull request
+> and deliver it with Temrax. Show me the merge decision and the evidence behind it.
 
-Temrax reads the optional test locations in Vitest 5.1.2 listings. Its verification
-reports stay outside the checkout. Leave Git's line ending settings in place.
-A mix of LF and CRLF can pass when Git's built-in check-in conversion
-produces the committed file.
-If delivery stops with `dirty_tree_line_endings`, inspect `git ls-files --eol`
-and the committed `text` and `eol` attributes for the affected files.
-For `dirty_tree`, check for edited, staged or untracked files before retrying.
+### 3. Read the merge decision
 
-For Python, the agent creates a trusted external environment with `venv --copies`,
-installs pytest and the project's dependencies there and activates it. Verification
-requires a regular interpreter file. An explicit `TEMRAX_PYTHON` takes precedence.
+Your agent fetches `main`, installs locked dependencies and marks the pull request ready.
+It runs `deliver` at the root of a clean checkout of the pushed branch.
+**This command can merge the pull request.**
 
-See [compatibility](docs/delivery/compatibility.md) for the expert commands,
-[the Node adapter](packages/stack-node/README.md#static-checks) for lockfile support
-and [the CLI manual][cli] for team delivery and diagnostics.
+```sh
+npx temrax@1.0.0 deliver
+```
+
+Temrax looks for exactly one ready pull request from this branch to the same repository's
+`main`. On a confirmed merge, the JSON result includes `"outcome":"merged"`, the base and head
+commits, the merge tree and the verification record's digest (`green`).
+
+If you see `update_unconfirmed`, check GitHub before retrying. The update may already have
+landed. See the [delivery guide](packages/cli/README.md#temrax-deliver) and [diagnostics](packages/cli/README.md#temrax-doctor).
+
+## Beyond the first pull request
+
+- **Plan the work.** The [agent instructions](packages/cli/src/procedure.ts) use SPEC to
+  break down a request, DEFINE to set acceptance criteria and SHIP to deliver a change.
+  You can also require a [QA plan](packages/cli/README.md#temrax-qa) for changes to specific files.
+- **Require code review.** Assign a reviewer from a different model family to selected paths.
+  The [router](packages/router/README.md#providers) supports OpenAI, Anthropic and Google.
+  Choose [what each provider can see](packages/router/README.md#review-view-and-data-release)
+  and [how calls are billed](packages/router/README.md#billing-and-fallback).
+- **Measure delivery.** Use [`temrax observe`](packages/cli/README.md#temrax-observe) to
+  inspect recorded activity, elapsed time, cost estimates and gaps in the data.
+- **Enforce checks on GitHub.** A local gate only covers merges through Temrax. This repository
+  [uses Temrax on its own pull requests](docs/delivery/self-hosting.md) and requires CI and
+  an independent [server check](docs/design/queue-gate.md) in the GitHub merge queue.
 
 ## Support matrix
 
-The [release evidence][environments] distinguishes process supervision from a complete installation. Check the [remaining gaps][gaps] before choosing a host.
+<!-- prettier-ignore -->
+| Area | Scope |
+| --- | --- |
+| [Node.js and TypeScript](packages/stack-node/README.md) | Node.js test runner, Vitest and Playwright. npm lockfile v3 or pnpm lockfile v9. |
+| [Python](packages/stack-python/README.md) | pytest in a trusted external environment created with `venv --copies`. The CLI still requires Node.js. |
+| [Windows, Linux and WSL2](docs/delivery/guarantees.md#platform-evidence) | First deliveries from npm were merged on Windows 11 x64 and WSL2 x64. Process supervision tested on Windows x64, Linux x64 in CI and WSL2 x64 with Windows interop disabled. |
+| [macOS and other environments](docs/delivery/gaps.md#qualification) | A complete delivery was merged on GitHub-hosted macOS 26 and 27. Full delivery on a standard macOS account remains unverified. Linux arm64 and containers still need qualification. |
+| [Team mode](docs/delivery/github-team.md) | Offline tests cover approvals. A [live team merge with a GitHub App](docs/delivery/gaps.md#team-and-review) has yet to pass. |
 
-| Runtime or platform                               | Evidence available for 0.10.6                                                                                                                                                |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Node.js](packages/cli/package.json)              | [24.x from 24.12.0 and 26.x][environments]                                                                                                                                   |
-| Windows x64                                       | Supervision on Windows 11 and Server 2025. The [clean install smoke test](docs/delivery/releasing.md#windows-install-proof) leaves [full qualification open][gaps].          |
-| Linux x64                                         | Supervision in CI. The supervisor includes a static helper. [Live client review remains open][router-gaps].                                                                  |
-| WSL2 x64                                          | Supervision with Windows interop disabled and [a live review on the WSL launcher][probes].                                                                                   |
-| Linux arm64 and Linux containers                  | [Implemented, unqualified][gaps].                                                                                                                                            |
-| macOS 26 and 15                                   | [Hosted product run on 0.10.0](https://github.com/temrax/temrax/actions/runs/50499293024). Apple Silicon passed on both systems. Intel passed on 26 and remains best effort. |
-| Windows arm64, WSL1 and WSL2 with interop enabled | [Unsupported][gaps].                                                                                                                                                         |
+## Evidence and limits
 
-macOS needs a logged-in desktop and two undocumented kernel interfaces. The
-hosted process checks used administrator accounts with system integrity
-protection disabled. The keeper had no quarantine attribute. Full delivery
-under a standard account with protection enabled remains untested.
+**Intelligence is probabilistic. Delivery must be verifiable.**
 
-### Review channels
+In [three assisted GitHub trials](docs/delivery/client-runs.md), Codex, Claude Code and
+Antigravity each implemented the inventory change. **Each implementation passed 14 independent checks**,
+including one that verified the stock count stayed unchanged after a rejected order.
 
-The [router][channels] supports these channels. Each project selects its own
-profiles and data permissions. See [billing and fallback][billing] for the
-conditions on switching from API to subscription.
+We call this approach **Verifiable Agentic Delivery**. You can trace a merge decision to the
+checks that passed. You still decide whether those checks cover the right behavior.
 
-| Channel             | Billing             | Operations   |
-| ------------------- | ------------------- | ------------ |
-| `openai-agents-api` | API                 | Review, role |
-| `gemini-api`        | API                 | Review       |
-| `agy-cli`           | Subscription        | Review       |
-| `codex-cli`         | Subscription        | Review       |
-| `claude-cli`        | API or subscription | Review, QA   |
+For the [tested cases](docs/requirements/claims.md), the verdict is
+**mechanics proven, effect not yet measured**. These trials don't establish whether Temrax
+improves quality, saves time or reduces cost.
 
-In [this repository](temrax.config.json) OpenAI reviews changes by Claude Code
-and Antigravity. Google reviews changes by Codex. [Profile selection](packages/cli/README.md#temrax-review)
-checks eligibility before a call. [Client qualification][clients] applies to
-the recorded launcher and version. The [Windows writing probes](docs/delivery/router-evidence.md#writing-probes)
-cover specific file operations. See the [release limits](CHANGELOG.md#non-promises)
-and [remaining gaps][gaps] before choosing a read profile.
+[Guarantees and exclusions][guarantees] · [Known gaps](docs/delivery/gaps.md) · [Architecture decisions](docs/architecture/README.md) · [Requirements](docs/requirements/README.md)
 
-## Component maturity
+## Contributing
 
-See [the stage plan](docs/delivery/self-hosting.md#stage-plan) and the
-[project configuration](temrax.config.json) for each component’s status and evidence.
-In this repository the protected merge queue requires both CI and the [server gate](docs/design/queue-gate.md).
+[Open an issue](https://github.com/temrax/temrax/issues/new/choose) to report a bug, ask a
+question or propose a change. The project currently accepts [outside contributions](CONTRIBUTING.md)
+through issues only. Please [report security concerns privately](SECURITY.md).
 
-| Stage     | Components in this repository                                 |
-| --------- | ------------------------------------------------------------- |
-| Required  | Stage 0 CI, hooks, router, server verification and queue gate |
-| Observing | Observer, slots, standalone review and local gate             |
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
-[Operating presets](docs/design/operating-presets.md) define the defaults for other projects.
-Single-user deliveries take their scope from the repository and their order from the pull request.
-[Teams](docs/delivery/github-team.md) also bind a contract and a confirmation.
+[![Main audit](https://github.com/temrax/temrax/actions/workflows/main-audit.yml/badge.svg?branch=main)](https://github.com/temrax/temrax/actions/workflows/main-audit.yml)
 
-### Other evidence from this repository
+**TEMRAX · Engineered to deliver.**
 
-| Component                                     | What the evidence shows                                                                                                                                                                                                      |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local version control, task format and replay | [Two synthetic cases](docs/delivery/mechanics-replay.md) replayed identically with recorded answers and CI disabled. One merged a ready change and one refused a stale base.                                                 |
-| Windows process supervision                   | An [early tree kill](docs/delivery/windows-process-proof.md) left an orphan. The [keeper](docs/delivery/windows-python-keeper-proof.md) passed the process containment cases and [ships with 0.10.6](CHANGELOG.md#packages). |
-| Git hooks                                     | [Local hooks](.githooks/README.md) check staged changes, commit messages and outgoing history for secrets and blocked text.                                                                                                  |
-| Checked GitHub command                        | The [command](scripts/checked-gh.ts) checks raw platform text before posting. It also checks the merging account's display name.                                                                                             |
-
-## Development
-
-The [changelog](CHANGELOG.md) distinguishes the published packages from current development.
-See [delivery packages](docs/delivery/packages.md) for work in progress, the
-[submission procedure](docs/delivery/self-hosting.md#one-delivery) for contributing and
-[server evidence](docs/delivery/m7-evidence.md) for the limits of the merge checks.
-
-## What Temrax does not promise
-
-The [product requirements](docs/requirements/prod.md) exclude these guarantees from every release.
-
-- Byte-exact evidence
-- Full regression and cross-browser runs for every delivery
-- Sandbox protection outside qualified environments
-- Compliance with rules expressed only in text
-- Superiority over other methods
-
-[release]: CHANGELOG.md#0106
-[environments]: CHANGELOG.md#qualified-environments
-[gaps]: CHANGELOG.md#gaps
+[release]: CHANGELOG.md#100
 [cli]: packages/cli/README.md
-[doctor]: packages/cli/README.md#temrax-doctor
-[route]: packages/cli/README.md#temrax-route
-[library]: packages/router/README.md#use-as-a-library
-[channels]: packages/router/README.md#providers
-[billing]: packages/router/README.md#billing-and-fallback
-[clients]: docs/delivery/router-evidence.md#client-qualification
-[probes]: docs/delivery/router-evidence.md#product-probes
-[router-gaps]: docs/delivery/router-evidence.md#open-gaps
-
-## Decisions, requirements and evidence
-
-The [guarantee table](docs/delivery/guarantees.md) explains which checks a green delivery covers. Read the [open gaps for 1.0](docs/delivery/gaps.md) for limits on team approvals, client isolation and platform evidence.
-
-The [architecture register](docs/architecture/README.md) records design decisions. The [requirements register](docs/requirements/README.md) defines what each component must do. The [claims table](docs/requirements/claims.md) identifies the test or observation each claim needs, including the cases where a control must refuse an action.
-
-For bugs, questions and proposals, see [Contributing](CONTRIBUTING.md). Report suspected vulnerabilities through the [private reporting channel](SECURITY.md).
-
-Licensed under the [Apache License, Version 2.0](LICENSE). See the [copyright notice](NOTICE).
+[guarantees]: docs/delivery/guarantees.md

@@ -69,12 +69,12 @@ import {
 import { createJournal, type JournalWriter } from './journal.ts';
 import { scopeCovers } from './scope.ts';
 import {
-  completeReceipt,
   newerFailure,
   appendReuseList,
   chooseOriginal,
   grantCovers,
   indexJournals,
+  recordedCompletion,
   resumedOriginals,
   type IndexedDispatch,
   type ReuseGrant,
@@ -1440,6 +1440,26 @@ function matchesPlan(steps: readonly StepBody[], obligations: readonly Obligatio
   return true;
 }
 
+/**
+ * Whether every command the original's run started for its step left exactly `inputs`, a failed
+ * attempt before a retry included. Only the run's first dispatch may have moved them, as a runner
+ * that rewrites its ignored cache does. A later one that did started from another state than the
+ * command before it left, so something outside the run changed in between.
+ */
+function leftInputs(index: readonly IndexedDispatch[], original: IndexedDispatch, inputs: string) {
+  return index
+    .filter((o) => o.run === original.run && o.dispatch.step === original.dispatch.step)
+    .every(({ dispatch: { effective, sequence }, terminal }) => {
+      if (terminal?.entry !== 'end' || terminal.execution.schemaVersion !== 2) return false;
+      const recorded = terminal.execution.inputs;
+      return (
+        recorded?.before === effective.inputs &&
+        recorded.after === inputs &&
+        (sequence === 1 || effective.inputs === inputs)
+      );
+    });
+}
+
 /** Check the original dispatches for a whole local run without importing or running a step. */
 export async function currentReceipts(
   input: Pick<
@@ -1487,7 +1507,7 @@ export async function currentReceipts(
       !original ||
       canonicalJson(original.step) !== canonicalJson(step) ||
       original.terminal?.entry !== 'end' ||
-      !(await completeReceipt(original, step, store))
+      !(await recordedCompletion(original, step, store))
     )
       return false;
     const { execution, record } = original.terminal;
@@ -1506,17 +1526,15 @@ export async function currentReceipts(
     const { effective } = original.dispatch;
     if (
       state.unbound ||
-      effective.inputs !== inputsDigest(binding.tree, step, tracked, state.digest) ||
+      !leftInputs(index, original, inputsDigest(binding.tree, step, tracked, state.digest)) ||
       effective.tool !== toolDigest(tool) ||
       effective.environment !== environment
     )
       return false;
-    if (step.outputs.length) {
-      const outputs = outputManifest(
-        external ? input.reports!.root : checkout.repository,
-        step.outputs,
-        report?.path ?? null,
-      );
+    // The private report folder is new and empty in every command. What a test step wrote there
+    // counts by its stored records alone, which the recorded completion requires.
+    if (step.outputs.length && !external) {
+      const outputs = outputManifest(checkout.repository, step.outputs, report?.path ?? null);
       if (outputs.includes('"outside:') || sha256(outputs) !== record.receipt?.outputs)
         return false;
     }

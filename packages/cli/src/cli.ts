@@ -51,6 +51,34 @@ const HELP = {
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
 
+const REVIEW_RUN_HELP = `temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
+Review the open round of one role on a pull request and record the answer. Paths are fully qualified.
+
+Required:
+  --repository <dir>        repository with the commits and records; the local adapter needs it bare
+  --repository-name <name>  repository name, such as owner/name
+  --pull-request <n>        pull request number
+  --role <role>             a role of router.assignments, such as review
+  --authors <file>          JSON {"candidate":"<head commit>","entries":[{"kind":"author","family":"<family>","model":"<model>"}]}
+                            kind is author, co-author or writer; one entry has the kind author
+  --prompt-file <file>      what to review; the answer format is appended
+  --result <new file>       receives the job result
+
+For a GitHub pull request:
+  --vcs github --gh <file>
+  --vcs github --github-app-id <id> --github-app-key <file>
+
+Reviewer client, never searched on PATH:
+  --codex <file>  --claude <file>  --agy <file>  --codex-home <dir>
+
+Other options:
+  --profile <id>  --answer <new file>  --probe-record <new file>  --operation review|role
+  --first-role <role>  --locale en|de  --contract <file>  --ci github-actions|none
+  --route api-first|subscription-only  --read-confinement strict|non-strict
+  --caller-provider <provider>  --git <file>  --launcher native|wsl  --wsl-executable <file>
+  --wsl-distribution <name>  --wsl-node <path>  --wsl-bridge <path>  --wsl-slot <path>
+  --wsl-codex-home <path>`;
+
 export const USAGE = [
   'temrax <command> [options]',
   'temrax --version | -v',
@@ -104,6 +132,10 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     );
   if (rest.length === 1 && isHelpFlag(rest[0])) {
     host.write(HELP[name as CommandName]);
+    return EXIT.passed;
+  }
+  if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
+    host.write(REVIEW_RUN_HELP);
     return EXIT.passed;
   }
   try {
