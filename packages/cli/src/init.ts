@@ -231,7 +231,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   if (setup && !isSetUp)
     return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths), notRun };
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered };
+  return { ...standard, notCovered, notRun };
 }
 
 export async function init(argv: readonly string[], host: Host) {
