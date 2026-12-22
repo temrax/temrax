@@ -35,6 +35,9 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
+import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { javascriptExternalNote } from './presets/javascript.ts';
+import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -167,6 +170,23 @@ function stackOf(root: string) {
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
 
+const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
+  `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
+
+/** The commands of the presets, and the tests they see but do not start. */
+function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
+  const notRun: TestsNotRun[] = [];
+  try {
+    const projects = notingNotRun(findProjects(paths), notRun);
+    return { ...recognizedCommands(root, paths, adapter, projects), notRun };
+  } catch (error) {
+    // Without any other test the reason is what helps.
+    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown' || notRun.length === 0)
+      throw error;
+    throw new CliRefusal(error.code, [error.message, ...notRun.map(notRunText)].join(' '));
+  }
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -189,7 +209,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
   const withCommands = (
-    { commands, environment }: CommandSetup,
+    { commands, environment, withoutTests = [] }: CommandSetup,
     presetNotes: readonly string[] = [],
   ) => {
     checkCommitted(commands, committed);
@@ -200,22 +220,41 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: [], presetNotes };
+    return {
+      stack: COMMAND_STACK,
+      settings,
+      commands,
+      notCovered: withoutTests,
+      presetNotes,
+    };
   };
 
   const named = namedCommands(options, files);
   if (named) return withCommands(named);
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
-  const { setup, notCovered, notes: presetNotes } = recognizedCommands(root, paths, adapter);
+  const { setup, notCovered, notes: presetNotes, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp) return withCommands(setup, presetNotes);
+  if (setup && !isSetUp) {
+    const readFile = (relative: string) => {
+      const full = join(root, relative);
+      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(full, 'utf8')
+        : null;
+    };
+    return {
+      ...withCommands(setup, presetNotes),
+      profiles: nextestProfiles(setup.commands, paths),
+      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      notRun,
+    };
+  }
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered, presetNotes };
+  return { ...standard, notCovered, presetNotes, notRun };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -223,11 +262,11 @@ export async function init(argv: readonly string[], host: Host) {
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  const { stack, settings, commands, notCovered, presetNotes } = await stackSettings(
-    host,
-    root,
-    options,
-  );
+  const selected = await stackSettings(host, root, options);
+  const { stack, settings, commands, notCovered, presetNotes } = selected;
+  const profiles = 'profiles' in selected ? selected.profiles : [];
+  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
+  const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -248,6 +287,7 @@ export async function init(argv: readonly string[], host: Host) {
     ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
     ...(restrictions ? [restrictions] : []),
     ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
+    ...profiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
   const outdated = holds(agents.previous ?? '', earlier);
   for (const { file, name, write, previous, stat, whole } of changes) {
@@ -293,6 +333,7 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
@@ -306,11 +347,15 @@ export async function init(argv: readonly string[], host: Host) {
   const reports = reportsInCheckout(commands);
   const notes = [
     ...presetNotes,
-    ...(notCovered.length > 0
-      ? [
-          `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
-        ]
-      : []),
+    ...(stack === COMMAND_STACK
+      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      : notCovered.length > 0
+        ? [
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+          ]
+        : []),
+    ...notRun.map(notRunText),
+    ...(externalNote ? [externalNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,

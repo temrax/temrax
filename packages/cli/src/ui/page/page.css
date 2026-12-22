@@ -1,0 +1,741 @@
+/* What the page of temrax ui adds to the brand and component styles. Tokens only, no new colour. */
+.tx .tx-wrap {
+  width: min(100% - 2 * var(--tx-gap), 88rem);
+}
+.tx .tx-bar .tx-logo {
+  margin-inline-start: -9px;
+}
+.tx .ui-brand {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 1rem;
+  font: 400 0.875rem/1.4 var(--temrax-font-mono);
+  color: var(--temrax-muted);
+}
+.tx .ui-areas {
+  gap: 1.5rem;
+  margin-inline: auto 1rem;
+}
+.tx .ui-areas a {
+  color: var(--temrax-fg);
+  font-weight: 500;
+  font-size: 0.875rem;
+  text-decoration: none;
+  padding-block: 0.625rem;
+}
+.tx .ui-areas a:hover {
+  color: var(--temrax-accent-text);
+  text-decoration: underline;
+}
+.tx .ui-areas a[aria-current='page'] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.5em;
+  text-decoration-color: var(--temrax-orange);
+}
+.tx #title:focus {
+  outline: 0;
+}
+.tx .tx-intro > p {
+  font-size: 0.875rem;
+}
+.tx .tx-note {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+.tx :is(p, dd, td, li, .tx-note) > code {
+  font-size: 0.8125rem;
+  background: var(--tx-soft);
+  border-radius: 4px;
+  padding: 0.1rem 0.35rem;
+}
+.tx .tx-note :is(p, strong) > code {
+  background: var(--temrax-bg);
+}
+.tx .ui-first {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  justify-items: start;
+}
+.tx .ui-first p {
+  max-width: 68ch;
+}
+.tx .ui-command pre {
+  padding: 0.5rem 0.875rem;
+}
+.tx .ui-foot {
+  border-top: 1px solid var(--temrax-border);
+  padding-block: 1.5rem;
+  font-size: 0.875rem;
+}
+@media (max-width: 56rem) {
+  .tx .ui-areas {
+    order: 3;
+    width: 100%;
+    margin: 0;
+    gap: 1.25rem;
+  }
+}
+@media (max-width: 40rem) {
+  .tx .ui-first {
+    padding: 1rem;
+  }
+}
+.tx :is(p, dd, td) > code,
+.tx .ui-sub code {
+  white-space: nowrap;
+}
+.tx .ui-why {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+.tx .ui-results,
+.tx .ui-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+.tx .ui-tag {
+  display: inline-block;
+  font: 500 0.75rem/1.5 var(--temrax-font-sans);
+  color: var(--temrax-muted);
+  border: 1px solid var(--tx-line);
+  border-radius: 4px;
+  padding: 0 0.375rem;
+  white-space: nowrap;
+}
+.tx .ui-sub {
+  display: block;
+  color: var(--temrax-muted);
+  font: 400 0.8125rem/1.4 var(--temrax-font-sans);
+}
+.tx .ui-sub code {
+  font-size: 0.75rem;
+}
+.tx .ui-line {
+  display: block;
+}
+.tx .ui-stack > p.tx-muted {
+  font-size: 0.875rem;
+}
+.tx .ui-back {
+  font-size: 0.875rem;
+  justify-self: start;
+}
+.tx .ui-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  font-size: 0.875rem;
+}
+
+.tx .ui-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  align-items: end;
+}
+/* Each choice is as wide as its longest option, so the chosen setup stands in full. */
+.tx .ui-filters .tx-field {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.tx .ui-filters .ui-search {
+  flex: 1 1 9rem;
+}
+/* The count stands where the fields have their label, so the row needs no second line. */
+.tx .ui-answer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+}
+.tx .ui-filters .tx-input {
+  width: 100%;
+}
+
+.tx .ui-figures {
+  display: grid;
+  grid-template-columns: minmax(20rem, 1.4fr) repeat(2, minmax(14rem, 1fr));
+  margin: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.tx .ui-figure {
+  display: grid;
+  gap: 0.375rem;
+  align-content: start;
+  min-width: 0;
+  padding: 1.25rem;
+  box-shadow:
+    -1px 0 var(--temrax-border),
+    0 -1px var(--temrax-border);
+}
+.tx .ui-figure:nth-child(4):last-child {
+  grid-column: span 2;
+}
+.tx .ui-hero {
+  grid-row: span 2;
+  align-content: center;
+}
+.tx .ui-hero:nth-last-child(3) {
+  grid-row: auto;
+}
+.tx .ui-figure dt {
+  font: 600 0.75rem/1.5 var(--temrax-font-sans);
+  letter-spacing: 0.065em;
+  text-transform: uppercase;
+  color: var(--temrax-muted);
+}
+.tx .ui-figure dd {
+  margin: 0;
+}
+.tx .ui-value {
+  font: 600 1.5rem/1.2 var(--temrax-font-sans);
+  letter-spacing: -0.02em;
+}
+.tx .ui-hero .ui-value {
+  font: 700 3rem/1.05 var(--temrax-font-sans);
+  letter-spacing: -0.03em;
+}
+.tx .ui-unit {
+  font: 500 0.875rem/1.4 var(--temrax-font-sans);
+  color: var(--temrax-muted);
+  letter-spacing: 0;
+}
+.tx .ui-notes {
+  font-size: 0.8125rem;
+  color: var(--temrax-muted);
+}
+.tx .ui-outside {
+  display: block;
+  margin-block-end: 0.5rem;
+  color: var(--temrax-fg);
+}
+.tx .ui-value .ui-tag {
+  display: inline-block;
+  vertical-align: middle;
+  letter-spacing: 0;
+}
+
+.tx .ui-head {
+  display: grid;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--temrax-border);
+}
+.tx .ui-head > p,
+.tx .ui-end > p {
+  font-size: 0.875rem;
+}
+.tx .ui-end {
+  border-top: 1px solid var(--temrax-border);
+}
+/* A setup: the model as it is recorded, its effort beside it. */
+.tx .ui-setup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.5rem;
+  font: 500 0.8125rem/1.5 var(--temrax-font-mono);
+}
+.tx .ui-model {
+  white-space: nowrap;
+}
+.tx .ui-effort {
+  border: 1px solid var(--tx-line);
+  border-radius: 4px;
+  padding: 0 0.375rem;
+  font: 600 0.75rem/1.5 var(--temrax-font-sans);
+}
+.tx .ui-no-effort {
+  color: var(--temrax-muted);
+  font: 400 0.75rem/1.5 var(--temrax-font-sans);
+  white-space: nowrap;
+}
+.tx .ui-measure {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 14rem;
+  font-family: var(--temrax-font-mono);
+  white-space: nowrap;
+}
+.tx .ui-bar {
+  height: 12px;
+  width: calc((100% - 9rem) * var(--size, 0));
+  min-width: 2px;
+  background: var(--tx-line);
+  border-radius: 0 4px 4px 0;
+}
+.tx .ui-lead {
+  background: var(--temrax-orange);
+}
+@media (min-width: 68rem) {
+  .tx .ui-table .ui-setup {
+    flex-wrap: nowrap;
+  }
+}
+.tx :is(.ui-setups, .ui-speed) .ui-setup {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.tx .ui-setups :is(td, th):nth-child(2) {
+  width: 34%;
+}
+.tx .ui-speed :is(td, th):nth-child(2) {
+  width: 28%;
+}
+.tx .ui-phases :is(td, th):nth-child(2) {
+  width: 64%;
+}
+.tx .ui-table thead .ui-setup {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--temrax-fg);
+}
+.tx .ui-tools {
+  border-bottom: 1px solid var(--temrax-border);
+}
+.tx .ui-tools .tx-field {
+  flex: 0 1 22rem;
+  max-width: 22rem;
+}
+.tx .ui-timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+.tx .ui-timeline li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 1rem;
+  padding: 0 0 1rem 1.5rem;
+}
+.tx .ui-timeline li::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0.375rem;
+  inset-inline-start: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tx-line);
+}
+.tx .ui-timeline li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  inset-block: 1.125rem -0.125rem;
+  inset-inline-start: 4px;
+  border-inline-start: 1px solid var(--tx-line);
+}
+.tx .ui-timeline li:last-child {
+  padding-block-end: 0;
+}
+.tx .ui-timeline .ui-end-step::before {
+  background: var(--temrax-orange);
+}
+.tx .ui-step {
+  min-width: 12rem;
+  font-weight: 500;
+}
+.tx .ui-when {
+  font: 400 0.8125rem/1.5 var(--temrax-font-mono);
+}
+.tx .ui-after {
+  color: var(--temrax-muted);
+}
+.tx .ui-roles :is(td, th):nth-child(2) {
+  width: 44%;
+}
+.tx .ui-amount {
+  font-family: var(--temrax-font-mono);
+}
+.tx :is(.ui-amount, .tx-num) .tx-muted {
+  font-family: var(--temrax-font-sans);
+}
+.tx .ui-table .ui-lead + span {
+  font-weight: 600;
+}
+.tx .ui-table tfoot :is(th, td) {
+  border-bottom: 0;
+  font-weight: 600;
+  text-align: left;
+}
+.tx .ui-table tbody:has(+ tfoot) tr:last-child > * {
+  border-bottom: 1px solid var(--tx-line);
+}
+.tx .ui-role > * {
+  background: var(--tx-soft);
+  font-weight: 600;
+}
+.tx .ui-roles tbody:not(:last-child) tr:last-child > * {
+  border-bottom: 1px solid var(--temrax-border);
+}
+
+.tx .tx-scroll {
+  position: relative;
+}
+/* A short table is shown whole. Only a list of outcomes scrolls in its own window. */
+.tx .ui-whole {
+  max-height: none;
+}
+.tx .ui-fold {
+  text-align: start;
+}
+.tx .ui-fold svg {
+  flex: none;
+}
+.tx .ui-fold[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+/* The outcomes. Each row opens what stands below it. */
+.tx .ui-outcomes thead th {
+  position: static;
+  min-width: 0;
+}
+.tx .ui-outcomes > tbody > .ui-row {
+  cursor: pointer;
+}
+.tx .ui-row > :is(th, td) {
+  vertical-align: top;
+}
+.tx .ui-row:has(+ .ui-below:not([hidden])) > * {
+  border-bottom-color: transparent;
+}
+.tx .ui-linked {
+  scroll-margin-top: 1rem;
+}
+.tx .ui-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 1rem;
+}
+.tx .ui-outcome .ui-fold {
+  min-width: 4.75rem;
+  font-size: 0.9375rem;
+}
+.tx .ui-own-id {
+  min-width: 5rem;
+  color: var(--temrax-muted);
+  font-weight: 400;
+}
+.tx .ui-more {
+  border-top: 1px solid var(--temrax-border);
+  font-size: 0.875rem;
+}
+.tx .ui-outcomes > tbody > .ui-below,
+.tx .ui-outcomes > tbody > .ui-below:hover {
+  background: var(--tx-soft);
+}
+.tx .ui-outcomes.tx-dense > tbody > tr > .ui-inside {
+  padding: 1rem 1rem 1.5rem;
+}
+.tx .ui-inside :is(li, td, p) > code {
+  background: var(--temrax-bg);
+}
+.tx .ui-inside > * + * {
+  margin-block-start: 1.5rem;
+}
+.tx .ui-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.tx .ui-block > p,
+.tx .ui-links {
+  font-size: 0.875rem;
+}
+.tx .ui-evidence {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.tx .ui-evidence + .ui-evidence {
+  margin-block-start: 0.5rem;
+}
+.tx .ui-evidence h4 {
+  margin: 0;
+  font: 600 0.875rem/1.5 var(--temrax-font-sans);
+}
+.tx .ui-records {
+  min-width: 0;
+  background: var(--temrax-bg);
+  border: 1px solid var(--temrax-border);
+  border-radius: var(--tx-radius);
+}
+.tx .ui-records thead th {
+  position: static;
+  min-width: 0;
+}
+.tx .ui-records code {
+  padding: 0;
+  background: none;
+}
+.tx .ui-records :is(th, td) {
+  vertical-align: top;
+}
+.tx .ui-records tbody + tbody tr:first-child > *,
+.tx .ui-records tfoot > tr > * {
+  border-top: 1px solid var(--tx-line);
+}
+.tx .ui-records tfoot > tr > * {
+  border-bottom: 0;
+  font-weight: 600;
+}
+.tx .ui-records tfoot .tx-muted {
+  font-weight: 400;
+}
+/* A role that did nothing here: one low line, there to read and never in the way. */
+.tx .ui-records.tx-dense tbody > .ui-idle > * {
+  padding-block: 0.25rem;
+  color: var(--temrax-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.tx .ui-idle .ui-sub {
+  display: inline;
+}
+.tx .ui-word {
+  white-space: nowrap;
+}
+.tx .ui-checks {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+.tx .ui-checks li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+}
+.tx .ui-checks .ui-checked {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+}
+.tx .ui-checks .ui-step {
+  min-width: 6rem;
+}
+.tx .ui-id {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.5rem;
+}
+.tx .ui-id .ui-copy {
+  white-space: nowrap;
+}
+.tx .ui-copy {
+  border: 0;
+  background: transparent;
+  color: var(--temrax-accent-text);
+  cursor: pointer;
+  font: 500 0.8125rem/1.4 var(--temrax-font-sans);
+  padding: 0.25rem 0;
+  min-height: 1.5rem;
+}
+.tx .ui-copy:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+@media (max-width: 68rem) {
+  .tx .ui-records.tx-dense :is(th, td, .tx-num) {
+    padding-inline: 0.5rem;
+    white-space: normal;
+  }
+  .tx .ui-outcomes.tx-dense > * > :not(.ui-below) > :is(th, td, .tx-num) {
+    padding-inline: 0.5rem;
+    white-space: normal;
+  }
+  .tx .ui-stacked thead th {
+    overflow-wrap: normal;
+  }
+  .tx .ui-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tx .ui-hero {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+}
+@media (max-width: 40rem) {
+  .tx .ui-figures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tx .ui-figure:nth-child(4):last-child {
+    grid-column: auto;
+  }
+  .tx .ui-hero .ui-value {
+    font-size: 2.25rem;
+  }
+  .tx .ui-table thead th {
+    white-space: normal;
+    vertical-align: bottom;
+  }
+  .tx .ui-table tbody th {
+    min-width: 0;
+  }
+  .tx .ui-phases tbody th {
+    min-width: 7.5rem;
+  }
+  .tx .ui-filters .tx-field {
+    flex: 1 1 8rem;
+  }
+  .tx .ui-filters :is(.ui-implementer, .ui-reviewer, .ui-search),
+  .tx .ui-tools .tx-field {
+    flex-basis: 100%;
+  }
+  .tx .ui-filters select {
+    padding-inline: 0.5rem 0.25rem;
+  }
+  .tx .ui-answer {
+    flex: 1 0 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+  }
+  .tx .ui-roomy {
+    display: none;
+  }
+  /* Each row is a block of its own, and its cells name their columns. */
+  .tx .ui-stacked,
+  .tx .ui-stacked > :is(thead, tbody, tfoot),
+  .tx .ui-stacked > * > tr,
+  .tx .ui-stacked > * > tr > * {
+    display: block;
+    min-width: 0;
+  }
+  .tx .ui-stacked.tx-dense > * > tr > :is(th, td, .tx-num) {
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+  }
+  .tx .ui-stacked > :is(tbody, tfoot) > tr {
+    display: grid;
+    gap: 0.25rem 1rem;
+    padding: 0.75rem;
+    border-bottom: 1px solid var(--temrax-border);
+  }
+  .tx .ui-stacked > :is(tbody, tfoot) > tr > td {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    gap: 0 0.5rem;
+  }
+  .tx .ui-stacked > * > tr > td::before {
+    content: attr(data-label);
+    grid-row: span 3;
+    color: var(--temrax-muted);
+    font: 400 0.8125rem/1.6 var(--temrax-font-sans);
+  }
+  .tx .ui-stacked > * > tr > td > * {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .tx .ui-stacked > * > tr > td:empty,
+  .tx .ui-records > thead {
+    display: none;
+  }
+  .tx .ui-records.tx-dense > tbody > .ui-idle {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 0.375rem;
+  }
+  .tx .ui-records.tx-dense > tbody > .ui-idle > * {
+    padding: 0;
+  }
+  .tx .ui-records.tx-dense > tbody > .ui-idle > td {
+    display: block;
+  }
+  .tx .ui-records.tx-dense > tbody > .ui-idle > td:empty,
+  .tx .ui-records > tbody > .ui-idle > td::before {
+    display: none;
+  }
+  .tx .ui-records > :last-child > tr:last-child {
+    border-bottom: 0;
+  }
+  .tx .ui-outcomes > thead > tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1rem;
+    padding: 0.25rem 0.75rem;
+    border-bottom: 1px solid var(--temrax-border);
+  }
+  .tx .ui-outcomes > tbody > .ui-row:has(+ .ui-below:not([hidden])) {
+    border-bottom: 0;
+  }
+  .tx .ui-outcomes.tx-dense > tbody > .ui-row > th {
+    padding-block-end: 0.25rem;
+  }
+  .tx .ui-outcomes.tx-dense > tbody > tr > .ui-inside {
+    display: block;
+    padding-block-end: 0.5rem;
+  }
+  .tx .ui-outcomes > tbody > tr > .ui-inside::before {
+    content: none;
+  }
+  .tx .ui-compare {
+    table-layout: fixed;
+    width: 100%;
+  }
+  .tx .ui-compare :is(th, td) {
+    padding-inline: 0.375rem;
+    font-size: 0.8125rem;
+    white-space: normal;
+  }
+  .tx .ui-compare :is(th, td):last-child {
+    padding-inline-end: 0.75rem;
+  }
+  .tx .ui-compare thead th {
+    font-size: 0.6875rem;
+    letter-spacing: 0;
+  }
+  .tx .ui-compare .ui-sub {
+    white-space: normal;
+  }
+  .tx .ui-compare :is(th, td):first-child {
+    width: 29%;
+    padding-inline-start: 0.75rem;
+  }
+  .tx .ui-table .ui-setup {
+    font-size: 0.8125rem;
+  }
+  .tx .ui-measure {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 7.5rem;
+  }
+  .tx .ui-measure .ui-bar {
+    order: 1;
+    height: 6px;
+    width: calc(100% * var(--size, 0));
+  }
+  .tx .ui-figure {
+    padding: 0.875rem;
+  }
+}
+@media (pointer: coarse) {
+  .tx .ui-copy {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (forced-colors: active) {
+  .tx .ui-bar {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}
