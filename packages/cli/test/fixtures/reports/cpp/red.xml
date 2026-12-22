@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="5"
+	failures="2"
+	disabled="1"
+	skipped="1"
+	hostname="example"
+	time="0"
+	timestamp="2026-12-22T12:41:34"
+	>
+	<testcase name="Invoice.Multiplies" classname="Invoice.Multiplies" time="0.00187201" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.Multiplies
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.Multiplies
+/work/billing/invoice_test.cpp:3: Failure
+Expected equality of these values:
+  total(3, 4)
+    Which is: 7
+  12
+
+[  FAILED  ] Invoice.Multiplies (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  FAILED  ] 1 test, listed below:
+[  FAILED  ] Invoice.Multiplies
+
+ 1 FAILED TEST
+</system-out>
+	</testcase>
+	<testcase name="Invoice.IsZeroWithoutItems" classname="Invoice.IsZeroWithoutItems" time="0.0011181" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.IsZeroWithoutItems
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.IsZeroWithoutItems
+/work/billing/invoice_test.cpp:4: Failure
+Expected equality of these values:
+  total(3, 0)
+    Which is: 3
+  0
+
+[  FAILED  ] Invoice.IsZeroWithoutItems (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  FAILED  ] 1 test, listed below:
+[  FAILED  ] Invoice.IsZeroWithoutItems
+
+ 1 FAILED TEST
+</system-out>
+	</testcase>
+	<testcase name="Invoice.Rounds" classname="Invoice.Rounds" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="Invoice.NeedsPrinter" classname="Invoice.NeedsPrinter" time="0.00114505" status="notrun">
+		<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.NeedsPrinter
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.NeedsPrinter
+/work/billing/invoice_test.cpp:6: Skipped
+no printer
+
+[  SKIPPED ] Invoice.NeedsPrinter (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  SKIPPED ] 1 test, listed below:
+[  SKIPPED ] Invoice.NeedsPrinter
+</system-out>
+	</testcase>
+	<testcase name="tax.vat" classname="tax.vat" time="0.000700841" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+</testsuite>
