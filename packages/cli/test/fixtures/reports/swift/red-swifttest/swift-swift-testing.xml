@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<testsuites>
+  <testsuite name="TestResults" errors="0" tests="2" failures="1" skipped="1" time="0.000848115">
+    <testcase classname="TaxTests.VatTests" name="swissRate()" time="9.4894e-05"/>
+    <testcase classname="TaxTests.VatTests" name="germanRate()" time="0.000439421">
+      <failure message="Expectation failed: Vat.rate(country: &quot;DE&quot;) == 99 (error)"/>
+    </testcase>
+    <testcase classname="TaxTests.VatTests" name="unknownCountry()">
+      <skipped>Pending unknown country policy</skipped>
+    </testcase>
+  </testsuite>
+</testsuites>
