@@ -3,6 +3,7 @@
 import { posix } from 'node:path';
 import * as cpp from './cpp.ts';
 import * as dotnet from './dotnet.ts';
+import * as elixir from './elixir.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
 import * as javascript from './javascript.ts';
@@ -10,6 +11,7 @@ import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
+import * as scala from './scala.ts';
 import * as swift from './swift.ts';
 import type { NotRun, Preset } from './types.ts';
 
@@ -23,6 +25,8 @@ export const presets: readonly Preset[] = [
   python,
   php,
   ruby,
+  elixir,
+  scala,
   swift,
 ];
 
