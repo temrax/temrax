@@ -5,7 +5,7 @@ import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import type { Host } from './host.ts';
 
-/** Where Windows itself stands. No variable is asked for it, since a script can set any. */
+/** Where Windows itself stands. No variable is asked for it. */
 export const WINDOWS = 'C:\\Windows';
 
 export interface Delivered {
@@ -22,8 +22,9 @@ export interface Delivered {
 const TAKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|(?:HTTPS?|ALL|NO)_PROXY)$/iu;
 
 /**
- * The environment of the background run is made here and not inherited. A shell of the project can set
- * any variable, and there is no end of those that make a program load code or read a configuration.
+ * The environment of the background run is made here and not inherited, because there is no end of the
+ * variables that make a program load code or read a configuration, and nobody watches this run. It is
+ * no wall against the user's own shell, from which the delivery itself takes its environment.
  * What a program needs comes from the operating system. Windows itself puts back some of what is
  * missing, and Node hands `NODE_V8_COVERAGE` to every child, so those stand here as well.
  *

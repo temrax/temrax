@@ -1,5 +1,5 @@
-// The environment of the background run after a delivery. A shell of the project can set any variable.
-// None may lead the run to a program or a configuration of its choice (docs/design/client-hooks.md).
+// The environment of the background run after a delivery. Beside the Git and the GitHub CLI of the
+// delivery, the tokens and the proxies, nothing of the shell reaches it (docs/design/client-hooks.md).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';

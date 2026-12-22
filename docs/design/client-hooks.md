@@ -80,12 +80,15 @@ role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as it
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does.
 
-It runs no program that the files of the project name. Temrax reads the project's `temrax.config.json` from the
-main line. The `.git` folder belongs to the user: Git reads `.git/config` as in every other call there. A shell of the project can set any variable, so
-the environment of the run is made and not inherited. Home, temporary folder, search path, keyring and the
-folder of the GitHub CLI come from the user's account and the operating system, on Windows from `C:\Windows`.
-Only two kinds of variables are taken over: the tokens of the GitHub CLI and the proxies. The Git and the
-GitHub CLI of the delivery serve it. The run does not start when the home of the delivery is not the one of
+It runs no program that the files of the project name. Temrax reads the project's `temrax.config.json` from
+the main line. The `.git` folder belongs to the user: Git reads `.git/config` as in every other call there.
+
+The environment of the run is made and not inherited, so a setting meant for another program does not reach
+it. That is no wall against the user's own shell, since `temrax deliver` itself takes its environment from
+there. Home, temporary folder, search path, keyring and the folder of the GitHub CLI come from the user's
+account and the operating system, on Windows from `C:\Windows`. Only two kinds of variables are taken over: the
+tokens of the GitHub CLI and the proxies. The Git and the GitHub CLI of the delivery serve the run. Both come
+from their usual installation places. The run does not start when the home of the delivery is not the one of
 the account, or when Windows stands elsewhere.
 
 So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
