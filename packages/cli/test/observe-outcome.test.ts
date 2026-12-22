@@ -287,15 +287,19 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
   }
 });
 
-/** A session that began outside the project and answered at these minutes with this much output. */
+/**
+ * A session that began outside the project and answered at these minutes with this much output. The
+ * user asked for each answer 20 seconds before.
+ */
 function sessionElsewhere(world: World, answers: Readonly<Record<string, number>>) {
-  const [line] = readFileSync(
+  const lines = readFileSync(
     new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
     'utf8',
-  )
-    .split('\n')
-    .filter((text) => text.includes('"assistant"'));
-  const lines = Object.entries(answers).map(([minute, tokens]) => {
+  ).split('\n');
+  const [question, line] = lines;
+  const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
+    const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
+    const prompt = { ...JSON.parse(question!), sessionId: SESSION_CANARY, timestamp: asked };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: SESSION_CANARY,
@@ -303,15 +307,20 @@ function sessionElsewhere(world: World, answers: Readonly<Record<string, number>
       timestamp: `2030-01-02T${minute}:00.000Z`,
       requestId: `request-${minute}`,
     });
-    Object.assign(entry.message, { id: `message-${minute}`, model: MODEL });
+    Object.assign(entry.message, {
+      id: `message-${minute}`,
+      model: MODEL,
+      stop_reason: 'end_turn',
+    });
     // Only the output costs something.
-    return JSON.stringify(entry, (key, value) =>
+    const answer = JSON.stringify(entry, (key, value) =>
       typeof value === 'number' ? (key === 'output_tokens' ? tokens : 0) : value,
     );
+    return [JSON.stringify(prompt), answer];
   });
   put(
     join(world.home, '.claude', 'projects', 'elsewhere', `${SESSION_CANARY}.jsonl`),
-    lines.join('\n') + '\n',
+    entries.join('\n') + '\n',
   );
 }
 
@@ -384,7 +393,25 @@ test('a session with several changes is divided at the commands it ran for each'
   // 100,000 output tokens at 0.50 USD per million.
   const usd = (units: number) => (units * unit * 0.5) / 1e6;
   const expected = { 21: usd(1 + 2 + 4), 22: usd(8 + 32), none: usd(16 + 64) };
-  assert.deepEqual(costs((await observe()).report), expected);
+  const { report } = await observe();
+  assert.deepEqual(costs(report), expected);
+  // Seconds of work and of waiting for the user, and from the first question to the landing.
+  assert.deepEqual(
+    report.deliveries
+      .filter(({ delivery }) => delivery in expected)
+      .map(({ process: { secondsByPhase, waitSecondsByReason, startToMergeSeconds } }) => [
+        secondsByPhase?.turn,
+        waitSecondsByReason?.owner,
+        startToMergeSeconds,
+      ]),
+    [
+      // Three answers. Waits: 10:00:00 to 10:03:40, 10:04:00 to 10:05:40, 10:06:00 to 10:07:00.
+      [3 * 20, 220 + 100 + 60, 440],
+      // Two answers from 10:07:40 on. Waits: 10:08:00 to 10:10:30, where the third change begins,
+      // 10:12:30 to 10:12:40, and 10:13:00 to the landing at 10:16:00.
+      [2 * 20, 150 + 10 + 180, 500],
+    ],
+  );
 
   // Nothing is needed any more: the folders and the session's own file are gone.
   for (const folder of [first, second]) git(repository, null, 'worktree', 'remove', '-f', folder);

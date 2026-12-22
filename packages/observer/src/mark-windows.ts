@@ -173,7 +173,9 @@ export function markWindows(
     const { session, delivery } = event.context;
     if (session === undefined || event.occurredAt === null || !sessions.has(session)) continue;
     const start = starts.get(session);
-    if (event.kind === 'usage' && (start === undefined || before(event.occurredAt, start)))
+    const works =
+      event.kind === 'usage' || (event.kind === 'time_span' && event.payload.phase === 'turn');
+    if (works && (start === undefined || before(event.occurredAt, start)))
       starts.set(session, event.occurredAt);
     const landing = delivery === undefined ? undefined : landed.get(delivery);
     if (event.source.adapter === WINDOW_SOURCE && landing !== undefined)

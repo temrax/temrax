@@ -88,6 +88,20 @@ const messageKeys = new Set([
   'context_management',
   ...messageCountFree,
 ]);
+// The closed reading of a line that starts a turn. Its time is read, and whether somebody typed it.
+const promptKeys = new Set([
+  ...['type', 'uuid', 'parentUuid', 'promptId', 'timestamp', 'sessionId', 'version', 'message'],
+  ...['cwd', 'gitBranch', 'userType', 'entrypoint', 'entrypointInherited', 'permissionMode'],
+  ...['isSidechain', 'isMeta', 'isCompactSummary', 'isVisibleInTranscriptOnly', 'isVirtual'],
+  ...['origin', 'promptSource', 'turnOrigin', 'turnPromptId', 'turnPosition', 'turnCompanion'],
+  ...['turnAttributionKey', 'summarizedTurnPromptUuids', 'mergedSendUuids', 'sentAtMs'],
+  ...['clientPlatform', 'rowSource', 'hostSaysNotTyped', 'dataFlowOn', 'senderMarks', 'slug'],
+  ...['queueSkipSlashCommands', 'queueSkipAttachments', 'queueTranscriptOnly', 'imagePasteIds'],
+  ...['sourceToolUseID', 'mayBeFromLink', 'textAuthors', 'ownNoteText', 'ownNote', 'noCommandRan'],
+  ...['invokedSkill', 'reportPointer', 'resultEndsInWaitingNote', 'usageLimitNote'],
+  ...['refusedMessageId', 'wakeupSource', 'agentId'],
+]);
+const promptMessageKeys = new Set(['role', 'content']);
 const counterKeys = [
   'input_tokens',
   'cache_creation_input_tokens',
@@ -311,6 +325,111 @@ function readLine(line: JsonLine): Reading {
   };
 }
 
+/** A line that starts or ends a turn, with the client version that wrote it (an attribute only). */
+type TurnLine =
+  | {
+      readonly kind: 'prompt';
+      readonly at: string;
+      readonly version: string | null;
+      readonly id: string;
+      readonly typed: boolean;
+    }
+  | { readonly kind: 'answered'; readonly at: string; readonly version: string | null }
+  | { readonly kind: 'outside'; readonly members: readonly string[] };
+type TurnEnd = Extract<TurnLine, { kind: 'answered' }>;
+
+// What a line of the main conversation says about its turns. A tool result, a summary of earlier
+// turns and a subagent's lines say nothing. The text of a prompt is never looked at.
+function readTurnLine({ json }: JsonLine): TurnLine | null {
+  const document = json?.document;
+  const message = document?.message;
+  if (!document || !isPlainObject(message) || document.isSidechain === true) return null;
+  const at = document.timestamp;
+  const version = clientVersionOf(document, 'version');
+  if (document.type === 'assistant') {
+    const ends = message.stop_reason === 'end_turn' || message.stop_reason === 'stop_sequence';
+    return ends && isUtcTimestamp(at) ? { kind: 'answered', at, version } : null;
+  }
+  const { content } = message;
+  const asks =
+    typeof content === 'string' ||
+    (Array.isArray(content) &&
+      content.some((part) => isPlainObject(part) && part.type !== 'tool_result'));
+  if (document.type !== 'user' || !asks || document.isCompactSummary === true) return null;
+  const id = textOf(document, 'uuid') ?? textOf(document, 'timestamp');
+  const members = [
+    ...outsideMembers(document, promptKeys),
+    ...outsideMembers(message, promptMessageKeys, 'message.'),
+  ];
+  if (id === null || !isUtcTimestamp(at) || members.length > 0) return { kind: 'outside', members };
+  // The client says so when it started the turn itself, for a finished task or another session.
+  const typed = document.isMeta !== true && document.promptSource !== 'system';
+  return { kind: 'prompt', at, version, id, typed };
+}
+
+/**
+ * The turns of the main conversation, from the prompt to the first answer that ends one, and the
+ * waits from there to the next prompt somebody typed. A prompt sent into a running turn belongs to
+ * it. A turn that was broken off has no end.
+ */
+function turnLines(turns: readonly TurnLine[], frame: RecordFrame): string[] {
+  const out: string[] = [];
+  let outside = 0;
+  const edge = (
+    id: string,
+    side: 'start' | 'end',
+    { at, version }: Pick<TurnEnd, 'at' | 'version'>,
+    wait: boolean,
+  ) =>
+    out.push(
+      eventLine(
+        { ...frame, clientVersion: version },
+        'time_span',
+        `${wait ? 'wait' : 'turn'}-${side}\n${id}`,
+        {
+          span: pseudonym(wait ? 'claude-file-wait' : 'claude-file-turn', frame.session!, id),
+          edge: side,
+          phase: 'turn',
+          ...(wait
+            ? { activity: 'wait', waitReason: 'owner' }
+            : { activity: 'work', waitReason: null }),
+        },
+        at,
+      ),
+    );
+  let open: string | null = null;
+  let answered: TurnEnd | null = null;
+  for (const line of turns) {
+    if (line.kind === 'outside') {
+      outside++;
+      // Whatever this prompt began or ended is not known.
+      open = answered = null;
+    } else if (line.kind === 'prompt') {
+      if (open !== null) continue;
+      if (answered !== null && line.typed) {
+        edge(line.id, 'start', answered, true);
+        edge(line.id, 'end', line, true);
+      }
+      edge(line.id, 'start', line, false);
+      open = line.id;
+      answered = null;
+    } else if (open !== null) {
+      edge(open, 'end', line, false);
+      open = null;
+      answered = line;
+    }
+  }
+  if (outside > 0)
+    out.push(
+      gapLine(frame, 'prompts-outside', {
+        dimension: 'time',
+        reason: 'invalid_record',
+        records: outside,
+      }),
+    );
+  return out;
+}
+
 // The session the transcript belongs to; `undefined` when it names two.
 function sessionOf(lines: readonly JsonLine[]): string | null | undefined {
   const sessions = new Set(
@@ -353,6 +472,8 @@ function decodeTranscript(
     const document = line.json?.document;
     if (document?.type === 'assistant') outside(outsideOf(document));
   }
+  const turns = lines.flatMap((line) => readTurnLine(line) ?? []);
+  for (const turn of turns) if (turn.kind === 'outside') outside(turn.members);
   const readings = lines.map(readLine);
   const assistant = readings.filter((reading) => reading.kind !== 'skip');
   if (
@@ -434,6 +555,7 @@ ${id}`;
     );
   }
   counted('messages-refused', 'usage', 'invalid_record', refused);
+  if (session !== null) out.push(...turnLines(turns, frame));
   return out;
 }
 
@@ -442,8 +564,8 @@ ${id}`;
  * structure, whatever client version wrote it (REQ-OBS-018): an assistant line, its message and
  * its usage may carry only the members the reading names, and a line with another member is
  * outside the reading and a gap. Only the client version of each line (an attribute), the session
- * id (as a SHA-256 pseudonym), and per assistant message its id, time, model and usage counters
- * are read; prompts, answers, tool calls and paths are not.
+ * id (as a SHA-256 pseudonym), per assistant message its id, time, model and usage counters, and
+ * the times at which turns start and end are read; prompts, answers, tool calls and paths are not.
  */
 export const claudeTranscriptSource: StructureTelemetrySource = Object.freeze({
   adapter,

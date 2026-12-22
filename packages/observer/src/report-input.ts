@@ -285,7 +285,7 @@ export function copyHistory(value: unknown): readonly ProcessRevision[] {
 function copyProcessFacts(value: unknown, where: string): ProcessFacts {
   const facts = object(
     value,
-    ['roles', 'mergedAt', 'comparisonAt', 'size', 'atStart', 'atMerge'],
+    ['roles', 'startedAt', 'mergedAt', 'comparisonAt', 'size', 'atStart', 'atMerge'],
     where,
   );
   return {
@@ -302,6 +302,7 @@ function copyProcessFacts(value: unknown, where: string): ProcessFacts {
       },
       where,
     ),
+    startedAt: facts.startedAt === null ? null : text(facts.startedAt, TIMESTAMP, where),
     mergedAt: facts.mergedAt === null ? null : text(facts.mergedAt, TIMESTAMP, where),
     comparisonAt: facts.comparisonAt === null ? null : text(facts.comparisonAt, TIMESTAMP, where),
     size: facts.size === null ? null : copySize(facts.size, where),

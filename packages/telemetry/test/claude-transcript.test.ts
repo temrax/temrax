@@ -20,8 +20,11 @@ const name = 'claude-transcript-2.1.334.jsonl';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const session = sha256('claude-session\nexample-session-1');
 const unattributed = { ...telemetry, context: { delivery: 'example-delivery-7' } };
-const read = (text: string, context: TelemetryContext = unattributed) =>
+const readAll = (text: string, context: TelemetryContext = unattributed) =>
   readTelemetryRecord(claudeTranscriptSource, recordOf(text), context);
+// The turns have a test of their own at the end.
+const read = (text: string, context?: TelemetryContext) =>
+  readAll(text, context).filter((line) => JSON.parse(line).kind !== 'time_span');
 // The member names of every line outside the reading, as the reader reports them; a line inside
 // the reading is reported with no member.
 const judged = (text: string) => {
@@ -465,4 +468,67 @@ test('a transcript of two sessions is one gap whose id no client version decides
   const other = structuredClone(two);
   other[1].message.usage.output_tokens = 41;
   assert.notEqual(eventsOf(read(textOf(other)))[0]!.eventId, first[0]!.eventId);
+});
+
+test('a turn runs from its prompt to the first answer that ends it, and only a typed prompt was awaited', () => {
+  const [prompt, , , result, answer] = rows();
+  const at = (second: number) => `2030-01-02T03:00:${String(second).padStart(2, '0')}.000Z`;
+  const asked = (second: number, more: object = {}) => ({
+    ...prompt,
+    uuid: `prompt-${second}`,
+    timestamp: at(second),
+    ...more,
+  });
+  const answered = (second: number, stop: string, more: object = {}) => ({
+    ...answer,
+    timestamp: at(second),
+    message: { ...answer.message, id: `answer-${second}`, stop_reason: stop },
+    ...more,
+  });
+  const lines = [
+    asked(1),
+    answered(2, 'tool_use'),
+    { ...result, timestamp: at(3) },
+    // Neither a subagent's end nor a second prompt ends the turn or starts another one.
+    answered(4, 'end_turn', { isSidechain: true }),
+    asked(5),
+    answered(6, 'end_turn'),
+    answered(7, 'end_turn'),
+    // The client summed up the conversation, and it started a turn itself.
+    asked(8, { isCompactSummary: true }),
+    asked(9, { isMeta: true }),
+    answered(12, 'stop_sequence'),
+    asked(20),
+    answered(25, 'end_turn'),
+  ];
+  const spans = (text: string) => {
+    const open = new Map<string, number>();
+    return eventsOf(readAll(text)).flatMap((event) => {
+      if (event.kind !== 'time_span') return [];
+      const { span, edge, activity, waitReason, phase } = event.payload;
+      assert.deepEqual([phase, clientVersion(event)], ['turn', '2.1.334']);
+      const second = Number(event.occurredAt!.slice(17, 19));
+      if (edge === 'end') return [[activity, waitReason, open.get(span), second]];
+      open.set(span, second);
+      return [];
+    });
+  };
+  const expected = [
+    ['work', null, 1, 6],
+    ['work', null, 9, 12],
+    ['wait', 'owner', 12, 20],
+    ['work', null, 20, 25],
+  ];
+  assert.deepEqual(spans(textOf(lines)), expected);
+  // A longer file keeps every event, and no text of a prompt leaves the reading.
+  const early = readAll(textOf(lines.slice(0, 7)));
+  const all = readAll(textOf(lines));
+  assert.ok(early.every((line) => all.includes(line)));
+  assert.ok(!all.join('').includes('Example prompt text'));
+
+  // A prompt outside the closed reading is a counted gap, and what it began stays unknown.
+  const unknown = lines.with(10, asked(20, { exampleMember: 1 }));
+  assert.deepEqual(spans(textOf(unknown)), expected.slice(0, 2));
+  assert.deepEqual(clientGapsOf(readAll(textOf(unknown))), [gap('time', 'invalid_record')]);
+  assert.deepEqual(outsideOf(textOf(unknown)), [['exampleMember']]);
 });
