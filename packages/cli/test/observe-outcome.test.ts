@@ -139,11 +139,12 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
 });
 
 /** Types `temrax observe` in a folder; the answer is the line for programs and the last sentence. */
-async function typed(t: TestContext, world: World, folder: string) {
+async function typed(t: TestContext, world: World, folder: string, variables = {}) {
   const before = process.cwd();
   t.after(() => process.chdir(before));
   process.chdir(folder);
-  const exit = await run(['observe'], world.host);
+  const environment = { ...world.host.environment, ...variables };
+  const exit = await run(['observe'], { ...world.host, environment });
   process.chdir(before);
   return {
     exit,
@@ -162,7 +163,10 @@ test('typed in the project folder, observe needs no option and ends with the cos
   const before = world.listing(repository);
   mkdirSync(join(worktree, 'docs'));
 
-  const first = await typed(t, world, repository);
+  // The host may name a store for another project. This one never writes into it.
+  const foreign = join(world.root, 'foreign-store');
+  mkdirSync(foreign);
+  const first = await typed(t, world, repository, { TEMRAX_OBS_OBSERVATION_ROOT: foreign });
   assert.equal(first.exit, EXIT.passed);
   // One response of 400,000 output tokens at 0.50 USD per million, and less than a cent beside it.
   assert.equal(
@@ -170,7 +174,7 @@ test('typed in the project folder, observe needs no option and ends with the cos
     'Cost per verified outcome: 0.20 to 0.21 USD over 1 change verified by tests (estimate at API list prices)',
   );
   assert.deepEqual([first.line.deliveries, first.line.verifyResultsAwaitingBinding], [1, 0]);
-  assert.deepEqual(world.listing(repository), before);
+  assert.deepEqual([world.listing(repository), readdirSync(foreign)], [before, []]);
 
   // All worktrees and folders of the project share one place outside of it.
   const again = await typed(t, world, join(worktree, 'docs'));

@@ -244,20 +244,22 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
   const variable = `${observationVariablePrefix}REPOSITORY`;
   const named = host.environment[variable] || undefined;
   const given = options.value('--repository');
-  const repository =
-    given === undefined && named === undefined && current !== undefined
-      ? current()
-      : resolve(
-          given === undefined && named !== undefined
-            ? hostPath(host, named, variable)
-            : hostPath(host, requiredValue(options, '--repository'), '--repository'),
-        );
+  const found = given === undefined && named === undefined && current !== undefined;
+  const repository = found
+    ? current()
+    : resolve(
+        given === undefined && named !== undefined
+          ? hostPath(host, named, variable)
+          : hostPath(host, requiredValue(options, '--repository'), '--repository'),
+      );
   const main = options.value('--main') ?? DEFAULT_MAIN;
   if (!MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
+    // The project is the one around the current folder; neither the call nor the host names it.
+    found,
     main,
     configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
@@ -315,7 +317,9 @@ async function observeRequest(
 ): Promise<ObserveRequest> {
   const { repository } = base;
   const { state } = placesOf(realHome(host.home));
-  const named = folderOption(host, options, '--root', `${prefix}ROOT`, '');
+  // The host's root holds the project the host works for. A project found from the current folder
+  // never writes into it.
+  const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
   const root = named.given ? named.path : await ownRoot(host, state, repository);
   const { main } = base;
   // Without a pattern a delivery is named by its pull request number.

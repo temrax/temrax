@@ -1026,7 +1026,8 @@ prefix (`TEMRAX_OBS_<NAMESPACE>_`, for example `TEMRAX_OBS_OBSERVATION_`) the re
 `ROUTER_JOB_RECORDS` and `VERIFY_RESULTS` (separated by the platform's path list separator). An
 option replaces its variable. These variables lie in the observation prefix, which verification
 keeps out of its evidence. Without an option and a variable the repository is the checkout around the
-current folder, the root is the project's own place named above, and the verify results are those in
+current folder. Its data then stands in the project's own place named above, even when the host sets
+`ROOT`, since that store belongs to the repository the host names. The verify results are those in
 `<home>/.temrax/state/verify/results` whose candidate this repository knows. Results of other projects
 in that folder are neither read nor counted. Outside a checkout the call is refused before anything is
 read or written (`missing_option`). `observe emit` still needs the repository and the root.
