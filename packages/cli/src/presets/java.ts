@@ -2,6 +2,7 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
+import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { gradleNotRun, mavenNotRun } from './java-not-run.ts';
 import type { PresetAnswer, PresetProject } from './types.ts';
 
@@ -59,24 +60,26 @@ const maven = {
     /(?:^|\/)src\/test\/(?:java|kotlin)\/(?:.*\/)?(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase))\.(?:java|kt)$/u,
 } as const;
 
+const gradleBaseArgs = [
+  '--no-daemon',
+  '--console=plain',
+  '--continue',
+  // The cache would put an old report back with a new file date and run nothing.
+  '--no-build-cache',
+  // As for Maven: no compiler process may outlive the build.
+  '-Pkotlin.compiler.execution.strategy=in-process',
+  // Kotlin leaves an empty `.kotlin/sessions` in the project, and Kotlin 2.1 fails with
+  // NoSuchFileException on a nested relative path before `build/` exists. `{reports}` is an
+  // existing absolute folder outside the checkout, so sessions never dirty Git.
+  '-Pkotlin.project.persistent.dir={reports}',
+] as const;
+
 const gradle = {
   name: 'gradle',
   program: 'gradle',
   script: 'gradlew',
   wrapperFolder: 'gradle/wrapper/',
-  args: [
-    '--no-daemon',
-    '--console=plain',
-    '--continue',
-    // The cache would put an old report back with a new file date and run nothing.
-    '--no-build-cache',
-    // As for Maven: no compiler process may outlive the build.
-    '-Pkotlin.compiler.execution.strategy=in-process',
-    // Kotlin leaves an empty `.kotlin/sessions` in the project. Git does not show it, and the next
-    // run would find a changed checkout.
-    '-Pkotlin.project.persistent.dir=build/kotlin-project',
-    'check',
-  ],
+  args: [...gradleBaseArgs, 'check'],
   reports: [
     {
       files: '{module}/build/test-results/test/TEST-*.xml',
@@ -92,27 +95,6 @@ const gradle = {
   environment: ['JAVA_HOME', 'GRADLE_USER_HOME'],
   testFile: /(?:^|\/)src\/test\/(?:java\/.*\.(?:java|kt)|kotlin\/.*\.kt|groovy\/.*\.groovy)$/u,
 } as const;
-
-const gradleBuildFile = /(?:\.gradle|\.gradle\.kts)$|^gradle\/[^/]+\.versions\.toml$/u;
-const androidManifest = /(?:^|\/)src\/[^/]+\/AndroidManifest\.xml$/u;
-const multiplatformTest = /(?:^|\/)src\/(?:commonTest|jvmTest)\//u;
-/** Plugin names as a build file or a version catalog quotes them. */
-const androidPlugin =
-  /["']com\.android\.(?:application|library|test|dynamic-feature|kotlin\.multiplatform\.library)["':]/u;
-const multiplatformPlugin =
-  /["'](?:org\.jetbrains\.kotlin\.|kotlin-)multiplatform["':]|\bkotlin\(\s*["']multiplatform["']/u;
-const commentLine = /^\s*(?:\/[/*]|\*|#)/u;
-
-/** Whether a tracked path shows the kind of project, or a build file names its plugin. */
-const isKind = ({ paths, read }: PresetProject, sign: RegExp, plugin: RegExp) =>
-  paths.some(
-    (path) =>
-      sign.test(path) ||
-      (gradleBuildFile.test(path) &&
-        (read(path) ?? '')
-          .split('\n')
-          .some((line) => plugin.test(line) && !commentLine.test(line))),
-  );
 
 type BuildTool = typeof maven | typeof gradle;
 
@@ -146,8 +128,6 @@ function setupLine(tool: BuildTool, paths: readonly string[]): string {
   return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}'${environment}`;
 }
 
-const NAME_IT = 'Name its test command with --test-command and its reports with --test-reports.';
-
 function buildTool(project: PresetProject): BuildTool | string {
   const tracked = new Set(project.paths);
   const usesGradle = gradleMarkers.some((name) => tracked.has(name));
@@ -159,10 +139,6 @@ function buildTool(project: PresetProject): BuildTool | string {
       'For a folder below the repository root add --test-folder with its name.'
     );
   if (!usesGradle) return maven;
-  if (isKind(project, androidManifest, androidPlugin))
-    return `This is an Android project. Temrax has no setup for it yet. ${NAME_IT}`;
-  if (isKind(project, multiplatformTest, multiplatformPlugin))
-    return `This is a Kotlin Multiplatform project. Temrax has no setup for it yet. ${NAME_IT}`;
   return gradle;
 }
 
@@ -184,6 +160,14 @@ function testsOf(project: PresetProject, tool: BuildTool) {
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
   if (typeof tool === 'string') return tool;
+  if (tool === gradle && isAndroidOrMultiplatform(project)) {
+    const wrapper = scriptOf(gradle, project.paths) && wrapperOf(gradle, project.paths);
+    return androidOrMultiplatformCommands(project, {
+      tool: toolName(gradle, project.paths),
+      ...(wrapper ? { wrapper } : {}),
+      baseArgs: gradleBaseArgs,
+    });
+  }
   const { notRun, runs } = testsOf(project, tool);
   const left = notRun.length > 0 ? { notRun } : {};
   if (!runs) return { commands: [], environment: [], ...left };
