@@ -39,7 +39,13 @@ const WINDOWS = ['windows-test-part', 'windows-proof'];
 const BESIDE_VERIFIER = ['secrets', ...WINDOWS];
 const NOT_WINDOWS = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
 /** Changes that can alter a Windows result, or that no rule places, and one that cannot. */
-const ON_WINDOWS = [[], ['mystery.bin'], ['pnpm-lock.yaml'], ['packages/toy/src/toy.ts']];
+const ON_WINDOWS = [
+  [],
+  ['mystery.bin'],
+  ['pnpm-lock.yaml'],
+  ['packages/toy/src/toy.ts'],
+  ['scripts/windows-proof/run.ts'],
+];
 const TEXT = ['docs/glossary.md'];
 const PRODUCT = ['packages/toy/src/toy.ts'];
 
@@ -62,7 +68,9 @@ const TEXTS: Readonly<Record<string, string>> = {
   'packages/far/test/far.test.ts': '',
   'scripts/test/checked-gh.test.ts': '',
   'scripts/ci/linux-times.json': '{"test/glossary.test.mjs":80}',
-  'temrax.config.json': '{"schemaVersion":9,"delivery":{"stages":[]}}',
+  // The head names both checks. Only the base may leave them to the verifier.
+  'temrax.config.json':
+    '{"schemaVersion":9,"evidence":{"stack":{"checks":["typecheck","format"]}},"delivery":{"stages":[]}}',
 };
 const TREE: RepositoryTree = {
   files: Object.keys(TEXTS),

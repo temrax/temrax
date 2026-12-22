@@ -159,6 +159,34 @@ test('partition proof: duplicates, missing, foreign and empty parts are refused'
   assert.match(partitionProblem('windows', '[]', suite)!, /not a list/);
 });
 
+test('runner: only a pull request part runs when the plan misses a test file of the checkout', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'windows-parts-'));
+  try {
+    mkdirSync(path.join(folder, 'packages/a/test'), { recursive: true });
+    for (const name of ['a', 'b'])
+      writeFileSync(path.join(folder, `packages/a/test/${name}.test.ts`), '');
+    const run = (event: string, names: readonly string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts/ci/windows-parts.ts'), 'part', '1'], {
+        cwd: folder,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: event,
+          WINDOWS_PARTS: JSON.stringify([names.map((name) => `packages/a/test/${name}.test.ts`)]),
+        },
+      });
+    assert.equal(run('pull_request', ['a']).stdout, 'packages/a/test/a.test.ts\n');
+    for (const event of ['merge_group', 'schedule', 'workflow_dispatch']) {
+      const short = run(event, ['a']);
+      assert.notEqual(short.status, 0, event);
+      assert.match(short.stderr, /in no part/, event);
+      assert.equal(run(event, ['a', 'b']).status, 0, event);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('times: unreadable or wrong entries count as unmeasured', () => {
   assert.equal(readTimes(undefined), undefined);
   assert.equal(readTimes('not json'), undefined);

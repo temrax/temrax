@@ -18,9 +18,9 @@
 //
 // Windows in the merge group (affectsWindows). The full Windows suite and the proof run where the
 // change can alter their result: a broad input, a change in a package other than its shipped prose,
-// a path of no known area, and code outside the packages that a package or a Windows script reads,
-// through any number of files. New data read by unchanged tests is left to Linux, which reads the
-// same bytes and runs its full suite in every group.
+// a path of no known area, code outside the packages that a package or a Windows script reads, and
+// data that a Windows script reads, through any number of files. Data that only package tests read
+// is left to Linux, which reads the same bytes and runs its full suite in every group.
 //
 // The type check is left out only when every changed path is Markdown, which the compiler does not
 // read.
@@ -57,7 +57,6 @@ export const WHOLE_TREE_TESTS: readonly string[] = [
 
 const STEPS = 2;
 const CODE = /\.(?:[cm]?[jt]s|py|cs|c|h|sh|ps1|cmd|bat)$/;
-const SCRIPT = /\.[cm]?[jt]s$/;
 const WINDOWS_CODE =
   /^packages\/.*(?:windows|win32)|^scripts\/(?:ci\/)?(?:windows-|keeper-runtime)/;
 
@@ -210,7 +209,7 @@ class Readers {
   constructor(tree: RepositoryTree, prepare = (text: string) => text) {
     const imports = packageImports(tree);
     for (const file of tree.files) {
-      if (!SCRIPT.test(file)) continue;
+      if (!CODE.test(file)) continue;
       const text = prepare(tree.read(file));
       for (const { path, folder } of referencesOf(file, text)) {
         add(this.exact, path, file);
@@ -276,23 +275,25 @@ export function affectsWindows(
   tree: RepositoryTree,
 ): string | undefined {
   if (changes.length === 0) return 'the change set is empty';
-  // A comment that names a file does not read it.
-  const readers = new Readers(tree, (text) => text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, ''));
+  // A comment that names a file does not read it. A line that starts with `*name` is code.
+  const readers = new Readers(tree, (text) => text.replace(/^\s*(?:\/\/|\/\*|\*[\s/]).*$/gm, ''));
   for (const change of changes) {
     if (WINDOWS_CODE.test(change) || isBroad(change)) return change;
     if (packageOf(change) === undefined ? !isSearchedArea(change) : !isShippedProse(change))
       return change;
-    if (!CODE.test(change)) continue;
     const reached = new Set([change]);
-    for (const file of reached)
-      // A folder word such as `test/` in another file names test patterns, not imports.
-      for (const reader of readers.of(file, !isRunnableTest(file))) {
-        // What a broad file reads has a rule of its own above.
-        if (isBroad(reader)) continue;
-        if (packageOf(reader) !== undefined || WINDOWS_CODE.test(reader))
+    for (const file of reached) {
+      // Nothing imports a test.
+      if (isRunnableTest(file)) continue;
+      for (const reader of readers.of(file, true)) {
+        // The folders a broad file names are its rules, not what it reads.
+        if (isBroad(reader) && !readers.of(file, false).has(reader)) continue;
+        // Data counts where a Windows script reads it, code also where a package does.
+        if (packageOf(reader) === undefined ? WINDOWS_CODE.test(reader) : CODE.test(change))
           return `${change}, read by ${reader}`;
         reached.add(reader);
       }
+    }
   }
   return undefined;
 }

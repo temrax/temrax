@@ -46,7 +46,8 @@ Apart from a version change every merge group runs the full Linux suite and the 
 scan. The full Windows suite and the proof run where the change can alter their result. That holds for broad inputs
 such as the lock file and `scripts/ci/`, for every change in a package except its shipped
 Markdown, for code outside the packages that a package or a Windows script reads through
-any number of files, and for every path the selector cannot place. Documents, settings
+any number of files, for data a Windows script reads that way, and for every path the
+selector cannot place. Documents, settings
 and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
 
 The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half

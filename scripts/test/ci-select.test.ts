@@ -42,11 +42,23 @@ const FILES: Readonly<Record<string, string>> = {
   'scripts/windows-proof/run.ts':
     "// Reported by scripts/report.ts.\nimport { wait } from '../wait.ts';\n",
   'scripts/wait.ts': "import { clock } from './clock.ts';\n",
-  'scripts/clock.ts': 'export const clock = 1;\n',
+  'scripts/clock.ts':
+    "export const clock = {\n  *ticks() { yield import('./tick.ts'); },\n  zone: './zone.json',\n};\n",
+  'scripts/tick.ts': 'export const tick = 1;\n',
+  'scripts/zone.json': '{}\n',
+  // A witness of the proof in Python, and its helper.
+  'scripts/windows-proof/witness.py': "HELPER = '../helper.py'\n",
+  'scripts/helper.py': '',
+  // Broad files: one imports a helper and a package test runs it, one only lists a folder.
+  'scripts/build-package.ts': "await import('./linux.ts');\n",
+  'scripts/linux.ts': 'export const linux = 1;\n',
+  'packages/near/test/packed.test.ts': "import '../../../scripts/build-package.ts';\n",
+  'scripts/ci/select.ts': "const FOLDERS = ['scripts/'];\n",
   'scripts/report.ts': "read('docs/notes.md');\n",
   // A script that product code imports.
   'scripts/rules.ts': 'export const rules = [];\n',
-  'packages/near/src/rules.ts': "import(new URL('../../../scripts/rules.ts', import.meta.url));\n",
+  'packages/near/src/rules.ts':
+    "import '../../../scripts/ci/select.ts';\nimport(new URL('../../../scripts/rules.ts', import.meta.url));\n",
   // Two packages: near imports toy.
   'packages/toy/package.json': '{"name":"@temrax/toy","exports":{".":"./src/index.ts"}}\n',
   'packages/toy/src/toy.ts': 'export const toy = 1;\n',
@@ -169,6 +181,11 @@ test('rules: a merge group leaves Windows out only for a change that cannot alte
     // Code outside the packages that a Windows script or a package reads, however far away.
     ['scripts/clock.ts', 'scripts/clock.ts, read by scripts/windows-proof/run.ts'],
     ['scripts/rules.ts', 'scripts/rules.ts, read by packages/near/src/rules.ts'],
+    ['scripts/tick.ts', 'scripts/tick.ts, read by scripts/windows-proof/run.ts'],
+    ['scripts/helper.py', 'scripts/helper.py, read by scripts/windows-proof/witness.py'],
+    ['scripts/linux.ts', 'scripts/linux.ts, read by packages/near/test/packed.test.ts'],
+    // Data that a Windows script reads.
+    ['scripts/zone.json', 'scripts/zone.json, read by scripts/windows-proof/run.ts'],
   ] as const) {
     assert.equal(affectsWindows([change], TOY), reason);
     assert.equal(affectsWindows(['docs/notes.md', change], TOY), reason);
