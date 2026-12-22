@@ -35,8 +35,8 @@ The collector never looks up a folder from a stored marker or transcript.
 ## Marks of the commands
 
 A hook marks a client's time. A session mark says for which commit a session worked, and needs no
-hook. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start. The client
-names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+hook of a client. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start, and
+the Git hook `post-commit` of this repository leaves one for each commit. The client names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
