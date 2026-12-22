@@ -392,7 +392,10 @@ test('a review whose result cannot be kept ends as before and says so', async (t
 
 test('an unknown cost is named with its reason, never 0', async (t) => {
   for (const [gate, reason] of [
-    ['tests', 'No session of Claude Code, Codex or Antigravity on this computer belongs to the verified change.'],
+    [
+      'tests',
+      'No session of Claude Code, Codex or Antigravity on this computer belongs to the verified change.',
+    ],
     ['red', 'This computer holds no proof that everything the project requires was green'],
   ] as const) {
     const { world, repository } = project(t, gate, false);
