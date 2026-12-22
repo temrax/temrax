@@ -160,24 +160,116 @@ test('presets that cannot be read are refused', () => {
     );
 });
 
-test('an option that switches the tests off is switched on, several are for a person', () => {
-  const off = (name: string) => `option(${name} "Build them" OFF)\n`;
-  const top = shop['CMakeLists.txt'];
-  const { args } = commandOf({ ...shop, 'CMakeLists.txt': top + off('SHOP_BUILD_TESTS') });
-  assert.deepEqual(args, [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END]);
-  const both = { ...shop, 'CMakeLists.txt': top + off('UNIT_TESTS') + off('DEVICE_TESTS') };
-  const refusal = refusalOf(both);
-  assert.match(refusal, /UNIT_TESTS, DEVICE_TESTS/u);
+const off = (name: string) => `option(${name} "Build them" OFF)\n`;
+const common = [...buildWith('Unix Makefiles'), ...END];
+
+test('an option without which no test runs is switched on, several are for a person', () => {
+  const tests = 'enable_testing()\nadd_subdirectory(billing)\n';
+  const guards = [
+    `if(SHOP_BUILD_TESTS)\n${tests}endif()\n`,
+    `if(NOT SHOP_BUILD_TESTS) # no\n  return()\nendif()\n${tests}`,
+    `if (IS_TOP AND (SHOP_DOCS OR SHOP_BUILD_TESTS))\n${tests}else()\nmessage("off")\nendif()\n`,
+    `if(NOT SHOP_BUILD_TESTS)\nelse()\n${tests}endif()\n`,
+    `enable_testing()\nif(SHOP_BUILD_TESTS)\ninclude(cmake/units.cmake)\nendif()\n`,
+    `function(unit name)\nadd_test(NAME x COMMAND x)\nendfunction()\nif(SHOP_BUILD_TESTS)\nunit(a)\nendif()\n`,
+  ];
+  for (const guard of guards) {
+    const files = {
+      'CMakeLists.txt': TOP + off('SHOP_BUILD_TESTS') + guard,
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+      'cmake/units.cmake': 'add_test(NAME a COMMAND a)\n',
+    };
+    const { args } = commandOf(files);
+    assert.deepEqual(
+      args,
+      [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      guard,
+    );
+  }
+  const guarded = (name: string) => `${off(name)}if(${name})\n${tests}endif()\n`;
+  const refusal = refusalOf({
+    ...shop,
+    'CMakeLists.txt': TOP + guarded('UNIT_TESTS') + guarded('DEVICE_TESTS'),
+  });
+  assert.match(refusal, /switched off by the options UNIT_TESTS, DEVICE_TESTS/u);
   assert.deepEqual(linesOf(refusal), [
     ['ctest', ...buildWith('Ninja', '-DUNIT_TESTS=ON', '-DDEVICE_TESTS=ON'), ...END],
   ]);
   // On by default, about something else, or in a copy of another project.
   const others = {
-    'CMakeLists.txt': `${top}option(SHOP_TESTS "Build them" ON)\n${off('SHOP_DOCS')}`,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}option(SHOP_TESTS "Build them" ON)\n${off('SHOP_DOCS')}`,
     'external/lib/CMakeLists.txt': off('LIB_TESTS'),
   };
-  const common = [...buildWith('Unix Makefiles'), ...END];
   assert.deepEqual(commandOf({ ...shop, ...others }).args, common);
+});
+
+test('an option that skips tests stays off', () => {
+  // The two options of nlohmann/json 3.12 and the lines that use them.
+  const json: Files = {
+    'CMakeLists.txt': `${TOP}option(JSON_BuildTests                     "Build the unit tests when BUILD_TESTING is enabled." \${JSON_BuildTests_INIT})
+if (JSON_BuildTests AND (NOT DEFINED BUILD_TESTING OR BUILD_TESTING))
+    include(CTest)
+    add_subdirectory(tests)
+endif()
+`,
+    'tests/CMakeLists.txt': `option(JSON_FastTests   "Skip expensive/slow tests." OFF)
+include(test)
+json_test_add_test_for(src/unit-json_pointer.cpp)
+`,
+    'cmake/test.cmake': `function(_json_test_add_test test_name)
+    if (JSON_FastTests)
+        add_test(NAME \${test_target} COMMAND \${test_target} \${DOCTEST_TEST_FILTER})
+    else()
+        add_test(NAME \${test_target} COMMAND \${test_target} \${DOCTEST_TEST_FILTER} --no-skip)
+    endif()
+endfunction()
+function(json_test_add_test_for file)
+    _json_test_add_test(\${file})
+endfunction()
+`,
+  };
+  assert.deepEqual(commandOf(json).args, common);
+  // The same project with its tests switched off needs the one option and not the other.
+  const closed = json['CMakeLists.txt']!.replace('${JSON_BuildTests_INIT}', 'OFF');
+  assert.deepEqual(commandOf({ ...json, 'CMakeLists.txt': closed }).args, [
+    ...buildWith('Unix Makefiles', '-DJSON_BuildTests=ON'),
+    ...END,
+  ]);
+  for (const guard of [
+    'if(NOT SKIP_TESTS)\nadd_subdirectory(billing)\nendif()\n',
+    'if(SKIP_TESTS)\nreturn()\nendif()\nadd_subdirectory(billing)\n',
+  ])
+    assert.deepEqual(
+      commandOf({ ...shop, 'CMakeLists.txt': `${TOP}include(CTest)\n${off('SKIP_TESTS')}${guard}` })
+        .args,
+      common,
+    );
+});
+
+test('an option that only adds tests, or whose part cannot be read, is for a person', () => {
+  const top = shop['CMakeLists.txt'] + off('GPU_TESTS');
+  for (const use of [
+    'if(GPU_TESTS)\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
+    'set(SHOP_FLAGS ${GPU_TESTS})\n',
+    'if(GPU_TESTS STREQUAL "all")\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
+    'if(GPU_TESTS)\nset(FILTER "fast")\nendif()\n',
+  ]) {
+    const refusal = refusalOf({ ...shop, 'CMakeLists.txt': top + use });
+    assert.match(refusal, /options are off, and tests may depend on them: GPU_TESTS\./u, use);
+    assert.deepEqual(linesOf(refusal), [
+      ['ctest', ...buildWith('Ninja'), ...END],
+      ['ctest', ...buildWith('Ninja', '-DGPU_TESTS=ON'), ...END],
+    ]);
+  }
+  // Nothing uses it, or it is about the place of a test framework.
+  assert.deepEqual(commandOf({ ...shop, 'CMakeLists.txt': top }).args, common);
+  const copy = {
+    'test/googletest-1.13.0/CMakeLists.txt':
+      off('gtest_build_tests') + 'if(gtest_build_tests)\nadd_test(NAME g COMMAND g)\nendif()\n',
+  };
+  assert.deepEqual(commandOf({ ...shop, ...copy }).args, common);
+  const framework = `${shop['CMakeLists.txt']}${off('USE_SYSTEM_GTEST')}if(USE_SYSTEM_GTEST)\nfind_package(GTest)\nendif()\n`;
+  assert.deepEqual(commandOf({ ...shop, 'CMakeLists.txt': framework }).args, common);
 });
 
 test('Conan without a preset is refused with a line for its toolchain file', () => {

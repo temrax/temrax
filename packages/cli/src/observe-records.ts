@@ -1,7 +1,7 @@
 // Host reads live here. Adapters see bounded records and checked attribution only.
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
+import type { TelemetryRecord } from '@temrax/core/observation';
 import { vcsAccountKind } from '@temrax/core/vcs';
 import { GitReadFailure, type DeliveryMerge, type storedRecords } from '@temrax/observer';
 import {
@@ -19,6 +19,7 @@ import {
   queueGateSourceFor,
   readRecordFile,
   readTelemetryRecord,
+  type ReadingContext,
   recordGap,
   recordLimit,
   roleResultSource,
@@ -28,7 +29,7 @@ import {
 import type { LandedPull } from './observe-github.ts';
 import { collectVerificationSteps } from './observe-evidence.ts';
 
-type Observation = Omit<TelemetryContext, 'context'>;
+type Observation = Omit<ReadingContext, 'context'>;
 interface RecordInput {
   readonly repository: string;
   readonly recordRepository: string | null;

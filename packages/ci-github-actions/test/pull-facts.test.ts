@@ -24,9 +24,24 @@ function recorded(...answers: unknown[]) {
   return { calls, runner };
 }
 
-test('one fixed query and two bounded GETs read only the named pull and its heads', async () => {
+/** The jobs of a run: each with its end, or with its conclusion and its end. */
+const jobsOf = (run: number, ...ends: (string | null | [string, string | null])[]) => ({
+  total_count: ends.length,
+  jobs: ends.map((end) => {
+    const [conclusion, at] = Array.isArray(end) ? end : ['success', end];
+    return { run_id: run, conclusion, completed_at: at && `2030-01-02T${at}Z` };
+  }),
+});
+
+test('one fixed query and bounded GETs read only the named pull, its heads and their jobs', async () => {
   const { timeline, ci, group } = fixture();
-  const { calls, runner } = recorded(timeline, ci, group);
+  const { calls, runner } = recorded(
+    timeline,
+    ci,
+    jobsOf(47000000001, '01:24:30', '01:22:00', ['skipped', '01:24:50']),
+    group,
+    jobsOf(47000000002, '01:42:00'),
+  );
   const facts = await readPullTimeline(target, runner);
   assert.deepEqual(facts, {
     opened: '2030-01-02T01:00:00Z',
@@ -43,7 +58,7 @@ test('one fixed query and two bounded GETs read only the named pull and its head
       id: '47000000001',
       attempt: '2',
       start: '2030-01-02T01:20:00Z',
-      completedAt: null,
+      completedAt: '2030-01-02T01:24:30Z',
       updatedAt: '2030-01-02T01:25:00Z',
     },
   ]);
@@ -52,19 +67,19 @@ test('one fixed query and two bounded GETs read only the named pull and its head
       id: '47000000002',
       attempt: '1',
       start: '2030-01-02T01:35:00Z',
-      completedAt: null,
+      completedAt: '2030-01-02T01:42:00Z',
       updatedAt: '2030-01-02T01:43:00Z',
     },
   ]);
   assert.deepEqual(
     calls.map(({ input }) => input),
-    [null, null, null],
+    [null, null, null, null, null],
   );
   const query = calls[0]!.args[5]!;
   assert.match(query, /^query=query\(/u);
   assert.doesNotMatch(query, /mutation|actor|title|body|comments|login/iu);
   for (const node of timeline.data.repository.pullRequest.timelineItems.nodes)
-    assert.ok(query.includes(`... on ${node.kind} { createdAt }`));
+    assert.match(query, new RegExp(`\\.\\.\\. on ${node.kind} \\{ createdAt (?:reason )?\\}`, 'u'));
   assert.deepEqual(calls[0]!.args, [
     'api',
     'graphql',
@@ -79,7 +94,7 @@ test('one fixed query and two bounded GETs read only the named pull and its head
     '-F',
     'number=11',
   ]);
-  const get = (event: string, head: string) => [
+  const get = (path: string) => [
     'api',
     '--hostname',
     'github.com',
@@ -89,12 +104,77 @@ test('one fixed query and two bounded GETs read only the named pull and its head
     'Accept: application/vnd.github+json',
     '--header',
     'X-GitHub-Api-Version: 2022-11-28',
-    `repos/toy-owner/toy-repo/actions/runs?event=${event}&head_sha=${head}&per_page=100`,
+    `repos/toy-owner/toy-repo/actions/runs${path}`,
   ];
   assert.deepEqual(
     calls.slice(1).map(({ args }) => args),
-    [get('pull_request', subject.head), get('merge_group', target.commit)],
+    [
+      get(`?event=pull_request&head_sha=${subject.head}&per_page=100`),
+      get('/47000000001/attempts/2/jobs?per_page=100'),
+      get(`?event=merge_group&head_sha=${target.commit}&per_page=100`),
+      get('/47000000002/attempts/1/jobs?per_page=100'),
+    ],
   );
+});
+
+test('the removal at the merge lands the entry and any other removal drops it', async () => {
+  for (const [reason, removed] of [
+    ['merged', null],
+    ['failed_checks', '2030-01-02T01:43:59Z'],
+    [null, '2030-01-02T01:43:59Z'],
+  ] as const) {
+    const { timeline } = fixture();
+    timeline.data.repository.pullRequest.timelineItems.nodes.push({
+      kind: 'RemovedFromMergeQueueEvent',
+      createdAt: '2030-01-02T01:43:59Z',
+      reason,
+    });
+    const { queue } = await readPullTimeline(target, recorded(timeline).runner);
+    assert.deepEqual(queue.at(-1), { entered: '2030-01-02T01:34:00Z', removed });
+    assert.equal(queue.length, 2);
+  }
+});
+
+test('after the merge a run belongs to the pull request in whose time it started', async () => {
+  const during = { opened: '2030-01-02T01:00:00Z', merged: '2030-01-02T01:44:00Z' };
+  const read = async (change: object, life?: typeof during) => {
+    const { ci } = fixture();
+    ci.workflow_runs[0] = { ...ci.workflow_runs[0], pull_requests: [], ...change };
+    const [run] = await readPullRunTimes(target, recorded(ci).runner, {
+      ...subject,
+      during: life!,
+    });
+    return 'unbound' in run! ? 'unbound' : run!.start;
+  };
+  assert.equal(await read({}, during), '2030-01-02T01:20:00Z');
+  assert.equal(await read({}), 'unbound');
+  for (const change of [
+    { run_started_at: '2030-01-02T00:59:59Z' },
+    { run_started_at: '2030-01-02T01:44:01Z' },
+    { run_started_at: null },
+    { pull_requests: [{ number: 12 }] },
+    { pull_requests: null },
+  ])
+    assert.equal(await read(change, during), 'unbound', JSON.stringify(change));
+});
+
+test('a run whose jobs give no certain end keeps its estimate', async () => {
+  const { ci } = fixture();
+  const run = 47000000001;
+  for (const [what, jobs] of [
+    ['a job that has not ended', jobsOf(run, '01:22:00', null)],
+    ['only skipped jobs', jobsOf(run, ['skipped', '01:22:00'])],
+    ['no jobs', jobsOf(run)],
+    ['the jobs of another run', jobsOf(47000000009, '01:22:00')],
+    ['more jobs than one page', { ...jobsOf(run, '01:22:00'), total_count: 101 }],
+    ['an end before the start', jobsOf(run, '01:19:59')],
+    ['no answer', ''],
+  ] as const) {
+    const [read] = await readPullRunTimes(target, recorded(ci, jobs).runner, subject);
+    assert.ok(read && 'completedAt' in read);
+    assert.equal(read.completedAt, null, what);
+    assert.equal(read.updatedAt, '2030-01-02T01:25:00Z', what);
+  }
 });
 
 test('a draft or absent ready transition has no ready time', async () => {
