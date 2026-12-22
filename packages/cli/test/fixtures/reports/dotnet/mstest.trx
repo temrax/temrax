@@ -1,0 +1,36 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="0ff191ac-bbac-48dc-a2a1-b88437cab50a" name="@runner 2026-12-22 12:12:53" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-22T12:12:53.3089626+00:00" queuing="2026-12-22T12:12:53.3089626+00:00" start="2026-12-22T12:12:52.9666411+00:00" finish="2026-12-22T12:12:53.3122738+00:00" />
+  <TestSettings name="default" id="f3bc4653-3d74-4c53-bd98-aaa53c7cb22f">
+    <Deployment runDeploymentRoot="_runner_2026-12-22_12_12_53" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="ed99d605-8d4a-4674-8829-3d6e9b859a3a" testId="12f3d91e-f413-8f5c-b23f-4229ee2ebcff" testName="TestMethod1" computerName="runner" duration="00:00:00.0036029" startTime="2026-12-22T12:12:53.2151167+00:00" endTime="2026-12-22T12:12:53.2309121+00:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ed99d605-8d4a-4674-8829-3d6e9b859a3a" />
+    <UnitTestResult executionId="57ccde9c-7448-4196-b865-5c34d1c54cb3" testId="13672aeb-82ee-8c5c-9e1c-73be8d4093af" testName="Sum" computerName="runner" duration="00:00:00.0036083" startTime="2026-12-22T12:12:53.2151089+00:00" endTime="2026-12-22T12:12:53.2309119+00:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="57ccde9c-7448-4196-b865-5c34d1c54cb3" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="TestMethod1" storage="/demo/mstest/bin/debug/net10.0/demo.dll" id="12f3d91e-f413-8f5c-b23f-4229ee2ebcff">
+      <Execution id="ed99d605-8d4a-4674-8829-3d6e9b859a3a" />
+      <TestMethod codeBase="/demo/mstest/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://mstestadapter/v4" className="Demo.Test1" name="TestMethod1" />
+    </UnitTest>
+    <UnitTest name="Sum" storage="/demo/mstest/bin/debug/net10.0/demo.dll" id="13672aeb-82ee-8c5c-9e1c-73be8d4093af">
+      <Execution id="57ccde9c-7448-4196-b865-5c34d1c54cb3" />
+      <TestMethod codeBase="/demo/mstest/bin/Debug/net10.0/Demo.dll" adapterTypeName="executor://mstestadapter/v4" className="Invoice" name="Sum" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="12f3d91e-f413-8f5c-b23f-4229ee2ebcff" executionId="ed99d605-8d4a-4674-8829-3d6e9b859a3a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="13672aeb-82ee-8c5c-9e1c-73be8d4093af" executionId="57ccde9c-7448-4196-b865-5c34d1c54cb3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="2" passed="2" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>Test Parallelization enabled for /demo/mstest/bin/Debug/net10.0/Demo.dll (Workers: 32, Scope: MethodLevel)
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>
