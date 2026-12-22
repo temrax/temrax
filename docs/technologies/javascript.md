@@ -59,6 +59,8 @@ during delivery:
 - Folders holding dependencies, examples, or test data (`node_modules/`, `vendor/`, `third_party/`,
   `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when looking for nested
   JavaScript projects.
+- A project of its own in `test` or `tests`, or one folder below, such as browser tests in `tests/e2e`,
+  does not stop setup. `temrax init` names it as `passedOver` with the options that add its command.
 - If a repository tracks JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) without a
   recognized runner or `scripts.test`, `temrax init` refuses instead of silently passing them over.
 

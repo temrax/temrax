@@ -40,6 +40,8 @@ const unsupportedRunners = [
 const ignoredNested =
   /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
 const underTestFolder = /(?:^|\/)(?:tests?|__tests__)\//u;
+/** A project in `test` or `tests`, or one folder below. Setup names it as `passedOver`. */
+const namedBySetup = /(?:^|\/)tests?(?:\/[^/]+)?$/u;
 const ignoredWorkspace =
   /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)(?:\/|$)/u;
 const jestConfigFile = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
@@ -575,7 +577,7 @@ function nestedProjectProblem(
       return `Found Deno configuration (${path}). Temrax has no preset for Deno yet. Name its test command, for example --test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml".`;
     if (posix.basename(path) !== 'package.json') continue;
     const folder = posix.dirname(path);
-    if (folder === '.' || memberSet.has(folder)) continue;
+    if (folder === '.' || memberSet.has(folder) || namedBySetup.test(folder)) continue;
     nestedFolders.add(folder);
   }
   for (const folder of [...nestedFolders].sort()) {
