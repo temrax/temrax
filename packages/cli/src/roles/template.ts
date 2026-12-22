@@ -98,12 +98,14 @@ function withProfiles(
 ): ConfigFile {
   const assignments = file.router?.assignments ?? [];
   const usedBy = (inside: boolean) =>
-    new Set(
-      assignments
-        .filter(({ role }) => roles.has(role) === inside)
-        .flatMap(({ profiles }) => profiles),
-    );
-  const [own, others] = [usedBy(true), usedBy(false)];
+    assignments
+      .filter(({ role }) => roles.has(role) === inside)
+      .flatMap(({ profiles }) => profiles);
+  const own = new Set(usedBy(true));
+  const others = new Set([
+    ...usedBy(false),
+    ...(file.clientRoles ?? []).flatMap(({ profiles = [] }) => profiles),
+  ]);
   const wanted = [...roles.values()].flatMap((entry) => entry?.units ?? []);
   // Profiles that only these roles used leave with them, and the profile of a dropped writer.
   const models = (file.models ?? []).filter((profile) => {

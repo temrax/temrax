@@ -173,6 +173,89 @@ test('a role shows the model tried first and names the others, or each with --al
   assert.doesNotMatch(all, /more, tried/u);
 });
 
+/** A project that also wrote down who works in its clients. */
+function withClientRoles() {
+  const file = reviewedBy(['openai-review', 'google-review']);
+  file.schemaVersion = 10;
+  file.clientRoles = [
+    { role: 'helper', client: 'claude-code', callerModel: true, profiles: ['claude-second'] },
+    { role: 'note-taker', client: 'codex', profiles: ['openai-review'] },
+    { role: 'implementer-risk', client: 'codex', profiles: ['openai-review'] },
+    { role: 'architect', client: 'claude-code', profiles: ['claude-second', 'claude-author'] },
+    { role: 'architect', client: 'antigravity', profiles: ['google-review'] },
+  ];
+  return file;
+}
+
+test('the matrix joins the roles of the clients and of Temrax, in the order of the work', () => {
+  const file = withClientRoles();
+  const { matrix, ...decided } = describe(file);
+  assert.deepEqual(
+    matrix.map(({ role, set }) => [
+      role,
+      Object.entries(set).map(([at, choice]) => [
+        at,
+        choice.callerModel,
+        choice.profiles.map(({ id }) => id),
+      ]),
+    ]),
+    [
+      [
+        'architect',
+        [
+          ['claude-code', false, ['claude-second', 'claude-author']],
+          ['antigravity', false, ['google-review']],
+        ],
+      ],
+      ['implementer-risk', [['codex', false, ['openai-review']]]],
+      ['helper', [['claude-code', true, ['claude-second']]]],
+      ['review', [['temrax', false, ['openai-review', 'google-review']]]],
+      ['note-taker', [['codex', false, ['openai-review']]]],
+    ],
+  );
+  // A statement only: every answer beside the matrix is the one without these roles.
+  delete file.clientRoles;
+  const { matrix: routed, ...before } = describe(file);
+  assert.deepEqual(decided, before);
+  assert.deepEqual(
+    routed.map(({ role }) => role),
+    ['review'],
+  );
+});
+
+test('the table shows each client beside Temrax, and a file without such roles looks as before', async (t) => {
+  const file = withClientRoles();
+  const project = makeProject(t, file);
+  const { text } = await project.show();
+  assert.match(text, /\n {2}Role +Claude Code +Codex +Antigravity +Started by Temrax\n/u);
+  assert.match(text, /\n {2}architect +claude-fable-5-2:high \(\+1\) +- +gemini-4-neon:high +-\n/u);
+  assert.match(text, /\n {2}helper +model of the caller \(\+1\) +- +- +-\n/u);
+  assert.match(text, /\n {2}review +- +- +- +gpt-6\.1-sol:xhigh \(\+1\)\n/u);
+  assert.match(text, /Temrax neither starts nor checks it\./u);
+  const all = (await project.show({}, '--all')).text;
+  assert.match(all, /\n {2}helper +model of the caller .*\n +claude-fable-5-2:high\n/u);
+  assert.doesNotMatch(all, /\(\+1\)/u);
+
+  file.clientRoles.push({ role: 'review', client: 'codex', profiles: ['openai-review'] });
+  project.write(file);
+  assert.match(
+    (await project.show()).text,
+    /\(client_role_routed\)\n {4}Next: .* Set its models in router\.assignments only\./u,
+  );
+  delete file.clientRoles;
+  project.write(file);
+  assert.doesNotMatch(
+    (await project.show()).text.split('In the working folder')[1]!,
+    /Started by/u,
+  );
+});
+
+test('a client role names a profile of the file', () => {
+  const file = withClientRoles();
+  file.clientRoles[0].profiles = ['nobody'];
+  assert.throws(() => describe(file), { code: 'invalid_reference' });
+});
+
 test('a model without a price, a wrong effort, a short limit and a gap in the paths are named', () => {
   const file = example();
   Object.assign(file.models[0], { model: 'gpt-example', effort: 'xhigh' });

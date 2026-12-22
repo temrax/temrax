@@ -2,9 +2,11 @@ import {
   ConfigRefusal,
   fromVersion5,
   fromVersion7,
+  fromVersion10,
   parseConfig,
   compileSecretPatterns,
   checkConfiguredSecrets,
+  type ClientRole,
   type ConfigLayer,
   type ConfigLayerName,
   type EffectiveConfig,
@@ -47,6 +49,7 @@ export {
   workDefaults,
 } from '@temrax/schema/config';
 export type {
+  ClientRole,
   ConfigLayer,
   EffectiveConfig,
   ReadConfinement,
@@ -155,6 +158,8 @@ function checkReferences(config: ConfigLayer): void {
       if (!profiles.has(profile)) throw new ConfigRefusal('invalid_reference');
     }
   }
+  for (const { profiles: named = [] } of fromVersion10(config) ? (config.clientRoles ?? []) : [])
+    if (!named.every((id) => profiles.has(id))) throw new ConfigRefusal('invalid_reference');
   for (const model of profiles.values()) {
     if (
       model.credentialName !== undefined &&
@@ -197,6 +202,11 @@ export function mergeGovernanceSettings(config: EffectiveConfig): MergeGovernanc
 /** Older projects have no eligible worker roles. */
 export function workSettings(config: EffectiveConfig): WorkSettings {
   return fromVersion7(config) ? config.work : workDefaults;
+}
+
+/** The roles that work in a client, as the project wrote them down from version 10 on. */
+export function clientRoles(config: EffectiveConfig): readonly ClientRole[] {
+  return fromVersion10(config) ? (config.clientRoles ?? []) : [];
 }
 
 /** Pure layer seam. Project and override text must be supplied by a trusted launcher. */
