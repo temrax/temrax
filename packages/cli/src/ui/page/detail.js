@@ -76,7 +76,7 @@ const UNSURE = {
   advisor:
     'Not every session of this change is known and completely read, so a call to an advisor may be missing.',
   helper:
-    'Not every session of this change is known and completely read, so a helper may be missing.',
+    'Not every session of this change is known and completely read. Older versions of Temrax counted a helper with the implementer.',
   demanded: 'The gate asked for this role, and no run of it is recorded.',
   keyless:
     'A run of this kind is recorded without the key of its role, so it may have been this one.',
