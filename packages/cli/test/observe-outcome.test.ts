@@ -247,6 +247,8 @@ test('the cost of a review counts without an option, once, and never for another
     ],
   );
   assert.equal(report.run!.routerResultsAwaitingBinding, 0);
+  // No session of the writer is on this computer, so the amount is not the whole cost.
+  assert.ok(first.sentence?.endsWith('; the cost of writing 1 change is unknown)'), first.sentence);
 
   // The same folder named by the host adds nothing.
   const again = await typed(t, p.world, repository, {
