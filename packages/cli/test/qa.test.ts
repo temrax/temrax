@@ -227,7 +227,7 @@ test(
       )!;
     assert.equal(client, w.stub.executable);
     assert.ok(message.includes(`(${model}:${effort})`), message);
-    // The record is there and says what the check saw. Nothing was asked for beyond the check.
+    // The record is there and says what the check saw. The order never reached the client.
     const [, file] = /The record of this job: (.+)$/u.exec(message)!;
     const { record } = JSON.parse(readFileSync(file!, 'utf8'));
     assert.equal(record.kind, 'router-job-record');
@@ -235,7 +235,7 @@ test(
       record.probes.map(({ passed }: { passed: boolean }) => passed),
       [false],
     );
-    assert.equal(w.stub.calls().length, 1);
+    assert.ok(w.stub.calls().every(({ input }) => !input.includes(title)));
   },
 );
 
