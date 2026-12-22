@@ -7,20 +7,25 @@ import { checkedOutCommit } from '@temrax/observer';
 import {
   callingSession,
   hookWorktree,
-  keepSessionMark,
+  keepMark,
   MARK_BYTES,
-  parseSessionMark,
+  markedRole,
+  parseMark,
   readRecordFile,
   TelemetryRecordRefusal,
+  type JobMark,
   type SessionMark,
 } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { checkoutOf, rootState } from './observe-root.ts';
 import { parseOptions } from './options.ts';
+import { CliRefusal, EXIT } from './outcome.ts';
+import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable } from './settings.ts';
 
 type MarkHost = Pick<Host, 'platform' | 'environment' | 'home' | 'now'>;
+type Named = Required<Pick<SessionMark, 'role' | 'pullRequest'>>;
 
 export const MARK_SOURCE = 'session-mark';
 const GIT_TIMEOUT_MS = 2000;
@@ -28,62 +33,115 @@ const MARK_FILE = /^[0-9a-f]{64}\.json$/u;
 
 const marksOf = (host: MarkHost) => placesOf(realpathSync.native(host.home)).sessionMarks;
 
-/** Marks the commit that the checkout around `folder` stands on. It never throws. */
-export async function markSession(host: MarkHost, folder: string): Promise<void> {
+function keep(host: MarkHost, mark: SessionMark | JobMark): boolean {
+  const folder = marksOf(host);
+  createPrivateFolder(folder, host.platform, host.environment);
+  if (rootState(host.platform, folder) !== 'folder') return false;
+  keepMark(folder, mark);
+  return true;
+}
+
+/**
+ * Marks the commit that the checkout around `folder` stands on, with what the session says about
+ * itself. It never throws, and answers whether a mark was kept.
+ */
+export async function markSession(
+  host: MarkHost,
+  folder: string,
+  named?: Named,
+): Promise<'marked' | 'no_session' | 'not_marked'> {
   try {
     const caller = callingSession(host.environment);
-    if (caller === null) return;
+    if (caller === null) return 'no_session';
     const at = (host.now?.() ?? new Date()).toISOString();
     const checkout = checkoutOf(realpathSync.native(resolve(folder)));
-    if (checkout === null) return;
+    if (checkout === null) return 'not_marked';
     const git = gitExecutable(host, parseOptions([], {}));
     const head = await checkedOutCommit(checkout, git, GIT_TIMEOUT_MS);
-    if (head === null) return;
+    if (head === null) return 'not_marked';
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
-    const folderOfMarks = marksOf(host);
-    createPrivateFolder(folderOfMarks, host.platform, host.environment);
-    if (rootState(host.platform, folderOfMarks) !== 'folder') return;
+    const schemaVersion = named === undefined ? 1 : 2;
     const place = { worktree, head, at };
-    keepSessionMark(folderOfMarks, { schemaVersion: 1, kind: 'session-mark', ...caller, ...place });
+    const mark = { schemaVersion, kind: 'session-mark', ...caller, ...place, ...named } as const;
+    return keep(host, mark) ? 'marked' : 'not_marked';
   } catch {
     // Observation is optional. Even a message could disclose where the project is.
+    return 'not_marked';
   }
 }
 
 // The commands that only somebody at work on a change starts. The subcommand names one operation.
 const MARKED = new Set(['deliver', 'qa', 'review run', 'verify run']);
 
+/** Whether a command shows work on a change. Every other one starts without a delay. */
+export const showsWork = ([name = '', operation = '']: readonly string[]) =>
+  MARKED.has(name) || MARKED.has(`${name} ${operation}`);
+
 /** Marks the caller of a command that shows work on a change. */
 export async function markCaller(host: Host, argv: readonly string[]): Promise<void> {
-  const [name = '', operation = ''] = argv;
-  if (!MARKED.has(name) && !MARKED.has(`${name} ${operation}`)) return;
+  if (!showsWork(argv)) return;
   const at = argv.indexOf('--repository');
   await markSession(host, (at === -1 ? undefined : argv[at + 1]) ?? '.');
 }
 
+/** `temrax observe session`: the calling session names its role, which no command could know. */
+export async function nameSession(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, {
+    '--role': 'value',
+    '--pull-request': 'value',
+    '--repository': 'value',
+  });
+  const role = options.value('--role');
+  const number = options.value('--pull-request');
+  if (role === undefined || !markedRole.test(role))
+    throw new CliRefusal('invalid_option', 'option --role needs a role name, such as architect');
+  if (number !== undefined && !/^[1-9][0-9]{0,8}$/u.test(number))
+    throw new CliRefusal('invalid_option', 'option --pull-request needs a pull request number');
+  const pullRequest = number === undefined ? null : Number(number);
+  const session = await markSession(host, options.value('--repository') ?? '.', {
+    role,
+    pullRequest,
+  });
+  host.write(
+    JSON.stringify({ command: 'observe', operation: 'session', exit: EXIT.passed, role, session }),
+  );
+  return EXIT.passed;
+}
+
+/** Notes the configured role of a work job. `job` is its name in the events. */
+export function markJob(host: MarkHost, job: string, role: string): void {
+  try {
+    if (markedRole.test(role)) keep(host, { schemaVersion: 1, kind: 'job-mark', job, role });
+  } catch {
+    // The page then says that a routed worker ran, without its key.
+  }
+}
+
 /** Every mark on this host, and the names of the files that hold none. */
-export function readSessionMarks(host: MarkHost) {
-  const marks: SessionMark[] = [];
+export function readMarks(host: MarkHost) {
+  const sessions: SessionMark[] = [];
+  const jobs = new Map<string, string>();
   const refused: string[] = [];
-  let sessionMarks: string;
+  const read = { sessions, jobs, refused };
+  let folder: string;
   let names: string[];
   try {
-    sessionMarks = marksOf(host);
-    if (rootState(host.platform, sessionMarks) !== 'folder') return { marks, refused };
-    names = readdirSync(sessionMarks).sort();
+    folder = marksOf(host);
+    if (rootState(host.platform, folder) !== 'folder') return read;
+    names = readdirSync(folder).sort();
   } catch {
-    return { marks, refused };
+    return read;
   }
   for (const name of names) {
     if (!MARK_FILE.test(name)) continue;
     try {
-      marks.push(
-        parseSessionMark(readRecordFile(sessionMarks, join(sessionMarks, name), MARK_BYTES)),
-      );
+      const mark = parseMark(readRecordFile(folder, join(folder, name), MARK_BYTES));
+      if (mark.kind === 'job-mark') jobs.set(mark.job, mark.role);
+      else sessions.push(mark);
     } catch (error) {
       if (!(error instanceof TelemetryRecordRefusal)) throw error;
       refused.push(name.slice(0, -'.json'.length));
     }
   }
-  return { marks, refused };
+  return read;
 }

@@ -103,6 +103,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { fetchMain } from './fetch-main.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
@@ -120,7 +121,7 @@ import {
   type ResultReading,
 } from './observe-sources.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { MARK_SOURCE as SESSION_MARKS, readSessionMarks } from './session-mark.ts';
+import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -157,6 +158,7 @@ export const OBSERVE_OPTIONS = {
   '--queue-runs': 'list',
   '--record-repository': 'value',
   '--expect': 'list',
+  '--fetch': 'flag',
 } as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
@@ -867,6 +869,8 @@ async function readResults(
   places: ResultPlaces,
   commits: Record<'decided' | 'landed', ReadonlyMap<string, string>>,
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
+  /** The configured role of a work job, by its run. */
+  jobs: ReadonlyMap<string, string>,
 ): Promise<number> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
@@ -950,7 +954,7 @@ async function readResults(
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
-      ...(work ? { role: 'author', run: work.run } : {}),
+      ...(work ? { role: jobs.get(work.run) ?? 'author', run: work.run } : {}),
     };
     for (const source of sources)
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
@@ -1211,9 +1215,12 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
+  if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options, currentCheckout);
   const ci = ciChoice(options);
+  if (options.flag('--fetch'))
+    await fetchMain(base.repository, gitExecutable(host, options), base.main);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,
@@ -1277,7 +1284,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     const key = hookWorktree(request.platform, worktree, realpathSync.native);
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
-  const { marks, refused } = readSessionMarks(host);
+  const { sessions: marks, jobs, refused } = readMarks(host);
   for (const mark of refused) {
     tally(collected, SESSION_MARKS).refused++;
     collected.lines.push(
@@ -1372,6 +1379,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       resultPlaces,
       { decided, landed: landedCommits(landed) },
       witnesses,
+      jobs,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }

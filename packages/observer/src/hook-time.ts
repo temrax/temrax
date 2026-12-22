@@ -12,6 +12,8 @@ export interface HookActivity {
   readonly idle: Interval[];
   /** Whether a hook marked some of it. The client's own files are the other source. */
   hooked?: boolean;
+  /** The work by the role that a session named, or by none. */
+  readonly byRole?: Map<string, Interval[]>;
 }
 
 function group<T>(map: Map<string, T[]>, key: string, item: T) {
@@ -129,22 +131,29 @@ export function hookActivity(events: readonly ObserverEvent[]): ReadonlyMap<stri
       from: Date.parse(start.occurredAt!),
       until: ends.get(start.payload.span) ?? Infinity,
     };
-    const held: HookActivity = byDelivery.get(delivery) ?? { work: [], idle: [] };
+    const held: HookActivity = byDelivery.get(delivery) ?? {
+      work: [],
+      idle: [],
+      byRole: new Map(),
+    };
+    const role = start.context.role ?? '';
     for (const phase of ['work', 'idle'] as const)
       for (const interval of activity[phase]) {
         const part = intersect(interval, window);
         if (part) held[phase].push(part);
+        if (part && phase === 'work') group(held.byRole!, role, part);
       }
     if (activity.hooked) held.hooked = true;
     if (held.work.length || held.idle.length) byDelivery.set(delivery, held);
   }
   // What the user did before the first turn for a change was no wait for that change. A hook shows
-  // where the session stood meanwhile, a file does not.
+  // where the session stood meanwhile, a file does not. While one session works on the change, it
+  // does not wait for the user, even if another session of it does.
   for (const activity of byDelivery.values()) {
-    if (activity.hooked) continue;
-    const from = activity.work.reduce((at, item) => Math.min(at, item.from), Infinity);
+    const first = activity.work.reduce((at, item) => Math.min(at, item.from), Infinity);
+    const from = activity.hooked ? -Infinity : first;
     const { idle } = clip(activity, { from, until: Infinity });
-    activity.idle.splice(0, activity.idle.length, ...idle);
+    activity.idle.splice(0, activity.idle.length, ...uncovered(union(idle), union(activity.work)));
   }
   return byDelivery;
 }
@@ -253,3 +262,9 @@ export function waitSeconds(
 }
 
 export const turnSeconds = (activity: HookActivity) => duration(union(activity.work));
+
+/** The working time of the sessions of each role. Two roles can work at the same time. */
+export const turnSecondsByRole = (activity: HookActivity | undefined) =>
+  Object.fromEntries(
+    [...(activity?.byRole ?? [])].map(([role, work]) => [role, duration(union(work))]),
+  );

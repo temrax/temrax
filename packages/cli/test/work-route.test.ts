@@ -37,6 +37,12 @@ describe('Work command results and continuation', { concurrency: 2 }, () => {
         ['pre-commit', 'commit-msg', 'pre-commit', 'commit-msg'],
       );
       assert.equal(readFileSync(answer, 'utf8'), 'finished\nprivate last message');
+      // The result names no configured role, so a mark of the job does.
+      const marks = join(c.jobDirectory(summary.job), '..', '..', '..', '..', 'session-marks');
+      const [mark, ...others] = readdirSync(marks);
+      assert.deepEqual(others, []);
+      const { kind, role } = JSON.parse(readFileSync(join(marks, mark!), 'utf8'));
+      assert.deepEqual([kind, role], ['job-mark', 'build']);
       for (const name of ['started', 'ended'])
         assert.equal(statSync(join(c.jobDirectory(summary.job), name)).size, 0);
       assert.equal((await c.invoke({ '--result': output })).refusal, 'output_exists');

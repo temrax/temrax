@@ -322,6 +322,7 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
       'costByPart',
       'costShares',
       'secondsByPhase',
+      'turnSecondsByRole',
       'waitSecondsByReason',
       'timeShares',
       'openSpans',
@@ -370,6 +371,12 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
       (name) => PHASE.test(name),
       seconds,
       `${where}.secondsByPhase`,
+    ),
+    turnSecondsByRole: record(
+      item.turnSecondsByRole,
+      (name) => name === '' || IDENTIFIER.test(name),
+      seconds,
+      `${where}.turnSecondsByRole`,
     ),
     waitSecondsByReason: record(
       item.waitSecondsByReason,

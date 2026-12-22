@@ -354,7 +354,7 @@ test('a decided delivery starts one collection in the background and does not de
   const exit = await deliverProject(
     host((argv, environment) => {
       // The decision was written before.
-      started.push([JSON.parse(world.world.lines.at(-1)!).outcome, argv]);
+      started.push([JSON.parse(world.world.lines.at(-1)!).outcome, argv.join(' ')]);
       // The store the host names belongs to another project.
       assert.deepEqual(environment, world.host.environment);
     }),
@@ -363,7 +363,15 @@ test('a decided delivery starts one collection in the background and does not de
   const line = JSON.parse(world.world.lines.at(-1)!);
   assert.deepEqual(
     [exit, started],
-    [EXIT.passed, [['merged', ['observe', '--repository', world.work]]]],
+    [
+      EXIT.passed,
+      [
+        [
+          'merged',
+          `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --gh ${target.gh}`,
+        ],
+      ],
+    ],
   );
   const failing = host(() => {
     throw new Error('no process can start');

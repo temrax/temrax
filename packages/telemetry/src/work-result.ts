@@ -80,7 +80,7 @@ export function workResultSourceFor(times: WorkTimes | null): VersionedTelemetry
         client: 'router',
       };
       const { context } = telemetry;
-      if (context.delivery !== binding.delivery || context.role !== 'author' || context.run !== run)
+      if (context.delivery !== binding.delivery || !context.role || context.run !== run)
         return [
           gapLine(frame, 'binding', {
             dimension: 'attribution',

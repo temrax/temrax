@@ -55,6 +55,19 @@ The collector reads the marks of each session in time:
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored.
 
+**The role.** A command cannot know what a session is at work as, so the session says it:
+`temrax observe session --role architect`. Any role name of the project counts, whether or not the
+configuration knows it. The name holds until the session gives another one. A session that names none
+is an implementer. `temrax-spec` and `temrax-define` name the architect, `temrax-ship` the implementer.
+Such a mark has `schemaVersion` 2 with the members `role` and `pullRequest` (each can be null).
+
+**A session that steers several changes** commits little, so it names the pull request instead:
+`--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
+the next mark. This is an estimate, because such a session often works on several changes at once.
+
+**A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
+so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
+
 These windows replace every other placement of the session from the first mark on. The landings that
 the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a
 commit that was amended. A session is read by its mark also when its file lies with another project.
