@@ -1,0 +1,105 @@
+// Loaded on each commit of this repository (scripts/mark-session.ts), so it draws in no schema.
+import { randomUUID } from 'node:crypto';
+import { lstatSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { TelemetryRecord } from '@temrax/core/observation';
+import {
+  isUtcTimestamp,
+  pseudonym,
+  readJsonObject,
+  sha256,
+  TelemetryRecordRefusal,
+} from './record.ts';
+
+// A session has one pseudonym in its file, in a hook record and in a mark.
+export const claudeSessionPseudonym = (id: string) => pseudonym('claude-session', id);
+export const codexThreadPseudonym = (id: string) => pseudonym('codex-thread', id);
+export const antigravityConversationPseudonym = (id: string) =>
+  pseudonym('antigravity-conversation', id);
+
+export type MarkClient = 'claude-code' | 'codex' | 'antigravity';
+
+/** One moment at which a client session worked on a commit. It holds no path and no text. */
+export interface SessionMark {
+  readonly schemaVersion: 1;
+  readonly kind: 'session-mark';
+  readonly client: MarkClient;
+  /** The session as the client's own records name it, hashed the same way. */
+  readonly session: string;
+  /** The digest of the worktree, as a hook marker names it. */
+  readonly worktree: string | null;
+  readonly head: string;
+  readonly at: string;
+}
+
+export const MARK_BYTES = 4 * 1024;
+
+// The name a client gives each command it starts, equal to the name of its own session file.
+const clients = {
+  'claude-code': { variable: 'CLAUDE_CODE_SESSION_ID', pseudonym: claudeSessionPseudonym },
+  codex: { variable: 'CODEX_THREAD_ID', pseudonym: codexThreadPseudonym },
+  antigravity: {
+    variable: 'ANTIGRAVITY_CONVERSATION_ID',
+    pseudonym: antigravityConversationPseudonym,
+  },
+} as const satisfies Record<
+  MarkClient,
+  { readonly variable: string; readonly pseudonym: (id: string) => string }
+>;
+const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const digest = /^[0-9a-f]{64}$/u;
+const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+/**
+ * The session that started this command, or `null`. A client started by another one inherits its
+ * name, so two names leave the caller open.
+ */
+export function callingSession(
+  environment: Readonly<Record<string, string | undefined>>,
+): Pick<SessionMark, 'client' | 'session'> | null {
+  const named = (Object.keys(clients) as MarkClient[]).flatMap((client) => {
+    const id = environment[clients[client].variable];
+    return id ? [{ client, id }] : [];
+  });
+  const [caller, ...others] = named;
+  if (!caller || others.length > 0 || !sessionId.test(caller.id)) return null;
+  return { client: caller.client, session: clients[caller.client].pseudonym(caller.id) };
+}
+
+/** Keeps a mark as one whole file in an existing folder of its own. A link is no such folder. */
+export function keepSessionMark(folder: string, mark: SessionMark): void {
+  if (!lstatSync(folder).isDirectory()) return;
+  const text = JSON.stringify(mark);
+  const draft = join(folder, `.${randomUUID()}.tmp`);
+  writeFileSync(draft, text, { flag: 'wx', mode: 0o600 });
+  renameSync(draft, join(folder, `${sha256(text)}.json`));
+}
+
+/** The session that a client's own file holds, by its file name. */
+export function fileSession(client: 'claude-code' | 'codex', name: string): string | null {
+  const id = name.endsWith('.jsonl') ? name.slice(0, -6).slice(-36) : '';
+  if (!sessionId.test(id) || (client === 'claude-code' && name.length !== 42)) return null;
+  return clients[client].pseudonym(id);
+}
+
+/** Reads a mark in its one closed form. */
+export function parseSessionMark(record: TelemetryRecord): SessionMark {
+  const { document } = readJsonObject(record, MARK_BYTES);
+  const { schemaVersion, kind, client, session, worktree, head, at } = document;
+  if (
+    Object.keys(document).length !== 7 ||
+    schemaVersion !== 1 ||
+    kind !== 'session-mark' ||
+    typeof client !== 'string' ||
+    !Object.hasOwn(clients, client) ||
+    typeof session !== 'string' ||
+    !digest.test(session) ||
+    !(worktree === null || (typeof worktree === 'string' && digest.test(worktree))) ||
+    typeof head !== 'string' ||
+    !commit.test(head) ||
+    typeof at !== 'string' ||
+    !isUtcTimestamp(at)
+  )
+    throw new TelemetryRecordRefusal();
+  return { schemaVersion, kind, client: client as MarkClient, session, worktree, head, at };
+}

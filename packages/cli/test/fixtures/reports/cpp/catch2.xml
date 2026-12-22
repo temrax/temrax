@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="4"
+	failures="2"
+	disabled="0"
+	skipped="0"
+	hostname="example"
+	time="0"
+	timestamp="2026-12-22T12:42:50"
+	>
+	<testcase name="multiplies, with a comma" classname="multiplies, with a comma" time="0.00293716" status="run">
+		<properties/>
+		<system-out>Filters: "multiplies\, with a comma"
+Randomness seeded to: 659635581
+===============================================================================
+All tests passed (1 assertion in 1 test case)
+
+</system-out>
+	</testcase>
+	<testcase name="wrong" classname="wrong" time="0.0028638" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out>Filters: "wrong"
+Randomness seeded to: 2750443256
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+billing_test is a Catch2 v3.4.0 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+wrong
+-------------------------------------------------------------------------------
+/work/billing/invoice_test.cpp:4
+...............................................................................
+
+/work/billing/invoice_test.cpp:4: FAILED:
+  REQUIRE( total(3, 4) == 13 )
+with expansion:
+  12 == 13
+
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+
+</system-out>
+	</testcase>
+	<testcase name="skips itself" classname="skips itself" time="0.00303626" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out>Filters: "skips itself"
+Randomness seeded to: 637231812
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+billing_test is a Catch2 v3.4.0 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+skips itself
+-------------------------------------------------------------------------------
+/work/billing/invoice_test.cpp:5
+...............................................................................
+
+/work/billing/invoice_test.cpp:5: SKIPPED:
+explicitly with message:
+  later
+
+================================================================================
+test cases: 1 | 1 skipped
+assertions: - none -
+
+</system-out>
+	</testcase>
+	<testcase name="tax.vat" classname="tax.vat" time="0.00119517" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+</testsuite>

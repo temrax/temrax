@@ -64,6 +64,8 @@ export {
   gitReadForms,
   knownCommits,
   originDefault,
+  commonGitFolder,
+  githubOrigin,
   recordAdditions,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
@@ -78,9 +80,11 @@ export {
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';
+export { withQueueDecisions } from './queue-decisions.ts';
 export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
 export {
+  endAtLanding,
   readCommitDeliveries,
   readWorkWindows,
   readWorktrees,
@@ -116,11 +120,14 @@ export {
   type PredicateReason,
 } from './predicates.ts';
 export {
+  analysisEvents,
+  closedSpans,
   analyze,
   type AmendmentCounts,
   type Analysis,
   type AnalysisInput,
   type CostFigure,
+  type CostPart,
   type Coverage,
   type CutAnalysis,
   type DeliveryAnalysis,

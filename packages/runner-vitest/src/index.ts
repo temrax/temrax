@@ -11,7 +11,8 @@
 // of the candidates the runner owns), and the step's report must agree with that listing case by
 // case. A declaration the runner did not read completely is unknown, never a project without
 // Vitest tests.
-import { globSync, readdirSync } from 'node:fs';
+import { globSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
 import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import type {
@@ -70,6 +71,8 @@ export type VitestUnknownReason =
   | 'nested_members'
   /** A declaring folder without its own Vitest inside the checkout. */
   | 'launcher_missing'
+  /** The installed Vitest names no version, so its listing command is not known. */
+  | 'version_unread'
   /** A declaring folder whose default pattern finds no file: its configuration may select others. */
   | 'no_candidate';
 export type RunnerTests =
@@ -160,11 +163,30 @@ export function vitestTestCommand(launcher: Launcher, report: string, cwd = '.')
 }
 
 /**
+ * Whether the Vitest of this version knows `--staticParse`: from 4.1.0 on (its release notes, and the
+ * published packages from 4.1.0-beta.4). `null` for text that is no version.
+ */
+export function knowsStaticParse(version: string): boolean | null {
+  const read = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version);
+  if (read === null) return null;
+  const [major, minor, patch] = [Number(read[1]), Number(read[2]), Number(read[3])];
+  if (major !== 4) return major > 4;
+  if (minor !== 1) return minor > 1;
+  return patch > 0 || read[4] === undefined;
+}
+
+/**
  * `vitest list --json --allowOnly=false` in `cwd`, under the configuration's own root: the
  * executable cases as JSON on stdout, without running them; the core saves stdout at `report`,
- * relative to the root and below the folder.
+ * relative to the root and below the folder. Vitest 5 reads the files instead of loading them and
+ * names a case of `test.each` by its template, which the report never does. `--staticParse=false`
+ * loads them again, as every version before does; one that does not know the option refuses it.
  */
-export function vitestListing(launcher: Launcher, report: string, cwd = '.'): Listing {
+export function vitestListing(
+  { launcher, staticParse }: Pick<VitestSuite, 'launcher' | 'staticParse'>,
+  report: string,
+  cwd = '.',
+): Listing {
   if (pathInFolder(cwd === '.' ? undefined : cwd, report) === null)
     throw new VitestReportRefusal('foreign_step');
   return {
@@ -174,6 +196,7 @@ export function vitestListing(launcher: Launcher, report: string, cwd = '.'): Li
       'list',
       '--json',
       '--allowOnly=false',
+      ...(staticParse ? ['--staticParse=false'] : []),
     ],
     cwd,
     report,
@@ -442,6 +465,8 @@ export interface VitestSuite {
   /** The declaring workspace member, absent for the root. */
   readonly folder?: string;
   readonly launcher: Launcher;
+  /** Whether the installed Vitest knows `--staticParse`. */
+  readonly staticParse: boolean;
   /** Vitest's default pattern below the folder, relative to the root with `/`, sorted. */
   readonly files: readonly string[];
 }
@@ -488,26 +513,46 @@ function candidatesBelow(root: string, folder: string | undefined): readonly str
   return [...new Set(found)].sort();
 }
 
+/** The version of the Vitest that Node's resolver finds from the folder, or `null`. */
+function installedVersion(root: string, folder: string | undefined): string | null {
+  try {
+    const from = createRequire(join(absolute(root, folder), 'package.json'));
+    const manifest: unknown = JSON.parse(readFileSync(from.resolve('vitest/package.json'), 'utf8'));
+    return isRecord(manifest) && typeof manifest['version'] === 'string'
+      ? manifest['version']
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function suiteIn(
   root: string,
   folder: string | undefined,
   resolveTool: VitestRunnerOptions['tool'],
 ): VitestSuite | VitestUnknownReason {
   let launcher: Launcher;
+  let staticParse: boolean;
   if (resolveTool) {
     const tool = resolveTool(folder);
     if (!tool) return 'launcher_missing';
     launcher = { tool };
+    // A plan needs no installed Vitest. Without a readable version nothing starts either: the CLI
+    // binds the tool only to an installed package of exactly the lockfile's version.
+    staticParse = knowsStaticParse(installedVersion(root, folder) ?? '') ?? false;
   } else {
     const found = findPackageBin(root, 'vitest', 'vitest', folder === undefined ? {} : { folder });
     if (found.outcome !== 'found') return 'launcher_missing';
     launcher = found.launcher;
+    const known = knowsStaticParse(found.version);
+    if (known === null) return 'version_unread';
+    staticParse = known;
   }
   // Vitest's own configuration may select files of another pattern: without a single candidate
   // there is no step whose listing could show them, so the suite is unknown.
   const files = candidatesBelow(root, folder);
   if (files.length === 0) return 'no_candidate';
-  return folder === undefined ? { launcher, files } : { folder, launcher, files };
+  return { ...(folder === undefined ? {} : { folder }), launcher, staticParse, files };
 }
 
 const encloses = (outer: string, inner: string) => inner.startsWith(`${outer}/`);
@@ -625,7 +670,7 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
     reportsOnStdout: false,
     listing(obligation, report) {
       const suite = requiredSuite(obligation.folder);
-      return vitestListing(suite.launcher, report, obligation.folder ?? '.');
+      return vitestListing(suite, report, obligation.folder ?? '.');
     },
     inventory(report, step, exact) {
       const listed = readListing(report, root, exact);

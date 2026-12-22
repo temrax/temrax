@@ -1,0 +1,12 @@
+<testsuites id="" name="" tests="2" failures="0" skipped="0" errors="0" time="0.241419">
+<testsuite name="smoke.spec.ts" timestamp="2026-12-22T11:38:00.194Z" hostname="" tests="2" failures="0" skipped="0" time="0.003" errors="0">
+<testcase name="smoke › checks health calculation" classname="smoke.spec.ts" time="0.003">
+<system-out>
+<![CDATA[diagnostic stdout line from playwright test
+]]>
+</system-out>
+</testcase>
+<testcase name="smoke › validates formatting" classname="smoke.spec.ts" time="0">
+</testcase>
+</testsuite>
+</testsuites>

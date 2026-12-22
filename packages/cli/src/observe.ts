@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, join, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
 import {
@@ -24,7 +24,13 @@ import {
   teamFacts,
   teamGap,
   teamRefusal,
+  analysisEvents,
+  withQueueDecisions,
   writeTeamReport,
+  type Analysis,
+  type AnalysisInput,
+  type CollectStatus,
+  type ObservationReport,
   type UsageMeasurement,
   collect,
   openDestination,
@@ -53,6 +59,8 @@ import {
   streamLayout,
   writeReport,
   createInbox,
+  endAtLanding,
+  githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -102,14 +110,14 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { reviewTimes, timingGap } from './observe-timing.ts';
+import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
 import { checkoutOf, insideCheckout, rootState } from './observe-root.ts';
 import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
-import { collectRecords } from './observe-records.ts';
+import { collectRecords, type StoredRuns } from './observe-records.ts';
 import {
   RESULT_BYTES,
   candidateRecord,
@@ -117,7 +125,13 @@ import {
   type ResultKind,
   type ResultReading,
 } from './observe-sources.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { createPrivateFolder, placesOf, realHome } from './places.ts';
+import {
+  namesProject,
+  PROJECT_FILE,
+  projectIdentity,
+  type ProjectIdentity,
+} from './project-identity.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -161,8 +175,8 @@ const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 // Without a record of the default branch of `origin`.
 const DEFAULT_MAIN = 'refs/remotes/origin/main';
-const unresolvedMain = () =>
-  new CliRefusal(
+const unresolvedMain = (Refusal = CliRefusal) =>
+  new Refusal(
     'repository_unreadable',
     'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
   );
@@ -196,9 +210,13 @@ interface ObserveRequest {
   readonly verifyResults: readonly string[];
   /** The verify results come from the folder that all projects of this user share. */
   readonly sharedResults: boolean;
+  /** Where `temrax` keeps the router results of all projects, however the call names it. */
+  readonly keptRuns: string;
+  readonly project: ProjectIdentity;
   readonly verifyEvidence: readonly string[];
   readonly queueRuns: readonly string[];
   readonly recordRepository: string | null;
+  readonly recordsNamed: boolean;
   readonly expected: readonly string[];
 }
 
@@ -234,15 +252,15 @@ function folderList(host: Host, options: ParsedOptions, name: string, variable: 
 export { rootState } from './observe-root.ts';
 
 // The checkout around the folder the command was typed in, by its real name.
-function currentCheckout(): string {
+const currentCheckout = (command: 'observe' | 'ui') => (): string => {
   const checkout = checkoutOf(realpathSync.native(process.cwd()));
   if (checkout === null)
     throw new CliRefusal(
       'missing_option',
-      'Type temrax observe in a project folder, or name the project with --repository.',
+      `Type temrax ${command} in a project folder, or name the project with --repository.`,
     );
   return checkout;
-}
+};
 
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option, the
@@ -288,18 +306,8 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
   return { ...base, main: main ?? (await originDefault(repository)) ?? DEFAULT_MAIN };
 }
 
-// The home folder by its real name, so the command's own folders below it are reached without a link.
-function realHome(home: string): string {
-  try {
-    return realpathSync.native(home);
-  } catch {
-    return home;
-  }
-}
-
-// Where the observation data of a project stands when the call names no root: below the user's own
-// state, one place for all worktrees of the project.
-async function ownRoot(host: Host, state: string, repository: string): Promise<string> {
+/** One name for all worktrees of a project: its main folder's own name and a key of its place. */
+async function projectName(host: Host, repository: string) {
   let main;
   try {
     main = (await readWorktrees(repository))[0] ?? repository;
@@ -307,10 +315,16 @@ async function ownRoot(host: Host, state: string, repository: string): Promise<s
     if (!(error instanceof GitReadFailure)) throw error;
     throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
   }
-  const name = basename(main).replace(/[^A-Za-z0-9._-]/gu, '-');
+  const name = basename(main);
   const key = sha256(Buffer.from(folderKey(host.platform, main) ?? main));
-  return join(state, 'observation', `${name.slice(0, 40)}-${key.slice(0, 12)}`);
+  const folder = `${name.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 40)}-${key.slice(0, 12)}`;
+  return { name, folder };
 }
+
+// Where the observation data of a project stands when the call names no root: below the user's own
+// state, one place for all worktrees of the project.
+const ownRoot = async (host: Host, state: string, repository: string) =>
+  join(state, 'observation', (await projectName(host, repository)).folder);
 
 // The rest of the request. Every folder comes from its option, else from the host's variable of the
 // declared namespace (`prefix`, for example `TEMRAX_OBS_OBSERVATION_ROOT`), so a call on a host
@@ -322,7 +336,7 @@ async function observeRequest(
   prefix: string,
 ): Promise<ObserveRequest> {
   const { repository } = base;
-  const { state } = placesOf(realHome(host.home));
+  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   // The host's root holds the project the host works for. A project found from the current folder
   // never writes into it.
   const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
@@ -364,23 +378,27 @@ async function observeRequest(
     ...(sessions === undefined ? [] : [resolve(hostPath(host, sessions, '--codex-sessions'))]),
   ];
   const projectFolders = folderList(host, options, '--project-folder', `${prefix}PROJECT_FOLDERS`);
-  const routerResults = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
-  const routerJobRecords = folderList(
+  const namedRuns = folderList(host, options, '--router-results', `${prefix}ROUTER_RESULTS`);
+  const namedJobRecords = folderList(
     host,
     options,
     '--router-job-records',
     `${prefix}ROUTER_JOB_RECORDS`,
   );
   const namedResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
-  // `temrax deliver` and `temrax verify run` keep every result here.
-  const ownResults = join(state, 'verify', 'results');
-  const sharedResults =
-    namedResults.length === 0 && rootState(host.platform, ownResults) !== 'absent';
-  const verifyResults = sharedResults ? [ownResults] : namedResults;
+  // Without a named folder, the one where `temrax` itself keeps every result of that kind.
+  const ownOr = (named: readonly string[], own: string) =>
+    named.length > 0 || rootState(host.platform, own) === 'absent' ? named : [own];
+  const verifyResults = ownOr(namedResults, join(state, 'verify', 'results'));
+  const routerResults = ownOr(namedRuns, keptRuns);
+  // A job record belongs to its result, so the kept ones are read only with the kept results.
+  const readsKept = routerResults.some((path) => below(host.platform, keptRuns, path));
+  const routerJobRecords = readsKept ? ownOr(namedJobRecords, keptRuns) : namedJobRecords;
   const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
-  const recordRepository =
-    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`] ?? null;
+  const namedRecords =
+    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
+  const recordRepository = namedRecords ?? (await githubOrigin(repository));
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -411,10 +429,13 @@ async function observeRequest(
     routerResults,
     routerJobRecords,
     verifyResults,
-    sharedResults,
+    sharedResults: namedResults.length === 0,
+    keptRuns,
+    project: await projectIdentity(host.platform, repository, namedRecords),
     verifyEvidence,
     queueRuns,
     recordRepository,
+    recordsNamed: namedRecords !== undefined,
     expected,
   };
   for (const [path, name] of [
@@ -424,8 +445,8 @@ async function observeRequest(
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
     ...projectFolders.map((path) => [path, '--project-folder']),
-    ...routerResults.map((path) => [path, '--router-results']),
-    ...routerJobRecords.map((path) => [path, '--router-job-records']),
+    ...namedRuns.map((path) => [path, '--router-results']),
+    ...namedJobRecords.map((path) => [path, '--router-job-records']),
     ...namedResults.map((path) => [path, '--verify-results']),
     ...verifyEvidence.map((path) => [path, '--verify-evidence']),
     ...queueRuns.map((path) => [path, '--queue-runs']),
@@ -453,6 +474,9 @@ function requireExternalRoot(root: string) {
     );
 }
 
+/** The main line gives no settings yet: nothing was pushed, or it holds no configuration. */
+export class NotSetUp extends CliRefusal {}
+
 async function settingsSource(
   host: Host,
   options: ParsedOptions,
@@ -461,7 +485,7 @@ async function settingsSource(
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = gitExecutable(host, options);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit) throw unresolvedMain();
+  if (!commit) throw unresolvedMain(NotSetUp);
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -489,12 +513,47 @@ async function observeSettings(
     };
   } catch (error) {
     if (error instanceof VerifyRefusal) throw unresolvedMain();
-    if (error instanceof ConfigRefusal)
-      throw new CliRefusal(
+    if (error instanceof ConfigRefusal) {
+      const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
+      throw new Refusal(
         'config_refused',
         `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
       );
+    }
     throw error;
+  }
+}
+
+/** Whether `path` is `folder` or lies in it, by the path rules of the platform. */
+function below(platform: NodeJS.Platform, folder: string, path: string): boolean {
+  const [outer, inner] = [folder, path].map((name) => folderKey(platform, name));
+  const separator = platform === 'win32' ? '\\' : '/';
+  return !!outer && !!inner && (inner + separator).startsWith(outer + separator);
+}
+
+/**
+ * The entries below a folder of results or job records. In the folder that all projects share only
+ * the jobs of this project are seen, whichever way the call names it: nothing else there is read,
+ * counted or waited for.
+ */
+function* projectFiles(
+  { platform, keptRuns, project }: ObserveRequest,
+  root: string,
+  test: (name: string) => boolean,
+) {
+  for (const found of entriesBelow(root, test)) {
+    const shared = below(platform, keptRuns, found.path);
+    if (!shared || found.path === root || isOwn(dirname(found.path), project))
+      yield { ...found, shared };
+  }
+}
+
+function isOwn(folder: string, project: ProjectIdentity): boolean {
+  try {
+    const { bytes } = readRecordFile(folder, join(folder, PROJECT_FILE), 1024);
+    return namesProject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), project);
+  } catch {
+    return false;
   }
 }
 
@@ -804,7 +863,8 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<
   string,
-  { readonly delivery: string | null; review?: ResultReading['review'] } | 'awaiting'
+  | ({ readonly delivery: string | null } & Partial<Pick<ResultReading, 'review' | 'qa'>>)
+  | 'awaiting'
 >;
 
 // A candidate awaiting its delivery is counted and retried later. A work job can
@@ -823,14 +883,16 @@ async function readResults(
     record: { bytes: Uint8Array };
     digest: string;
     path: string;
+    shared: boolean;
   })[] = [];
+  const verify = kind.adapter === verifyResultSource.adapter;
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
     if (rootState(request.platform, root) !== 'folder') {
       counts.refused += 1;
       continue;
     }
-    for (const found of entriesBelow(root, (name) => name === kind.file)) {
+    for (const found of projectFiles(request, root, (name) => name === kind.file)) {
       if (found.kind === 'refused') {
         counts.refused += 1;
         continue;
@@ -845,21 +907,24 @@ async function readResults(
       }
       const digest = sha256(record.bytes);
       const reading = kind.inspect(candidateRecord(record), digest);
-      records.push({ record, digest, ...reading, path: found.path });
+      const shared = verify ? request.sharedResults : found.shared;
+      records.push({ record, digest, ...reading, path: found.path, shared });
     }
   }
-  const verify = kind.adapter === verifyResultSource.adapter;
-  if (verify && request.sharedResults) {
-    // A result of another project is neither read nor waited for: this repository knows its
-    // candidate neither as a commit nor from a decision.
+  if (records.some(({ shared }) => shared)) {
+    // Of a shared folder only what this repository knows is taken: a candidate as a commit or from
+    // a decision, a QA plan from its stored record.
     const known = await knownCommits(
       request.repository,
       records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
     );
     records = records.filter(
-      ({ candidate }) =>
-        candidate !== null &&
-        [known, commits.decided, commits.landed].some((held) => held.has(candidate)),
+      ({ shared, candidate, digest, qa }) =>
+        !shared ||
+        (qa === undefined
+          ? candidate !== null &&
+            [known, commits.decided, commits.landed].some((held) => held.has(candidate))
+          : witnesses.plans.has(digest)),
     );
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
@@ -876,11 +941,11 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, path } of records) {
+  for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     const resolved =
       candidate === null
-        ? null
+        ? (witnesses.plans.get(digest)?.delivery ?? null)
         : (bound.get(candidate) ??
           commits.landed.get(candidate) ??
           (verify
@@ -890,13 +955,13 @@ async function readResults(
               : witnesses.routerDelivery(candidate)));
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
-    if (candidate !== null && resolved === null) {
+    if ((candidate !== null || qa !== undefined) && resolved === null) {
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
       if (!work) continue;
     } else {
-      places.set(digest, { delivery, review });
+      places.set(digest, { delivery, review, qa });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
@@ -922,6 +987,7 @@ interface JobRecordFile {
   // The record as its schema reads it, or null for a record of another version or form.
   readonly job: RouterJobRecord | null;
   readonly timing: ReviewTiming | null;
+  readonly shared: boolean;
 }
 
 // Router job records below the given roots, by exact file name; a link or a file the record reader
@@ -936,7 +1002,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
       counts.refused += 1;
       continue;
     }
-    for (const found of entriesBelow(root, (name) => JOB_RECORD_FILES.has(name))) {
+    for (const found of projectFiles(request, root, (name) => JOB_RECORD_FILES.has(name))) {
       if (found.kind === 'refused') {
         counts.refused += 1;
         continue;
@@ -949,7 +1015,6 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
         counts.refused += 1;
         continue;
       }
-      counts.read += 1;
       let timing: ReviewTiming | null = null;
       let job: RouterJobRecord | null;
       try {
@@ -967,7 +1032,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
           throw error;
         job = null;
       }
-      files.push({ record, job, timing, path: found.path });
+      files.push({ record, job, timing, path: found.path, shared: found.shared });
     }
   }
   return files;
@@ -996,7 +1061,10 @@ function readJobRecords(
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): number {
   let awaiting = 0;
-  for (const { record, job, timing, path } of files) {
+  for (const { record, job, timing, path, shared } of files) {
+    // As for the results: nothing of another project is read or waited for.
+    if (shared && !places.has(job?.result ?? '')) continue;
+    tally(collected, routerJobRecordSource.adapter).read += 1;
     let context = {};
     if (job !== null && job.result !== null) {
       const place = places.get(job.result);
@@ -1022,6 +1090,13 @@ function readJobRecords(
           else if (timing)
             collected.lines.push(...reviewTimes(input, job.result, timing, result.attempts));
           else collected.lines.push(timingGap(input, 'review-timing', job.result, 'missing_time'));
+        }
+        if (place.qa !== undefined) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (place.qa !== job.job)
+            collected.lines.push(timingGap(input, 'qa-timing', job.result, 'invalid_record'));
+          else if (timing) collected.lines.push(...qaTimes(input, job.result, timing));
+          else collected.lines.push(timingGap(input, 'qa-timing', job.result, 'missing_time'));
         }
       }
     }
@@ -1140,26 +1215,18 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
   return EXIT.passed;
 }
 
-/**
- * `temrax observe`: reads this host's telemetry of the repository (Claude Code transcripts and
- * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
- * appends everything to the journal of one stream through the inbox and the collector, and writes
- * the report of that stream below the observation namespace. It needs no router, no network and no
- * procedure package, and it writes nothing outside the namespace. Standard output holds one JSON line
- * for programs; the sentence for the person at the terminal goes to standard error.
- */
-export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
-  if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
-  if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
-  const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const base = await observeBase(host, options, currentCheckout);
+/** The project a call is about: its settings, its places, and its deliveries as Git holds them. */
+async function readProject(
+  host: Host,
+  options: ParsedOptions,
+  base: Awaited<ReturnType<typeof observeBase>>,
+) {
   const ci = ciChoice(options);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,
     base,
   );
-
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -1170,7 +1237,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     observationNamespace(settings).variablePrefix,
   );
   const observedAt = new Date().toISOString();
-  const telemetry = { stream: request.stream, observedAt };
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
@@ -1189,6 +1255,188 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       );
     throw error;
   }
+  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
+    delivery,
+    merges: merges.merges.filter((merge) => merge.delivery === delivery),
+  }));
+  return {
+    ci,
+    config,
+    settings,
+    assignmentRoles,
+    allowRequestedLine,
+    predicate,
+    request,
+    observedAt,
+    decisions,
+    merges,
+    worktrees,
+    deliveries,
+    team: operationSettings(config).mode === 'team',
+  };
+}
+type Project = Awaited<ReturnType<typeof readProject>>;
+
+/** One project's journal as the analysis reads it. */
+export interface JournalView {
+  readonly report: ObservationReport;
+  readonly analysis: Analysis;
+  /** What each usage event counts for, by event id. */
+  readonly measurements: ReadonlyMap<string, UsageMeasurement>;
+  readonly lines: readonly string[];
+  readonly deliveries: Project['deliveries'];
+  /** The stored gate decisions of this computer. */
+  readonly decisions: Project['decisions'];
+  /** The stored records of reviews and QA plans. `null`: this call read none. */
+  readonly runs: StoredRuns | null;
+  readonly config: Project['config'];
+  /** How many pull requests the gate let through that the main line read here does not hold. */
+  readonly unfetched: number;
+}
+
+function unfetchedOf({ decisions, merges, request }: Project): number {
+  // With a pattern of its own a project has landings that no delivery names.
+  if (request.deliveryPattern !== null) return 0;
+  const landed = new Set(merges.merges.map((merge) => merge.pullRequest));
+  const passed = decisions.filter((item) => item.merge !== null && !landed.has(item.pullRequest));
+  return new Set(passed.map((item) => item.pullRequest)).size;
+}
+
+async function readStored(
+  destination: ReturnType<typeof openDestination>,
+  stream: ObservationStream,
+  account: string | undefined,
+) {
+  const privateRead = account
+    ? await readJournal(destination, { account }).catch(() => null)
+    : null;
+  const lines = account
+    ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
+    : await journalLinesOf(destination);
+  return { privateRead, selected: selectStream(lines, stream) };
+}
+
+function viewOf(
+  project: Project,
+  selected: ReturnType<typeof selectStream>,
+  history: AnalysisInput['history'],
+  run: RunFacts | null,
+  runs: StoredRuns | null,
+): JournalView {
+  const { request, deliveries, predicate, observedAt } = project;
+  const measurements = new Map<string, UsageMeasurement>();
+  const lines = endAtLanding(selected.lines, deliveries);
+  const analysis = analyze(
+    {
+      singleUser: !project.team,
+      history,
+      journalLines: lines,
+      attribution: attributeUsage(lines),
+      deliveries,
+      predicate,
+      catalog: bundledCatalog,
+      expectedSources: request.expected,
+    },
+    measurements,
+  );
+  const report = buildReport({
+    analysis,
+    journalLines: lines,
+    stream: request.stream,
+    otherStreamEntries: selected.otherStream,
+    observedAt,
+    run,
+  });
+  const { decisions, config } = project;
+  const unfetched = unfetchedOf(project);
+  return {
+    report,
+    analysis,
+    measurements,
+    lines,
+    deliveries,
+    decisions,
+    runs,
+    config,
+    unfetched,
+  };
+}
+
+/** What a collection answers: its line for programs, its last sentence, and the journal it left. */
+export interface ObserveRun {
+  readonly exit: ExitCode;
+  readonly status: CollectStatus;
+  readonly line: Readonly<Record<string, unknown>>;
+  readonly sentence: string | null;
+  readonly view: JournalView | null;
+}
+
+/**
+ * `temrax observe`: reads this host's telemetry of the repository (Claude Code transcripts and
+ * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
+ * appends everything to the journal of one stream through the inbox and the collector, and writes
+ * the report of that stream below the observation namespace. It needs no router, no network and no
+ * procedure package, and it writes nothing outside the namespace. Standard output holds one JSON line
+ * for programs; the sentence for the person at the terminal goes to standard error.
+ */
+export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
+  if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
+  const options = parseOptions(argv, OBSERVE_OPTIONS);
+  const base = await observeBase(host, options, currentCheckout('observe'));
+  const { exit, line, sentence } = await collectProject(
+    host,
+    options,
+    await readProject(host, options, base),
+  );
+  host.write(JSON.stringify(line));
+  if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
+  return exit;
+}
+
+/**
+ * The project of a `temrax ui` call. `collect` does what `temrax observe` does, `stored` reads the
+ * journal as it is and writes nothing.
+ */
+export async function observedProject(host: Host, options: ParsedOptions) {
+  const base = await observeBase(host, options, currentCheckout('ui'));
+  const name = await projectName(host, base.repository);
+  return {
+    ...name,
+    repository: base.repository,
+    /** Refuses what `temrax observe` refuses. */
+    async open() {
+      const project = await readProject(host, options, base);
+      const { request, settings } = project;
+      return {
+        collect: () => collectProject(host, options, project),
+        async stored(): Promise<JournalView | null> {
+          const account = project.team
+            ? await observerAccount(host, options, request.repository)
+            : undefined;
+          if (account === null) return null;
+          const layout = {
+            ...streamLayout(request.root, { ...settings, privateAccount: account }, request.stream),
+            repository: request.repository,
+          };
+          const destination = openDestination(layout, settings.destination);
+          const { selected } = await readStored(destination, request.stream, account);
+          return viewOf(project, selected, [], null, null);
+        },
+        state: () => readCollectionState(request.root, settings, request.stream),
+      };
+    },
+  };
+}
+
+async function collectProject(
+  host: Host,
+  options: ParsedOptions,
+  project: Project,
+): Promise<ObserveRun> {
+  const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
+  const { request, observedAt, decisions, merges, worktrees, deliveries, team } = project;
+  const telemetry = { stream: request.stream, observedAt };
   // A head binds to its delivery through the gate decision record written at submit.
   let decided: ReadonlyMap<string, string>;
   try {
@@ -1222,7 +1470,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     request.github === null
       ? null
       : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
-  const team = operationSettings(config).mode === 'team';
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1244,24 +1491,18 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     ...streamLayout(request.root, local, request.stream),
     repository: request.repository,
   };
-  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
-    delivery,
-    merges: merges.merges.filter((merge) => merge.delivery === delivery),
-  }));
   const scope = { ...telemetry, deliveries, predicate };
   if (account === null) {
     const result = await writeTeamReport(layout, scope, null, accounts!, [], true);
-    host.write(
-      JSON.stringify({
-        command: 'observe',
-        exit: EXIT.domainBlocked,
-        stream: request.stream,
-        collect: 'failed',
-        gaps: 1,
-        ...result,
-      }),
-    );
-    return EXIT.domainBlocked;
+    const line = {
+      command: 'observe',
+      exit: EXIT.domainBlocked,
+      stream: request.stream,
+      collect: 'failed',
+      gaps: 1,
+      ...result,
+    };
+    return { exit: EXIT.domainBlocked, status: 'failed', line, sentence: null, view: null };
   }
   if ('evidence' in config && config.evidence.git.contractRef) {
     const activities = await collectActivities(
@@ -1366,7 +1607,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       repository: request.repository,
       main: request.main,
       merges: merges.merges,
-      decided,
+      // Where the queue decided, its record of the landing names the head that a session worked on.
+      decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
       filePlaces: collected.filePlaces,
@@ -1381,29 +1623,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     stream: request.stream,
     destination,
   });
-  const privateRead = account
-    ? await readJournal(destination, { account }).catch(() => null)
-    : null;
-  const selected = selectStream(
-    account
-      ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
-      : await journalLinesOf(destination),
-    request.stream,
-  );
-  const measurements = account ? new Map<string, UsageMeasurement>() : undefined;
-  const analysis = analyze(
-    {
-      singleUser: !team,
-      history,
-      journalLines: selected.lines,
-      attribution: attributeUsage(selected.lines),
-      deliveries,
-      predicate,
-      catalog: bundledCatalog,
-      expectedSources: request.expected,
-    },
-    measurements,
-  );
+  const { privateRead, selected } = await readStored(destination, request.stream, account);
   const run: RunFacts = {
     collect: collection.status,
     sources: [...collected.tallies]
@@ -1424,14 +1644,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const current = buildReport({
-    analysis,
-    journalLines: selected.lines,
-    stream: request.stream,
-    otherStreamEntries: selected.otherStream,
-    observedAt,
-    run,
-  });
+  const view = viewOf(project, selected, history, run, witnesses.runs);
+  const { report: current, analysis, measurements } = view;
   const report =
     request.reportVersion === '2'
       ? reportVersion2(current)
@@ -1441,7 +1655,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const levels = outcomeLevels(analysis);
   const written = writeReport(request.root, local, report, levels);
   let companion;
-  if (account && measurements && accounts) {
+  if (account && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);
     const sharedRefusals = emitted.refused - privateRefusals;
     if (sharedRefusals)
@@ -1473,9 +1687,11 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
         pending === null ||
         collection.status !== 'collected'
       );
+    // The shared facts hold no gate decision. The queue's own ones stand in the private journal.
+    const { events } = analysisEvents(selected.lines);
     companion = await writeTeamReport(
       layout,
-      scope,
+      { ...scope, deliveries: withQueueDecisions(deliveries, events) },
       account,
       accounts,
       incomplete ? [] : facts.map((event) => JSON.stringify(event)),
@@ -1492,33 +1708,31 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
   };
   const exit = collection.status === 'collected' ? EXIT.passed : EXIT.domainBlocked;
-  host.write(
-    JSON.stringify({
-      command: 'observe',
-      exit,
-      stream: request.stream,
-      collect: collection.status,
-      emitted,
-      appended: collection.appended,
-      journalLines: selected.lines.length,
-      deliveries: report.deliveries.length,
-      gaps: report.gaps.length,
-      report: written.markdown,
-      reportJson: written.json,
-      ...companion,
-      // The report's run facts name router results only; the job records and verify results left
-      // for a later run are named here.
-      routerJobRecordsAwaiting: jobRecordsAwaiting,
-      verifyResultsAwaitingBinding: verifyAwaiting,
-      ...(request.recordRepository === null ? {} : { recordsAwaitingBinding: witnesses.awaiting }),
-      staleness,
-      stalenessLine: stalenessLineOf(staleness),
-      // The caller selects a delivery and the project controls the switch (REQ-OBS-019).
-      ...(!allowRequestedLine || request.measurementLine === null
-        ? {}
-        : { measurementLine: measurementLine(report, request.measurementLine) }),
-    }),
-  );
-  host.output('stderr', Buffer.from(`${outcomeLine(current, levels)}\n`));
-  return exit;
+  const line = {
+    command: 'observe',
+    exit,
+    stream: request.stream,
+    collect: collection.status,
+    emitted,
+    appended: collection.appended,
+    journalLines: selected.lines.length,
+    deliveries: report.deliveries.length,
+    gaps: report.gaps.length,
+    report: written.markdown,
+    reportJson: written.json,
+    ...companion,
+    // The report's run facts name router results only; the job records and verify results left
+    // for a later run are named here.
+    routerJobRecordsAwaiting: jobRecordsAwaiting,
+    verifyResultsAwaitingBinding: verifyAwaiting,
+    ...(request.recordRepository === null ? {} : { recordsAwaitingBinding: witnesses.awaiting }),
+    staleness,
+    stalenessLine: stalenessLineOf(staleness),
+    // The caller selects a delivery and the project controls the switch (REQ-OBS-019).
+    ...(!allowRequestedLine || request.measurementLine === null
+      ? {}
+      : { measurementLine: measurementLine(report, request.measurementLine) }),
+  };
+  const sentence = outcomeLine(current, levels);
+  return { exit, status: collection.status, line, sentence, view };
 }

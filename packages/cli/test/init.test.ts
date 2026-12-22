@@ -5,6 +5,7 @@ import fs, {
   linkSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -133,7 +134,6 @@ test('setup accepts the same instructions before and after Markdown formatting',
 test('init refuses foreign settings or a changed block before writing anything', async (t) => {
   for (const [name, text] of [
     ['temrax.config.json', '{"schemaVersion":5}'],
-    ['.claude/settings.json', '{"permissions":{"allow":[]}}'],
     ['AGENTS.md', '<!-- temrax:start -->\nProject rule\n<!-- temrax:end -->'],
     ['AGENTS.md', '<!-- temrax:end -->'],
     ['.claude/skills/temrax-spec/SKILL.md', 'Own command'],
@@ -156,6 +156,101 @@ test('init refuses foreign settings or a changed block before writing anything',
     rmSync(p.path(name));
     assert.equal(await p.init(), EXIT.passed);
     assert.deepEqual(p.answer().changed, files);
+  }
+});
+
+test('setup adds its restrictions to existing Claude settings and keeps every other byte', async (t) => {
+  const fresh = project(t);
+  assert.equal(await fresh.init(), EXIT.passed);
+  const { deny } = JSON.parse(fresh.read('.claude/settings.json')).permissions;
+  const listed = (entries: string[], indent: string, end = '\n') =>
+    entries.map((entry) => indent + JSON.stringify(entry)).join(',' + end);
+  const [first, ...others] = deny as string[];
+  const rows: [string, string, string][] = [
+    [
+      'a list with one of the entries, tabs and Windows line ends',
+      `{\r\n\t"model": "opus",\r\n\t"permissions": {\r\n\t\t"deny": [\r\n\t\t\t"Bash(rm:*)",\r\n\t\t\t"${first}"\r\n\t\t],\r\n\t\t"allow": ["Bash(ls:*)"]\r\n\t}\r\n}`,
+      `{\r\n\t"model": "opus",\r\n\t"permissions": {\r\n\t\t"deny": [\r\n\t\t\t"Bash(rm:*)",\r\n\t\t\t"${first}",\r\n${listed(others, '\t\t\t', '\r\n')}\r\n\t\t],\r\n\t\t"allow": ["Bash(ls:*)"]\r\n\t}\r\n}`,
+    ],
+    [
+      'no permissions',
+      '{\n    "hooks": { "Stop": [] }\n}\n',
+      `{\n    "hooks": { "Stop": [] },\n    "permissions": {\n        "deny": [\n${listed(deny, '            ')}\n        ]\n    }\n}\n`,
+    ],
+    [
+      'an empty list',
+      '{\n  "permissions": {\n    "deny": []\n  }\n}\n',
+      `{\n  "permissions": {\n    "deny": [\n${listed(deny, '      ')}\n    ]\n  }\n}\n`,
+    ],
+    [
+      'one line',
+      '{"permissions":{"allow":["a } ] \\" b"]}}',
+      `{"permissions":{"allow":["a } ] \\" b"], "deny": ${JSON.stringify(deny)}}}`,
+    ],
+    ['an empty object', '{}', `{"permissions": ${JSON.stringify({ deny })}}`],
+  ];
+  for (const [what, before, after] of rows) {
+    const p = project(t);
+    mkdirSync(p.path('.claude'));
+    writeFileSync(p.path('.claude/settings.json'), before);
+    assert.equal(await p.init(), EXIT.passed, what);
+    assert.equal(p.read('.claude/settings.json'), after, what);
+    assert.deepEqual(p.answer().changed, files);
+    assert.deepEqual(p.answer().extended, ['.claude/settings.json']);
+    assert.equal(p.answer().addByHand, undefined);
+    assert.deepEqual(readdirSync(p.path('.claude')).sort(), ['settings.json', 'skills']);
+    assert.equal(await p.init(), EXIT.passed);
+    assert.deepEqual(p.answer().changed, []);
+    assert.equal(p.answer().extended, undefined);
+    assert.equal(p.read('.claude/settings.json'), after);
+  }
+});
+
+test('setup leaves Claude settings of another form alone and names the entries to add', async (t) => {
+  for (const text of [
+    '[]',
+    '{"permissions":[]}',
+    '{"permissions":null}',
+    '{"permissions":{"deny":"Read(./.env)"}}',
+    '{"permissions":{"deny":[1]}}',
+    '// Ours\n{}',
+    '',
+  ]) {
+    const p = project(t);
+    mkdirSync(p.path('.claude'));
+    writeFileSync(p.path('.claude/settings.json'), text);
+    assert.equal(await p.init(), EXIT.passed, text);
+    assert.equal(p.read('.claude/settings.json'), text);
+    const { changed, addByHand } = p.answer();
+    assert.deepEqual(
+      changed,
+      files.filter((name) => name !== '.claude/settings.json'),
+    );
+    assert.equal(addByHand.file, '.claude/settings.json');
+    assert.ok(addByHand.permissions.deny.includes('Read(**/.env*)'));
+  }
+});
+
+test('one instruction file for all clients under two names gets one section and no import', async (t) => {
+  for (const [name, link] of [
+    ['AGENTS.md', 'CLAUDE.md'],
+    ['CLAUDE.md', 'AGENTS.md'],
+  ] as const) {
+    const p = project(t);
+    writeFileSync(p.path(name), '# Project\n');
+    // Git on Windows writes a link as a file that holds the name.
+    if (process.platform === 'win32') writeFileSync(p.path(link), name);
+    else symlinkSync(name, p.path(link));
+    assert.equal(await p.init(), EXIT.passed);
+    assert.deepEqual(
+      p.answer().changed,
+      files.filter((file) => file !== link),
+    );
+    assert.match(p.read(name), /^# Project\n\n<!-- temrax:start -->[\s\S]+<!-- temrax:end -->\n$/u);
+    assert.doesNotMatch(p.read(name), /^@AGENTS\.md$/mu);
+    if (process.platform === 'win32') assert.equal(p.read(link), name);
+    assert.equal(await p.init(), EXIT.passed);
+    assert.deepEqual(p.answer().changed, []);
   }
 });
 

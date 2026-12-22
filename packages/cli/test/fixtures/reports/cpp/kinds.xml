@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="14"
+	failures="3"
+	disabled="2"
+	skipped="4"
+	hostname="example"
+	time="1"
+	timestamp="2026-12-22T12:42:50"
+	>
+	<testcase name="Invoice.Multiplies" classname="Invoice.Multiplies" time="0.00134853" status="run">
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.Multiplies
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.Multiplies
+[       OK ] Invoice.Multiplies (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Invoice.IsZeroWithoutItems" classname="Invoice.IsZeroWithoutItems" time="0.00129422" status="run">
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.IsZeroWithoutItems
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.IsZeroWithoutItems
+[       OK ] Invoice.IsZeroWithoutItems (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Invoice.Rounds" classname="Invoice.Rounds" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="Invoice.NeedsPrinter" classname="Invoice.NeedsPrinter" time="0.00116086" status="notrun">
+		<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.NeedsPrinter
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.NeedsPrinter
+/work/billing/invoice_test.cpp:6: Skipped
+no printer
+
+[  SKIPPED ] Invoice.NeedsPrinter (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  SKIPPED ] 1 test, listed below:
+[  SKIPPED ] Invoice.NeedsPrinter
+</system-out>
+	</testcase>
+	<testcase name="tax.vat" classname="tax.vat" time="0.000819472" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="crash" classname="crash" time="0.00195069" status="fail">
+		<failure message="SEGFAULT"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="slow" classname="slow" time="1.00112" status="fail">
+		<failure message="Timeout"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="skipcode" classname="skipcode" time="0.00076226" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="willfail" classname="willfail" time="0.00107932" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="off" classname="off" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="control" classname="control" time="0.000602721" status="run">
+		<properties/>
+		<system-out>[NON-XML-CHAR-0x1B][31mred[NON-XML-CHAR-0x1B][0m [NON-XML-CHAR-0x1] ]]&gt; &lt;b&gt; &amp; [NON-UTF-8-BYTE-0xFF]
+</system-out>
+	</testcase>
+	<testcase name="missing" classname="missing" time="0" status="notrun">
+		<skipped message="Unable to find executable"/>
+		<properties/>
+		<system-out>Unable to find executable: /no/such/program</system-out>
+	</testcase>
+	<testcase name="setup" classname="setup" time="0.000627257" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="needsdb" classname="needsdb" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties/>
+		<system-out>Failed test dependencies: setup</system-out>
+	</testcase>
+</testsuite>
