@@ -594,7 +594,8 @@ async function causeView(
   });
   const { reason, candidate } = verification.result;
   const cure =
-    reason === 'dirty_tree'
+    // A command that leaves files behind makes its own plan stale.
+    reason === 'dirty_tree' || reason === 'stale_plan'
       ? await untrackedCure(planned.candidate, candidate)
       : runCure(
           reason,

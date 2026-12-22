@@ -47,16 +47,35 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     { name: 'tests', exit: 0, failed: [], flaky: [], problems: [], stillRunning: [] },
   ]);
 
-  const rows: [ToolPlan, string, object][] = [
-    [{ write: { 'target/a.xml': FAILED } }, 'red_evidence', { failed: ['keeps'], exit: 0 }],
-    [{ write: { 'target/a.xml': PASSED }, exit: 1 }, 'red_evidence', { failed: [], exit: 1 }],
-    [{}, 'no_results', { problems: ['No report at "target/*.xml".'], exit: 0 }],
+  const { redTestOfCommand, redCommand, noReport, untracked } = cures;
+  const rows: [ToolPlan, string, object, string][] = [
+    [
+      { write: { 'target/a.xml': FAILED } },
+      'red_evidence',
+      { failed: ['keeps'], exit: 0 },
+      redTestOfCommand,
+    ],
+    [
+      { write: { 'target/a.xml': PASSED }, exit: 1 },
+      'red_evidence',
+      { failed: [], exit: 1 },
+      redCommand,
+    ],
+    [{}, 'no_results', { problems: ['No report at "target/*.xml".'], exit: 0 }, noReport],
+    // A file that is neither committed nor ignored: the next run would refuse the checkout for it.
+    [
+      { write: { 'target/a.xml': PASSED, 'generated.txt': 'by the build' } },
+      'stale_plan',
+      { failed: [], problems: [], exit: 0 },
+      untracked(['generated.txt']),
+    ],
   ];
   await Promise.all(
-    rows.map(async ([tool, reason, answer]) => {
+    rows.map(async ([tool, reason, answer, hint]) => {
       const { exit, line } = await commandWorld(t, plan(tool), own).verify();
       assert.equal(exit, EXIT.domainBlocked);
       assert.equal(line.reason, reason);
+      assert.equal(line.hint, hint);
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
     }),

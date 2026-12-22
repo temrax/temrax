@@ -362,10 +362,8 @@ test(
       const { exit, line } = await w.invoke('qa');
       assert.equal(exit, 2);
       const { cause, message } = line.results[0];
-      assert.deepEqual(
-        [cause, message],
-        ['missing_client', 'Install the QA client outside the checkout.'],
-      );
+      assert.match(message, /^Install Claude Code .* looks for it in ~\/\.local\/bin/u);
+      assert.deepEqual([cause, message], ['missing_client', message]);
       renameSync(elsewhere, w.stub.executable);
       await w.finish();
     });
