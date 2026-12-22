@@ -35,6 +35,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'known-commits',
   'origin',
   'checked-out',
+  'common-folder',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -85,15 +86,44 @@ function checked(condition: boolean): void {
   if (!condition) throw new TypeError('Git read argument not allowed');
 }
 
-const GITHUB_ORIGIN =
-  /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u;
+const GITHUB = 'github.com';
+/** A read of the project's own settings is quick, and a paid job never waits long for it. */
+const SETTINGS_MS = 10_000;
 
-/** `owner/name` when the project's origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string): Promise<string | null> {
-  const origin = await run(repository, 'origin', ['config', '--get', 'remote.origin.url']).catch(
-    () => '',
-  );
-  return GITHUB_ORIGIN.exec(origin.trim())?.[1] ?? null;
+/**
+ * The path of an address whose host is exactly GitHub. The parser decides what the host is, and an
+ * address that it reads as another text than the one written (a backslash, a tab, a `..` or an
+ * encoded part) is none: Git could reach another host with it.
+ */
+function githubPath(address: string): string | null {
+  const short = /^git@github\.com:([^/].*)$/iu.exec(address);
+  if (short) return short[1]!;
+  if (!URL.canParse(address)) return null;
+  const { protocol, host, username, password, pathname } = new URL(address);
+  const git = protocol === 'ssh:' && username === 'git' && password === '';
+  if (host.toLowerCase() !== GITHUB || !(protocol === 'https:' || git)) return null;
+  if (!address.endsWith(pathname)) return null;
+  const authority = address.slice(protocol.length + 2, -pathname.length).split('@');
+  return authority.length < 3 && authority.at(-1)?.toLowerCase() === GITHUB
+    ? pathname.slice(1)
+    : null;
+}
+
+/** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
+export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+  const args = ['config', '--null', '--get-all', 'remote.origin.url'];
+  const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
+  const [address, ...others] = answer.split('\0');
+  const path = address && others.join('') === '' ? githubPath(address) : null;
+  const name =
+    path && /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u.exec(path)?.[1];
+  return name && !/\/\.{1,2}$/u.test(name) ? name : null;
+}
+
+/** The Git folder that all worktrees of the project share. */
+export async function commonGitFolder(repository: string, git = 'git'): Promise<string> {
+  const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
 }
 
 /** The commit a checkout stands on. The caller names Git, so no file of the checkout is run. */
