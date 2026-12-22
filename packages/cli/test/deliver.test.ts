@@ -406,6 +406,9 @@ test('a decided delivery starts one collection in the background and does not de
     NODE_OPTIONS: `--require=${join(world.work, 'collector.cjs')}`,
     LD_PRELOAD: join(world.work, 'collector.so'),
     GIT_SSH_COMMAND: join(world.work, 'ssh'),
+    // A configuration of the project would do the same.
+    GH_CONFIG_DIR: join(world.work, '.config', 'gh'),
+    XDG_CONFIG_HOME: join(world.work, '.config'),
   };
   // These lead to the user's sign-in and to the network.
   const connection = {

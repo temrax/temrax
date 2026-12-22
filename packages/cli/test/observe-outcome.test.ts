@@ -18,11 +18,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
+import { ROUTED_WORKER } from '@temrax/telemetry';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
@@ -30,6 +31,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
+import { fetchMain } from '../src/fetch-main.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import {
@@ -962,11 +964,11 @@ test('a mark counts for its own project only, not for a fork with the same commi
     git(folder, null, 'remote', 'set-url', 'origin', origin(owner));
     return folder;
   };
-  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
-  const mark = (folder: string, at: string) =>
-    markCaller({ ...world.host, environment, now: () => new Date(at) }, [
-      ...['verify', 'run', '--repository', folder],
-    ]);
+  const mark = (folder: string, at: string, session = SESSION_CANARY) => {
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session };
+    const command = ['verify', 'run', '--repository', folder];
+    return markCaller({ ...world.host, environment, now: () => new Date(at) }, command);
+  };
   const observe = async () => {
     const { line } = await typed(t, world, repository);
     const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
@@ -978,11 +980,43 @@ test('a mark counts for its own project only, not for a fork with the same commi
     return [source?.read, report.deliveries[0]!.costByPart.worker!.valued];
   };
   sessionElsewhere(world, { '02:50': 100_000, '02:54': 100_000 });
-  await mark(clone('fork', 'another-org'), '2030-01-02T02:52:00Z');
+  const fork = clone('fork', 'another-org');
+  await mark(fork, '2030-01-02T02:52:00Z');
   assert.deepEqual(await observe(), [0, 0]);
+  // Another one began in the change's own folder and counts for it, until its only mark says that
+  // it worked for the fork.
+  const visitor = '1f2e3d4c-0000-4000-8000-00000000000f';
+  sessionElsewhere(world, { '02:59': 100_000 }, visitor, realpathSync.native(worktree));
+  assert.deepEqual(await observe(), [1, 1]);
+  await mark(fork, '2030-01-02T02:59:30Z', visitor);
+  assert.deepEqual(await observe(), [1, 0]);
   // Another clone of the same repository is the same project. The work before the fork's mark stays out.
   await mark(clone('second', 'Toy-Org'), '2030-01-02T02:56:00Z');
-  assert.deepEqual(await observe(), [1, 1]);
+  assert.deepEqual(await observe(), [2, 1]);
+});
+
+test('a fetch that gets no answer ends with every program it started', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const connections: Promise<unknown>[] = [];
+  let connected = () => {};
+  const first = new Promise<void>((done) => (connected = done));
+  const server = createNetServer((socket) => {
+    socket.resume().on('error', () => {});
+    connections.push(new Promise((closed) => socket.on('close', closed)));
+    connected();
+  });
+  t.after(() => server.close());
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs);
+  await first;
+  t.mock.timers.tick(35_000);
+  await fetched;
+  // Git's helper held the connection.
+  await Promise.all(connections);
 });
 
 test('a Codex session that began elsewhere counts for the change of its mark', async (t) => {
@@ -1025,9 +1059,16 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
     (digit) => `0a1b2c3d-0000-4000-8000-00000000000${digit}`,
   );
   const now = () => new Date('2030-01-02T02:00:20Z');
-  for (const conversation of [author, worker]) {
-    const environment = { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: conversation };
+  const marks = () => readdirSync(placesOf(world.home).sessionMarks).length;
+  for (const [conversation, routed] of [
+    [author, {}],
+    [worker, { [ROUTED_WORKER]: '1' }],
+  ] as const) {
+    const named = { ANTIGRAVITY_CONVERSATION_ID: conversation, ...routed };
+    const environment = { ...world.host.environment, ...named };
     await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+    // The routed worker leaves none.
+    assert.equal(marks(), 1);
   }
   const answer = {
     ...{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' },
@@ -1046,7 +1087,8 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
       ),
       JSON.stringify(answer) + '\n',
     );
-  // The worker's own result counts its conversation: 5,000 tokens in and 750 out.
+  // The worker's own result counts its conversation, also when the call names its folder: 5,000
+  // tokens in and 750 out.
   const work = JSON.parse(
     readFileSync(new URL('../../schema/test/fixtures/v2/work.json', import.meta.url), 'utf8'),
   );
@@ -1062,7 +1104,9 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
   put(join(job, 'result.json'), JSON.stringify(work));
   put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
 
-  const { line } = await typed(t, world, repository);
+  const named = join(world.home, '.gemini', 'antigravity-cli', 'brain', worker!);
+  const option = ['--antigravity-conversation', named];
+  const { line } = await typed(t, world, repository, {}, option);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
   const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));

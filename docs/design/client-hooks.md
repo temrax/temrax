@@ -66,23 +66,24 @@ counts as the author's (`author`), so `implementer` is always the session's own 
 **The project.** A repository and its fork can hold the same commit on one computer. So the mark of a
 command has `schemaVersion` 2 with three more members: `project`, the digests that `project.json` keeps
 beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. Each of them can be
-null. A mark of another project counts nothing here and only ends what the session did before it. A mark
-without a project, such as the one of a commit, counts where its commit or its worktree is known.
+null. A mark of another project counts nothing here and only ends what the session did before it, also for a
+session that began here and left no other mark. A mark without a project, such as the one of a commit, counts where its commit or its worktree is known.
 
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
 the next mark. This is an estimate, because such a session often works on several changes at once.
 
-**A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
-so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
+**A worker that `temrax route` starts** leaves no such mark, because the result of its job counts the session
+already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does not hold the configured
+role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
 
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
-program of the project: it inherits a closed list of variables, the search path loses every folder inside a
-checkout, and the Git and the GitHub CLI of the delivery serve it. Its fetch starts no hook and no configured
-credential helper, and moves only `refs/remotes/origin/<main>`. The GitHub CLI answers with the sign-in it
-holds. The fetch gets 35 seconds and all questions to GitHub together 15. Then every program they started is
-ended and the collection goes on with what is there.
+program of the project: it inherits a closed list of variables and none whose value leads into the project,
+the search path loses every folder inside a checkout, and the Git and the GitHub CLI of the delivery serve it.
+Its fetch starts no hook and no configured credential helper, and moves only `refs/remotes/origin/<main>`. The
+GitHub CLI answers with the sign-in it holds. The fetch gets 35 seconds and is ended with every program it
+started, all questions to GitHub together get 15. The collection then goes on with what is there.
 
 These windows replace every other placement of the session from the first mark on. The journal says from when
 (a work window without a delivery), so no later reading takes the session for the architect of another

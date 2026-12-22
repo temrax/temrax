@@ -1721,7 +1721,8 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
-      marks: marks.filter(({ session }) => marked.has(session)),
+      // All of them: a session that began here and marks only another project worked for that one.
+      marks,
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)

@@ -120,6 +120,20 @@ test('a slow process history leaves gaps while collection and the platform repor
   }
 });
 
+test('a background collection stops asking GitHub when its time is over', async (t) => {
+  const { observe, calls } = project(t);
+  let elapsed = 0;
+  // Each look at the clock is four seconds later.
+  t.mock.method(performance, 'now', () => (elapsed += 4000));
+  const byHand = await observe();
+  assert.equal(calls.length, 7);
+  assert.deepEqual(byHand.gaps, []);
+  calls.length = 0;
+  const { gaps } = await observe([...options, '--fetch']);
+  assert.ok(calls.length > 0 && calls.length < 7, String(calls.length));
+  assert.equal(gaps.length, 1);
+});
+
 test('the registered source measures 24 ready minutes and the wait for CI only once', async (t) => {
   const { world, root, store, commit, calls, observe } = project(t, 5);
 

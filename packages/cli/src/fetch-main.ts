@@ -17,6 +17,13 @@ const SILENT = {
   SSH_ASKPASS_REQUIRE: 'never',
   GCM_INTERACTIVE: 'never',
 };
+// Git's helper for the network gives up by itself when nobody is left to end it.
+const SETTINGS = [
+  ...['http.lowSpeedLimit=1', 'http.lowSpeedTime=30'],
+  // Some versions would set `origin/HEAD`, and a bundle brings refs of its own.
+  ...['remote.origin.followRemoteHEAD=never', 'fetch.bundleURI='],
+  `core.hooksPath=${noHooksPath}`,
+].flatMap((setting) => ['-c', setting]);
 // One branch and nothing beside it: no tag, no submodule, no mapping or clean-up that the user
 // configured for a fetch, no other file of Git.
 const ONE_BRANCH = [
@@ -45,7 +52,8 @@ function stop(pid: number, done: () => void) {
   if (process.platform === 'win32') {
     const system = process.env.SystemRoot ?? 'C:\\Windows';
     const args = ['/PID', String(pid), '/T', '/F'];
-    execFile(join(system, 'System32', 'taskkill.exe'), args, { windowsHide: true }, () => done());
+    const options = { windowsHide: true, timeout: 5000 };
+    execFile(join(system, 'System32', 'taskkill.exe'), args, options, () => done());
     return;
   }
   try {
@@ -76,10 +84,7 @@ export function fetchMain(
     try {
       const child = spawn(
         git,
-        [
-          ...['-c', `core.hooksPath=${noHooksPath}`, ...signIn(gh)],
-          ...['fetch', ...ONE_BRANCH, 'origin', refspec],
-        ],
+        [...[...SETTINGS, ...signIn(gh)], ...['fetch', ...ONE_BRANCH, 'origin', refspec]],
         {
           cwd: repository,
           env: { ...environment, ...SILENT },
@@ -89,7 +94,11 @@ export function fetchMain(
           detached: process.platform !== 'win32',
         },
       );
-      const timer = setTimeout(() => stop(child.pid!, done), FETCH_TIMEOUT_MS);
+      const timer = setTimeout(() => {
+        // Whatever becomes of it, the collection does not wait for it any longer.
+        child.unref();
+        stop(child.pid!, done);
+      }, FETCH_TIMEOUT_MS);
       const end = () => {
         clearTimeout(timer);
         done();

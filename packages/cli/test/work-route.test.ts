@@ -47,6 +47,8 @@ describe('Work command results and continuation', { concurrency: 2 }, () => {
       const { kind, role, job } = JSON.parse(readFileSync(join(marks, mark!), 'utf8'));
       const own = createHash('sha256').update(`work-job\n${summary.job}`).digest('hex');
       assert.deepEqual([kind, role, job], ['job-mark', 'build', own]);
+      // The worker's own commands leave none beside it.
+      assert.equal(c.client.calls().at(-1)!.routed, '1');
       // Once the change has landed, its work stands under that role.
       const tree = f.git('rev-parse', 'HEAD^{tree}');
       const landed = f.git('commit-tree', tree, '-p', f.base, '-m', 'D1 Land the work (#7)');
