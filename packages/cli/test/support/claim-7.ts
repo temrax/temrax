@@ -218,7 +218,7 @@ export const ALL_STATES: readonly State[] = [
 export const VERIFIED_PROJECT = {
   'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
   'test/a.test.mjs':
-    "import test from 'node:test';\ntest('adds', () => {});\ntest('keeps', () => {});\n",
+    "import test from 'node:test';\nif ('TEMRAX_IMAGE_REPORTS' in process.env) throw Error('unexpected image folder');\ntest('adds', () => {});\ntest('keeps', () => {});\n",
   '.gitignore': '.temrax/\n',
 };
 const CONTRACT_HEAD = JSON.stringify({

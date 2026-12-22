@@ -45,9 +45,14 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
 export async function setup(
   t: TestContext,
   mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
+  own?: { configText: string; files: Files },
 ) {
   const world = await gateWorld(t, {
-    ...(mode === 'command' ? { configText: await setUp(t, COMMAND_PROJECT) } : {}),
+    ...(own
+      ? { configText: own.configText }
+      : mode === 'command'
+        ? { configText: await setUp(t, COMMAND_PROJECT) }
+        : {}),
     config: {
       required: [],
       gateEffect: 'required',
@@ -66,8 +71,9 @@ export async function setup(
           },
         }
       : {}),
-    files:
-      mode === 'command'
+    files: own
+      ? own.files
+      : mode === 'command'
         ? COMMAND_PROJECT
         : mode === 'python'
           ? {

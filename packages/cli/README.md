@@ -175,6 +175,9 @@ folder. Live jobs retain their protection until their end is confirmed.
 
 ## `temrax image check`
 
+For test requests and QA demands, see [check a picture](../../docs/image-checks.md).
+Run `temrax image check --from-tests` after a successful verification with image requests.
+
 Use this before opening a pull request when the answer depends on what someone
 can see. Check a single claim inline or put one claim per nonblank line in a
 UTF-8 file. Prefix the file name with `@`.

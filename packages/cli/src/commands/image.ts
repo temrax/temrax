@@ -23,6 +23,8 @@ import { resultExit, writeJobRecordOf } from '../route-output.ts';
 import { requireReadRole } from '../route-release.ts';
 import { clientSettings, gitExecutable } from '../settings.ts';
 import { imageFiles } from './image-input.ts';
+import { batchInput } from './image-reports.ts';
+import { imageStore } from './image-state.ts';
 
 const role = 'image';
 
@@ -57,13 +59,13 @@ async function project(host: Host, options: ParsedOptions) {
       'Cannot load the trusted base configuration.',
     );
   });
-  const releases = providerDataOf(config.security);
-  if (!releases)
-    throw new CliRefusal('provider_data_missing', 'The base has no project data release.');
   requireReadRole(config, role);
   const assignment = config.router.assignments.find((entry) => entry.role === role);
   if (!assignment)
     throw new CliRefusal('role_unassigned', 'Assign the image role in the base configuration.');
+  const releases = providerDataOf(config.security);
+  if (!releases)
+    throw new CliRefusal('provider_data_missing', 'The base has no project data release.');
   const profiles = assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
   for (const { provider } of profiles) {
     const release = releaseFor(releases, provider, 'review');
@@ -89,12 +91,17 @@ function input(options: ParsedOptions, files: ReturnType<typeof imageFiles>) {
     throw new CliRefusal(error.code, error.message);
   }
   const expectations = files.expectations(requiredValue(options, '--expect'));
-  return { pictures: paths.map(files.picture), expectations, before: before !== undefined };
+  return {
+    pictures: paths.map(files.picture),
+    expectations,
+    prompt: imagePrompt(expectations, images.length, before !== undefined),
+  };
 }
 
 export async function image(argv: readonly string[], host: Host) {
   if (argv[0] !== 'check') throw new CliRefusal('invalid_option', 'Use image check.');
   const options = parseOptions(argv.slice(1), {
+    '--from-tests': 'flag',
     '--image': 'list',
     '--expect': 'value',
     '--before': 'value',
@@ -108,13 +115,48 @@ export async function image(argv: readonly string[], host: Host) {
   });
   if (options.value('--launcher') === 'wsl')
     throw new CliRefusal('route_unsupported', 'Use the native client for pictures.');
+  const fromTests = options.flag('--from-tests');
+  if (
+    fromTests &&
+    (options.values('--image').length ||
+      options.value('--before') !== undefined ||
+      options.value('--expect') !== undefined)
+  )
+    throw new CliRefusal('invalid_option', 'Use --from-tests on its own without picture inputs.');
   const settings = clientSettings(host, options);
   const { commits, config, profiles } = await project(host, options);
   const files = imageFiles(commits.repository, jobSecurity(config, 'openai'));
-  const { pictures, expectations, before } = input(options, files);
-  const prompt = imagePrompt(expectations, pictures.length - Number(before), before);
-  const head = { job: randomUUID(), operation: 'review' as const, route: config.router.route };
   const places = placesOf(host.home);
+  const revision = fromTests ? await resolveCommit(commits, 'HEAD') : null;
+  const store = revision ? imageStore(places.state, commits.repository, revision) : null;
+  const batch = store?.current();
+  if (fromTests && (!batch || batch.base !== commits.base || !batch.requests.length))
+    throw new CliRefusal(
+      'image_batch_missing',
+      'Run verification on this checkout and base with image requests first.',
+    );
+  const collected = batch ? batchInput(batch) : null;
+  const { pictures, expectations, prompt } = collected ?? input(options, files);
+  const claims = collected?.claims;
+  const saved = batch && collected && store?.answer(batch, collected);
+  if (saved?.passed) {
+    host.write(
+      JSON.stringify({
+        command: 'image',
+        operation: 'check',
+        role,
+        exit: 0,
+        job: saved.job,
+        status: 'finished',
+        reused: true,
+        claims,
+        decisions: saved.decisions,
+        warnings: [],
+      }),
+    );
+    return 0;
+  }
+  const head = { job: randomUUID(), operation: 'review' as const, route: config.router.route };
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
   const read = await readJobView(
@@ -156,6 +198,13 @@ export async function image(argv: readonly string[], host: Host) {
     run.readProfile,
   );
   const exit = resultExit(result);
+  const decisions = readImageAnswer(run.text, expectations.length);
+  if (batch)
+    store?.remember(
+      batch,
+      head.job,
+      result.status === 'finished' && written.file ? decisions : null,
+    );
   host.write(
     JSON.stringify({
       command: 'image',
@@ -163,10 +212,9 @@ export async function image(argv: readonly string[], host: Host) {
       role,
       exit,
       job: head.job,
+      claims,
       status: result.status,
-      ...(result.status === 'blocked'
-        ? { cause: result.cause }
-        : { decisions: readImageAnswer(run.text, expectations.length) }),
+      ...(result.status === 'blocked' ? { cause: result.cause } : { decisions }),
       warnings: [
         ...(run.job?.warnings ?? []),
         ...(written.file ? [] : [{ code: 'result_not_kept' }]),

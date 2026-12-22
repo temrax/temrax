@@ -63,6 +63,9 @@ export function imageFiles(repository: string, security: SecurityRules) {
     }
   }
   return {
+    report: (file: string) => read(file, 'expectation', 16 * 1024),
+    excluded: rules.excluded,
+    secret: rules.secret,
     picture: (file: string) => read(file, 'image', MAX_PICTURE_BYTES),
     expectations: (value: string) => {
       let text = value;

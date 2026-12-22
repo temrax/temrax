@@ -16,6 +16,7 @@ import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { skillFiles } from './skills.ts';
+import { sha256 } from './qa-order.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -61,6 +62,16 @@ const layouts = (texts: readonly string[]) =>
 const earlier = layouts(previousProcedures);
 const known = [...layouts([procedure]), ...earlier];
 const lines = (text: string) => text.replaceAll('\r\n', '\n');
+const previousShip = new Map([
+  [
+    '.claude/skills/temrax-ship/SKILL.md',
+    'a06783f6e46fc34065a8130ca7d0ec4145c5ca7a896215fa6a085dc4b158b782',
+  ],
+  [
+    '.agents/skills/temrax-ship/SKILL.md',
+    '8fb2b7e13c82619874a7833d2b5c637dacfaf45cea48fbb5983202b6e12a0c56',
+  ],
+]);
 const holds = (text: string, blocks: readonly string[]) =>
   blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
@@ -106,7 +117,13 @@ function prepare(root: string, name: string, content: string, append = false) {
   if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
   // Git can check the same file out with other line ends.
-  if (!append && previous !== undefined && lines(previous) !== lines(content)) conflict(name);
+  if (
+    !append &&
+    previous !== undefined &&
+    lines(previous) !== lines(content) &&
+    previousShip.get(name) !== sha256(lines(previous))
+  )
+    conflict(name);
   const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
   return { name, file, previous, stat, write };
 }
@@ -190,14 +207,20 @@ export async function init(argv: readonly string[], host: Host) {
 
   // Check all destinations before the first write. No existing file is ever truncated.
   const agents = prepare(root, 'AGENTS.md', block, true);
-  const changes = [
+  const prepared = [
     prepare(root, 'temrax.config.json', settings),
     agents,
     prepare(root, 'CLAUDE.md', '@AGENTS.md', true),
     prepare(root, '.claude/settings.json', json({ permissions: { deny } })),
     ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
-  ].filter((change) => change.write);
+  ];
+  const changes = prepared.filter((change) => change.write);
   const outdated = holds(agents.previous ?? '', earlier);
+  const older = prepared
+    .filter(
+      (f) => f.previous !== undefined && previousShip.get(f.name) === sha256(lines(f.previous)),
+    )
+    .map((f) => f.name);
   for (const { file, name, write, previous, stat } of changes) {
     if (previous === undefined) {
       mkdirSync(dirname(file), { recursive: true });
@@ -232,12 +255,17 @@ export async function init(argv: readonly string[], host: Host) {
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
-      ...(outdated ? { outdated: [agents.name] } : {}),
+      ...(outdated || older.length
+        ? { outdated: [...(outdated ? [agents.name] : []), ...older] }
+        : {}),
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(older.length
+      ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
+      : []),
     ...(notCovered.length > 0
       ? [
           `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
