@@ -113,7 +113,8 @@ function withEffort(item: ObserverEvent, effort: string): ObserverEvent {
   );
 }
 
-function view() {
+/** A small journal and its report. `more` adds what a test needs beside it. */
+function view(more: readonly ObserverEvent[] = []) {
   const usage = (delivery: string | null, model: string, input: number, cacheWrite: number) =>
     event(
       'usage',
@@ -154,6 +155,7 @@ function view() {
     withEffort(usage('TOY.4', 'invented-author', 1_000_000, 0), 'low'),
     usage(null, 'invented-author', 300, 0),
     usage(null, 'invented-unpriced', 1, 0),
+    ...more,
   ]);
   const rates = {
     ...{ source: 'https://example.invalid/prices', retrievedAt: '2026-01-02' },
@@ -515,6 +517,32 @@ test('an advisor and a helper have lines of their own under the session that cal
   // The advisor's model is no model of the implementer, and its cost stays in the outcome.
   assert.deepEqual(implementer, { model: 'invented-author', effort: 'high' });
   assert.deepEqual(cost, costModel(view()).outcomes[1]!.cost);
+});
+
+test('an unknown amount paid is no gap of an attempt whose API equivalent is recorded', () => {
+  const outcome = { operation: 'review', status: 'finished', verdict: 'approve' } as const;
+  const findings = { blocker: 0, major: 0, minor: 0 };
+  type Attempt = Parameters<typeof routerResult>[2][number];
+  const attempt: Attempt = {
+    ...{ model: 'invented-reviewer', input: 7, output: 3, recordedUsd: 0.000066 },
+    billing: 'subscription',
+    paidUsd: null,
+  };
+  const openWith = (attempts: readonly Attempt[], drop = '') => {
+    const events = routerResult('paid', { ...outcome, findings }, attempts, { delivery: 'TOY.4' });
+    const kept = events.filter((item) => item.eventId !== drop);
+    const { complete, missing } = costModel(view(kept)).outcomes[3]!;
+    return [complete, missing];
+  };
+  assert.deepEqual(openWith([attempt]), [true, {}]);
+  assert.deepEqual(openWith([attempt, attempt]), [true, {}]);
+  // One attempt of the same run without an equivalent, without a price or without tokens.
+  const partial = [false, { 'cost/missing_cost': 1 }];
+  assert.deepEqual(openWith([attempt, { ...attempt, recordedUsd: null }]), partial);
+  assert.deepEqual(openWith([attempt, { ...attempt, model: 'invented-unpriced' }]), partial);
+  const second = [sha256('toy-result-paid'), 'usage', 'attempt-1'];
+  const tokens = sha256(['router-result', ...second].join('\n'));
+  assert.deepEqual(openWith([attempt, attempt], tokens), partial);
 });
 
 test('a line says what its runs were paid by, and for how many that is known', () => {

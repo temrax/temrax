@@ -620,11 +620,18 @@ function whoOf(part: UsageMeasurement['part'], name: string | null) {
   };
 }
 
-function missingOf({ coverage }: DeliveryAnalysis): Readonly<Record<string, number>> {
+/**
+ * What is missing for the API equivalent of a change. The page shows nothing else, so an unknown
+ * amount paid is no gap here. `unpaid` holds the gaps that say only this.
+ */
+function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) {
   const missing = new Map(Object.entries(coverage.gapEvents));
   for (const [key, records] of Object.entries(coverage.sessionGapEvents))
     missing.set(key, (missing.get(key) ?? 0) + records);
-  return Object.fromEntries(missing);
+  const key = 'cost/missing_cost';
+  const ignored = coverage.gapEventIds.filter((id) => unpaid.has(id)).length;
+  if (ignored > 0) missing.set(key, (missing.get(key) ?? 0) - ignored);
+  return new Map([...missing].filter(([, records]) => records > 0));
 }
 
 function processOf(process: ProcessView | undefined) {
@@ -688,6 +695,9 @@ export function costModel(view: JournalView): CostModel {
     if (measured.delivery === undefined) unbound.push(usage);
     else bound.set(measured.delivery, [...(bound.get(measured.delivery) ?? []), usage]);
   }
+  const unpaid = new Set(
+    [...view.measurements.values()].flatMap(({ unknownPayment }) => unknownPayment ?? []),
+  );
   const paid = new Set(reviewers.keys());
   const evidence = Map.groupBy(events, (event) => event.context.delivery);
   const records = Map.groupBy(stored, (event) => event.context.delivery);
@@ -730,6 +740,8 @@ export function costModel(view: JournalView): CostModel {
         : recorded;
     const implementer = implementerOf(usages);
     const pullRequest = landed.at(-1)?.pullRequest ?? null;
+    const cost = amountOfAll(usages);
+    const missing = missingOf(item, unpaid);
     const judged = decisionsOf(own, checked, view.decisions);
     return {
       id,
@@ -742,7 +754,7 @@ export function costModel(view: JournalView): CostModel {
       reasons: [...reasons],
       landedAt: latest(landed.map((merge) => merge.mergedAt)),
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
-      cost: amountOfAll(usages),
+      cost,
       work,
       absence: absence(pullRequest),
       demanded: demandedOf(own, judged.at(-1)?.event, work, duties),
@@ -752,10 +764,12 @@ export function costModel(view: JournalView): CostModel {
       spans: spansOf(own),
       // Someone wrote every change. Without a usage of the implementer its cost is partly unknown.
       complete:
-        item.coverage.complete &&
+        (item.coverage.complete ||
+          (Object.values(item.coverage.sources).every(Boolean) &&
+            missing.size + Object.keys(cost.gaps).length === 0)) &&
         implementer !== null &&
         work.every((entry) => entry.cost !== null),
-      missing: missingOf(item),
+      missing: Object.fromEntries(missing),
       evidence: {
         verification: verificationOf(own),
         reviews,
