@@ -409,13 +409,15 @@ async function pastRounds(
     }
     seen.set(key, { record, content });
     // While the content is equal, only two causes open the next round: a changed reviewer profile,
-    // which is free, and a correction of another file, which costs a unit.
+    // which is free, and a correction of another file, which costs a unit. The same profile in both
+    // rounds rules out the first cause.
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const reopened =
       record.schemaVersion === 4 &&
       !!last &&
       isDeepStrictEqual(last.content, content) &&
-      (await keepsProfile(target, base, last));
+      (isDeepStrictEqual(last.record.profile.used, record.profile.used) ||
+        (await keepsProfile(target, base, last)));
     rows.push({
       digest,
       repository: target.name,

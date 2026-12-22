@@ -358,6 +358,27 @@ test('the fix levels of the base decide whether a verdict reopens, not whether i
   await exhausted();
 });
 
+test('the limit holds while a withheld configuration on the base names another reviewer effort', async (t) => {
+  const withheld = (effort: string) => ({
+    ...CONFIG,
+    models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, effort } : model)),
+    security: { ...CONFIG.security, exclude: ['temrax.config.json'] },
+    review: { ...CONFIG.review, rounds: 2, required: [{ role: 'code-review', paths: [file] }] },
+  });
+  const p = onPlatform(t, withheld('medium'));
+  const fork = p.commitOn(p.world.base, { [file]: 'export const x = 0;\n' });
+  p.head = p.commitOn(fork, { ...edit(1), 'docs/note.md': 'wrong' });
+  p.tip = p.commitOn(fork, { 'temrax.config.json': JSON.stringify(withheld('high')) });
+  p.api.answer = 'VERDICT: REQUEST_CHANGES';
+  const seen = [];
+  for (const round of [1, 2, 3]) {
+    assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked, JSON.stringify(p.last()));
+    seen.push(p.last().record?.round ?? p.last().reason.code);
+    p.head = p.commitOn(p.head, { 'docs/note.md': 'correction ' + round });
+  }
+  assert.deepEqual(seen, [1, 2, 'rounds_exhausted']);
+});
+
 test('terminal grant uses the base list and a failed start still spends it', async (t) => {
   const { p, state, read, records, invoke, check, exhausted, host, config } = setup(t);
   await check(1, 1);

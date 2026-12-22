@@ -96,8 +96,9 @@ own the red verdict would answer for ever.
   `run` name the cause, `git_read_failed` for a missing commit, and exit with 2.
 - The round costs one unit, now and in every later count. While the content key stays equal apart
   from the reviewer profile, only this rule or a changed reviewer profile opens the next round. A
-  later count therefore charges such a round unless the base it is bound to had removed or changed
-  the profile of the verdict before it. That round stays free. Neither the outcome nor today's
+  later count therefore charges such a round when both rounds used the same reviewer profile, and
+  otherwise unless the base it is bound to had removed or changed the profile of the verdict before
+  it. That round stays free. Neither the outcome nor today's
   `review.fixLevels` matters for this count, and a base that cannot be read counts the round.
 - A grant at the limit binds the entries of the corrected files, so it does not cover a later edit
   of them.
