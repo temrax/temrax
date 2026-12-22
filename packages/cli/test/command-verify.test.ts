@@ -63,6 +63,23 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
   );
 });
 
+test('a run without a change against the base says so and starts nothing', async (t) => {
+  const witness = join(makeHost(t).root, 'runs');
+  const world = commandWorld(t, plan({ write: { 'target/a.xml': PASSED }, witness }), own);
+  git(world.repository, ['checkout', '--quiet', world.base]);
+  const { exit, line } = await world.verify();
+  assert.equal(exit, EXIT.domainBlocked);
+  assert.deepEqual(
+    [line.outcome, line.reason, line.detail],
+    ['blocked', 'no_change', { hint: cures.noChange }],
+  );
+  assert.equal(existsSync(witness), false);
+  git(world.repository, ['checkout', '--quiet', world.head]);
+  const changed = await world.verify();
+  assert.equal(changed.exit, EXIT.passed, JSON.stringify(changed.line));
+  assert.equal(existsSync(witness), true);
+});
+
 /** The files below `folder` that hold `text`. */
 const holding = (folder: string, text: string) =>
   readdirSync(folder, { recursive: true, withFileTypes: true })

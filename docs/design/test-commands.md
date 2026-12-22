@@ -178,6 +178,9 @@ stands for any folder below `cwd` and for `cwd` itself.
 - A file that matches several entries is read and counted once. It satisfies each of them.
 - Before the command starts, Temrax deletes what an earlier run left at the patterns in the
   checkout. An old report can therefore never count.
+- A folder that disappears during a search, such as the temporary folder of a build daemon, holds no
+  report. One that is there but cannot be read is looked at twice. Then it stops the command before
+  the start, or blocks a run that ended with exit code 0, with its name under `problems`.
 - It deletes only files that Git does not track. A tracked file at such a place refuses the plan as
   `report_tracked`.
 - Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind

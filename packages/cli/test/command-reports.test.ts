@@ -1,12 +1,23 @@
 // What the reports of a project test command prove and what the run deletes before it
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { indexPath } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
+import { searchFiles } from '../src/commands/report-files.ts';
 import { git } from './support/gate-world.ts';
 import {
   command,
@@ -17,6 +28,7 @@ import {
   type Files,
   type ToolPlan,
 } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 const ONE = { total: 1, passed: 1, failed: 0, skipped: 0 };
@@ -138,6 +150,59 @@ test('an old report is deleted before the run and can never count', async (t) =>
   const next = plan({ write: { 'target/new.xml': PASSED } });
   assert.deepEqual((await runOnce(t, command(), next, old)).evidence, ONE);
 });
+
+test('a folder that is gone holds no report; one that stays unreadable is named', async (t) => {
+  const { root } = makeHost(t);
+  for (const folder of ['target/kept', 'target/other'])
+    mkdirSync(join(root, folder), { recursive: true });
+  writeFileSync(join(root, 'target/kept/a.xml'), PASSED);
+  /** Searches while a build daemon plays with `target/other`: it cannot be listed `times` times. */
+  const search = (times: number, meanwhile: () => void = () => undefined) =>
+    searchFiles(root, 'target/**/*.xml', (folder) => {
+      if (basename(folder) === 'other' && times-- > 0) {
+        meanwhile();
+        throw new Error('EPERM');
+      }
+      return readdirSync(folder);
+    });
+  const files = ['target/kept/a.xml'];
+  assert.deepEqual(await search(Infinity), { files, unreadable: ['target/other'] });
+  // The second look can read it, and what lies there counts.
+  writeFileSync(join(root, 'target/other/b.xml'), FAILED);
+  assert.deepEqual(await search(1), { files: [...files, 'target/other/b.xml'], unreadable: [] });
+  const gone = () => rmSync(join(root, 'target/other'), { recursive: true });
+  assert.deepEqual(await search(1, gone), { files, unreadable: [] });
+});
+
+test(
+  'an unreadable folder stops the command before the run and blocks a green one after it',
+  { skip: process.platform === 'win32' ? 'Windows has no such folder mode' : false },
+  async (t) => {
+    const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+    const answer = async (tool: ToolPlan, before?: (repository: string) => void) => {
+      const { repository, reports, evidence } = await runOnce(t, own, plan(tool), before);
+      chmodSync(join(repository, 'target/locked'), 0o755);
+      const index = JSON.parse(readFileSync(join(reports, indexPath(own.name)), 'utf8'));
+      return { evidence, refusal: index.refusal, problems: index.problems };
+    };
+    const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': FAILED };
+    const NAMED = '"target/locked" cannot be read, so';
+    assert.deepEqual(await answer({ write, lock: 'target/locked' }), {
+      evidence: 'tool_failed',
+      refusal: null,
+      problems: [`${NAMED} a report that lies there is missing.`],
+    });
+    const lock = (repository: string) => {
+      mkdirSync(join(repository, 'target/locked'), { recursive: true });
+      chmodSync(join(repository, 'target/locked'), 0);
+    };
+    assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED } }, lock), {
+      evidence: 'tool_failed',
+      refusal: `The command did not start: ${NAMED} an old report may lie there.`,
+      problems: [],
+    });
+  },
+);
 
 test('a file behind a link is neither deleted nor read', async (t) => {
   const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };

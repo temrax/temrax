@@ -43,6 +43,7 @@ import {
 } from '@temrax/verify';
 import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
+import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
 import { suiteProblem } from './suite-problem.ts';
@@ -131,6 +132,7 @@ export function stepEnvironment(
 export type PlanStop =
   | 'unsafe_git_configuration'
   | 'head_unresolved'
+  | 'no_change'
   | 'base_unresolved'
   | 'configuration_refused'
   | 'store_unsupported'
@@ -365,6 +367,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
   const changed = await changedPaths(candidate, base, head);
+  if (changed.length === 0) throw new PlanStopped('no_change', { hint: cures.noChange });
   const release =
     input.queueRepository === 'temrax/temrax' &&
     settings.stack.adapter === 'node' &&

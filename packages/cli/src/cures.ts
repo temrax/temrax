@@ -8,6 +8,8 @@ const NAMED = 5;
 const AGAIN = 'repair the cause, commit and run Temrax again.';
 
 export const cures = {
+  noChange:
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there, or give an earlier commit to --base.',
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" without options, "vitest run" or "playwright test", or name your own test command in temrax.config.json.',
   testsUnread:

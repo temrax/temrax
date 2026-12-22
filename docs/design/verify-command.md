@@ -79,9 +79,10 @@ passes the same fields on, with the `stage` at which verification stopped:
   most 20, and in `details` the path of the stored report with their messages. A Playwright report is
   named without the names of its tests. A project with [test commands](test-commands.md) has the same
   in `commands`.
-- `hint`: one sentence with the cure, for the stops a new project meets first. These are a test
-  script Temrax cannot read, no test found, a test tool that is not installed, tests that cannot be
-  listed, no usable report, no result and a red test. A stop before the run has it as `detail.hint`.
+- `hint`: one sentence with the cure, for the stops a new project meets first. These are a checkout
+  without a change against the base (`no_change`), a test script Temrax cannot read, no test found, a
+  test tool that is not installed, tests that cannot be listed, no usable report, no result and a red
+  test. A stop before the run has it as `detail.hint`.
   For `dirty_tree` it names the first five entries that are neither committed nor ignored. An empty
   folder that a build tool left is one of them, although `git status` does not show it.
   All sentences are in `src/cures.ts`.
