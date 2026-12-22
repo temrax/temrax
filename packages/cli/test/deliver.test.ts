@@ -90,13 +90,17 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
 for (const mode of ['red', 'observing', 'moved'] as const) {
   test('delivery refuses ' + mode + ' without a platform update', async (t) => {
     const { service, target, row, hostFor } = await setup(t, mode);
-    const attempt = deliverProject(hostFor([row]), target);
+    let collections = 0;
+    const background = () => collections++;
+    const attempt = deliverProject({ ...hostFor([row]), background }, target);
     if (mode === 'red') assert.equal(await attempt, EXIT.domainBlocked);
     else
       await assert.rejects(attempt, {
         code: mode === 'observing' ? 'delivery_mode' : 'pull_changed',
       });
     assert.deepEqual(service.advances(), []);
+    // The work for a change that is not green yet is kept as well. A refusal keeps nothing.
+    assert.equal(collections, mode === 'red' ? 1 : 0);
   });
 }
 
@@ -283,9 +287,12 @@ test('delivery keeps the original result for identical trees and a test-neutral 
     }
   });
   const before = service.advances().length;
-  const host = hostFor([row]);
+  let collections = 0;
+  const host = { ...hostFor([row]), background: () => collections++ };
   const exit = await deliverProject(host, await project(host, work, gitPath()));
   assert.equal(removed, true);
+  // The gate decided, and its decision blocks. That is worth a collection, too.
+  assert.equal(collections, 1);
   const blocked = world.last();
   assert.equal(exit, EXIT.domainBlocked, JSON.stringify(blocked));
   assert.equal(blocked.green, digest);
@@ -406,6 +413,7 @@ if (existsSync(process.argv[2])) writeFileSync(process.argv[4], '');`,
     file('command.mjs'),
     `import { startAlone } from ${host};
 startAlone(${JSON.stringify(file('collection.mjs'))})(${JSON.stringify(names)}, process.env);
+startAlone(${JSON.stringify(file('absent.mjs'))})([], process.env);
 console.log('from the command');`,
   );
   const until = async (name: string) => {
