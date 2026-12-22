@@ -461,37 +461,43 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
     );
   }
 
-  // keepAdapter: false hands over to the preset's commands even for a solo root Node or Python repo.
-  const handedOver = recognizedCommands(root, [], 'node', [
-    {
-      folder: '.',
-      preset: presetOf('JavaScript', {
-        commands: [sampleCommand],
-        environment: ['PLAYWRIGHT_BROWSERS_PATH'],
-        keepAdapter: false,
-      }),
-    },
-  ]);
-  assert.deepEqual(handedOver, {
-    setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
-    notCovered: [],
-  });
+  // keepAdapter: false hands over to the preset's commands without cwd for both Node and Python.
+  for (const [adapter, rootTitle] of [
+    ['node', 'JavaScript'],
+    ['python', 'Python'],
+  ] as const) {
+    const handedOver = recognizedCommands(root, [], adapter, [
+      {
+        folder: '.',
+        preset: presetOf(rootTitle, {
+          commands: [sampleCommand],
+          environment: ['PLAYWRIGHT_BROWSERS_PATH'],
+          keepAdapter: false,
+        }),
+      },
+    ]);
+    assert.deepEqual(
+      handedOver,
+      {
+        setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
+        notCovered: [],
+      },
+      `${adapter} keepAdapter: false hands over commands`,
+    );
 
-  // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
-  assert.throws(
-    () =>
-      recognizedCommands(root, [], 'python', [
-        {
-          folder: '.',
-          preset: presetOf('Python', { commands: [], environment: [], keepAdapter: false }),
-        },
-      ]),
-    (error: unknown) =>
-      error instanceof Error &&
-      'code' in error &&
-      error.code === 'stack_unknown' &&
-      /Python in the repository root, but no test/u.test(error.message),
-  );
+    // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
+    assert.throws(
+      () =>
+        recognizedCommands(root, [], adapter, [
+          {
+            folder: '.',
+            preset: presetOf(rootTitle, { commands: [], environment: [], keepAdapter: false }),
+          },
+        ]),
+      { code: 'stack_unknown' },
+      `${adapter} keepAdapter: false with empty commands throws stack_unknown`,
+    );
+  }
 
   // A refusal string from the root preset overrides the standard adapter and refuses directly.
   assert.throws(
