@@ -3,6 +3,7 @@
 import { posix } from 'node:path';
 import * as cpp from './cpp.ts';
 import * as dotnet from './dotnet.ts';
+import * as elixir from './elixir.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
 import * as javascript from './javascript.ts';
@@ -23,6 +24,7 @@ export const presets: readonly Preset[] = [
   python,
   php,
   ruby,
+  elixir,
   scala,
 ];
 
