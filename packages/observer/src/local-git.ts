@@ -176,12 +176,19 @@ export async function isAncestor(
   }
 }
 
-/** Every commit reachable from the tips and not from the main line, with its tree. */
+/**
+ * Every commit reachable from the tips and not from the main line (or from one of its commits),
+ * with its tree and committer time.
+ */
 export function commitsOffMain(repository: string, tips: readonly string[], main: string) {
-  checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
+  checked(
+    tips.length > 0 &&
+      tips.every((tip) => fullId.test(tip)) &&
+      (refName.test(main) || fullId.test(main)),
+  );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T',
+    '--format=%H%x00%T%x00%cI',
     ...tips,
     '--not',
     main,
@@ -219,9 +226,20 @@ export function recordBlob(repository: string, blob: string): Promise<string> {
 }
 
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,
-// even when the ref has moved since. Digest names cannot contain a line break.
-export async function recordAdditions(repository: string, git: string, tip: string) {
+// even when the ref has moved since.
+export function recordAdditions(repository: string, git: string, tip: string) {
   checked(isAbsolute(git) && fullId.test(tip));
+  return additions(repository, tip, git);
+}
+
+/** When each record of a local store was added, by its digest. */
+export function recordTimes(repository: string, ref: string) {
+  checked(storeRef.test(ref));
+  return additions(repository, ref);
+}
+
+// Digest names cannot contain a line break.
+async function additions(repository: string, tip: string, git?: string) {
   const listing = await run(
     repository,
     'record-additions',

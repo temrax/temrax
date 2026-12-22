@@ -53,6 +53,7 @@ const REASONS = [
   'review_not_approved',
   'pinned_approval_missing',
 ] as const;
+const LEVELS = ['tests', 'tests + review'] as const;
 const WAIT = ['owner', 'review', 'ci', 'slot', 'host', 'capacity', 'unknown'] as const;
 const INTERVENTIONS = [
   'approval',
@@ -329,7 +330,12 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
     ],
     where,
   );
-  const judgement = object(item.judgement, ['checked', 'reasons'], `${where}.judgement`);
+  const levelled = Object.hasOwn(plain(item.judgement, `${where}.judgement`), 'level');
+  const judgement = object(
+    item.judgement,
+    ['checked', 'reasons', ...(levelled ? ['level'] : [])],
+    `${where}.judgement`,
+  );
   const parts = object(item.costByPart, COST_PARTS, `${where}.costByPart`);
   const origin = object(item.origin, ['link', 'cut'], `${where}.origin`);
   const link = oneOf(origin.link, LINKS, `${where}.origin.link`);
@@ -348,6 +354,7 @@ function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
         (reason, at) => oneOf(reason, REASONS, at),
         `${where}.judgement.reasons`,
       ),
+      ...(levelled ? { level: oneOf(judgement.level, LEVELS, `${where}.judgement.level`) } : {}),
     },
     cost: copyTotal(item.cost, `${where}.cost`),
     costByPart: Object.fromEntries(

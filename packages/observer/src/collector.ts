@@ -38,6 +38,7 @@ import {
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import { instant, priorClosures, sessionVisits } from './visits.ts';
+import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
@@ -84,6 +85,8 @@ export interface CollectOptions {
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
     readonly primary?: string | undefined;
+    /** The merges whose commits the main line holds itself (`readLandedLines`). */
+    readonly landed?: readonly LandedLine[];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
@@ -348,9 +351,16 @@ async function readInbox(
       observedAt,
       sessions: visits,
     });
-    read.sessions = { placed: windows.placed, unplaced: windows.unplaced + unplaced };
-    for (const line of windows.lines) {
-      const edge = readObserverEvent(line);
+    const landed = await readOutcomeWindows(placement.repository, {
+      landed: placement.landed ?? [],
+      visits,
+      events: [...stored, ...read.events],
+      stream,
+      observedAt,
+    });
+    const edges = [...windows.lines, ...landed].map((line) => readObserverEvent(line));
+    read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
+    for (const edge of edges) {
       // Hook sessions have passed the inbox filter already. Hash file sessions once too.
       const filtered =
         edge.context.client === 'claude-code'
@@ -369,6 +379,14 @@ async function readInbox(
   }
   return read;
 }
+
+// A hook session is stored under its pseudonym already.
+const placedSessions = (edges: readonly ObserverEvent[]) =>
+  new Set(
+    edges.map(({ context: { client, session } }) =>
+      client === 'claude-code' ? session! : pseudonym('session', session!),
+    ),
+  ).size;
 
 function removeStaleTemporaries(folder: string, now: Date): void {
   for (const name of readdirSync(folder)) {
