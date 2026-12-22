@@ -30,6 +30,7 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
+import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -168,7 +169,8 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp) return withCommands(setup);
+  if (setup && !isSetUp)
+    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths) };
   if (committed && own === 'unknown') throw noProject();
   return { ...standard, notCovered };
 }
@@ -178,7 +180,9 @@ export async function init(argv: readonly string[], host: Host) {
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  const { stack, settings, commands, notCovered } = await stackSettings(host, root, options);
+  const selected = await stackSettings(host, root, options);
+  const { stack, settings, commands, notCovered } = selected;
+  const profiles = 'profiles' in selected ? selected.profiles : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -196,6 +200,7 @@ export async function init(argv: readonly string[], host: Host) {
     prepare(root, 'CLAUDE.md', '@AGENTS.md', true),
     prepare(root, '.claude/settings.json', json({ permissions: { deny } })),
     ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
+    ...profiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
   const outdated = holds(agents.previous ?? '', earlier);
   for (const { file, name, write, previous, stat } of changes) {

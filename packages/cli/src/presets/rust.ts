@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Rust';
@@ -9,12 +10,47 @@ const report = 'target/nextest/ci/junit.xml';
 const usage = `To select packages explicitly, repeat --test-command "cargo nextest run --profile ci --package example" --test-reports "${report}" for each package.`;
 const environment = ['CARGO_HOME', 'RUSTUP_HOME', 'APPDATA', 'INCLUDE', 'LIB', 'LIBPATH'];
 
-// Read only simple, literal tables. Text inside a multiline string could
-// otherwise look like a package declaration or a report destination.
-function table(text: string, header: string): string[] | null {
-  if (/"""|'''/u.test(text)) return null;
-  const lines = text.split(/\r?\n/u).map((line) => line.trim());
-  const start = lines.findIndex((line) => line.split('#', 1)[0]!.trim() === header);
+// Keep multiline values opaque. A description may contain convincing table
+// headers or assignments. Neither comments nor quoted examples open a block.
+function declarations(text: string): string[] | null {
+  const lines: string[] = [];
+  let delimiter = '';
+  for (const line of text.split(/\r?\n/u)) {
+    let visible = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (delimiter) {
+        if (delimiter[0] === '"' && ch === '\\') {
+          if (delimiter.length === 1) visible += line.slice(i, i + 2);
+          i++;
+        } else if (line.startsWith(delimiter, i)) {
+          if (delimiter.length === 1) visible += ch;
+          else {
+            i += 2;
+            // A closing triple may be preceded by one or two literal quotes.
+            while (line[i + 1] === ch) i++;
+          }
+          delimiter = '';
+        } else if (delimiter.length === 1) visible += ch;
+      } else if (ch === '#') break;
+      else if ((ch === '"' || ch === "'") && line.startsWith(ch.repeat(3), i)) {
+        delimiter = ch.repeat(3);
+        visible += '?';
+        i += 2;
+      } else {
+        if (ch === '"' || ch === "'") delimiter = ch;
+        visible += ch;
+      }
+    }
+    if (delimiter.length === 1) return null;
+    lines.push(visible.trim());
+  }
+  return delimiter ? null : lines;
+}
+
+function table(lines: string[] | null, header: string): string[] | null {
+  if (!lines) return null;
+  const start = lines.indexOf(header);
   if (start < 0) return null;
   const end = lines.findIndex((line, index) => index > start && line.startsWith('['));
   return lines.slice(start + 1, end < 0 ? undefined : end);
@@ -28,14 +64,25 @@ function literal(lines: readonly string[], key: string): string | null {
   return null;
 }
 
-function packageCommand(name: string, index: number): PresetCommand {
+// Only automatically selected commands may ask init to create a profile.
+export function nextestProfiles(commands: readonly TestCommandConfig[], paths: readonly string[]) {
+  const names = new Set<string>();
+  for (const command of commands) {
+    if (command.tool !== 'cargo' || command.args?.[0] !== 'nextest') continue;
+    const name = posix.join(command.cwd ?? '.', profile);
+    if (!paths.includes(name)) names.add(name);
+  }
+  return [...names].map((name) => ({ name, text: '[profile.ci.junit]\npath = "junit.xml"\n' }));
+}
+
+function packageCommand(name: string, index: number, locked: boolean): PresetCommand {
   return {
     name: 'rust-' + index,
     tool: 'cargo',
     args: [
       'nextest',
       'run',
-      '--frozen',
+      locked ? '--frozen' : '--offline',
       '--profile',
       'ci',
       '--no-fail-fast',
@@ -78,7 +125,8 @@ export function commands(project: PresetProject): PresetAnswer {
   const tracked = new Set(project.paths);
   const root = project.read('Cargo.toml');
   if (!root) return `Cannot read Cargo.toml. ${usage}`;
-  const workspace = table(root, '[workspace]');
+  const manifest = declarations(root);
+  const workspace = table(manifest, '[workspace]');
   if (
     workspace &&
     workspace.some((line) => /(?:^exclude\s*=|["'](?:\.\.|\/|[A-Za-z]:))/u.test(line))
@@ -93,39 +141,47 @@ export function commands(project: PresetProject): PresetAnswer {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
     const text = file === 'Cargo.toml' ? root : project.read(file);
     if (!text) return `Cannot read "${file}". ${usage}`;
-    const pkg = table(text, '[package]');
+    const lines = file === 'Cargo.toml' ? manifest : declarations(text);
+    const pkg = table(lines, '[package]');
     // A virtual workspace has no package at the root. Cargo's default-members
     // can omit packages, even when invoked with the root manifest.
     if (
       !pkg &&
       file === 'Cargo.toml' &&
       workspace &&
-      !/^\s*\[\s*["']?package["']?\s*\]/mu.test(text)
+      !lines?.some((line) => /^\[\s*["']?package["']?\s*\]/u.test(line))
     )
       continue;
+    const folder = posix.dirname(file);
+    const nested = file !== 'Cargo.toml' && table(lines, '[workspace]');
+    if (
+      nested &&
+      !tested.has(folder) &&
+      table(lines, '[package.metadata]')?.some((line) => /^cargo-fuzz\s*=\s*true$/u.test(line))
+    ) {
+      withoutTests.push(folder);
+      continue;
+    }
     const name = pkg && literal(pkg, 'name');
     if (
       !name ||
       !/^[a-zA-Z0-9_-]+$/u.test(name) ||
       names.has(name) ||
-      (file !== 'Cargo.toml' && (!workspace || table(text, '[workspace]')))
+      (file !== 'Cargo.toml' && (!workspace || nested))
     )
       return `Cannot select the package in "${file}" from Cargo.toml. ${usage}`;
     names.add(name);
-    const folder = posix.dirname(file);
     if (!tested.has(folder)) {
       withoutTests.push(folder);
       continue;
     }
-    commands.push(packageCommand(name, commands.length + 1));
+    commands.push(packageCommand(name, commands.length + 1, tracked.has('Cargo.lock')));
   }
-  if (commands.length) {
-    const config = tracked.has(profile) ? project.read(profile) : null;
-    const junit = config && table(config, '[profile.ci.junit]');
+  if (commands.length && tracked.has(profile)) {
+    const config = project.read(profile);
+    const junit = config && table(declarations(config), '[profile.ci.junit]');
     if (!junit || literal(junit, 'path') !== 'junit.xml')
       return `Install cargo-nextest and commit ${profile} with [profile.ci.junit] and path = "junit.xml". ${usage}`;
-    if (!tracked.has('Cargo.lock'))
-      return `Commit Cargo.lock for cargo nextest run --frozen. ${usage}`;
   }
   return { commands, environment: commands.length ? environment : [], withoutTests };
 }

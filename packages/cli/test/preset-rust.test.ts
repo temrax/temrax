@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -19,7 +19,7 @@ const files = {
   '.config/nextest.toml': profile,
 };
 
-test('a Rust package requires a configured JUnit profile and a lockfile', () => {
+test('a tracked lockfile selects frozen mode and an existing profile must supply JUnit', () => {
   const answer = setup(files);
   if (typeof answer === 'string') assert.fail(answer);
   assert.deepEqual(answer.commands, [
@@ -51,20 +51,6 @@ test('a Rust package requires a configured JUnit profile and a lockfile', () => 
     'LIB',
     'LIBPATH',
   ]);
-  assert.match(
-    String(
-      setup({
-        'Cargo.toml': pkg('shop'),
-        'src/lib.rs': files['src/lib.rs'],
-        '.config/nextest.toml': profile,
-      }),
-    ),
-    /Cargo.lock/u,
-  );
-  assert.match(
-    String(setup({ 'Cargo.toml': pkg('shop'), 'src/lib.rs': files['src/lib.rs'] })),
-    /cargo-nextest/u,
-  );
   for (const text of [
     profile.replace('ci', 'dev'),
     profile.replace('junit.xml', 'other.xml'),
@@ -82,6 +68,37 @@ const workspace = {
   'tax/Cargo.toml': "[package]\nname = 'tax-rate' # crate name",
   'vendor/copied/Cargo.toml': pkg('copy'),
 };
+
+test('multiline strings can neither invent tables nor hide the next declaration', () => {
+  for (const quote of ['"""', "'''"]) {
+    const description =
+      'description = ' + quote + '\n[workspace]\n[package]\nname = "wrong"\n' + quote;
+    const answer = setup({
+      ...files,
+      'Cargo.toml': '[package]\n# ' + quote + '\n' + description + '\nname = "shop"\n',
+    });
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.equal(answer.commands[0]!.args?.at(-1), 'shop');
+    for (const text of [description, pkg('shop') + 'description = ' + quote + 'unfinished'])
+      assert.match(String(setup({ ...files, 'Cargo.toml': text })), /Cargo\.toml/u);
+    const fake = 'description = ' + quote + '\n' + profile + quote;
+    assert.match(String(setup({ ...files, '.config/nextest.toml': fake })), /nextest.toml/u);
+  }
+});
+
+test('an independent fuzz workspace is named unless it contains tests, which need a command', () => {
+  const fuzz = {
+    ...workspace,
+    'tax/fuzz/Cargo.toml': pkg('fuzz') + '[package.metadata]\ncargo-fuzz = true\n[workspace]\n',
+  };
+  const answer = setup(fuzz);
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.deepEqual(answer.withoutTests, ['tax/fuzz']);
+  assert.match(
+    String(setup({ ...fuzz, 'tax/fuzz/src/lib.rs': '#[test] fn check() {}' })),
+    /tax\/fuzz\/Cargo.toml/u,
+  );
+});
 
 test('each package needs its own result even if the workspace selects a smaller default set', () => {
   for (const [root, expected] of [
@@ -119,6 +136,48 @@ async function init(t: TestContext, files: Files) {
     answer: JSON.parse(lines.at(-1)!),
   };
 }
+
+test('setup supplies one missing profile per workspace without a tracked lockfile', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, {
+    'service/Cargo.toml': workspace['Cargo.toml'],
+    'service/orders/Cargo.toml': pkg('orders'),
+    'service/orders/src/lib.rs': '#[test] fn orders() {}',
+    'service/tax/Cargo.toml': pkg('tax'),
+    'service/tax/src/lib.rs': '#[test] fn tax() {}',
+  });
+  const args = ['init', '--repository', repository];
+  assert.equal(await run(args, host), EXIT.passed);
+  const first = JSON.parse(lines.at(-1)!);
+  const name = 'service/.config/nextest.toml';
+  assert.deepEqual(
+    first.changed.filter((path: string) => path.endsWith('nextest.toml')),
+    [name],
+  );
+  assert.equal(readFileSync(join(repository, name), 'utf8'), profile);
+  assert.equal(first.commands.length, 2);
+  for (const entry of first.commands) {
+    assert.ok(entry.args.includes('--offline'));
+    assert.ok(!entry.args.includes('--frozen'));
+  }
+  assert.equal(await run(args, host), EXIT.passed);
+  assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+});
+
+test('an untracked nextest configuration stops setup before any write', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, {
+    'Cargo.toml': pkg('shop'),
+    'src/lib.rs': files['src/lib.rs'],
+  });
+  const file = join(repository, '.config', 'nextest.toml');
+  mkdirSync(join(repository, '.config'));
+  writeFileSync(file, '# local settings\n');
+  assert.equal(await run(['init', '--repository', repository], host), EXIT.refused);
+  assert.match(JSON.parse(lines.at(-1)!).message, /nextest\.toml/u);
+  assert.equal(readFileSync(file, 'utf8'), '# local settings\n');
+  assert.ok(!existsSync(join(repository, 'temrax.config.json')));
+});
 
 test('a crate without a test is named while other packages keep their commands', async (t) => {
   const config = await init(t, {
