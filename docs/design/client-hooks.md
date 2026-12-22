@@ -57,9 +57,10 @@ The collector reads the marks of each session in time:
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
-configuration knows it. The name holds until the session gives another one. A session that names none
-is an implementer. `temrax-spec` and `temrax-define` name the architect, `temrax-ship` the implementer.
-Such a mark has `schemaVersion` 2 with the members `role` and `pullRequest` (each can be null).
+configuration knows it. The name holds until the session gives another one. Work without a named role
+counts as the author's (`author`), so `implementer` is always the session's own word. `temrax-spec` and
+`temrax-define` name the architect, `temrax-ship` the implementer. Such a mark has `schemaVersion` 2
+with the members `role` and `pullRequest` (each can be null).
 
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until

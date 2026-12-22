@@ -545,7 +545,7 @@ test('a session with several changes is divided at the commands it ran for each'
   assert.deepEqual(costs(report), expected);
   assert.deepEqual(
     report.deliveries.find(({ delivery }) => delivery === '21')?.process.roles?.map((r) => r.role),
-    ['architect', 'implementer'],
+    ['architect', 'author'],
   );
   // Seconds of work and of waiting for the user, and from the first question to the landing.
   // Nobody waits for the user while either session works, so the first two add up to the third.
