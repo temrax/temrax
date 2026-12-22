@@ -1,8 +1,8 @@
-// Shared fixtures of the `temrax verify` end-to-end tests (verify.test.ts, verify-run.test.ts and
-// verify-two-repositories.test.ts): the invented project, its contract head and the world that
-// plans, approves and runs it. The tests are registered in those files and never here: Node's JUnit
-// reporter names the file that registers a case as its file, and that mapping feeds execution
-// evidence (test/support-modules.test.mjs).
+// Shared fixtures of the `temrax verify` end-to-end tests (verify.test.ts, verify-run.test.ts,
+// verify-run-checkout.test.ts and verify-two-repositories.test.ts): the invented project, its
+// contract head and the world that plans, approves and runs it. The tests are registered in those
+// files and never here: Node's JUnit reporter names the file that registers a case as its file, and
+// that mapping feeds execution evidence (test/support-modules.test.mjs).
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitPath, makeWorld, type World } from './world.ts';
