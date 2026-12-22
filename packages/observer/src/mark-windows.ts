@@ -147,13 +147,14 @@ function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Ai
   return marks
     .toSorted((a, b) => (before(a.at, b.at) ? -1 : 1))
     .map((mark) => {
-      const role = current ?? mark.role ?? IMPLEMENTER;
+      const role = current ?? mark.role ?? UNNAMED;
       current = mark.role ?? role;
       const runsOn = mark.pullRequest == null;
       return { at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
     });
 }
-const IMPLEMENTER = 'implementer';
+// Not `implementer`: that one is always the session's own word.
+const UNNAMED = 'author';
 
 /** The marked sessions by the name the journal stores. A mark after a landing tells nothing new. */
 export async function readMarkedSessions(

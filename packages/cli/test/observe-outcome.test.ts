@@ -536,7 +536,7 @@ test('a session with several changes is divided at the commands it ran for each'
   assert.deepEqual(costs(report), expected);
   assert.deepEqual(
     report.deliveries.find(({ delivery }) => delivery === '21')?.process.roles?.map((r) => r.role),
-    ['architect', 'implementer'],
+    ['architect', 'author'],
   );
 
   // Nothing is needed any more: the folders and the session's own file are gone.
