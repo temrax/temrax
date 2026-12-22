@@ -629,7 +629,7 @@ test('a missing time leaves the cost complete, and a missing cost leaves the tim
     const about = { adapter: 'github-pull', at: null, context: { delivery: 'TOY.4' } };
     const gap = event('gap', { dimension, reason, records: 1 }, about);
     const outcome = costModel(view([gap])).outcomes[3]!;
-    const timed = { ...outcome, startToLandedSeconds: 60, secondsByPhase: { turn: 30 } };
+    const timed = { ...outcome, startToLandedSeconds: 60, sessionSeconds: { implementer: 30 } };
     return [outcome.complete, outcome.missing, page.timingOf(timed).state];
   };
   assert.deepEqual(stateWith('time', 'missing_time'), [true, {}, 'complete']);
