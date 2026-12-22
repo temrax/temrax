@@ -137,7 +137,7 @@ test(
       const ticket = await start(slot, {
         executable: process.execPath,
         cwd: path,
-        args: ['-e', 'setTimeout(() => {}, 120000)'],
+        args: ['-e', 'require("node:fs").writeFileSync("up", ""); setTimeout(() => {}, 120000)'],
         timeoutMs: 180000,
       });
       const until = async (state: string) => {
@@ -148,6 +148,9 @@ test(
         }
       };
       const running = await until('running');
+      // The keeper knows the process before it lets it work. Only a working one outlives the keeper.
+      for (const end = Date.now() + 15000; !existsSync(join(path, 'up')); await delay(20))
+        assert.ok(Date.now() < end, 'the job did not begin its work');
       assert.ok('root' in running && running.root);
       const { pid } = running.root;
       t.after(() => process.kill(pid, 'SIGKILL'));
