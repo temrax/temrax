@@ -93,22 +93,63 @@ const WRAPPER_FOLDERS = new Map([
 /** The name of a script without the ending of its Windows twin. Windows compares names without case. */
 const scriptName = (path: string) => path.toLowerCase().replace(/\.(?:cmd|bat)$/u, '');
 
+const uncommitted = (name: string) =>
+  new CliRefusal(
+    'invalid_option',
+    `Commit the project first. Setup looks up "${name}" among the committed files.`,
+  );
+
+/**
+ * What the caller typed, in the spelling of Git. Windows opens a name in any case, other systems
+ * only the exact one, so setup never writes the typed spelling.
+ */
+function spelled(typed: string, tracked: readonly string[], option: string): string {
+  if (tracked.includes(typed)) return typed;
+  const alike = tracked.filter((path) => path.toLowerCase() === typed.toLowerCase());
+  if (alike.length === 1) return alike[0]!;
+  throw new CliRefusal(
+    'invalid_option',
+    alike.length === 0
+      ? `Git tracks no "${typed}" for ${option}`
+      : `Git tracks "${alike.sort().join('" and "')}". Name one of them exactly in ${option}.`,
+  );
+}
+
+/** The folders `depth` levels down that hold a tracked file. */
+const foldersAt = (paths: readonly string[], depth: number): readonly string[] => [
+  ...new Set(
+    paths
+      .map((path) => path.split('/'))
+      .filter((parts) => parts.length > depth)
+      .map((parts) => parts.slice(0, depth).join('/')),
+  ),
+];
+
+/** The folder and the program of a command as Git spells them. A program on PATH stays as it is. */
+function placed(tool: string, folder: string, paths: readonly string[]) {
+  const depth = folder === '.' ? 0 : folder.split('/').length;
+  if (tool.startsWith('./')) {
+    const typed = depth === 0 ? tool.slice(2) : `${folder}/${tool.slice(2)}`;
+    const parts = spelled(typed, paths, '--test-command').split('/');
+    return {
+      folder: parts.slice(0, depth).join('/') || '.',
+      tool: `./${parts.slice(depth).join('/')}`,
+    };
+  }
+  if (depth === 0) return { folder, tool };
+  return { folder: spelled(folder, foldersAt(paths, depth), '--test-folder'), tool };
+}
+
 /** The files of a wrapper script, from the repository root: what a change delivers alone. */
 function wrapperOf(tool: string, folder: string, paths: readonly string[]): readonly string[] {
-  const name = scriptName(tool.slice(2));
-  const own = below(folder, paths);
   const prefix = folder === '.' ? '' : `${folder}/`;
-  if (!own.includes(tool.slice(2)))
-    throw new CliRefusal(
-      'invalid_option',
-      `Git tracks no "${prefix}${tool.slice(2)}" for --test-command`,
-    );
-  const files = own.filter((path) => scriptName(path) === name).sort();
-  const loaded = WRAPPER_FOLDERS.get(name);
-  const folders = own
-    .filter((path) => loaded !== undefined && path.toLowerCase().startsWith(loaded))
-    .map((path) => path.slice(0, loaded!.length));
-  return [...files, ...new Set(folders)].map((path) => prefix + path);
+  const script = scriptName(prefix + tool.slice(2));
+  const files = paths.filter((path) => scriptName(path) === script).sort();
+  const loaded = WRAPPER_FOLDERS.get(scriptName(tool.slice(2)));
+  if (loaded === undefined) return files;
+  const loader = prefix + loaded;
+  const folders = foldersAt(paths, loader.split('/').length - 1).map((path) => `${path}/`);
+  return [...files, ...folders.filter((path) => path.toLowerCase() === loader.toLowerCase())];
 }
 
 /** The scripts whose further files setup does not know. A change to those is not held back. */
@@ -120,7 +161,7 @@ export const lonelyScripts = (commands: readonly TestCommandConfig[]) =>
 /** The commands the caller names, or `null` when no option names one. */
 export function namedCommands(
   options: ParsedOptions,
-  paths: readonly string[],
+  { committed, paths }: { readonly committed: boolean; readonly paths: readonly string[] },
 ): CommandSetup | null {
   const lines = options.values('--test-command');
   const given = Object.keys(COMMAND_OPTIONS).filter((name) => options.values(name).length > 0);
@@ -140,13 +181,16 @@ export function namedCommands(
   const formatOf = each('--test-format', 'junit-xml');
   const commands: TestCommandConfig[] = [];
   for (const [index, line] of lines.entries()) {
-    const [tool, ...args] = commandWords(line) ?? [];
-    if (tool === undefined)
+    const [typed, ...args] = commandWords(line) ?? [];
+    if (typed === undefined)
       throw new CliRefusal(
         'invalid_option',
         '--test-command takes one program with its arguments. Temrax starts it without a shell, so it takes no pipe, variable or second command.',
       );
-    const folder = folderOf(index).replace(/^\.\/(?=.)|\/$/gu, '');
+    const place = folderOf(index).replace(/^\.\/(?=.)|\/$/gu, '');
+    if (!committed && (typed.startsWith('./') || place !== '.'))
+      throw uncommitted(place === '.' ? typed : place);
+    const { folder, tool } = placed(typed, place, paths);
     const files = options.values('--test-reports')[index]!;
     commands.push({
       name: unused(identifier(tool), commands),
@@ -244,11 +288,7 @@ export const noProject = () =>
 /** Before the first commit nobody knows which files belong to a wrapper script. */
 export function checkCommitted(commands: readonly TestCommandConfig[], committed: boolean): void {
   const script = commands.find(({ wrapper }) => wrapper !== undefined);
-  if (script && !committed)
-    throw new CliRefusal(
-      'invalid_option',
-      `Commit the project first. Setup lists the files of "${script.tool}" from the commit.`,
-    );
+  if (script && !committed) throw uncommitted(script.tool);
 }
 
 /** Refuses commands that verification would refuse later, before setup writes a file. */

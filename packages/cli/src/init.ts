@@ -134,7 +134,8 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     commands: [],
     notCovered: [],
   };
-  const { committed, paths } = await projectFiles(host, root);
+  const files = await projectFiles(host, root);
+  const { committed, paths } = files;
   const withCommands = ({ commands, environment }: CommandSetup) => {
     checkCommitted(commands, committed);
     const stack = {
@@ -147,7 +148,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     return { stack: COMMAND_STACK, settings, commands, notCovered: [] };
   };
 
-  const named = namedCommands(options, paths);
+  const named = namedCommands(options, files);
   if (named) return withCommands(named);
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };

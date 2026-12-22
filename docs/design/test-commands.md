@@ -236,11 +236,15 @@ Repeat both options in pairs for several commands. Three more are optional:
 A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
 shell, so it refuses a pipe, a variable or a second command.
 
-Setup fills `wrapper` from the committed files, and compares names without case as Windows does. It
-refuses a `./name` in a project without a commit. For `./mvnw` and `./gradlew` that is the script, its
-Windows twin and the folder `.mvn/wrapper/` or `gradle/wrapper/`. For any other `./name` it is the
-script and its Windows twin alone. The result names such a script as `scriptOnly`, because setup
-cannot know which further files it loads. Add those under `wrapper` by hand.
+Setup looks up a `./name` and a `--test-folder` among the committed files and writes them as Git
+spells them. It takes a name that differs only in case when there is exactly one. With several it
+names them and refuses, and it refuses a name that Git does not track or a project without a commit.
+
+Setup fills `wrapper` from the committed files as well, whatever the case of their names. For
+`./mvnw` and `./gradlew` that is the script, its Windows twin and the folder `.mvn/wrapper/` or
+`gradle/wrapper/`. For any other `./name` it is the script and its Windows twin alone. The result
+names such a script as `scriptOnly`, because setup cannot know which further files it loads. Add
+those under `wrapper` by hand.
 
 A technology that Temrax recognizes but has no preset for is refused at setup with
 `stack_unsupported` and the options to fill in. A repository without any project it recognizes is
