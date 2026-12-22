@@ -149,15 +149,12 @@ const TARGET_OPTIONS = {
   '--stream': 'value',
 } as const;
 
-export const OBSERVE_OPTIONS = {
-  ...CI_OPTIONS,
+/** What names a project and its records. `temrax ui` takes these and asks no service. */
+export const SOURCE_OPTIONS = {
   ...TARGET_OPTIONS,
-  ...GITHUB_OBSERVATION_OPTIONS,
   '--project-folder': 'list',
   '--antigravity-conversation': 'list',
   '--codex-home': 'list',
-  '--measurement-line': 'value',
-  '--report-version': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
@@ -168,6 +165,13 @@ export const OBSERVE_OPTIONS = {
   '--queue-runs': 'list',
   '--record-repository': 'value',
   '--expect': 'list',
+} as const;
+const OBSERVE_OPTIONS = {
+  ...CI_OPTIONS,
+  ...GITHUB_OBSERVATION_OPTIONS,
+  ...SOURCE_OPTIONS,
+  '--measurement-line': 'value',
+  '--report-version': 'value',
 } as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
@@ -1392,8 +1396,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 }
 
 /**
- * The project of a `temrax ui` call. `collect` does what `temrax observe` does, `stored` reads the
- * journal as it is and writes nothing.
+ * The project of a `temrax ui` call. `collect` does what `temrax observe` does without a network,
+ * `stored` reads the journal as it is and writes nothing.
  */
 export async function observedProject(host: Host, options: ParsedOptions) {
   const base = observeBase(host, options, currentCheckout('ui'));
@@ -1403,8 +1407,11 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     repository: base.repository,
     /** Refuses what `temrax observe` refuses. */
     async open() {
-      const project = await readProject(host, options, base);
-      const { request, settings } = project;
+      const read = await readProject(host, options, base);
+      // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
+      const request = { ...read.request, github: null };
+      const project = { ...read, request };
+      const { settings } = project;
       return {
         collect: () => collectProject(host, options, project),
         async stored(): Promise<JournalView | null> {

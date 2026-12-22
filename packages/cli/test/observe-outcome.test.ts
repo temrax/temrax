@@ -162,7 +162,7 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
 });
 
 test('after a delivery the page asks for the fetch, then shows the change as verified', async (t) => {
-  for (const gate of ['tests', 'tests + review'] as const) {
+  for (const gate of ['tests', 'tests + review', 'red'] as const) {
     const { world, repository, result } = project(t, gate);
     put(
       join(placesOf(world.home).state, 'verify', 'results', 'one', 'verify-result.json'),
@@ -178,7 +178,9 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     const head = git(repository, null, 'rev-parse', main);
     git(repository, null, 'update-ref', main, `${head}~2`);
     const early = await cost();
-    assert.deepEqual([early.unfetched, early.outcomes], [1, []]);
+    // A change that the gate blocked will not come with a fetch.
+    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    if (gate === 'red') continue;
     git(repository, null, 'update-ref', main, head);
 
     const { unfetched, outcomes } = await cost();

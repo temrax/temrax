@@ -1227,10 +1227,14 @@ experimental.
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
 - **Without a browser** (`--no-open`, a remote shell, no desktop) the command names the file and
-  exits 0.
+  exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
+  `.temrax`. Copy the file to another folder then.
 - **The file is private.** It names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
-The options that name the data are those of `observe`. Standard output holds one JSON line:
+The options that name the project and its records are those of `observe`. The command asks no network
+service, also where the host names a GitHub repository for `observe`. A project that stores its journal
+in Git (`git-ref`) gets the collected records there, as with `observe`. A configuration that Temrax
+refuses gives a page that names the reason. Standard output holds one JSON line:
 `command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
 an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).
