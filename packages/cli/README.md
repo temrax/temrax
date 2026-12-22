@@ -102,6 +102,10 @@ and a working process launcher before it writes. The explicit directory form
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+Where a project has these files already, setup adds its part, keeps everything else and names them
+under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
+`addByHand` holds the entries. When one of the two instruction files is a link to the other, the
+section goes into the one file and needs no import.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed.

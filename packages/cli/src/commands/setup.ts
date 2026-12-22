@@ -209,9 +209,10 @@ const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
 
 /**
- * The commands of the presets. `adapter` is the installed adapter that fits the root alone. It
- * keeps a project without another technology, and one with a technology that has no preset yet:
- * `notCovered` names what no test covers when that adapter stays.
+ * The commands of the presets. `adapter` is the installed adapter that fits the root alone.
+ * Refusals come first so no technology is swallowed because another one can be set up.
+ * Otherwise the root adapter stays when no other technology is covered, and `notCovered` names
+ * other covered technologies when an earlier setup keeps that adapter.
  */
 export function recognizedCommands(
   root: string,
@@ -228,6 +229,11 @@ export function recognizedCommands(
     }),
   }));
   const refused = found.filter(({ answer }) => typeof answer === 'string');
+  if (refused.length > 0)
+    throw new CliRefusal(
+      'stack_unsupported',
+      refused.map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`).join(' '),
+    );
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
@@ -242,16 +248,10 @@ export function recognizedCommands(
     );
   const others = !stays
     ? []
-    : [...refused, ...covered]
+    : covered
         .filter(({ project }) => project.preset.title !== own[adapter])
         .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
-  if (stays && (others.length === 0 || refused.length > 0))
-    return { setup: null, notCovered: others };
-  if (refused.length > 0)
-    throw new CliRefusal(
-      'stack_unsupported',
-      refused.map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`).join(' '),
-    );
+  if (stays && others.length === 0) return { setup: null, notCovered: [] };
   if (found.length > 0 && covered.length === 0)
     throw new CliRefusal(
       'stack_unknown',
