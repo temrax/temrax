@@ -9,8 +9,8 @@ import { observationDefaults } from '@temrax/core/observation';
 import {
   collect as drain,
   compareGateDecisions,
-  defaultPredicate,
   createInbox,
+  defaultPredicate,
   fileDestination,
   journalLines,
   readJournal,
