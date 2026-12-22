@@ -69,6 +69,7 @@ test('each command describes its own syntax without touching the host', async (t
   const examples = {
     init: '--repository',
     deliver: 'ready',
+    roles: '--json',
     qa: 'open',
     route: '--role',
     doctor: '--git',

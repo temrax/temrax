@@ -73,7 +73,7 @@ test('review run lists its options and names every missing one in one refusal', 
 test('the configuration of the review guide is accepted and requires the review', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const guide = readme.slice(readme.indexOf('\n## Turn on review'));
-  const block = /```json\r?\n([\s\S]*?)```/u.exec(guide)![1]!;
+  const block = /\n```json\r?\n([\s\S]*?)```/u.exec(guide)![1]!;
   const config = resolveConfig({ project: block });
   assert.deepEqual(reviewSettings(config).required, [{ role: 'review', paths: 'repository' }]);
 });

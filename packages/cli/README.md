@@ -15,6 +15,8 @@ Works with Codex, Claude Code and Antigravity.
 - `init` sets up a single-user project.
 - `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
+- `roles` shows who reviews whom, with which model at which effort, and what would stop a review;
+  `roles apply` turns review on or off in `temrax.config.json`.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -32,7 +34,8 @@ Works with Codex, Claude Code and Antigravity.
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
 
-Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
+Help prints plain text, and so do `roles` without `--json` and `roles apply`. Every other command writes one JSON
+line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
 never repeats an input value.
@@ -230,6 +233,100 @@ A copy of each job's result and job record is kept for `temrax observe`, also wh
 blocked or refused before its first call, so the cost and time of every run count at the change they
 were for.
 
+## `temrax roles`
+
+```text
+temrax roles [--all | --json] [--repository <checkout>] [--git <file>]
+```
+
+Type `temrax roles` in the project folder to see who reviews whom before the first review runs. It
+changes nothing, uses no network and starts no client. The command is experimental.
+
+```text
+In effect on origin/main (6691591c68ae, as last fetched):
+  Review before merge.
+
+  Written by            Reviewed by                   If unavailable
+  Claude Code (claude)  gpt-6.1-sol:xhigh             -
+  Codex (gpt)           nobody (no_eligible_profile)  -
+  Antigravity (gemini)  nobody (author_unknown)       -
+
+  Role    Model:effort       What it does          Provider  Paid by       On this computer
+  review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
+  Each job: at most 30 minutes.
+
+  Provider  May receive for  Files               Attachments
+  OpenAI    review           base and candidate  no
+```
+
+- **Two states.** A review reads the configuration of the main branch, so that part is in effect. The
+  working folder is shown beside it and changes nothing until it lands. The main branch is the one
+  Git recorded for `origin`, whatever its name, as of the last `git fetch`.
+- **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
+  models of two families needs a reviewer of a third.
+- **Role** shows the model that is tried first. The others follow below it in their order. `--all`
+  gives each its own line.
+- **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
+  over only when the provider reports the credit used up or, for OpenAI and Anthropic, itself
+  unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
+  provider (`--caller-provider`) uses the subscription alone.
+- **On this computer** compares the role with the clients found, the subscriptions you allowed with
+  `temrax host` and the keys that are set. It does not check whether a client is signed in.
+- **Keys** appear by name only. A key that is not in the shell is `unknown` when
+  `~/.temrax/keys.env` exists, because only a job opens that file.
+- **Hints** name the cause, the reason code and the next step. `STOPS` marks what would block every
+  review or every QA plan.
+
+Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
+are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `roles`, `pairings`,
+`shares`, `limits` and `hints`.
+
+## `temrax roles apply`
+
+```text
+temrax roles apply --setup verify|review|review-and-qa [--writers <names>]
+                   [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
+                   [--scope repository|<paths>] [--pay subscription|api]
+                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Writes one of three setups into `temrax.config.json` of the working folder. The command is
+experimental.
+
+| Setup           | What decides about a merge                                             |
+| --------------- | ---------------------------------------------------------------------- |
+| `verify`        | Tests and the merge gate. No model reviews a change.                   |
+| `review`        | Also a review by a model of another family than the author's.          |
+| `review-and-qa` | Also a QA plan for the reviewed files, written before the work starts. |
+
+- `--writers` names the clients that write here: `claude`, `codex`, `antigravity`, separated by
+  commas. Each gets a profile in `models`, without which a review of its work is refused
+  (`author_unknown`). Temrax never calls that profile.
+- `--reviewers` lists models in the order Temrax tries them. A model without a known price is
+  accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
+- `--qa` takes a model of Anthropic. Only those write a QA plan.
+- `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
+  of these roles is reviewed too.
+- `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
+  Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
+  the file has none. That is the most one job may cost.
+- `--expect` takes the fingerprint `temrax roles` shows. The command stops when the file has changed
+  since then (`config_changed`).
+
+An option you leave out keeps what the file says. Without an earlier choice every change is reviewed
+on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
+QA plan comes from `claude-fable-5-2:high`.
+
+The command also writes what the setup needs: the family rule, the data release for each provider,
+and a time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
+A provider gets no more than its role needs: base and candidate for a review, the base for a QA plan.
+The output marks each new release and each protection that ends with `Check`.
+
+Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
+family (`no_eligible_profile`). Other sections stay as they are. A file that asks for several review
+or QA roles is refused (`roles_unsupported`). The command changes nothing in Git, and nothing is in
+effect until the file is on the main branch.
+
 ## `temrax route`
 
 ```text
@@ -406,6 +503,7 @@ a new job and the previous conversation. The subscription charge stays unknown.
 
 With review on, `temrax deliver` merges a change only after a model of another family has
 reviewed it. In this example Claude Code writes and Codex reviews on your own subscription.
+The project needs the file `temrax init` writes.
 Without an installed copy, write `npx temrax` for `temrax`.
 
 1. Sign in to the Codex CLI with your subscription. Then mark this machine as yours, once;
@@ -415,59 +513,16 @@ Without an installed copy, write `npx temrax` for `temrax`.
    temrax host mark-personal --subscription openai
    ```
 
-2. Replace `temrax.config.json` with the file below and keep the `evidence.stack` entry that
-   `init` wrote for Python. Push it to the default branch before you open the pull request to be reviewed:
-   a review reads the configuration of the base commit.
+2. Turn review on in the project folder:
 
-   ```json
-   {
-     "schemaVersion": 7,
-     "router": {
-       "route": "subscription-only",
-       "assignments": [{ "role": "review", "profiles": ["openai-review"] }]
-     },
-     "models": [
-       {
-         "id": "openai-review",
-         "provider": "openai",
-         "family": "gpt",
-         "model": "gpt-6.1-sol",
-         "effort": "xhigh"
-       },
-       {
-         "id": "claude-author",
-         "provider": "anthropic",
-         "family": "claude",
-         "model": "claude-opus-5-5",
-         "effort": "high"
-       }
-     ],
-     "security": {
-       "providerData": [
-         {
-           "provider": "openai",
-           "operations": ["review"],
-           "sides": ["base", "candidate"],
-           "attachments": false
-         }
-       ]
-     },
-     "operation": { "mode": "single-user" },
-     "evidence": { "verify": { "effectLevel": "required" } },
-     "review": {
-       "familyPolicy": [{ "role": "review", "policy": "other-family" }],
-       "required": [{ "role": "review", "paths": "repository" }]
-     },
-     "mergeGovernance": {
-       "gate": { "effectLevel": "required" },
-       "verdict": { "effectLevel": "required" }
-     }
-   }
+   ```sh
+   temrax roles apply --setup review --writers claude
    ```
 
-   `models` needs a profile for the reviewer and one for the **author's** family. Without the
-   second, a review of Claude's work is refused (`author_unknown`); Temrax never calls it.
-   A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
+   The command changes `temrax.config.json`, shows what it changed and names the commands that
+   bring the file to the default branch. Do that before you open the pull request to be reviewed: a
+   review reads the configuration of the base commit. For other models, paths or a QA plan see
+   [`temrax roles apply`](#temrax-roles-apply).
 
 3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
    until a review is recorded. For the review the agent writes two files outside the checkout:
@@ -488,11 +543,67 @@ Without an installed copy, write `npx temrax` for `temrax`.
    temrax review run --vcs github --gh <gh> --codex <codex>
                 --repository <checkout> --repository-name <owner/name> --pull-request <n>
                 --role review --authors <authors file> --prompt-file <prompt file>
-                --result <new file>
+                --result <new file> --answer <new file>
    ```
 
    Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
-   format to the prompt. Exit 1 means the reviewer asks for changes: fix, push and review again.
+   format to the prompt. Exit 1 means the reviewer asks for changes. The findings are in the
+   `--answer` file: fix, push and review again with the new head in the author declaration.
+
+To see who would review whom and what is missing on this computer, run [`temrax roles`](#temrax-roles)
+after step 2.
+
+This is the file after step 2, for a project of Node.js:
+
+```json
+{
+  "schemaVersion": 7,
+  "router": {
+    "route": "subscription-only",
+    "assignments": [{ "role": "review", "profiles": ["openai-review"] }]
+  },
+  "models": [
+    {
+      "id": "openai-review",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh"
+    },
+    {
+      "id": "claude-author",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    }
+  ],
+  "security": {
+    "providerData": [
+      {
+        "provider": "openai",
+        "operations": ["review"],
+        "sides": ["base", "candidate"],
+        "attachments": false
+      }
+    ]
+  },
+  "operation": { "mode": "single-user" },
+  "evidence": { "verify": { "effectLevel": "required" } },
+  "review": {
+    "familyPolicy": [{ "role": "review", "policy": "other-family" }],
+    "required": [{ "role": "review", "paths": "repository" }]
+  },
+  "mergeGovernance": {
+    "gate": { "effectLevel": "required" },
+    "verdict": { "effectLevel": "required" }
+  }
+}
+```
+
+`models` needs a profile for the reviewer and one for the **author's** family. Without the
+second, a review of Claude's work is refused (`author_unknown`); Temrax never calls it.
+A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
 
 To check before a review that a profile may review these authors, give `temrax review status`
 both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family.

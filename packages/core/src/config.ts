@@ -76,7 +76,7 @@ export type {
   ReviewSettings,
   WorkSettings,
 } from '@temrax/schema/config';
-export type { ConfigSource } from './config-source.ts';
+export { readConfigSource, type ConfigSource } from './config-source.ts';
 
 const defaultText = JSON.stringify({
   schemaVersion: 1,

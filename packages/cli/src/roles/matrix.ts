@@ -1,0 +1,316 @@
+// Who reviews whom, with which model at which effort: a configuration and the facts of this
+// computer, described for a reader. Pure. Every rule is the product's own: the family rule and the
+// choice of profiles of `review run`, the data release of the router and the price catalog.
+import { fromVersion5, fromVersion8, reviewSettings, workSettings } from '@temrax/core/config';
+import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import { bundledCatalog, priceEntry } from '@temrax/pricing';
+import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
+import {
+  CLAUDE_EFFORTS,
+  CODEX_EFFORTS,
+  credentialName,
+  OPENAI_EFFORTS,
+  providerDataOf,
+  releaseFor,
+} from '@temrax/router';
+import type { ModelProfile } from '@temrax/router';
+import { jobProfiles } from '../review.ts';
+import { providerOf, PROVIDERS } from './computer.ts';
+import type { Computer } from './computer.ts';
+import { hintsOf } from './hints.ts';
+
+/** What does the work in a role. Model and effort are one choice and are shown together. */
+export interface Setup {
+  readonly model: string;
+  readonly effort: string;
+}
+
+export interface Profile extends Setup {
+  readonly id: string;
+  readonly provider: string;
+  readonly family: string;
+}
+
+export type Duty = 'review' | 'qa' | 'work';
+
+export type Payment = 'subscription' | 'api';
+
+export interface Access {
+  /**
+   * What pays for a job, in the order Temrax tries it. A subscription behind the key takes over only
+   * when the provider reports the credit used up or itself unavailable, never for a missing key.
+   */
+  readonly payments: readonly Payment[];
+  /** The name of the key an API job reads. */
+  readonly keyName: string | null;
+  /** `null` when only a job can tell. */
+  readonly ready: boolean | null;
+  readonly code: 'subscription_not_personal' | 'route_unsupported' | 'key_missing' | null;
+}
+
+export interface RoleEntry extends Profile {
+  readonly role: string;
+  readonly duty: Duty;
+  /** The place in the role's list, from 1. The first one that may do the job does it. */
+  readonly place: number;
+  /** What needs this role before it merges, or `null` when nothing does. */
+  readonly required: RequiredReview['paths'] | null;
+  readonly access: Access;
+  /** Whether the price catalog knows the model. Without a price its cost is unknown. */
+  readonly priced: boolean;
+  /** Whether the client accepts the effort; `null` when Temrax cannot tell. */
+  readonly effortAccepted: boolean | null;
+}
+
+export interface Author {
+  readonly family: string;
+  /** The client that usually writes with models of this family. */
+  readonly client: string | null;
+  /** Named only where the reviewer depends on it, in the single-family mode. */
+  readonly model: string | null;
+  /** Whether the file has a profile of this family that writes, or that no role uses. */
+  readonly named: boolean;
+}
+
+/** Who reviews the work of one author in one role, as `review run` chooses. */
+export interface Pairing {
+  readonly role: string;
+  readonly author: Author;
+  readonly reviewer: Profile | null;
+  /** Tried when the reviewer's model is unavailable. */
+  readonly fallback: Profile | null;
+  /** Why the review would be refused, or `null` when it would start. */
+  readonly code: string | null;
+}
+
+/** What a provider may receive of the project. */
+export interface Share {
+  readonly provider: string;
+  readonly operations: readonly string[];
+  readonly sides: readonly string[];
+  readonly attachments: boolean;
+  /** Patterns of files withheld from this provider, beside those withheld from all. */
+  readonly withheld: readonly string[];
+}
+
+/** `blocking` only for what stops every review or every QA plan. */
+export interface Hint {
+  readonly level: 'blocking' | 'warning' | 'info';
+  readonly code: string | null;
+  readonly cause: string;
+  readonly next: string;
+}
+
+export interface RoleMatrix {
+  readonly schemaVersion: number;
+  readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
+  readonly roles: readonly RoleEntry[];
+  readonly pairings: readonly Pairing[];
+  readonly shares: readonly Share[];
+  readonly limits: {
+    /** What one job may cost over an API key. With `stop`, 0 starts no such job. */
+    readonly maxBudgetUsd: number;
+    readonly budgetPolicy: 'stop' | 'warn';
+    readonly timeoutMs: number;
+  };
+  readonly hints: readonly Hint[];
+}
+
+const profileOf = ({ id, provider, family, model, effort }: ModelProfile): Profile => ({
+  id,
+  provider,
+  family,
+  model,
+  effort,
+});
+
+const qaRequired = (config: EffectiveConfig) =>
+  fromVersion8(config) ? (config.qa?.required ?? []) : [];
+
+/** The efforts the client of a provider accepts for a model, or `null` when Temrax cannot tell. */
+export function effortsOf(
+  provider: string,
+  model: string,
+  payment: Payment,
+): readonly string[] | null {
+  if (provider === 'openai') return payment === 'api' ? OPENAI_EFFORTS : CODEX_EFFORTS;
+  if (provider === 'anthropic') return CLAUDE_EFFORTS;
+  const entry = priceEntry(bundledCatalog, model);
+  return entry?.provider === 'google' ? entry.thinkingLevels : null;
+}
+
+// In the order the router checks: the subscription, the client, the key.
+function accessOf(
+  config: EffectiveConfig,
+  profile: ModelProfile,
+  duty: Duty,
+  computer: Computer,
+): Access {
+  const provider = providerOf(profile.provider);
+  // A routed worker always runs on the subscription, and Claude in its client on either payment.
+  const personal = duty === 'work' || config.router.route === 'subscription-only';
+  const keyName = personal ? null : credentialName(config, profile);
+  const allowed = computer.subscriptions.includes(profile.provider);
+  const hasClient = provider !== null && computer.clients[provider.program];
+  const payments: readonly Payment[] = personal
+    ? ['subscription']
+    : allowed && hasClient
+      ? ['api', 'subscription']
+      : ['api'];
+  const refused = (code: Access['code']) => ({ payments, keyName, ready: false, code }) as const;
+  if (personal && !allowed) return refused('subscription_not_personal');
+  const needsClient = personal || profile.provider === 'anthropic';
+  if (provider === null || (needsClient && !hasClient)) return refused('route_unsupported');
+  if (personal) return { payments, keyName, ready: true, code: null };
+  const key = keyName === null ? 'not_set' : (computer.keys[keyName] ?? 'unknown');
+  if (key === 'not_set') return refused('key_missing');
+  return { payments, keyName, ready: key === 'set' ? true : null, code: null };
+}
+
+function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
+  const workers = new Set(workSettings(config).roles);
+  const plans = qaRequired(config);
+  const reviews = reviewSettings(config).required;
+  return config.router.assignments.flatMap(({ role, profiles }) => {
+    const plan = plans.find((entry) => entry.role === role);
+    const duty: Duty = workers.has(role) ? 'work' : plan ? 'qa' : 'review';
+    const required = plan ?? reviews.find((entry) => entry.role === role);
+    // A review tries its list in order. The other two jobs take the first profile only.
+    return (duty === 'review' ? profiles : profiles.slice(0, 1)).map((id, index) => {
+      const profile = config.models.find((model) => model.id === id)!;
+      const access = accessOf(config, profile, duty, computer);
+      const efforts = effortsOf(profile.provider, profile.model, access.payments[0]!);
+      return {
+        ...profileOf(profile),
+        role,
+        duty,
+        place: index + 1,
+        required: required?.paths ?? null,
+        access,
+        priced: priceEntry(bundledCatalog, profile.model) !== null,
+        effortAccepted: efforts === null ? null : efforts.includes(profile.effort),
+      };
+    });
+  });
+}
+
+// Every family the file knows, and the family of each client Temrax works with: a review of work
+// from a family without a profile is refused, and the reader should see that before it happens.
+export function authorsOf(config: EffectiveConfig): Author[] {
+  const workers = new Set(workSettings(config).roles);
+  const reading = new Set(
+    config.router.assignments
+      .filter(({ role }) => !workers.has(role))
+      .flatMap(({ profiles }) => profiles),
+  );
+  const clients = Object.values(PROVIDERS);
+  const families = new Set([
+    ...clients.map((provider) => provider.family),
+    ...config.models.map((model) => model.family),
+  ]);
+  const authors = [...families].flatMap((family): Author[] => {
+    const profiles = config.models.filter((model) => model.family === family);
+    const author = {
+      family,
+      client: clients.find((provider) => provider.family === family)?.client ?? null,
+      model: null,
+      named: profiles.some(({ id }) => !reading.has(id)),
+    };
+    if (reviewSettings(config).familyMode !== 'single-family' || profiles.length === 0)
+      return [author];
+    return [...new Set(profiles.map(({ model }) => model))].map((model) => ({ ...author, model }));
+  });
+  return [...authors.filter(({ named }) => named), ...authors.filter(({ named }) => !named)];
+}
+
+function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairing {
+  const refused = (code: string): Pairing => ({
+    role,
+    author,
+    reviewer: null,
+    fallback: null,
+    code,
+  });
+  if (!fromVersion5(config)) return refused('review_unconfigured');
+  const found = resolveRole(config, role);
+  if ('status' in found) return refused(found.reason.code);
+  const model =
+    author.model ?? config.models.find(({ family }) => family === author.family)?.model ?? '';
+  const declared = { kind: 'author', family: author.family, model } as const;
+  if (unknownAuthor(config, declared)) return refused('author_unknown');
+  const first = found.policy === 'other-model' ? firstReviewer(config, author) : null;
+  if (found.policy === 'other-model' && first === null) return refused('first_review_missing');
+  const { eligible } = judgeEntries({
+    entries: found.entries,
+    policy: found.policy,
+    familyMode: config.review.familyMode,
+    authors: [declared],
+    firstReview: first,
+  });
+  const [reviewer, fallback] = jobProfiles(eligible, null);
+  if (!reviewer) return refused('no_eligible_profile');
+  const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
+  return {
+    role,
+    author,
+    reviewer: profileOf(reviewer),
+    fallback: fallback ? profileOf(fallback) : null,
+    code: release.released ? null : release.refusal,
+  };
+}
+
+/** The first review a second one must differ from, when the file leaves no choice. */
+function firstReviewer(config: EffectiveConfig, author: Author): Profile | null {
+  const { familyPolicy, required } = reviewSettings(config);
+  const roles = required.filter(({ role }) =>
+    familyPolicy.some((entry) => entry.role === role && entry.policy === 'other-family'),
+  );
+  return roles.length === 1 ? pairingOf(config, roles[0]!.role, author).reviewer : null;
+}
+
+function pairingsOf(config: EffectiveConfig): Pairing[] {
+  const { required, second, familyPolicy } = reviewSettings(config);
+  const plans = new Set(qaRequired(config).map(({ role }) => role));
+  const needed = [
+    ...required.map(({ role }) => role),
+    ...(second.tags.length > 0 ? [second.role] : []),
+  ];
+  // A file that requires no review can still name reviewers for a review by hand.
+  const roles =
+    needed.length > 0
+      ? new Set(needed)
+      : familyPolicy.map(({ role }) => role).filter((role) => !plans.has(role));
+  const authors = authorsOf(config);
+  return [...roles].flatMap((role) => authors.map((author) => pairingOf(config, role, author)));
+}
+
+/**
+ * The matrix of one configuration on one computer: its roles, who reviews whom, what each provider
+ * may receive, and what would stop a review. The same input gives the same answer.
+ */
+export function describeRoles(config: EffectiveConfig, computer: Computer): RoleMatrix {
+  const review = reviewSettings(config).required.length > 0;
+  const plans = qaRequired(config).map(({ role }) => role);
+  const { maxBudgetUsd, budgetPolicy = 'stop', timeoutMs } = config.router;
+  const described = {
+    schemaVersion: config.schemaVersion,
+    setup: review
+      ? plans.length > 0
+        ? 'review-and-qa'
+        : 'review'
+      : plans.length > 0
+        ? 'qa'
+        : 'verify',
+    roles: rolesOf(config, computer),
+    pairings: pairingsOf(config),
+    shares: (providerDataOf(config.security) ?? []).map((release) => ({
+      provider: release.provider,
+      operations: release.operations,
+      sides: release.sides,
+      attachments: release.attachments,
+      withheld: release.exclude ?? [],
+    })),
+    limits: { maxBudgetUsd, budgetPolicy, timeoutMs },
+  } as const;
+  return { ...described, hints: hintsOf(described, plans, computer) };
+}
