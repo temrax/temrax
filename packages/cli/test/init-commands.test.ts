@@ -646,3 +646,39 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
     );
   }
 });
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+});
