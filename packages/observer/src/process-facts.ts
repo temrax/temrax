@@ -135,9 +135,50 @@ export function observedHistory(
   return history.map((revision) => ({ ...revision, landedAt: times.get(revision.commit) ?? null }));
 }
 
-function revisionAtStart(history: readonly ObservedRevision[], start: number, end: number) {
+export interface HistoryIndex {
+  readonly byCommit: ReadonlyMap<string, number>;
+  readonly landed: readonly { readonly index: number; readonly landedAt: number }[];
+  readonly monotonic: boolean;
+}
+
+export function indexHistory(history: readonly ObservedRevision[]): HistoryIndex {
+  const byCommit = new Map<string, number>();
+  const landed: { readonly index: number; readonly landedAt: number }[] = [];
+  let monotonic = true;
+  let lastLanded = -Infinity;
+  for (const [index, revision] of history.entries()) {
+    if (!byCommit.has(revision.commit)) byCommit.set(revision.commit, index);
+    if (revision.landedAt !== null) {
+      if (revision.landedAt < lastLanded) monotonic = false;
+      lastLanded = revision.landedAt;
+      landed.push({ index, landedAt: revision.landedAt });
+    }
+  }
+  return { byCommit, landed, monotonic };
+}
+
+function revisionAtStart(
+  history: readonly ObservedRevision[],
+  start: number,
+  end: number,
+  indexed?: HistoryIndex,
+) {
   // Both sides of the boundary must be known. An unobserved commit in between could
   // have landed on either side of the start, even if its parent is known to have landed.
+  if (indexed !== undefined && indexed.monotonic) {
+    const { landed } = indexed;
+    let lo = 0;
+    let hi = landed.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (landed[mid]!.landedAt <= start) lo = mid + 1;
+      else hi = mid;
+    }
+    const before = lo > 0 ? landed[lo - 1]!.index : -1;
+    const after = lo < landed.length ? landed[lo]!.index : history.length;
+    if (after === history.length || (end >= 0 && after > end)) return undefined;
+    return before >= 0 && after === before + 1 ? history[before] : undefined;
+  }
   let before = -1;
   let after = history.length;
   for (const [index, revision] of history.entries()) {
@@ -154,6 +195,7 @@ export function gitFacts(
   events: readonly ObserverEvent[],
   history: readonly ObservedRevision[],
   worked: ReadonlyMap<string, number>,
+  indexed?: HistoryIndex,
 ): Omit<ProcessFacts, 'roles'> {
   // Keep the Git endpoint for the elapsed interval separate from observed landing order.
   const merges = new Map<string, Set<number>>();
@@ -169,9 +211,14 @@ export function gitFacts(
   const start = deliveryStart(events, worked);
   const landing = merges.size === 1 ? [...merges][0] : undefined;
   const gitTime = landing?.[1].size === 1 ? [...landing[1]][0]! : null;
-  const end = history.findIndex((revision) => revision.commit === landing?.[0]);
+  const end =
+    landing === undefined
+      ? -1
+      : indexed !== undefined
+        ? (indexed.byCommit.get(landing[0]) ?? -1)
+        : history.findIndex((revision) => revision.commit === landing[0]);
   const last = history[end];
-  const first = start === null ? undefined : revisionAtStart(history, start, end);
+  const first = start === null ? undefined : revisionAtStart(history, start, end, indexed);
   const mergedAt = gitTime === null ? null : new Date(gitTime).toISOString();
   const platform = events.flatMap((event) =>
     event.kind === 'merge' &&

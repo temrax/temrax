@@ -21,7 +21,11 @@ export class GitReadFailure extends Error {
 
 /** The read-only forms, by name; each builds its own argv from checked parts. */
 export const gitReadForms: ReadonlySet<string> = new Set([
+  'branch-tips',
   'first-parent-log',
+  'first-parent-tip',
+  'off-main-graph',
+  'range-graph',
   'process-history',
   'reflog',
   'refs-containing',
@@ -31,6 +35,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'tree-files',
   'record-store',
   'record-blob',
+  'record-blobs',
   'record-additions',
   'known-commits',
   'blobs-at',
@@ -68,6 +73,7 @@ function run(
   timeout = 0,
   git = 'git',
   input?: string,
+  maxBuffer = 256 * 1024 * 1024,
 ) {
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
@@ -78,7 +84,7 @@ function run(
         env: environment(),
         windowsHide: true,
         encoding: 'utf8',
-        maxBuffer: 256 * 1024 * 1024,
+        maxBuffer,
         timeout,
         killSignal: 'SIGKILL',
       },
@@ -89,6 +95,38 @@ function run(
     );
     if (input === undefined) return;
     // A Git that ends early closes its input. Its exit code says what happened.
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+function runBuffer(
+  folder: string,
+  form: string,
+  args: readonly string[],
+  timeout = 0,
+  git = 'git',
+  input?: string,
+) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const child = execFile(
+      git,
+      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
+      {
+        cwd: folder,
+        env: environment(),
+        windowsHide: true,
+        encoding: 'buffer',
+        maxBuffer: 256 * 1024 * 1024,
+        timeout,
+        killSignal: 'SIGKILL',
+      },
+      (error, stdout) => {
+        if (error === null) resolve(stdout);
+        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+      },
+    );
+    if (input === undefined) return;
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
   });
@@ -150,18 +188,129 @@ export async function checkedOutCommit(
   return fullId.test(head.trim()) ? head.trim() : null;
 }
 
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
+
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
-export function firstParentLog(repository: string, main: string): Promise<string> {
-  checked(refName.test(main));
+export function firstParentLog(repository: string, main: string, since?: string): Promise<string> {
+  checked(refName.test(main) && (since === undefined || ISO_TIME.test(since)));
   return run(repository, 'first-parent-log', [
     'log',
     '--first-parent',
     '--reverse',
     '--no-show-signature',
+    ...(since === undefined ? [] : [`--since=${since}`]),
     '--format=%H%x00%T%x00%cI%x00%s%x00%P',
     main,
     '--',
   ]);
+}
+
+/** The tip commit of a branch ref, or `null` when the ref holds no commit. */
+export async function firstParentTip(repository: string, main: string): Promise<string | null> {
+  checked(refName.test(main));
+  const out = (
+    await run(repository, 'first-parent-tip', ['rev-list', '-n', '1', main, '--']).catch(() => '')
+  ).trim();
+  return fullId.test(out) ? out : null;
+}
+
+export interface CommitNode {
+  readonly commit: string;
+  readonly tree: string;
+  readonly committedAt: string;
+  readonly parents: readonly string[];
+}
+
+/**
+ * Every commit reachable from `tips` and not from `main`, with its tree, committer time and
+ * parents, in one batched read per 400 tips. A known tip absent from the returned map is an
+ * ancestor of `main`.
+ */
+export async function offMainGraph(
+  repository: string,
+  tips: readonly string[],
+  main: string,
+): Promise<ReadonlyMap<string, CommitNode>> {
+  checked(tips.every((tip) => fullId.test(tip)) && (refName.test(main) || fullId.test(main)));
+  const nodes = new Map<string, CommitNode>();
+  if (tips.length === 0) return nodes;
+  for (let start = 0; start < tips.length; start += 400) {
+    const part = tips.slice(start, start + 400);
+    const out = await run(repository, 'off-main-graph', [
+      'rev-list',
+      '--parents',
+      '--format=%H%x00%T%x00%cI%x00%P',
+      ...part,
+      '--not',
+      main,
+      '--',
+    ]);
+    for (const line of out.split('\n')) {
+      if (!line.includes('\0')) continue;
+      const [commit, tree, committedAt, parentsText] = line.split('\0');
+      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      if (nodes.has(commit)) continue;
+      const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
+      nodes.set(commit, { commit, tree, committedAt, parents });
+    }
+  }
+  return nodes;
+}
+
+/**
+ * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
+ * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ */
+export async function rangeGraph(
+  repository: string,
+  tip: string,
+  exclude: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
+  const args = [
+    'rev-list',
+    '--parents',
+    tip,
+    ...(exclude.length > 0 ? ['--not', ...exclude] : []),
+    '--',
+  ];
+  const out = await run(repository, 'range-graph', args);
+  const graph = new Map<string, readonly string[]>();
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    const [commit, ...parents] = line.split(' ');
+    if (commit && fullId.test(commit))
+      graph.set(
+        commit,
+        parents.filter((p) => fullId.test(p)),
+      );
+  }
+  return graph;
+}
+
+/** Whether `ancestor` is reachable from `descendant` by following parent edges in `graph`. */
+export function isDescendantInGraph(
+  graph: ReadonlyMap<string, readonly string[]>,
+  ancestor: string,
+  descendant: string,
+): boolean {
+  if (ancestor === descendant) return true;
+  if (!graph.has(descendant)) return false;
+  const seen = new Set<string>([descendant]);
+  const stack: string[] = [descendant];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const parents = graph.get(current);
+    if (!parents) continue;
+    for (const parent of parents) {
+      if (parent === ancestor) return true;
+      if (!seen.has(parent)) {
+        seen.add(parent);
+        if (graph.has(parent)) stack.push(parent);
+      }
+    }
+  }
+  return false;
 }
 
 /** First-parent changes after the baseline through the last reported landing. */
@@ -194,6 +343,9 @@ export function processLog(
       '--',
     ],
     timeout,
+    'git',
+    undefined,
+    64 * 1024 * 1024,
   );
 }
 
@@ -222,6 +374,19 @@ export function refsContaining(repository: string, commit: string): Promise<stri
     'refs/heads',
     'refs/remotes',
   ]);
+}
+
+/** Unique tip object ids of all local and remote-tracking branches, in one call. */
+export async function branchTips(repository: string): Promise<readonly string[]> {
+  const out = await run(repository, 'branch-tips', [
+    'for-each-ref',
+    '--format=%(objectname)',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+  const tips = new Set<string>();
+  for (const line of out.split('\n')) if (fullId.test(line)) tips.add(line);
+  return [...tips];
 }
 
 /**
@@ -327,6 +492,46 @@ export function recordStore(repository: string, ref: string): Promise<string> {
 export function recordBlob(repository: string, blob: string): Promise<string> {
   checked(fullId.test(blob));
   return run(repository, 'record-blob', ['cat-file', 'blob', blob]);
+}
+
+/**
+ * The bytes of many blobs of a record store as UTF-8 text, in the order asked, using one batched
+ * `git cat-file --batch` call. Missing or non-blob entries answer `null`.
+ */
+export async function recordBlobs(
+  repository: string,
+  blobs: readonly string[],
+): Promise<readonly (string | null)[]> {
+  checked(blobs.every((blob) => fullId.test(blob)));
+  if (blobs.length === 0) return [];
+  const input = blobs.map((blob) => `${blob}\n`).join('');
+  const raw = await runBuffer(repository, 'record-blobs', ['cat-file', '--batch'], 0, 'git', input);
+  const results: (string | null)[] = [];
+  let offset = 0;
+  for (const expected of blobs) {
+    const nl = raw.indexOf(10, offset);
+    if (nl === -1) throw new GitReadFailure('record-blobs', null);
+    const header = raw.subarray(offset, nl).toString('utf8');
+    offset = nl + 1;
+    if (header === `${expected} missing` || header.endsWith(' missing')) {
+      results.push(null);
+      continue;
+    }
+    const parts = header.split(' ');
+    const size = Number(parts[2]);
+    if (
+      parts.length !== 3 ||
+      parts[0] !== expected ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      offset + size + 1 > raw.length
+    )
+      throw new GitReadFailure('record-blobs', null);
+    const body = raw.subarray(offset, offset + size);
+    offset += size + 1;
+    results.push(parts[1] === 'blob' ? body.toString('utf8') : null);
+  }
+  return results;
 }
 
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,

@@ -32,7 +32,7 @@ import type {
 } from './analysis.ts';
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
-import type { OutcomeLevel } from './deliveries.ts';
+import type { HistoryWindow, OutcomeLevel } from './deliveries.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
 import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
@@ -379,32 +379,58 @@ function figureOf(
 
 const runName = (run: string) => `run-${sha256(`temrax-report-run\n${run}`).slice(0, 12)}`;
 
-// A delivery sees its own operations and the operations of its cut. A sibling delivery on
-// the same cut never supplies a missing intervention, amendment or edge.
-function reportedOperations(item: DeliveryAnalysis, operations: readonly ObserverEvent[]) {
-  const seen = new Set<string>();
-  for (const event of operations) {
+function operationName(event: ObserverEvent): string | null {
+  switch (event.kind) {
+    case 'intervention':
+    case 'delivery_cut':
+    case 'amendment':
+      return event.kind;
+    case 'time_span':
+    case 'spec_run':
+      return `${event.kind}.${event.payload.edge}`;
+    default:
+      return null;
+  }
+}
+
+interface OperationIndex {
+  readonly byDelivery: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly byCut: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+function indexOperations(events: readonly ObserverEvent[]): OperationIndex {
+  const byDelivery = new Map<string, Set<string>>();
+  const byCut = new Map<string, Set<string>>();
+  for (const event of events) {
+    if (event.source.adapter !== OPERATION_SOURCE) continue;
+    const name = operationName(event);
+    if (name === null) continue;
     if (event.context.delivery !== undefined) {
-      if (event.context.delivery !== item.delivery) continue;
-    } else if (event.context.cut !== item.origin.cut) continue;
-    switch (event.kind) {
-      case 'intervention':
-      case 'delivery_cut':
-      case 'amendment':
-        seen.add(event.kind);
-        break;
-      case 'time_span':
-      case 'spec_run':
-        seen.add(`${event.kind}.${event.payload.edge}`);
-        break;
+      let set = byDelivery.get(event.context.delivery);
+      if (set === undefined) byDelivery.set(event.context.delivery, (set = new Set()));
+      set.add(name);
+    } else if (event.context.cut !== undefined) {
+      let set = byCut.get(event.context.cut);
+      if (set === undefined) byCut.set(event.context.cut, (set = new Set()));
+      set.add(name);
     }
   }
+  return { byDelivery, byCut };
+}
+
+// A delivery sees its own operations and the operations of its cut. A sibling delivery on
+// the same cut never supplies a missing intervention, amendment or edge.
+function reportedOperations(item: DeliveryAnalysis, operations: OperationIndex) {
+  const seen = new Set<string>();
+  for (const name of operations.byDelivery.get(item.delivery) ?? []) seen.add(name);
+  if (item.origin.cut !== null)
+    for (const name of operations.byCut.get(item.origin.cut) ?? []) seen.add(name);
   return [...seen].sort();
 }
 
 function deliveryOf(
   item: DeliveryAnalysis,
-  operations: readonly ObserverEvent[],
+  operations: OperationIndex,
   gateAgreement: GateAgreement,
   process: ProcessView,
 ): DeliveryView {
@@ -490,7 +516,7 @@ export function buildReport(given: ReportInput): ObservationReport {
   const { analysis, stream, run } = input;
   const lines = input.journalLines;
   const { events } = analysisEvents(lines);
-  const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
+  const operations = indexOperations(events);
   const { sizes, boundaries } = processEvents(events, stream);
   const agreement = gateComparisons(events, stream);
   const byDelivery = new Map<string, ObserverEvent[]>();
@@ -680,13 +706,21 @@ const stateText = (item: Report['deliveries'][number], level: OutcomeLevel | und
 
 /**
  * The report as English Markdown with fixed identifiers. The closed JSON format has no place for a
- * delivery's level, so only this form names it.
+ * delivery's level or the history window, so only this form names them.
  */
-export function renderReport(report: Report, levels: OutcomeLevels = new Map()): string {
+export function renderReport(
+  report: Report,
+  levels: OutcomeLevels = new Map(),
+  historyWindow: HistoryWindow | null = null,
+): string {
   const out: string[] = [];
   const { figures } = report;
   out.push(`# Observation report (\`${report.format}\`)`, '');
   out.push(`- stream: \`${report.stream}\``, `- observed at: ${report.observedAt}`);
+  if (historyWindow?.truncated)
+    out.push(
+      `- history window: main-line commits since ${historyWindow.since} (older landings excluded; pass \`--all-history\` for full history)`,
+    );
   out.push(
     `- journal: ${report.journal.lines} lines, \`journal_lines_refused\` ${report.journal.refusedLines}, duplicates ${report.journal.duplicateEvents}, \`conflicting_event_ids\` ${report.journal.conflictingEventIds}, \`other_stream_entries\` ${report.journal.otherStreamEntries}`,
   );
@@ -699,6 +733,10 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
     );
   }
   out.push('', '## `figures`', '');
+  if (historyWindow?.truncated)
+    out.push(
+      `- history window cut-off: main-line history starts at ${historyWindow.since}; earlier landings are excluded from \`cost_per_checked_delivery\`, \`full_cost_per_successful_delivery\`, \`deliveries\`, and \`merges\` (use \`--all-history\` for the full history)`,
+    );
   for (const [id, figure] of [
     ['cost_per_checked_delivery', figures.costPerCheckedDelivery],
     ['full_cost_per_successful_delivery', figures.fullCostPerSuccessfulDelivery],
@@ -823,6 +861,7 @@ export function writeReport(
   settings: Pick<ObservationSettings, 'namespace'>,
   report: Report,
   outcomes: OutcomeLevels = new Map(),
+  historyWindow: HistoryWindow | null = null,
 ): { readonly markdown: string; readonly json: string } {
   // The file name comes from the report's own time; anything but a UTC time is refused.
   if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
@@ -831,7 +870,7 @@ export function writeReport(
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
   const name = STAMP(report.observedAt);
-  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes), {
+  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes, historyWindow), {
     flag: 'wx',
     mode: 0o600,
   });

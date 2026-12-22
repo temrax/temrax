@@ -59,11 +59,13 @@ import {
   writeReport,
   createInbox,
   endAtLanding,
+  filterEvent,
   githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type HistoryWindow,
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
@@ -73,6 +75,8 @@ import {
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
 import {
+  ObserverEventRefusal,
+  readJournalEntry,
   teamAccount,
   readObserverEvent,
   type ObservationStream,
@@ -181,7 +185,17 @@ const OBSERVE_OPTIONS = {
   '--measurement-line': 'value',
   '--report-version': 'value',
   '--fetch': 'flag',
+  '--all-history': 'flag',
 } as const;
+
+const DEFAULT_HISTORY_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CUT_OFF_FIGURES = [
+  'cost_per_checked_delivery',
+  'full_cost_per_successful_delivery',
+  'deliveries',
+  'merges',
+] as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
@@ -224,6 +238,7 @@ interface ObserveRequest {
   readonly recordRepository: string | null;
   readonly recordsNamed: boolean;
   readonly expected: readonly string[];
+  readonly allHistory: boolean;
 }
 
 // A list the host names in one variable, split by the platform's path list separator.
@@ -444,6 +459,7 @@ async function observeRequest(
     recordRepository,
     recordsNamed: namedRecords !== undefined,
     expected,
+    allHistory: options.flag('--all-history'),
   };
   for (const [path, name] of [
     [request.repository, '--repository'],
@@ -1312,6 +1328,71 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
   return EXIT.passed;
 }
 
+/**
+ * Default start of the main-line history window: 90 days before `observedAt`, stretched back to the
+ * earliest timestamp of any outcome the stream's existing journal still knows as open (a delivery
+ * with no merge event in the journal, or with an unclosed `time_span`).
+ */
+async function defaultHistorySince(
+  request: ObserveRequest,
+  settings: ObservationSettings,
+  account: string | undefined,
+  observedAt: string,
+): Promise<string> {
+  let oldestMs = Date.parse(observedAt) - DEFAULT_HISTORY_DAYS * DAY_MS;
+  try {
+    const layout = {
+      ...streamLayout(request.root, { ...settings, privateAccount: account }, request.stream),
+      repository: request.repository,
+    };
+    const destination = openDestination(layout, settings.destination);
+    const { selected } = await readStored(destination, request.stream, account);
+    const earliestByDelivery = new Map<string, number>();
+    const mergedDeliveries = new Set<string>();
+    const openSpans = new Map<string, { readonly delivery: string; readonly at: number }>();
+    const endedSpans = new Set<string>();
+    for (const line of selected.lines) {
+      let event: ObserverEvent;
+      try {
+        event = readJournalEntry(line).event;
+      } catch (error) {
+        if (error instanceof ObserverEventRefusal) continue;
+        throw error;
+      }
+      if (event.kind === 'merge') {
+        const merged = event.context.delivery ?? event.payload.delivery;
+        if (merged) mergedDeliveries.add(merged);
+      }
+      const delivery = event.context.delivery;
+      if (delivery === undefined) continue;
+      const at = Date.parse(event.occurredAt ?? event.observedAt);
+      if (Number.isFinite(at)) {
+        const known = earliestByDelivery.get(delivery);
+        if (known === undefined || at < known) earliestByDelivery.set(delivery, at);
+      }
+      if (event.kind === 'time_span') {
+        const spanKey = `${delivery}\0${event.context.session ?? ''}\0${event.payload.span}`;
+        if (event.payload.edge === 'end') {
+          endedSpans.add(spanKey);
+          openSpans.delete(spanKey);
+        } else if (!endedSpans.has(spanKey) && Number.isFinite(at)) {
+          const existing = openSpans.get(spanKey);
+          if (existing === undefined || at < existing.at) openSpans.set(spanKey, { delivery, at });
+        }
+      }
+    }
+    for (const [delivery, at] of earliestByDelivery)
+      if (!mergedDeliveries.has(delivery) && at < oldestMs) oldestMs = at;
+    for (const { delivery, at } of openSpans.values()) {
+      const start = earliestByDelivery.get(delivery) ?? at;
+      if (start < oldestMs) oldestMs = start;
+    }
+  } catch {
+    // Missing or unreadable journal leaves the 90-day default intact.
+  }
+  return new Date(oldestMs).toISOString();
+}
+
 /** The project a call is about: its settings, its places, and its deliveries as Git holds them. */
 async function readProject(
   host: Host,
@@ -1338,7 +1419,18 @@ async function readProject(
     base,
     observationNamespace(settings).variablePrefix,
   );
-  const observedAt = new Date().toISOString();
+  const observedAt = (host.now?.() ?? new Date()).toISOString();
+  const team = operationSettings(config).mode === 'team';
+  const since = request.allHistory
+    ? undefined
+    : await defaultHistorySince(
+        request,
+        settings,
+        team
+          ? ((await observerAccount(host, options, request.repository)) ?? undefined)
+          : undefined,
+        observedAt,
+      );
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
@@ -1347,6 +1439,7 @@ async function readProject(
       request.repository,
       { main: request.main, idPattern: request.deliveryPattern },
       decisions,
+      since === undefined ? undefined : { since },
     );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
@@ -1357,9 +1450,15 @@ async function readProject(
       );
     throw error;
   }
-  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
+  const mergesByDelivery = new Map<string, DeliveryMerge[]>();
+  for (const merge of merges.merges) {
+    let own = mergesByDelivery.get(merge.delivery);
+    if (own === undefined) mergesByDelivery.set(merge.delivery, (own = []));
+    own.push(merge);
+  }
+  const deliveries = [...mergesByDelivery].map(([delivery, list]) => ({
     delivery,
-    merges: merges.merges.filter((merge) => merge.delivery === delivery),
+    merges: list,
   }));
   return {
     ci,
@@ -1374,7 +1473,7 @@ async function readProject(
     merges,
     worktrees,
     deliveries,
-    team: operationSettings(config).mode === 'team',
+    team,
   };
 }
 type Project = Awaited<ReturnType<typeof readProject>>;
@@ -1394,13 +1493,23 @@ export interface JournalView {
   readonly config: Project['config'];
   /** How many pull requests the gate let through that the main line read here does not hold. */
   readonly unfetched: number;
+  /** Main-line history window applied by default, or absent/null when reading all history. */
+  readonly historyWindow?: HistoryWindow | null;
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
   // With a pattern of its own a project has landings that no delivery names.
   if (request.deliveryPattern !== null) return 0;
   const landed = new Set(merges.merges.map((merge) => merge.pullRequest));
-  const passed = decisions.filter((item) => item.merge !== null && !landed.has(item.pullRequest));
+  const sinceMs = merges.historyWindow?.truncated
+    ? Date.parse(merges.historyWindow.since)
+    : -Infinity;
+  const passed = decisions.filter(
+    (item) =>
+      item.merge !== null &&
+      !landed.has(item.pullRequest) &&
+      (item.decidedAt === null || Date.parse(item.decidedAt) >= sinceMs),
+  );
   return new Set(passed.map((item) => item.pullRequest)).size;
 }
 
@@ -1461,6 +1570,9 @@ function viewOf(
     runs,
     config,
     unfetched,
+    ...(project.merges.historyWindow === null
+      ? {}
+      : { historyWindow: project.merges.historyWindow }),
   };
 }
 
@@ -1706,18 +1818,30 @@ async function collectProject(
     collected.lines.push(JSON.stringify(change));
   }
 
-  // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
+  // Every event goes through the filter, validation and the collector (the journal's owner).
+  // Passing filtered lines directly to the collector avoids writing tens of thousands of one-line
+  // inbox files on disk during a large collection; if the collector cannot take the lock, every
+  // event falls back to the inbox so nothing is lost.
   const inbox = createInbox({ root: request.root, settings: local });
   const emitted = { written: 0, refused: 0, failed: 0 };
   let privateRefusals = 0;
+  const directLines: string[] = [];
+  const fallbackEvents: unknown[] = [];
   for (const line of collected.lines) {
     const event = JSON.parse(line);
     if (event?.source?.adapter === 'antigravity-transcript' && isWorkers(event, collected.workers))
       continue;
-    const { status } = inbox.emit(event);
-    emitted[status] += 1;
-    if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
+    const outcome = filterEvent(event, local);
+    if (outcome.status === 'refused') {
+      emitted.refused += 1;
+      if (event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
+      continue;
+    }
+    directLines.push(outcome.line);
+    fallbackEvents.push(event);
+    emitted.written += 1;
   }
+  collected.lines.length = 0;
   const destination = openDestination(layout, settings.destination);
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
@@ -1733,6 +1857,7 @@ async function collectProject(
   const collection: CollectResult = await collect({
     root: request.root,
     settings: local,
+    directLines,
     placement: {
       repository: request.repository,
       main: request.main,
@@ -1760,6 +1885,15 @@ async function collectProject(
     stream: request.stream,
     destination,
   });
+  if (collection.status !== 'collected' && fallbackEvents.length > 0) {
+    emitted.written -= fallbackEvents.length;
+    for (const event of fallbackEvents) {
+      const { status } = inbox.emit(event);
+      emitted[status] += 1;
+    }
+  }
+  directLines.length = 0;
+  fallbackEvents.length = 0;
   const { privateRead, selected } = await readStored(destination, request.stream, account);
   const run: RunFacts = {
     collect: collection.status,
@@ -1790,7 +1924,7 @@ async function collectProject(
         ? reportVersion3(current)
         : current;
   const levels = outcomeLevels(analysis);
-  const written = writeReport(request.root, local, report, levels);
+  const written = writeReport(request.root, local, report, levels, merges.historyWindow);
   let companion;
   if (account && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);
@@ -1865,11 +1999,20 @@ async function collectProject(
     ...(request.recordRepository === null ? {} : { recordsAwaitingBinding: witnesses.awaiting }),
     staleness,
     stalenessLine: stalenessLineOf(staleness),
+    ...(merges.historyWindow?.truncated
+      ? {
+          historyWindow: {
+            since: merges.historyWindow.since,
+            truncated: true,
+            cutOffFigures: [...CUT_OFF_FIGURES],
+          },
+        }
+      : {}),
     // The caller selects a delivery and the project controls the switch (REQ-OBS-019).
     ...(!allowRequestedLine || request.measurementLine === null
       ? {}
       : { measurementLine: measurementLine(report, request.measurementLine) }),
   };
-  const sentence = outcomeLine(current, levels);
+  const sentence = outcomeLine(current, levels, merges.historyWindow);
   return { exit, status: collection.status, line, sentence, view };
 }

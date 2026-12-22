@@ -1,5 +1,6 @@
 // The one sentence a person reads after `temrax observe` (REQ-OBS-004): the cost of a verified
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
+import type { HistoryWindow } from './deliveries.ts';
 import { cents, type FigureView, type ObservationReport, type OutcomeLevels } from './report.ts';
 
 const changes = (count: number) => (count === 1 ? 'change' : 'changes');
@@ -29,24 +30,37 @@ function proof(counted: readonly string[], levels: OutcomeLevels): string {
     : ` (${tested} verified by tests, ${reviewed} by tests and review)`;
 }
 
-function unknownReason({ deliveries, figures }: ObservationReport): string {
+function unknownReason(
+  { deliveries, figures }: ObservationReport,
+  historyWindow: HistoryWindow | null,
+): string {
   if (deliveries.length === 0)
-    return 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
+    return historyWindow?.truncated
+      ? `No merged change was found on the main line since ${historyWindow.since.slice(0, 10)} (older history excluded; run with --all-history for full history).`
+      : 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
+  const suffix = historyWindow?.truncated
+    ? ` (main-line history since ${historyWindow.since.slice(0, 10)}; earlier changes excluded — run with --all-history for full history)`
+    : '';
   const verified = deliveries.filter((item) => item.state === 'checked');
   if (verified.length === 0)
-    return 'This computer holds no proof that everything the project requires was green for a merged change. `temrax deliver` stores that proof.';
+    return `This computer holds no proof that everything the project requires was green for a merged change. \`temrax deliver\` stores that proof.${suffix}`;
   const them = `the verified ${changes(verified.length)}`;
   if (verified.some((item) => Object.keys(item.cost.gaps).length > 0))
-    return `The usage recorded for ${them} has no known price or no token counts.`;
+    return `The usage recorded for ${them} has no known price or no token counts.${suffix}`;
   return figures.unattributed.valued > 0
-    ? `Sessions of this project were found, but none can be tied to ${them}.`
-    : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.`;
+    ? `Sessions of this project were found, but none can be tied to ${them}.${suffix}`
+    : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.${suffix}`;
 }
 
-export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): string {
+export function outcomeLine(
+  report: ObservationReport,
+  levels: OutcomeLevels,
+  historyWindow: HistoryWindow | null = null,
+): string {
   const figure = report.figures.costPerCheckedDelivery;
   const amount = figure.state === 'unknown' ? null : amountOf(figure);
-  if (amount === null) return `Cost per verified outcome: unknown. ${unknownReason(report)}`;
+  if (amount === null)
+    return `Cost per verified outcome: unknown. ${unknownReason(report, historyWindow)}`;
   const verified = report.deliveries.filter((item) => item.state === 'checked');
   const counted = verified.filter((item) => item.cost.valued > 0);
   const left = verified.length - counted.length;
@@ -63,6 +77,11 @@ export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): s
       : figure.coverage.incomplete > 0
         ? ['part of the recorded data is missing']
         : []),
+    ...(historyWindow?.truncated
+      ? [
+          `main-line history since ${historyWindow.since.slice(0, 10)}; earlier changes excluded — run with --all-history for full history`,
+        ]
+      : []),
   ];
   const over = `${counted.length} ${changes(counted.length)}`;
   const names = counted.map((item) => item.delivery);

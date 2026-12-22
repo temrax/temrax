@@ -75,6 +75,13 @@ function earlierChanges() {
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
+/** Discloses when the main-line history window cut off older landings. */
+function historyWindowNote() {
+  const window = COST?.historyWindow;
+  if (!window?.truncated) return null;
+  return `Main-line history read since ${window.since.slice(0, 10)} (figures and counts leave out earlier landings; run with --all-history for full history).`;
+}
+
 /** After a delivery the change lies on GitHub. Only a fetch brings it into the records read here. */
 function fetchFirst() {
   const count = COST?.unfetched ?? 0;
@@ -121,6 +128,7 @@ function firstSteps() {
           command('temrax deliver'),
         ],
     earlierChanges() && muted(earlierChanges()),
+    historyWindowNote() && muted(historyWindowNote()),
   );
 }
 
@@ -517,6 +525,7 @@ function drawArea(area, [kind, id], query) {
   const next = fetchFirst() ?? firstSteps();
   if (COST === null || COST.outcomes.length === 0) return [head, next];
   head.append(muted(area.lead));
+  if (historyWindowNote()) head.append(muted(historyWindowNote()));
   const started = COST.outcomes.some((item) => item.state === 'verified');
   // An address names an outcome by its own name or by its pull request.
   const named =

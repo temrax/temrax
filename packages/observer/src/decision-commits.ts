@@ -5,10 +5,11 @@
 import { createHash } from 'node:crypto';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import {
-  commitsOffMain,
   fullId,
   GitReadFailure,
-  recordBlob,
+  knownCommits,
+  offMainGraph,
+  recordBlobs,
   recordStore,
   recordTimes,
   refName,
@@ -60,21 +61,42 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
  * A damaged entry cannot take healthy siblings out of collection. */
 export async function* storedRecords(repository: string, ref: string) {
   const listing = await recordStore(repository, ref);
+  const parsed: (
+    | { readonly kind: 'bad'; readonly digest: string }
+    | { readonly kind: 'blob'; readonly blobId: string; readonly digest: string }
+  )[] = [];
+  const blobIds: string[] = [];
   for (const line of listing.split('\n')) {
     if (line === '') continue;
     const entry = entryForm.exec(line);
     if (!entry) {
-      yield { digest: sha256(line), text: null };
+      parsed.push({ kind: 'bad', digest: sha256(line) });
       continue;
     }
-    const digest = entry[2]!;
+    parsed.push({ kind: 'blob', blobId: entry[1]!, digest: entry[2]! });
+    blobIds.push(entry[1]!);
+  }
+  let texts: readonly (string | null)[] | null = null;
+  if (blobIds.length > 0) {
     try {
-      const text = await recordBlob(repository, entry[1]!);
-      yield { digest, text: sha256(text) === digest ? text : null };
+      texts = await recordBlobs(repository, blobIds);
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
-      yield { digest, text: null };
+      texts = null;
     }
+  }
+  let blobIndex = 0;
+  for (const item of parsed) {
+    if (item.kind === 'bad') {
+      yield { digest: item.digest, text: null };
+      continue;
+    }
+    const text = texts === null ? null : (texts[blobIndex] ?? null);
+    blobIndex += 1;
+    yield {
+      digest: item.digest,
+      text: text !== null && sha256(text) === item.digest ? text : null,
+    };
   }
 }
 
@@ -138,18 +160,32 @@ export async function readDecisionCommits(
     for (const delivery of deliveries) known.add(delivery);
     bound.set(commit, known);
   };
+  const headList = [...heads.keys()];
+  const known = headList.length > 0 ? await knownCommits(repository, headList) : new Set<string>();
+  const knownHeads = headList.filter((head) => known.has(head));
+  let graph: ReadonlyMap<string, { readonly parents: readonly string[] }>;
+  try {
+    graph =
+      knownHeads.length > 0 ? await offMainGraph(repository, knownHeads, input.main) : new Map();
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    graph = new Map();
+  }
   for (const [head, deliveries] of heads) {
     bind(head, deliveries);
-    let held: string;
-    try {
-      held = await commitsOffMain(repository, [head], input.main);
-    } catch (error) {
-      if (error instanceof GitReadFailure) continue;
-      throw error;
-    }
-    for (const line of held.split('\n')) {
-      const commit = line.split('\0')[0];
-      if (commit) bind(commit, deliveries);
+    if (!graph.has(head)) continue;
+    const seen = new Set<string>([head]);
+    const stack: string[] = [head];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      const node = graph.get(current);
+      if (!node) continue;
+      for (const parent of node.parents) {
+        if (!graph.has(parent) || seen.has(parent)) continue;
+        seen.add(parent);
+        bind(parent, deliveries);
+        stack.push(parent);
+      }
     }
   }
   const commits = new Map<string, string>();
