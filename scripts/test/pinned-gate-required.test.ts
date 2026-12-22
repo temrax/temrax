@@ -809,8 +809,29 @@ test('a healthy pin judges a pin-only change and a local failure cannot replace 
   }
 });
 
-test('unknown versions stop the launcher before a pinned child', (t) => {
+test('version 10 keeps required review in the preliminary judgement', (t) => {
   const w = world(t, JSON.stringify({ ...JSON.parse(config()), schemaVersion: 10 }));
+  const missing = preliminaryLine(
+    w,
+    {
+      state: 'stopped',
+      reasons: [{ code: 'assignment_missing', role: 'review' }],
+      pending: ['verify_missing'],
+    },
+    1,
+  );
+  const stopped = desk(t, w, { preliminary: () => missing });
+  assert.equal(launch(w.input(), searchList(t), stopped.seams, OWN), 2);
+  assert.deepEqual(children(stopped), ['preliminary']);
+  assert.deepEqual(enqueues(stopped), []);
+  const ready = desk(t, w);
+  assert.equal(launch(w.input(), searchList(t), ready.seams, OWN), 0);
+  assert.deepEqual(children(ready), ['preliminary', 'confirmation', 'records']);
+  assert.equal(enqueues(ready).length, 1);
+});
+
+test('unknown versions stop the launcher before a pinned child', (t) => {
+  const w = world(t, JSON.stringify({ ...JSON.parse(config()), schemaVersion: 11 }));
   const d = desk(t, w);
   assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 3);
   assert.deepEqual(children(d), []);

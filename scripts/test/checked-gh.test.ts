@@ -888,7 +888,17 @@ test('submit: while the stage plan at the base names the gate, only the launcher
   );
   assert.equal(gateStageOf(later), 'off');
   assert.equal(gateStageOf(null), null);
-  for (const schemaVersion of [undefined, 0, 10, 5.5, '6', null])
+  for (const schemaVersion of [9, 10])
+    assert.equal(
+      gateStageOf(
+        JSON.stringify({
+          schemaVersion,
+          delivery: { stages: [{ component: 'gate', stage: 'required' }] },
+        }),
+      ),
+      'required',
+    );
+  for (const schemaVersion of [undefined, 0, 11, 5.5, '6', null])
     assert.throws(
       () => gateStageOf(JSON.stringify({ schemaVersion, delivery: { stages: [] } })),
       HookBlocked,

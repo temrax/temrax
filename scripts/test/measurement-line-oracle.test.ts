@@ -80,6 +80,44 @@ function fixture(t: TestContext, teamSwitch?: string) {
   return { folder, root, environment, tool };
 }
 
+test('collection uses package names only when the verified tool accepts a pattern', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  for (const [name, options] of [
+    ['old', {}],
+    ['flag', { '--delivery-pattern': 'flag' }],
+    ['current', { '--delivery-pattern': 'value' }],
+  ] as const) {
+    const tool = world.tool(name, 'export {};');
+    write(
+      join(tool, 'packages/cli/src/observe.ts'),
+      'export const OBSERVE_OPTIONS = ' + JSON.stringify(options),
+    );
+    const calls: string[][] = [];
+    await collect(['--repository', repository, '--tool', tool], {
+      verifiedTool: () => true,
+      environment: world.environment,
+      run(_command, args) {
+        calls.push(args.slice(1));
+        return { status: 0, stdout: '{}' };
+      },
+    });
+    const pattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
+    assert.deepEqual(calls, [
+      [
+        'observe',
+        '--repository',
+        repository,
+        '--root',
+        world.root,
+        ...(name === 'current' ? ['--delivery-pattern', pattern] : []),
+      ],
+    ]);
+  }
+});
+
 function check(world: ReturnType<typeof fixture>, tool: string, project: string, enabled: boolean) {
   const repository = mkdtempSync(join(world.folder, 'repo-'));
   write(join(repository, 'temrax.config.json'), project);

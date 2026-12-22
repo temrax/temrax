@@ -882,8 +882,24 @@ test('a missing queue command at the protected pin is the only repair evidence',
   }
 });
 
+test('version 10 at either end keeps the required queue plan', async () => {
+  const document = Buffer.from(
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
+    }),
+  );
+  for (const options of [{ sourceConfig: document }, { nextConfig: document }]) {
+    const world = runWorld(options);
+    const answer = await run(world, 'plan');
+    assert.equal(answer.exitCode, 0, answer.lines.join('\n'));
+    assert.equal(world.toolRuns('gate queue-plan').length, 1);
+  }
+});
+
 test('a bad project version at the source or candidate cannot fall back to observing', async () => {
-  for (const version of [undefined, 0, 10, 5.5, '6', null]) {
+  for (const version of [undefined, 0, 11, 5.5, '6', null]) {
     const document = Buffer.from(JSON.stringify({ schemaVersion: version }));
     const own = await run(runWorld({ sourceConfig: document }), 'gate');
     assert.equal(own.exitCode, 1);

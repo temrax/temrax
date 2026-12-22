@@ -50,7 +50,7 @@ import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 
 // The starter is checked against its base as a single file. Keep it standalone.
 function supportedVersion(version: unknown): version is number {
-  return typeof version === 'number' && Number.isInteger(version) && version >= 1 && version <= 9;
+  return typeof version === 'number' && Number.isInteger(version) && version >= 1 && version <= 10;
 }
 
 export const STARTER_PATH = 'scripts/pinned-review.ts';
@@ -1576,6 +1576,17 @@ export function reportFile(root: string, namespace: string, named: unknown): str
 
 const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][0-9]{0,8})\)$/u;
 
+// Keep the first word of a merge subject as the package id, even on tools that
+// default to the pull request number. Older tools may lack the option entirely.
+async function deliveryOptions(tool: string): Promise<string[]> {
+  const file = join(tool, 'packages', 'cli', 'src', 'observe.ts');
+  if (!existsSync(file)) return [];
+  const { OBSERVE_OPTIONS } = await import(pathToFileURL(file).href);
+  return OBSERVE_OPTIONS?.['--delivery-pattern'] === 'value'
+    ? ['--delivery-pattern', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$']
+    : [];
+}
+
 interface CollectionSeams {
   verifiedTool: typeof verifiedTool;
   readonly environment: TriggerSeams['environment'];
@@ -1618,6 +1629,7 @@ export async function collect(
       repository,
       '--root',
       host.root,
+      ...(await deliveryOptions(tool)),
     ],
     { cwd: repository, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
   );

@@ -24,7 +24,7 @@ const PIN_FORM = /^pin-([1-9][0-9]*)$/u;
 
 /** The path the table decides for the configuration and pin tag at the base. */
 export function oraclePath(config: unknown, pinTag: string): PathAnswer {
-  const known: readonly unknown[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const known: readonly unknown[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   if (!known.includes(configurationVersion(config))) return { refused: 'review_unconfigured' };
   if (!REVIEW_PATH_STAGES.includes(lastReviewStage(config))) return { path: 'route' };
   if (!isReviewConfigurationVersion(configurationVersion(config))) {
