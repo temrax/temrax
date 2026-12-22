@@ -48,10 +48,11 @@ test('Go ignores dependency modules, test data and files excluded from package d
   ]);
   assert.deepEqual(setup('go.work', ...paths), { commands: [], environment: [] });
   assert.deepEqual(setup('go.sum', 'order_test.go'), { commands: [], environment: [] });
-  assert.match(
-    String(setup('go.mod', '_draft_test.go', '.copy_test.go', 'order.go', ...paths)),
-    /no tracked Go tests/iu,
-  );
+  assert.deepEqual(setup('go.mod', '_draft_test.go', '.copy_test.go', 'order.go', ...paths), {
+    commands: [],
+    environment: [],
+    withoutTests: ['.'],
+  });
   assert.match(String(setup('go.work', '{reports}/go.mod', '{reports}/a_test.go')), /folder/u);
 });
 
@@ -86,6 +87,31 @@ test('init adds the workspace folder once and keeps each module path as one argu
       reports: 'stdout',
     })),
   );
+});
+
+test('init names untested modules while configuring the tested ones', async (t) => {
+  const { answer, settings } = await initialize(t, {
+    'server/go.mod': 'module example.com/server',
+    'server/lib/go.mod': 'module example.com/lib',
+    'server/api/go.mod': 'module example.com/api',
+    'server/api/api_test.go': 'package api',
+  });
+  assert.deepEqual(answer.notCovered, [
+    { technology: 'Go', folder: 'server' },
+    { technology: 'Go', folder: 'server/lib' },
+  ]);
+  assert.equal(settings.evidence.stack.commands.length, 1);
+  assert.deepEqual(settings.evidence.stack.commands[0].args, ['-C', 'api', ...testArgs]);
+  assert.equal(settings.evidence.stack.withoutTests, undefined);
+});
+
+test('an empty Go module leaves the Node adapter in place and is still named', async (t) => {
+  const { answer, settings } = await initialize(t, {
+    'package.json': '{}',
+    'go.mod': 'module demo',
+  });
+  assert.equal(settings.schemaVersion, 7);
+  assert.deepEqual(answer.notCovered, [{ technology: 'Go', folder: '.' }]);
 });
 
 test('a Go file, go.sum or vendored module leaves a Node project alone', async (t) => {
