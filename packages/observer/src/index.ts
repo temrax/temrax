@@ -61,12 +61,14 @@ export {
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
   checkedOutCommit,
+  blobsAt,
   commonGitFolder,
   githubOrigin,
   GitReadFailure,
   gitReadForms,
   knownCommits,
   recordAdditions,
+  recordBlob,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {

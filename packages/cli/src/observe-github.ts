@@ -25,6 +25,12 @@ export const GITHUB_OBSERVATION_OPTIONS = {
   '--gh': 'value',
 } as const;
 
+/** The GitHub CLI that the call names. */
+export function githubProgram(host: Host, options: ParsedOptions): string | undefined {
+  const program = options.value('--gh');
+  return program === undefined ? undefined : hostPath(host, program, '--gh');
+}
+
 export function githubObservation(host: Host, options: ParsedOptions, prefix: string) {
   const repository =
     options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
@@ -43,7 +49,7 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
   return {
     repository,
     pullRequest: number === undefined ? null : Number(number),
-    program: program === undefined ? 'gh' : hostPath(host, program, '--gh'),
+    program: githubProgram(host, options) ?? 'gh',
   };
 }
 

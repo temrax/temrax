@@ -31,7 +31,10 @@ export interface MarkInput {
   readonly roots: ReadonlyMap<string, string | null>;
 }
 
-type Merge = Pick<DeliveryMerge, 'delivery' | 'mergedAt' | 'commit' | 'tree' | 'pullRequest'>;
+type Merge = Pick<
+  DeliveryMerge,
+  'delivery' | 'mergedAt' | 'commit' | 'base' | 'tree' | 'pullRequest' | 'decision'
+>;
 /** The merge a mark worked for, `null` for none known, 'past' when its commit had landed before. */
 type Aim = Merge | null | 'past';
 
@@ -55,7 +58,7 @@ async function readAims(repository: string, input: MarkInput) {
     if ((await isAncestor(repository, head, input.main)) === true) {
       onMain.add(head);
       const first = await firstHolding(repository, head, merges);
-      if (first) add(head, first);
+      if (first && (await brought(repository, head, first))) add(head, first);
       continue;
     }
     const rows = (await commitsOffMain(repository, [head], input.main))
@@ -123,6 +126,14 @@ async function firstHolding(repository: string, head: string, merges: readonly M
     else from = middle + 1;
   }
   return merges[from];
+}
+
+/** Whether the merge itself put the commit on the main line, which did not hold it before. */
+async function brought(repository: string, head: string, { commit, base, decision }: Merge) {
+  if (head === commit) return true;
+  // A fast-forward puts several commits there. The first parent of its last one is one of them.
+  const before = decision?.headOnMain ? decision.base : base;
+  return !!before && (await isAncestor(repository, head, before)) === false;
 }
 
 /** A marked session: its name in a client file, and its marks in time with what they were for. */

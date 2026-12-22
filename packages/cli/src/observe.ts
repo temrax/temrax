@@ -140,6 +140,7 @@ import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-
 import {
   collectGitHub,
   githubObservation,
+  githubProgram,
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
@@ -1307,7 +1308,10 @@ async function readProject(
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch'))
-    await fetchMain(base.repository, gitExecutable(host, options), base.main);
+    await fetchMain(base.repository, base.main, {
+      git: gitExecutable(host, options),
+      gh: githubProgram(host, options),
+    });
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,

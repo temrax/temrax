@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  mkdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
@@ -11,6 +20,8 @@ import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { typedIn } from './support/typed-in.ts';
+import { placesOf } from '../src/places.ts';
 import { setup, greenDigests } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
@@ -31,8 +42,10 @@ test('one clean checkout supplies the exact update, without any pasted input', a
 test('a project with its own test command is set up, verified and merged', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'command');
   // Its base switches the collection off.
-  const background = () => assert.fail('unexpected collection');
+  let collections = 0;
+  const background = () => collections++;
   const exit = await deliverProject({ ...hostFor([row]), background }, target);
+  assert.equal(collections, 0);
   const line = JSON.parse(world.world.lines.at(-1)!);
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.outcome, 'merged');
@@ -48,6 +61,38 @@ test('a project with its own test command is set up, verified and merged', async
   assert.equal(JSON.parse(world.world.lines.at(-1)!).green, line.green);
   assert.equal(starts().length, 2);
   assert.equal(git(world.work, ['status', '--porcelain']), '');
+});
+
+test('a project with its own test command goes into the merge queue of main, and a red one does not', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'command', true);
+  const exit = await deliverProject(hostFor([row]), target);
+  const line = JSON.parse(world.world.lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(line.outcome, 'enqueued');
+  // The queue gets exactly the verified head, and nothing moves main directly.
+  assert.deepEqual(
+    service.enqueues().map((call) => call.variables.head),
+    [world.head],
+  );
+  assert.deepEqual(service.advances(), []);
+  // The queue takes no branch that is behind main, not even with an unrelated change.
+  row.base = world.commitOn(world.base, { 'docs/other.md': 'Unrelated.\n' }, 'Unrelated change');
+  git(world.work, ['checkout', '--quiet', row.branch]);
+  await assert.rejects(deliverProject(hostFor([row]), target), {
+    code: 'base_changed',
+    message: /through this merge path/u,
+  });
+  assert.equal(service.enqueues().length, 1);
+
+  const red = await setup(t, 'failing-command', true);
+  assert.equal(await deliverProject(red.hostFor([red.row]), red.target), EXIT.domainBlocked);
+  const stopped = JSON.parse(red.world.world.lines.at(-1)!);
+  assert.equal(stopped.outcome, 'blocked');
+  assert.deepEqual(
+    stopped.commands.map((command: { failed: string[] }) => command.failed),
+    [[], ['keeps']],
+  );
+  assert.deepEqual([red.service.enqueues(), red.service.advances()], [[], []]);
 });
 
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
@@ -349,41 +394,47 @@ test('a second clone cannot use the first journal even with the same approvals a
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
-  const started: unknown[] = [];
-  const variables = { TEMRAX_OBS_REPOSITORY: 'other', TEMRAX_OBS_OBSERVATION_ROOT: 'other' };
-  const host = (background: Host['background']): Host => {
-    const plain = hostFor([row]);
-    return { ...plain, environment: { ...plain.environment, ...variables }, background };
+  // Nobody sees an exception of the callback, so it only notes what it got.
+  const started: { written: string; command: string }[] = [];
+  let environment: Readonly<Record<string, string | undefined>> = {};
+  const outside = mkdtempSync(join(world.world.root, 'tools-'));
+  const variables = {
+    TEMRAX_OBS_REPOSITORY: 'other',
+    TEMRAX_OBS_OBSERVATION_ROOT: 'other',
+  };
+  const { PATH, Path = PATH, ...plain } = world.host.environment;
+  // As `npx` does, a folder of the project comes first.
+  const untrusted = [world.work, '.', '', join(world.world.root, 'absent')];
+  const path = [...untrusted, outside, Path].join(delimiter);
+  const host = (background: Host['background']): Host => ({
+    ...hostFor([row]),
+    environment: { ...plain, ...variables, PATH: path },
+    background,
+  });
+  const note: Host['background'] = (argv, inherited) => {
+    const { outcome } = JSON.parse(world.world.lines.at(-1)!);
+    started.push({ written: outcome, command: argv.join(' ') });
+    environment = inherited;
   };
   // A refusal is no decision.
-  await assert.rejects(
-    deliverProject(
-      { ...hostFor([]), background: () => assert.fail('unexpected collection') },
-      target,
-    ),
-    { code: 'pull_refused' },
-  );
-  const exit = await deliverProject(
-    host((argv, environment) => {
-      // The decision was written before.
-      started.push([JSON.parse(world.world.lines.at(-1)!).outcome, argv.join(' ')]);
-      // The store the host names belongs to another project.
-      assert.deepEqual(environment, world.host.environment);
-    }),
-    target,
-  );
+  await assert.rejects(deliverProject({ ...hostFor([]), background: note }, target), {
+    code: 'pull_refused',
+  });
+  assert.deepEqual(started, []);
+  const exit = await deliverProject(host(note), target);
   const line = JSON.parse(world.world.lines.at(-1)!);
+  const { git: program } = target.repo;
+  const command = `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
+  // The decision was written before.
+  assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
+  // The store the host names belongs to another project, and no folder of this one holds a program.
+  const { PATH: inherited, ...rest } = environment;
+  assert.deepEqual(rest, { ...plain, NoDefaultCurrentDirectoryInExePath: '1' });
+  const [first, second, ...others] = inherited!.split(delimiter);
+  assert.deepEqual([first, second], [dirname(program), outside]);
   assert.deepEqual(
-    [exit, started],
-    [
-      EXIT.passed,
-      [
-        [
-          'merged',
-          `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --gh ${target.gh}`,
-        ],
-      ],
-    ],
+    others.filter((folder) => untrusted.includes(folder)),
+    [],
   );
   const failing = host(() => {
     throw new Error('no process can start');
@@ -391,6 +442,31 @@ test('a decided delivery starts one collection in the background and does not de
   assert.equal(await deliverProject(failing, target), EXIT.passed);
   const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
   assert.deepEqual([outcome, green], ['merged', line.green]);
+});
+
+test('the name of the calling session never changes a delivery', async (t) => {
+  const { world, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  const { sessionMarks } = placesOf(world.host.home);
+  const deliver = async (named: Record<string, string>) => {
+    const host = hostFor([row]);
+    const environment = { ...host.environment, ...named };
+    const exit = await run(['deliver'], { ...host, environment });
+    return [exit, JSON.parse(world.world.lines.at(-1)!)];
+  };
+  // The tests of the first call serve all of them.
+  assert.equal((await deliver({}))[0], EXIT.passed);
+  const reference = await deliver({});
+  assert.ok(!existsSync(sessionMarks));
+  const caller = { CLAUDE_CODE_SESSION_ID: '0a1b2c3d-0000-4000-8000-00000000000a' };
+  assert.deepEqual(await deliver(caller), reference);
+  const [mark, ...others] = readdirSync(sessionMarks);
+  assert.deepEqual(others, []);
+  assert.equal(JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8')).head, world.head);
+  rmSync(sessionMarks, { recursive: true });
+  writeFileSync(sessionMarks, 'A file in place of the folder');
+  assert.deepEqual(await deliver(caller), reference);
+  assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
 });
 
 test('the command that starts a collection ends while the collection still runs', async (t) => {
