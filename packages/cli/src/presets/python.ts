@@ -7,7 +7,8 @@ export const markers = ['pyproject.toml', 'pytest.ini', 'requirements.txt', 'set
 const testFile = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 export function commands({ paths }: PresetProject): PresetAnswer {
-  if (!paths.some((path) => testFile.test(path))) return { commands: [], environment: [] };
+  if (!paths.some((path) => testFile.test(path)))
+    return { commands: [], environment: [], keepAdapter: true };
   return {
     commands: [
       {
@@ -19,5 +20,6 @@ export function commands({ paths }: PresetProject): PresetAnswer {
       },
     ],
     environment: [],
+    keepAdapter: true,
   };
 }
