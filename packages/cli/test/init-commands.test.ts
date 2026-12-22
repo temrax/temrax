@@ -11,7 +11,7 @@ import { run } from '../src/cli.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
-import type { Preset, PresetAnswer } from '../src/presets/types.ts';
+import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
@@ -326,12 +326,15 @@ const JAVA: Files = { 'pom.xml': '<project/>' };
 const MAVEN = ['--test-command', 'mvn verify', '--test-reports', 'target/surefire-reports/*.xml'];
 
 test('a technology without a preset is refused with the options that set it up', async (t) => {
+  // An invented technology, so the test stays when a real one gets its preset.
+  const answer = noPreset('tool test', 'out/*.xml');
+  const invented: Preset = { title: 'Invented', markers: [], commands: answer };
+  assert.throws(() => recognizedCommands('.', [], null, [{ folder: '.', preset: invented }]), {
+    code: 'stack_unsupported',
+    message: /^Found Invented in .*--test-command "tool test" --test-reports "out\/\*\.xml"/u,
+  });
+  // The named command wins over what setup recognizes.
   const world = project(t, JAVA);
-  const refused = await world.init();
-  assert.equal(refused.exit, EXIT.refused);
-  assert.equal(refused.answer.refusal, 'stack_unsupported');
-  assert.match(refused.answer.message, /Java.*--test-command.*--test-reports/u);
-  assert.ok(world.untouched());
   assert.equal((await world.init(...MAVEN)).exit, EXIT.passed);
   assert.equal(world.stack().commands![0]!.tool, 'mvn');
 });
