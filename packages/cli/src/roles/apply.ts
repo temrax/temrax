@@ -245,6 +245,7 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       : [];
   });
   const [oldLimit, limit] = [before, after].map(({ matrix }) => matrix.limits.timeoutMs / 60_000);
+  const [oldBudget, budget] = [before, after].map(({ matrix }) => matrix.limits.maxBudgetUsd);
   return [
     ...turned(
       'review',
@@ -258,6 +259,14 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
     ),
     ...scopeNotices(before, after, unknown),
     ...shares,
+    ...(oldBudget === budget
+      ? []
+      : [
+          {
+            check: true,
+            text: `Each job over an API key may cost up to ${budget} USD. Set router.maxBudgetUsd for another limit.`,
+          },
+        ]),
     ...(oldLimit === limit
       ? []
       : [

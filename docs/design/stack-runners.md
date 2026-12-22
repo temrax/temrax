@@ -58,14 +58,22 @@ run with the member as working folder. Its report, results and listing have logi
 file names, which Vitest writes relative to its root, below the member. Anything else is
 `unknown` with a reason: `manifest_unread`, `workspace_unread`, `two_declarations` (root and a member:
 which suite runs the member's tests is configuration code), `configuration_without_declaration`,
-`nested_members`, `launcher_missing`, `no_candidate`. Candidates are the files Vitest's default
+`nested_members`, `launcher_missing`, `version_unread`, `no_candidate`. Candidates are the files Vitest's default
 pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without `node_modules` and `.git`) below the
 suite's folder; a suite that finds no candidate is unknown, since its configuration may select files
 of another pattern that no step would list, and so is one whose candidates all belong to Playwright
 (`stack-node`: a whole-suite runner whose obligation keeps no member). Command: `node node_modules/vitest/vitest.mjs run
 --root=. --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
 --retry=0 --allowOnly=false`; listing: `vitest list --json --allowOnly=false`, its JSON on stdout,
-which the core saves at `<label>.list.json` next to the report. The test command binds Vitest's root
+which the core saves at `<label>.list.json` next to the report. From Vitest 4.1.0 on the listing also
+gets `--staticParse=false`. Vitest 5 otherwise only reads the test files and lists a case of
+`test.each` or `describe.each` once by its template (`case %s`), while the report names each case.
+With the option it loads the files, as every earlier version does. Versions before 4.1.0 refuse the
+option and do not need it. The version is the one of the installed package that Node finds from the
+suite's folder. Without a lockfile, a package that names no version leaves the suite unknown
+(`version_unread`). With a lockfile, a plan needs no installed package. The listing then has no
+option, and nothing starts it: the CLI binds the tool only to an installed package of the lockfile's
+version, else the run blocks (`inventory_missing`). The test command binds Vitest's root
 to the working folder: Vitest resolves the report and results against its root, so a configuration
 naming another `root` would move them out of the folder. The listing keeps the configuration's own
 root and writes no file: it shows every file the configuration selects, wherever its root lies,

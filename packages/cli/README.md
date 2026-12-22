@@ -105,6 +105,10 @@ and a working process launcher before it writes. The explicit directory form
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
+Where a project has these files already, setup adds its part, keeps everything else and names them
+under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
+`addByHand` holds the entries. When one of the two instruction files is a link to the other, the
+section goes into the one file and needs no import.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed.
@@ -210,7 +214,7 @@ In effect on origin/main (6691591c68ae, as last fetched):
 
   Role    Model:effort       What it does          Provider  Paid by       On this computer
   review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
-  Each job: at most 30 minutes, no budget.
+  Each job: at most 30 minutes.
 
   Provider  May receive for  Files               Attachments
   OpenAI    review           base and candidate  no
@@ -286,11 +290,13 @@ experimental.
   commas. Each gets a profile in `models`, without which a review of its work is refused
   (`author_unknown`). Temrax never calls that profile.
 - `--reviewers` lists models in the order Temrax tries them. A model without a known price is
-  accepted. Its cost is shown as unknown, and a budget still stops it.
+  accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
 - `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
   of these roles is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
+  Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
+  the file has none. That is the most one job may cost.
 - `--expect` takes the fingerprint `temrax roles` shows. The command stops when the file has changed
   since then (`config_changed`).
 

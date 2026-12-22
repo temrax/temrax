@@ -173,7 +173,21 @@ function accessHints(roles: readonly RoleEntry[], computer: Computer): Hint[] {
   });
 }
 
-function modelHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
+/** The router starts no attempt over an API key once the budget is spent, and 0 is spent at once. */
+function budgetHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
+  const paid = roles.filter(({ access }) => access.payments[0] === 'api');
+  if (paid.length === 0 || limits.maxBudgetUsd > 0 || limits.budgetPolicy === 'warn') return [];
+  return [
+    {
+      level: 'blocking',
+      code: 'budget_exceeded',
+      cause: `The budget of a job is 0 USD, so nothing starts over an API key. It stops ${listOf(paid.map(({ role }) => role))}.`,
+      next: 'Set router.maxBudgetUsd to what one job may cost, for example 10, or router.route to subscription-only.',
+    },
+  ];
+}
+
+function modelHints({ roles }: Omit<RoleMatrix, 'hints'>): Hint[] {
   const units = [...Map.groupBy(roles, (entry) => unitOf(entry)).values()].map(
     (group) => group[0]!,
   );
@@ -197,17 +211,15 @@ function modelHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
         },
       ];
     if (entry.priced) return [];
-    const stops =
-      entry.access.payments[0] === 'api' &&
-      limits.maxBudgetUsd > 0 &&
-      limits.budgetPolicy === 'stop';
+    // Without a price the router cannot bound the cost, whatever the budget is.
+    const stops = entry.access.payments[0] === 'api';
     return [
       {
         level: 'warning',
-        code: stops ? 'budget' : null,
-        cause: `No price is known for ${entry.model}. Its cost is unknown, not zero.${stops ? ' With a budget its jobs do not start.' : ''}`,
+        code: stops ? 'budget_exceeded' : null,
+        cause: `No price is known for ${entry.model}. Its cost is unknown, not zero.${stops ? ' Over an API key its jobs do not start.' : ''}`,
         next: stops
-          ? 'Set router.maxBudgetUsd to 0, or pay by subscription.'
+          ? 'Pay by subscription, or choose a model with a known price.'
           : 'Nothing to do. A later version of Temrax can bring the price.',
       },
     ];
@@ -259,6 +271,7 @@ export function hintsOf(
     ...reviewHints(matrix),
     ...qaHints(matrix, plans),
     ...accessHints(matrix.roles, computer),
+    ...budgetHints(matrix),
     ...modelHints(matrix),
     ...limitHints(matrix),
     ...scopeHints(matrix.roles),
