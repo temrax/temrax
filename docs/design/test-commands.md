@@ -30,8 +30,9 @@ A Maven back end with a web front end:
           "reports": [
             {
               "files": "{module}/target/surefire-reports/TEST-*.xml",
-              "modules": "{module}/src/test/java/**/*Test.java"
-            }
+              "modules": ["{module}/src/test/java/**/*Test.java", "!legacy"]
+            },
+            { "files": "{module}/target/failsafe-reports/TEST-*.xml", "optional": true }
           ]
         },
         {
@@ -91,7 +92,8 @@ Each command is one test step. Its result follows from the exit code and the rep
 1. **Red.** The exit code is not 0, or a report names a failed case. A failed case is red even with
    exit code 0.
 2. **Blocked, `no_results`.** The exit code is 0, but a report is missing or unreadable, or no case
-   passed. A skipped case did not run, so a suite of skipped cases is blocked.
+   passed. A skipped case did not run, so a suite of skipped cases is blocked. A command that could
+   not be started is blocked too.
 3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
    least one passed.
 
@@ -99,22 +101,42 @@ The change is green only when every command is green. After the first red comman
 run. The rules for a second attempt, the runtime limit and the end of every started process are the
 ones of every test step. See [the verify command](verify-command.md).
 
+The answer of `temrax verify run` and `temrax deliver` has a `commands` list. For each command it
+names what the user has to know, at most 20 entries of each kind:
+
+- `failed`: the failed cases
+- `flaky`: the cases that passed only when the project's own tool ran them again
+- `problems`: a report that is missing or unreadable, with the folder and the way out
+- `stillRunning`: the processes that were alive ten seconds after the command had ended
+
+A step ends only when every process it started has ended. A compiler or build daemon therefore holds
+it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
+number of such a process in the terminal while it waits.
+
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
-in the arguments, such as `-count=1` for `go test`.
+in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle.
 
 ## Reports
 
 Each entry of `reports` has a pattern in `files`. `*` stands for part of a name and `**` for any
 folders. A pattern below `{reports}` looks in the new folder of this run. Any other pattern is
-relative to `cwd` and must name at least one fixed folder.
+relative to `cwd` and must name a fixed folder when it has a wildcard. `{module}` at the start
+stands for any folder below `cwd` and for `cwd` itself.
 
-- Every pattern must find a file.
-- With `modules`, `{module}` stands for a folder. Every folder with a tracked file that matches
-  `modules` must have a matching report with at least one case. One module without a report blocks
-  the run. Reports of other folders are read as well.
+- Every entry must find a file, unless it is marked `"optional": true`. A command needs at least one
+  entry that is not optional. What an optional entry finds counts like everything else.
+- `modules` is a list of patterns that begin with `{module}`. Every folder with a tracked file that
+  matches one of them must have a matching report with at least one case. One module without a report
+  blocks the run. Reports of other folders are read as well.
+- An entry of `modules` that begins with `!` names a folder. That folder and everything below it need
+  no report. `"!."` takes out only `cwd` itself. Use it for a module whose tests are switched off.
+- A file that matches several entries is read and counted once. It satisfies each of them.
 - Before the command starts, Temrax deletes what an earlier run left at the patterns in the
-  checkout. An old report can therefore never count. A tracked file or a link at such a place
-  refuses the run.
+  checkout. An old report can therefore never count.
+- It deletes only files that Git does not track. A tracked file at such a place refuses the plan as
+  `report_tracked`.
+- Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind
+  a link counts as missing.
 - Git must ignore the places in the checkout, as it does with `target/` or `build/`. A new file
   that Git does not ignore ends the run as `tree_changed`.
 
@@ -123,16 +145,23 @@ with the path, the size and the SHA-256 of each. This index is the one report of
 digest in the receipt binds every single report.
 
 The reading of a JUnit report from a project command is more tolerant about form than
-[the readers of the Node and Python runners](stack-runners.md) and as strict about results. It
-accepts a single `testsuite` as the root, foreign attributes and unknown elements. It counts the
-`testcase` elements itself. A file whose totals name more tests, failures or errors than its cases
-show is unreadable or red, never green.
+[the readers of the Node and Python runners](stack-runners.md) and as strict about results:
+
+- It accepts a single `testsuite` as the root, foreign attributes and unknown elements. An unknown
+  element that holds a suite, a case, a failure or an error makes the file unreadable.
+- It counts the `testcase` elements itself. Names may repeat and may be missing.
+- A case with a `failure` or an `error` failed, whatever a second run in the project says.
+- A case that has only `flakyFailure` or `flakyError` passed. The answer names it as flaky.
+- A case that its file marks as not run, such as `status="notrun"`, is skipped.
+- A file whose totals name more tests, failures or errors than its cases show is unreadable or red,
+  never green. When the totals name more skipped cases, the difference counts as skipped.
 
 ## Wrapper scripts
 
 `mvnw` and `gradlew` lie in the repository, so they come from the change. A pull request that
 touches a file under `wrapper` may touch nothing else. With any other file it is refused as
-`wrapper_changed`.
+`wrapper_changed`. When an upgrade needs both, deliver the changes to the build files first and the
+wrapper after them in its own pull request.
 
 A changed wrapper can do no more than a changed test or build file. All of them run with the same
 rights and could write a false report. They differ in what a reader sees: `gradle-wrapper.jar` is a
@@ -140,6 +169,24 @@ binary that nobody reads inside a feature change. With this rule the command of 
 change is byte for byte the command of its base. An upgrade of the wrapper stays possible as its own
 visible pull request, and only that one is judged by the new wrapper. Refusing every change would
 leave no way to upgrade.
+
+On Linux and macOS a wrapper needs its executable bit. Without it the plan is refused as
+`tool_not_executable` and names the cure, `git update-index --chmod=+x mvnw`.
+
+## Refusals before anything runs
+
+| Reason                 | Cause                                                                      |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `commands_unsupported` | the adapter `command` has no commands, or another adapter has some         |
+| `format_unknown`       | no installed reader has the name in `format`                               |
+| `tool_missing`         | the tool is not on `PATH` outside the checkout, or the wrapper is missing  |
+| `tool_not_executable`  | the wrapper has no executable bit                                          |
+| `argument_unsafe`      | an argument for a Windows script holds a character the interpreter changes |
+| `folder_missing`       | the change has no tracked file below `cwd`                                 |
+| `report_tracked`       | a tracked file lies where a report is expected                             |
+| `wrapper_changed`      | a wrapper file changed together with another file                          |
+
+A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
 
 ## Environment
 
@@ -149,7 +196,7 @@ enters the environment profile as a hash. A name without a value is left out.
 
 Verification refuses these names, compared without case:
 
-- every name that begins with `TEMRAX_`, and every name the configuration uses for a credential
+- every name that begins with `TEMRAX_`, which covers the credentials the configuration names
 - a name that contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `CREDENTIAL` or `APIKEY`
 - a name with `KEY`, `KEYS`, `PAT`, `PWD`, `AUTH` or `COOKIE` as one of its parts between underscores
 - `NODE_OPTIONS` and every name that begins with `LD_` or `DYLD_`, because they change the program
@@ -174,7 +221,8 @@ several commands.
 - A technology that Temrax recognizes but has no preset for is refused at setup, with the options to
   fill in.
 
-A preset is one file in `packages/cli/src/presets/`. It names the files that identify a technology
-and answers the commands for a project folder. A reader for another report format is one file in
-`packages/cli/src/commands/formats/` and one entry in the list beside it. It turns bytes into cases
-or refuses. It never decides whether a run is green.
+A preset is one file in `packages/cli/src/presets/`. It names the files that identify a technology.
+For a project folder it answers the commands and the environment names, or a text that says why it
+cannot. It sees and returns paths relative to that folder, and `init` adds the folder. A reader for
+another report format is one file in `packages/cli/src/commands/formats/` and one entry in the list
+beside it. It turns bytes into cases or refuses. It never decides whether a run is green.

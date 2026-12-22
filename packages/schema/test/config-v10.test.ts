@@ -1,0 +1,153 @@
+// Configuration 10 against the rules in `docs/design/test-commands.md`.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { parseConfig } from '@temrax/schema/config';
+import v9 from '@temrax/schema/config-v9.schema.json' with { type: 'json' };
+import v10 from '@temrax/schema/config-v10.schema.json' with { type: 'json' };
+
+const command = {
+  name: 'tests',
+  tool: 'tool',
+  args: ['test', '--out={reports}/a.xml'],
+  format: 'junit-xml',
+  reports: [{ files: '{reports}/a.xml' }],
+};
+const wrapped = {
+  ...command,
+  name: 'wrapped',
+  cwd: 'app',
+  tool: './run',
+  wrapper: ['app/run', 'app/run.cmd'],
+};
+const document = (stack: object) => JSON.stringify({ schemaVersion: 10, evidence: { stack } });
+const commands = (...list: object[]) => document({ adapter: 'command', commands: list });
+const places = (...reports: object[]) => commands({ ...command, reports });
+const code = (text: string) => {
+  try {
+    parseConfig(text);
+    return 'accepted';
+  } catch (error) {
+    return (error as { code?: string }).code;
+  }
+};
+
+test('configuration 10 adds only the test commands and environment names', () => {
+  const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
+  assert.equal(
+    createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
+    'c22896f6fa9e98cacf5d90f9a02cc95ca2c42580e869666ee49860fbc61e5638',
+  );
+  const {
+    repositoryFolder,
+    environmentName,
+    reportPattern,
+    modulePattern,
+    testCommand,
+    ...definitions
+  } = structuredClone(v10.$defs);
+  assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
+  assert.ok(added && environment);
+  assert.deepEqual(
+    {
+      ...v10,
+      title: v9.title,
+      properties: { ...v10.properties, schemaVersion: { const: 9 } },
+      $defs: {
+        ...definitions,
+        stackSettings: { ...definitions.stackSettings, properties: stack },
+      },
+    },
+    v9,
+  );
+});
+
+test('a version 10 document names commands, reports and variables; version 9 refuses them', () => {
+  for (const text of [
+    commands(command),
+    commands(wrapped, command),
+    commands({ ...command, args: undefined, reports: 'stdout' }),
+    places({ files: '{reports}/a.xml' }, { files: '**/target/reports/TEST-*.xml' }),
+    places({
+      files: '{module}/target/r/TEST-*.xml',
+      modules: ['{module}/src/test/**/*Test.java', '!old', '!.'],
+    }),
+    places({ files: '{reports}/a.xml' }, { files: '{module}/it/TEST-*.xml', optional: true }),
+    places({ files: 'report.xml' }),
+    commands({ ...command, format: 'a-format-of-tomorrow' }),
+    document({ adapter: 'python', environment: ['JAVA_HOME', 'GOPRIVATE', 'ProgramFiles(x86)'] }),
+  ]) {
+    assert.equal(code(text), 'accepted', text);
+    assert.equal(code(text.replace('"schemaVersion":10', '"schemaVersion":9')), 'invalid_document');
+  }
+});
+
+test('a command that does not say exactly what runs and where its reports lie is refused', () => {
+  for (const [reason, text] of [
+    ['no command', document({ commands: [] })],
+    ['same name twice', commands(command, command)],
+    ['a command line as the tool', commands({ ...command, tool: 'mvn verify' })],
+    ['an absolute tool', commands({ ...command, tool: '/usr/bin/tool' })],
+    ['a tool in a folder', commands({ ...command, tool: './bin/run', wrapper: ['bin/run'] })],
+    ['a wrapper script without its files', commands({ ...wrapped, wrapper: undefined })],
+    ['wrapper files without the script', commands({ ...wrapped, wrapper: ['app/run.cmd'] })],
+    ['wrapper files of another folder', commands({ ...wrapped, wrapper: ['run'] })],
+    ['wrapper files for a program', commands({ ...command, wrapper: ['tool'] })],
+    ['a folder outside', commands({ ...command, cwd: '../other' })],
+    ['a line break in an argument', commands({ ...command, args: ['{reports}\n'] })],
+    ['no report', commands({ ...command, reports: undefined })],
+    ['an empty report list', places()],
+    ['the run folder without an argument', commands({ ...command, args: ['test'] })],
+    ['a report outside', places({ files: '../a.xml' })],
+    ['a report inside .git', places({ files: '.git/reports/*.xml' })],
+    ['no fixed folder', places({ files: '**/*.xml' })],
+    ['only a wildcard folder', places({ files: '*/a.xml' })],
+    ['a folder as the report', places({ files: 'target/**' })],
+    ['a wildcard inside a folder wildcard', places({ files: 'target/a**/a.xml' })],
+    [
+      'modules without a module',
+      places({ files: 'target/a.xml', modules: ['{module}/src/*.java'] }),
+    ],
+    [
+      'modules without the placeholder',
+      places({ files: '{module}/t/a.xml', modules: ['src/*.j'] }),
+    ],
+    ['only folders without a report', places({ files: '{module}/t/a.xml', modules: ['!old'] })],
+    ['only optional reports', places({ files: 'target/a.xml', optional: true })],
+    [
+      'an optional report with modules',
+      places(
+        { files: 'a.xml' },
+        { files: '{module}/t/b.xml', modules: ['{module}/src/*.j'], optional: true },
+      ),
+    ],
+  ] as const)
+    assert.equal(code(text), 'invalid_document', reason);
+});
+
+test('names of credentials and of variables that change the watching program are refused', () => {
+  for (const name of [
+    'TEMRAX_PYTHON',
+    'GITHUB_TOKEN',
+    'githubToken',
+    'CLIENT_SECRET',
+    'DB_PASSWORD',
+    'DB_PWD',
+    'NUGET_APIKEY',
+    'NUGET_API_KEY',
+    'SIGNING_KEYS',
+    'GITLAB_PAT',
+    'NPM_CONFIG__AUTH',
+    'SESSION_COOKIE',
+    'AWS_CREDENTIAL_FILE',
+    'GPG_PASSPHRASE',
+    'NODE_OPTIONS',
+    'node_options',
+    'LD_PRELOAD',
+    'DYLD_INSERT_LIBRARIES',
+  ])
+    assert.equal(code(document({ environment: [name] })), 'environment_name', name);
+  assert.equal(code(document({ environment: ['JAVA_HOME', 'java_home'] })), 'invalid_document');
+});
