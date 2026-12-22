@@ -28,12 +28,14 @@ export function rootState(
 
 // A linked checkout has a .git file. The hook can check the ancestry without
 // opening the client input or asking a possibly unrelated repository for its refs.
-export function insideCheckout(root: string) {
+export function checkoutOf(root: string): string | null {
   let folder = resolve(root);
   for (;;) {
-    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return true;
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return folder;
     const parent = dirname(folder);
-    if (parent === folder) return false;
+    if (parent === folder) return null;
     folder = parent;
   }
 }
+
+export const insideCheckout = (root: string) => checkoutOf(root) !== null;

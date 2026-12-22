@@ -1,8 +1,8 @@
 // What `temrax deliver` merged, read back by `temrax observe` (REQ-OBS-004): the main line moved to
-// the pull request's own commit, and only the stored gate decision names the pull request. Every
-// name, time and value is invented.
+// the pull request's own commit, and only the stored gate decision names the pull request. Typed in
+// the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -10,9 +10,10 @@ import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/g
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import { store } from './support/timing-pull.ts';
-import { makeWorld, MODEL } from './support/world.ts';
+import { makeWorld, MODEL, type World } from './support/world.ts';
 
 const PULL = 3;
 const digest = (digit: string) => digit.repeat(64);
@@ -47,8 +48,11 @@ function decisionText(gate: Gate, subject: object): string {
   return canonicalGovernanceText(parseGovernanceRecord(JSON.stringify(record), 'gate-decision'));
 }
 
-/** One change of one session in its own worktree, on the main line as a fast-forward. */
-function delivered(t: TestContext, gate: Gate) {
+/**
+ * One change on the main line as a fast-forward, with the stored records of its delivery. The
+ * session that made it in its own worktree is recorded unless `session` is false.
+ */
+function project(t: TestContext, gate: Gate, session = true) {
   const world = makeWorld(t);
   const repository = join(world.root, 'project');
   mkdirSync(repository);
@@ -69,6 +73,8 @@ function delivered(t: TestContext, gate: Gate) {
   store(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
 
+  const result = Object.assign(fixtureObject('verify-result-v1.json'), { candidate: head });
+  if (!session) return { world, repository, worktree, result };
   const folder = realpathSync.native(worktree);
   const transcript = readFileSync(
     new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
@@ -82,9 +88,14 @@ function delivered(t: TestContext, gate: Gate) {
     transcript
       .replaceAll('example-session-1', SESSION_CANARY)
       .replaceAll('example-model-a', MODEL)
+      .replaceAll('"output_tokens":40,', '"output_tokens":400000,')
       .replaceAll('"/work/example-project"', JSON.stringify(folder)),
   );
-  const result = Object.assign(fixtureObject('verify-result-v1.json'), { candidate: head });
+  return { world, repository, worktree, result };
+}
+
+function delivered(t: TestContext, gate: Gate) {
+  const { world, repository, result } = project(t, gate);
   const results = dirname(
     put(join(world.root, 'results', 'verify-result.json'), JSON.stringify(result)),
   );
@@ -125,4 +136,61 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
   );
   assert.equal(report.figures.costPerCheckedDelivery.perDelivery, null);
   assert.ok(report.figures.unattributed.valued > 0);
+});
+
+/** Types `temrax observe` in a folder; the answer is the line for programs and the last sentence. */
+async function typed(t: TestContext, world: World, folder: string) {
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(folder);
+  const exit = await run(['observe'], world.host);
+  process.chdir(before);
+  return {
+    exit,
+    line: JSON.parse(world.lines.at(-1)!),
+    sentence: world.output.stderr.trimEnd().split('\n').at(-1),
+  };
+}
+
+test('typed in the project folder, observe needs no option and ends with the cost', async (t) => {
+  const { world, repository, worktree, result } = project(t, 'tests');
+  const { state } = placesOf(world.home);
+  // The user's projects share this folder. This repository does not know the other candidate.
+  const other = { ...result, candidate: 'e'.repeat(40) };
+  for (const [name, text] of [result, other].entries())
+    put(join(state, 'verify', 'results', `${name}`, 'verify-result.json'), JSON.stringify(text));
+  const before = world.listing(repository);
+  mkdirSync(join(worktree, 'docs'));
+
+  const first = await typed(t, world, repository);
+  assert.equal(first.exit, EXIT.passed);
+  // One response of 400,000 output tokens at 0.50 USD per million, and less than a cent beside it.
+  assert.equal(
+    first.sentence,
+    'Cost per verified outcome: 0.20 to 0.21 USD over 1 change verified by tests (estimate at API list prices)',
+  );
+  assert.deepEqual([first.line.deliveries, first.line.verifyResultsAwaitingBinding], [1, 0]);
+  assert.deepEqual(world.listing(repository), before);
+
+  // All worktrees and folders of the project share one place outside of it.
+  const again = await typed(t, world, join(worktree, 'docs'));
+  assert.deepEqual([again.line.appended, again.sentence], [0, first.sentence]);
+  const places = readdirSync(join(state, 'observation'));
+  assert.equal(places.length, 1);
+  assert.match(places[0]!, /^project-[0-9a-f]{12}$/u);
+
+  const outside = await typed(t, world, world.root);
+  assert.deepEqual([outside.exit, outside.line.refusal], [EXIT.refused, 'missing_option']);
+});
+
+test('an unknown cost is named with its reason, never 0', async (t) => {
+  for (const [gate, reason] of [
+    ['tests', 'No Claude Code or Codex session on this computer belongs to the verified change.'],
+    ['red', 'This computer holds no proof that everything the project requires was green'],
+  ] as const) {
+    const { world, repository } = project(t, gate, false);
+    const { exit, sentence } = await typed(t, world, repository);
+    assert.equal(exit, EXIT.passed);
+    assert.ok(sentence?.startsWith(`Cost per verified outcome: unknown. ${reason}`), sentence);
+  }
 });

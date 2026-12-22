@@ -32,6 +32,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-store',
   'record-blob',
   'record-additions',
+  'known-commits',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -174,6 +175,23 @@ export async function isAncestor(
     if (!(error instanceof GitReadFailure)) throw error;
     return error.exitCode === 1 ? false : null;
   }
+}
+
+/** Those of the commits that the repository holds. */
+export async function knownCommits(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlySet<string>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const known = new Set<string>();
+  // Parts keep the command line below the system's limit.
+  for (let start = 0; start < commits.length; start += 400) {
+    const part = commits.slice(start, start + 400);
+    const args = ['rev-list', '--no-walk', '--ignore-missing', ...part, '--'];
+    for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
+      if (fullId.test(commit)) known.add(commit);
+  }
+  return known;
 }
 
 /**
