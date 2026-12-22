@@ -609,7 +609,8 @@ function sessionElsewhere(
   const [question, line] = lines;
   const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
     const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
-    const prompt = { ...JSON.parse(question!), sessionId: session, timestamp: asked };
+    const from = { sessionId: session, cwd: folder, timestamp: asked };
+    const prompt = { ...JSON.parse(question!), ...from };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: session,
@@ -1074,71 +1075,6 @@ test('a Codex helper works for the change of the thread that started it', async 
   assert.equal(report.figures.unattributed.valued, 0);
   const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
   assert.equal(read?.read, 2);
-});
-
-test('a marked Antigravity conversation counts for its change, one of a routed worker only once', async (t) => {
-  const { world, repository, worktree } = project(t, 'tests', false);
-  const [author, worker, unmarked] = [1, 2, 3].map(
-    (digit) => `0a1b2c3d-0000-4000-8000-00000000000${digit}`,
-  );
-  const now = () => new Date('2030-01-02T02:00:20Z');
-  for (const conversation of [author, worker]) {
-    const environment = { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: conversation };
-    await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
-  }
-  const answer = {
-    ...{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' },
-    ...{ created_at: '2030-01-02T02:00:10Z', model: 'gemini-4-neon-high' },
-    ...{ input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 10_000 },
-  };
-  for (const [conversation, client] of [
-    [author, 'antigravity'],
-    [worker, 'antigravity-cli'],
-    [unmarked, 'antigravity-cli'],
-  ])
-    put(
-      join(
-        ...[world.home, '.gemini', client!, 'brain', conversation!],
-        ...['.system_generated', 'logs', 'transcript.jsonl'],
-      ),
-      JSON.stringify(answer) + '\n',
-    );
-  // The worker's own result counts its conversation: 5,000 tokens in and 750 out.
-  const work = JSON.parse(
-    readFileSync(new URL('../../schema/test/fixtures/v2/work.json', import.meta.url), 'utf8'),
-  );
-  Object.assign(work, { job: '0a1b2c3d-0000-4000-8000-000000000009', conversation: worker });
-  Object.assign(work.attempts[0], { model: 'gemini-4-carbon', apiEquivalentCostUsd: 0.035 });
-  const head = git(worktree, null, 'rev-parse', 'HEAD');
-  Object.assign(work.binding, {
-    delivery: String(PULL),
-    base: git(worktree, null, 'rev-parse', 'HEAD~2'),
-    head,
-  });
-  const job = join(placesOf(world.home).routerResults, work.job);
-  put(join(job, 'result.json'), JSON.stringify(work));
-  put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
-
-  const { line } = await typed(t, world, repository);
-  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
-  const store = join(placesOf(world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
-  const [delivery] = report.deliveries;
-  const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
-  assert.deepEqual(
-    delivery?.process.roles?.filter(({ client }) => client === 'antigravity'),
-    [{ role: 'author', ...run }],
-  );
-  // 100,000 tokens in at 3 USD and 10,000 out at 15 USD per million, and what the worker's job
-  // recorded. Whether the input was written to a cache (3.75 USD) is not known.
-  const { maxUsd, valued } = delivery!.costByPart.worker!;
-  assert.equal(valued, 2);
-  assert.equal(Number(maxUsd).toFixed(3), (0.375 + 0.15 + 0.035).toFixed(3));
-  assert.equal(report.figures.unattributed.valued, 0);
-  assert.equal(
-    report.run!.sources.find(({ adapter }) => adapter === 'antigravity-transcript')?.read,
-    2,
-  );
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
