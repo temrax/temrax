@@ -90,8 +90,8 @@ own the red verdict would answer for ever.
 - The verdict's stored `diff` digest is compared first. While it equals the digest of the pull
   request's diff now, nothing was corrected and the reviewed head is not read.
 - The corrected files are the delta of round n + 1. The usual checks of a new job hold, such as
-  `base_moved_in_view`. If the reviewed head cannot be read, no round is planned and the
-  command names the cause.
+  `base_moved_in_view`. If the reviewed head cannot be read, no round is planned. `status` and
+  `run` name the cause, `git_read_failed` for a missing commit, and exit with 2.
 - The round costs one unit, now and in every later count. A later count recognizes it from the
   stored records alone: it follows a red verdict of the same pull request with an equal content key,
   apart from the reviewer profile, and another `diff` digest. A grant at the limit binds the entries

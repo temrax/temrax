@@ -228,7 +228,7 @@ test('review counts changes across Git movements and a replacement, then spends 
 test('a correction outside the judged files reopens a red verdict for one unit each', async (t) => {
   const { p, state, read, records, invoke, check, exhausted } = setup(t);
   const note = 'docs/note.md';
-  const red = 'VERDICT: REQUEST_CHANGES\nFINDING: major | docs/note.md:1 | wrong statement';
+  const finding = '\nFINDING: major | docs/note.md:1 | wrong statement';
   const repo = { repository: p.world.repository, git: gitPath() };
   const decide = async () => {
     const merged = await mergeCommit(repo, p.tip, p.head);
@@ -259,8 +259,8 @@ test('a correction outside the judged files reopens a red verdict for one unit e
       ['changes_requested'],
     );
   };
-  const finds = async (round: number) => {
-    p.api.answer = red;
+  const finds = async (round: number, line: string) => {
+    p.api.answer = line + finding;
     const answer = await invoke('run', EXIT.domainBlocked);
     assert.equal(answer.status, 'written');
     assert.equal(answer.record.round, round);
@@ -269,7 +269,7 @@ test('a correction outside the judged files reopens a red verdict for one unit e
   };
 
   p.head = p.commitOn(p.head, { [note]: 'wrong' });
-  const first = await finds(1);
+  const first = await finds(1, 'VERDICT: REQUEST_CHANGES');
   const judged = p.head;
   const same = async () => {
     const answer = await invoke('run', EXIT.domainBlocked);
@@ -288,10 +288,14 @@ test('a correction outside the judged files reopens a red verdict for one unit e
   await blocked(first);
   const plan = (await invoke('status', EXIT.passed)).plan;
   assert.deepEqual([plan.status, plan.round, plan.delta], ['review', 2, [note]]);
-  const second = await finds(2);
+  // An approving line with a finding of a fix level asks for changes too.
+  const second = await finds(2, 'VERDICT: APPROVE');
   await blocked(second);
 
-  p.head = p.commitOn(p.head, { [note]: 'corrected twice' });
+  const reopened = p.head;
+  p.head = p.commitOn(reopened, edit(2));
+  await exhausted();
+  p.head = p.commitOn(reopened, { [note]: 'corrected twice' });
   const granted = p.head;
   await exhausted();
   state.delta = note;
@@ -302,6 +306,7 @@ test('a correction outside the judged files reopens a red verdict for one unit e
   p.head = granted;
   assert.deepEqual((await invoke('status', EXIT.passed)).plan.scope, [`candidate:${note}`]);
   p.api.answer = 'VERDICT: APPROVE';
+  state.expectClaim = true;
   await check(3, 3);
   assert.equal(records().length, 2);
   const approved = p.last().record.digest;
