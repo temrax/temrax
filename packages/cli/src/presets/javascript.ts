@@ -29,6 +29,7 @@ const jestConfigFile = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
 const vitestConfigFile = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u;
 const playwrightConfigFile = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
 const bunTestFile = /(?:^|\/)(?:.+[._](?:test|spec))\.[cm]?[jt]sx?$/u;
+const jsTestFile = /(?:^|\/)(?:.+[._](?:test|spec)|__tests__\/[^/]+)\.[cm]?[jt]sx?$/u;
 const shellSyntax = /[&|;<>`$()\\'"%!^]/u;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -502,11 +503,21 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (resultCommands.length === 0) {
     if (tracked.has('deno.json') || tracked.has('deno.jsonc'))
       return 'Temrax has no preset for Deno yet. Name its test command, for example --test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml".';
+    for (const member of members) {
+      const memberScript = scriptOf(memberManifests.get(member) ?? null);
+      if (memberScript !== undefined && !/no test specified/u.test(memberScript))
+        return `Found a test script in "${member}/package.json" that Temrax cannot run from the workspace root. ${example}`;
+    }
     // `npm init` writes a placeholder script that only says there is no test.
-    if (script === undefined || /no test specified/u.test(script))
+    if (script === undefined || /no test specified/u.test(script)) {
+      const ownPaths = paths.filter((path) => !path.split('/').includes('node_modules'));
+      const discoveredTest = ownPaths.find((path) => jsTestFile.test(path));
+      if (discoveredTest !== undefined)
+        return `Found JavaScript or TypeScript tests (${discoveredTest}), but no recognized test runner or script in package.json. ${example}`;
       return manager === 'npm-or-pnpm'
         ? { commands: [], environment: [], keepAdapter: true }
         : { commands: [], environment: [] };
+    }
     return `Temrax does not know the test script of its package.json. ${example}`;
   }
 

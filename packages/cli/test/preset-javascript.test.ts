@@ -518,4 +518,38 @@ test('init handles mixed repositories without confusing helper package.json file
       ['python', 'backend', 'junit-xml'],
     ],
   );
+
+  // Point 13: discovered JS/TS tests without a runner or script must be refused in a mixed repo.
+  for (const [label, frontendFiles, pattern] of [
+    [
+      'test files with no scripts.test',
+      {
+        'frontend/package.json': JSON.stringify({ name: 'web' }),
+        'frontend/src/math.test.ts': '',
+      },
+      /src\/math\.test\.ts/u,
+    ],
+    [
+      'workspace member test script without root runner',
+      {
+        'frontend/package.json': JSON.stringify({ private: true, workspaces: ['packages/*'] }),
+        'frontend/packages/ui/package.json': JSON.stringify({
+          name: '@web/ui',
+          scripts: { test: 'tsx --test' },
+        }),
+      },
+      /packages\/ui\/package\.json/u,
+    ],
+  ] as const) {
+    const blocked = project(t, {
+      'backend/pyproject.toml': '[project]\nname = "api"\n',
+      'backend/tests/test_api.py': '',
+      ...frontendFiles,
+    });
+    const res = await blocked.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), /JavaScript in "frontend"/u, label);
+    assert.match(String(res.answer.message), pattern, label);
+  }
 });
