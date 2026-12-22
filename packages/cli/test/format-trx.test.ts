@@ -15,44 +15,87 @@ const trx = reportReader('trx')!;
 // SDK 10.0.100, dotnet new xunit, nunit and mstest, and MSTest.Sdk 4.3.3
 // in native platform mode. Each Demo project checks 2 + 2. xUnit also skips
 // Offline. MSTest retains the template test and expects 3 in the failing run.
-// The failing native run expects a gross amount of 121 for 100 plus 20% tax.
+// The native receipt tests expect 120 for 100 plus 20% tax and ignore Offline.
+// The failing runs expect 121. The paired run also checks that Net stays 100.
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/reports/dotnet/${name}.trx`, import.meta.url));
 
-test('VSTest and Microsoft.Testing.Platform reports count each execution and name failures', () => {
+function judge(bytes: Buffer) {
   const path = '{reports}/tests.trx';
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return judgeReports(
+    {
+      schemaVersion: 1,
+      kind: 'command-reports',
+      command: 'tests',
+      refusal: null,
+      problems: [],
+      exit: 0,
+      process: { runner: 1, parent: 1, command: 1, startedAt: 0, endedAt: 0 },
+      expected: [expectedReports({ files: path }, [])],
+      reports: [{ path, size: bytes.length, sha256 }],
+    },
+    trx,
+    () => bytes,
+  );
+}
+
+test('VSTest and Microsoft.Testing.Platform reports count each execution and name failures', () => {
   for (const [name, passed, skipped, failed] of [
     ['xunit', 1, 1, []],
     ['nunit', 1, 0, []],
     ['mstest', 2, 0, []],
     ['native', 1, 0, []],
+    ['native-mixed', 1, 1, []],
     ['failed', 1, 0, ['Sum']],
     ['native-failed', 0, 0, ['IncludesTax']],
+    ['native-pair', 1, 0, ['IncludesTax']],
   ] as const) {
-    const bytes = fixture(name);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const result = judgeReports(
-      {
-        schemaVersion: 1,
-        kind: 'command-reports',
-        command: 'tests',
-        refusal: null,
-        problems: [],
-        exit: 0,
-        process: { runner: 1, parent: 1, command: 1, startedAt: 0, endedAt: 0 },
-        expected: [expectedReports({ files: path }, [])],
-        reports: [{ path, size: bytes.length, sha256 }],
-      },
-      trx,
-      () => bytes,
-    );
+    const result = judge(fixture(name));
     assert.deepEqual(result, { passed, skipped, failed, flaky: [], problems: [] }, name);
   }
 });
 
 const mixed = fixture('xunit').toString();
 const read = (text: string) => trx(Buffer.from(text));
-const refuse = (text: string) => assert.throws(() => read(text), UnreadableReport);
+function refuse(text: string) {
+  assert.throws(() => read(text), UnreadableReport);
+  const result = judge(Buffer.from(text));
+  assert.equal(result.passed, 0);
+  assert.match(result.problems[0]!, /tests\.trx.*unreadable/u);
+}
+
+test('the SDK byte-order mark and Windows line endings preserve a pass and a skip', () => {
+  const windows = '\uFEFF' + mixed.replace(/^\uFEFF/u, '').replace(/\r?\n/gu, '\r\n');
+  assert.deepEqual(judge(Buffer.from(windows)), {
+    passed: 1,
+    skipped: 1,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
+});
+
+test('an empty or skipped-only TRX never provides a pass', () => {
+  const pass = fixture('native').toString();
+  const empty = pass
+    .replace(/<Results>[\s\S]*?<\/Results>/u, '<Results/>')
+    .replace(/(total|executed|passed)="1"/gu, '$1="0"');
+  const skipped = pass
+    .replace('outcome="Passed"', 'outcome="NotExecuted"')
+    .replace(/(executed|passed)="1"/gu, '$1="0"')
+    .replace('notExecuted="0"', 'notExecuted="1"');
+  for (const [text, count] of [
+    [empty, 0],
+    [skipped, 1],
+  ] as const) {
+    const result = judge(Buffer.from(text));
+    assert.equal(result.passed, 0);
+    assert.equal(result.skipped, count);
+    assert.deepEqual(result.failed, []);
+    assert.ok(result.problems.length);
+  }
+});
 
 test('two independent executions with a shared name keep their individual outcomes', () => {
   const baseline = `<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
@@ -64,6 +107,17 @@ test('two independent executions with a shared name keep their individual outcom
   </TestRun>`;
   const pass = { id: 'Total', outcome: 'passed' };
   assert.deepEqual(read(baseline), [pass, pass]);
+  const duplicate = baseline.replace(
+    '22222222-2222-2222-2222-222222222222',
+    '11111111-1111-1111-1111-111111111111',
+  );
+  refuse(duplicate);
+  // Counters describe just the surviving pass if an ID map overwrites a failure.
+  refuse(duplicate.replace('outcome="Passed"', 'outcome="Failed"').replaceAll('="2"', '="1"'));
+  refuse(baseline.replace('total="2"', 'total="3"'));
+  refuse(baseline.replace('Completed', 'Failed'));
+  refuse(baseline.replace('failed="0"', 'failed="1"'));
+  refuse(baseline.replace('outcome="Passed"', 'outcome="Failed"'));
   const failed = baseline
     .replace('outcome="Passed"', 'outcome="Failed"')
     .replace('passed="2" failed="0"', 'passed="1" failed="1"');
@@ -77,12 +131,27 @@ test('two independent executions with a shared name keep their individual outcom
   refuse(baseline.replace(/executionId="[^"]+"/u, 'executionId="not-a-guid"'));
   refuse(baseline.replace(' testName="Total"', ''));
   refuse(baseline.replace('testName="Total"', 'testName=""'));
-  const child = '<UnitTestResult testName="Inner" outcome="Failed"/>';
+  const child =
+    '<UnitTestResult executionId="33333333-3333-3333-3333-333333333333" testName="Inner" outcome="Failed"/>';
   refuse(baseline.replace('/>', '><InnerResults>' + child + '</InnerResults></UnitTestResult>'));
   refuse(baseline.replace('</TestRun>', '<Extra>' + child + '</Extra></TestRun>'));
   refuse(baseline.replace('</Results>', '<TestResultAggregation/></Results>'));
+  const single = baseline.replace(/<UnitTestResult [^>]+\/>/u, '').replaceAll('="2"', '="1"');
+  assert.deepEqual(read(single), [pass]);
+  refuse(single.replace('outcome="Passed"', 'outcome="Timeout"'));
+  refuse(
+    single.replace('</Results>', child.replace('UnitTestResult', 'WebTestResult') + '</Results>'),
+  );
+  refuse(single.replace('</Results>', child + '</Results>'));
+  const besidePass = baseline
+    .replace('outcome="Passed"', 'outcome="NotExecuted"')
+    .replace('executed="2" passed="2"', 'executed="1" passed="1" notExecuted="0"');
+  assert.deepEqual(read(besidePass), [{ id: 'Total', outcome: 'skipped' }, pass]);
+  refuse(besidePass.replace('outcome="NotExecuted"', 'outcome="Inconclusive"'));
   refuse(baseline.replace('Completed', 'Aborted'));
   refuse(baseline.replace('error="0"', 'error="1"'));
+  refuse(baseline.replace('error="0"', 'error="0" timeout="1"'));
+  refuse(baseline.replace('error="0"', 'error="0" aborted="1"'));
   refuse(baseline.replace('total="2"', 'total="two"'));
   refuse(baseline.replace(/<Counters[^>]*\/>/u, ''));
   refuse('');
@@ -160,7 +229,18 @@ test('each command needs a fresh passing TRX even on exit zero', async (t) => {
       }),
     ),
   );
-  const passed = fixture('native').toString();
+  for (const silent of ['api', 'web']) {
+    const plan = (name: string) =>
+      JSON.stringify({ write: silent === name ? {} : { '{reports}/tests.trx': mixed } });
+    const world = commandWorld(t, { api: plan('api'), web: plan('web') }, config);
+    const { exit, line } = await world.verify();
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+    assert.equal(line.reason, 'no_results');
+    assert.equal(line.green, null);
+    const detail = line.commands.find((entry: { name: string }) => entry.name === silent);
+    assert.equal(detail.exit, 0);
+    assert.deepEqual(detail.problems, ['No report at "{reports}/*.trx".']);
+  }
   for (const present of [true, false]) {
     const witness = join(makeHost(t).root, 'order');
     // Whichever command runs first writes a passing report. Only the second may omit it.
@@ -173,7 +253,7 @@ appendFileSync(witness, name + '\\n');`;
     const world = commandWorld(
       t,
       {
-        'pass.trx': passed,
+        'pass.trx': mixed,
         'tool.mjs': tool,
       },
       config,
@@ -190,6 +270,9 @@ appendFileSync(witness, name + '\\n');`;
       assert.equal(exit, EXIT.passed, JSON.stringify(line));
       assert.equal(line.outcome, 'passed');
       assert.match(line.green, /^[0-9a-f]{64}$/u);
+      assert.deepEqual(first.failed, []);
+      assert.deepEqual(second.failed, []);
+      assert.deepEqual(second.problems, []);
     } else {
       assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
       assert.equal(line.reason, 'no_results');
