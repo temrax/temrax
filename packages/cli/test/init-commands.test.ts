@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { commandWords } from '../src/commands/command-line.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
 import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
@@ -871,25 +872,24 @@ test('setup names a project of its own in a test folder and shows how to add it'
   ]);
   assert.match(
     answer.passedOver[0].example,
-    /^--test-command "npx .+ --test-folder "tests\/e2e"$/u,
+    /^--test-command "npm --silent run test -- --reporter=junit .+ --test-folder "tests\/e2e"$/u,
   );
   assert.match(
     world.shown[0]!,
-    /no test command to .*: JavaScript in "tests\/e2e", Python in "tests"\. If no other command runs its tests, .*--test-command "npx /u,
+    /no test command to .*: JavaScript in "tests\/e2e", Python in "tests"\. If no other command runs its tests, .*--test-command "npm /u,
   );
 
-  // The example adds the project.
-  const words = /^--test-command "(.+)" --test-reports "(.+)" --test-folder "(.+)"$/u.exec(
-    answer.passedOver[1].example,
-  )!;
+  // The examples add the projects.
+  const examples = answer.passedOver.map(({ example }: { example: string }) => example);
   rmSync(join(world.folder, 'temrax.config.json'));
-  const [, command = '', reports = '', folder = ''] = words;
   const added = await world.init(
     ...['--test-command', 'mvn verify', '--test-reports', 'target/*.xml', '--test-folder', '.'],
-    ...['--test-command', command, '--test-reports', reports, '--test-folder', folder],
+    ...commandWords(examples.join(' '))!,
   );
   assert.equal(added.exit, EXIT.passed, JSON.stringify(added.answer));
-  assert.deepEqual(added.answer.commands[1], { ...pythonCommand, cwd: 'tests' });
+  const [, browser, python] = added.answer.commands;
+  assert.deepEqual([browser.tool, browser.cwd, browser.reports], ['npm', 'tests/e2e', 'stdout']);
+  assert.deepEqual(python, { ...pythonCommand, cwd: 'tests' });
   assert.equal(added.answer.passedOver, undefined);
 });
 
@@ -920,6 +920,22 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
         ...script('node --test test/unit/a.js'),
       },
     ],
+    [
+      'a folder that a script of the outer package names',
+      {
+        ...moved('test/unit', script('jest')),
+        'package.json': JSON.stringify({
+          scripts: { test: 'npm run test:unit', 'test:unit': 'cross-env CI=1 jest ./test/unit' },
+        }),
+      },
+    ],
+    [
+      'a member of the outer workspace',
+      {
+        ...moved('tests/e2e', { ...PLAYWRIGHT, 'playwright.config.ts': '' }),
+        'package.json': JSON.stringify({ workspaces: ['tests/*'], scripts: { test: 'jest' } }),
+      },
+    ],
     ['a module of the outer build', { ...SHOP, ...moved('tests', SHOP) }],
     [
       'a folder of the outer build',
@@ -946,6 +962,18 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
   ] as const) {
     const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
     assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
+  }
+  // The outer script names the folder to leave it out, or for another tool.
+  for (const [outer, inner] of [
+    ['jest --testPathIgnorePatterns tests/web', 'jest'],
+    ['jest --testPathIgnorePatterns=tests/web/', 'jest'],
+    ['jest tests/web', 'vitest run'],
+    ['jest tests/web-old', 'jest'],
+  ] as const) {
+    const files = { ...script(outer), ...moved('tests/web', script(inner)) };
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed, `${outer}: ${JSON.stringify(answer)}`);
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', 'tests/web']], outer);
   }
   // No package.json at the root, and a script that setup cannot read.
   for (const [tool, words] of [

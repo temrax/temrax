@@ -53,7 +53,8 @@ export async function projectFiles(host: Host, root: string) {
   };
 }
 
-function reader(root: string, folder: string) {
+/** Reads a file of the project in `folder`, `null` for one that is missing or too large. */
+export function reader(root: string, folder: string) {
   return (path: string): string | null => {
     const file = join(root, folder, path);
     try {

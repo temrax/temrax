@@ -43,6 +43,28 @@ export interface FoundProject {
 }
 
 const inTests = /^tests?\/[^/]*$/u;
+export interface TestsNotRun extends NotRun {
+  readonly technology: string;
+}
+
+/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
+export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
+  return projects.map(({ preset, folder }): FoundProject => {
+    const commands: Preset['commands'] = (project) => {
+      const answer = preset.commands(project);
+      if (typeof answer !== 'string')
+        for (const { folder: module, file, reason } of answer.notRun ?? [])
+          notRun.push({
+            technology: preset.title,
+            folder: posix.join(folder, module),
+            file: posix.join(folder, file),
+            reason,
+          });
+      return answer;
+    };
+    return { folder, preset: { ...preset, commands } };
+  });
+}
 
 /** The files among `paths` that mark a project of the technology. */
 function markersOf(preset: Preset, paths: readonly string[]): readonly string[] {
@@ -80,29 +102,6 @@ export function projectsInTests(paths: readonly string[]): readonly FoundProject
       .sort()
       .map((folder) => ({ preset, folder })),
   );
-}
-
-export interface TestsNotRun extends NotRun {
-  readonly technology: string;
-}
-
-/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
-export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
-  return projects.map(({ preset, folder }): FoundProject => {
-    const commands: Preset['commands'] = (project) => {
-      const answer = preset.commands(project);
-      if (typeof answer !== 'string')
-        for (const { folder: module, file, reason } of answer.notRun ?? [])
-          notRun.push({
-            technology: preset.title,
-            folder: posix.join(folder, module),
-            file: posix.join(folder, file),
-            reason,
-          });
-      return answer;
-    };
-    return { folder, preset: { ...preset, commands } };
-  });
 }
 
 /** The outermost folders with a marker of each technology among the tracked `paths`. */

@@ -43,6 +43,7 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
@@ -265,15 +266,23 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
   const passedOver = passedOverProjects(root, paths);
-  if (setup && !isSetUp)
+  if (setup && !isSetUp) {
+    const readFile = (relative: string) => {
+      const full = join(root, relative);
+      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(full, 'utf8')
+        : null;
+    };
     return {
       ...withCommands(setup, presetNotes),
       profiles: nextestProfiles(setup.commands, paths),
-      passedOver,
+      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
       notRun,
+      passedOver,
     };
+  }
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered, passedOver, presetNotes, notRun };
+  return { ...standard, notCovered, notRun, passedOver, presetNotes };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -284,9 +293,10 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered, presetNotes, paths } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
+  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
+  const notRun = 'notRun' in selected ? selected.notRun : [];
   const passedOver = selected.passedOver.slice(0, 5);
   const morePassedOver = selected.passedOver.length - passedOver.length;
-  const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -362,9 +372,9 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(notRun.length > 0 ? { notRun } : {}),
       ...(passedOver.length > 0 ? { passedOver } : {}),
       ...(morePassedOver > 0 ? { morePassedOver } : {}),
-      ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(hint === null ? {} : { hint }),
       clients,
@@ -398,12 +408,13 @@ export async function init(argv: readonly string[], host: Host) {
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
           ]
         : []),
+    ...notRun.map(notRunText),
     ...(passedOver.length > 0
       ? [
           `Setup gives no test command to a project of its own in a test folder: ${passedOver.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}${morePassedOver > 0 ? ` and ${morePassedOver} more` : ''}. If no other command runs its tests, delete temrax.config.json and run temrax init again with every test command of the project, for example ${passedOver[0]!.example}`,
         ]
       : []),
-    ...notRun.map(notRunText),
+    ...(externalNote ? [externalNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
