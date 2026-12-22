@@ -58,6 +58,7 @@ import {
   streamLayout,
   writeReport,
   createInbox,
+  leaveOutKnown,
   endAtLanding,
   githubOrigin,
   GitReadFailure,
@@ -75,6 +76,7 @@ import {
 import {
   teamAccount,
   readObserverEvent,
+  type JournalEntry,
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -1706,19 +1708,28 @@ async function collectProject(
     collected.lines.push(JSON.stringify(change));
   }
 
-  // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
+  const destination = openDestination(layout, settings.destination);
+  const events = collected.lines
+    .map((line) => JSON.parse(line))
+    .filter(
+      (event) =>
+        event?.source?.adapter !== 'antigravity-transcript' || !isWorkers(event, collected.workers),
+    );
+  const { stream } = request;
+  const seen = new Map<string, JournalEntry>();
+  const { rest, known } = await leaveOutKnown(events, {
+    ...{ root: request.root, settings: local, stream, destination, observedAt, seen },
+  });
+  // Every other event goes through the inbox (filter, validation) and the collector (the journal's
+  // owner).
   const inbox = createInbox({ root: request.root, settings: local });
-  const emitted = { written: 0, refused: 0, failed: 0 };
+  const emitted = { written: 0, refused: 0, failed: 0, known };
   let privateRefusals = 0;
-  for (const line of collected.lines) {
-    const event = JSON.parse(line);
-    if (event?.source?.adapter === 'antigravity-transcript' && isWorkers(event, collected.workers))
-      continue;
+  for (const event of rest as typeof events) {
     const { status } = inbox.emit(event);
     emitted[status] += 1;
     if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
   }
-  const destination = openDestination(layout, settings.destination);
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
     const counts = tally(collected, hooks.adapter);
@@ -1757,9 +1768,12 @@ async function collectProject(
     workResults: collected.workResults,
     readable,
     assignmentRoles,
-    stream: request.stream,
+    stream,
     destination,
+    seen,
   });
+  // The report reads the lines by itself.
+  seen.clear();
   const { privateRead, selected } = await readStored(destination, request.stream, account);
   const run: RunFacts = {
     collect: collection.status,

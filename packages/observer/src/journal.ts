@@ -33,13 +33,15 @@ export interface ReadOptions {
    * setting changes, so a change never breaks the chain.
    */
   readonly freeText?: boolean;
-  readonly account?: string;
+  readonly account?: string | undefined;
+  /** The entries of the lines that this run has validated. A read consults it and adds to it. */
+  readonly seen?: Map<string, JournalEntry> | undefined;
 }
 
 /** Reads and validates every line of a destination. */
 export async function readJournal(
   destination: Pick<ObservationDestination, 'lines'>,
-  { freeText = true, account }: ReadOptions = {},
+  { freeText = true, account, seen }: ReadOptions = {},
 ): Promise<JournalRead> {
   const entries: JournalEntry[] = [];
   let tip: JournalTip | null = null;
@@ -48,12 +50,13 @@ export async function readJournal(
   for await (const line of destination.lines()) {
     let entry: JournalEntry;
     try {
-      entry = localEntry(line, freeText, account);
+      entry = seen?.get(line) ?? localEntry(line, freeText, account);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       invalid++;
       continue;
     }
+    seen?.set(line, entry);
     const continues =
       outOfChain === 0 &&
       (tip === null
