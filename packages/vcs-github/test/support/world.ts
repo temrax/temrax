@@ -256,7 +256,8 @@ export function adapter(
   reports: ReportStore = memoryReports().store,
   options: Partial<GitHubVcsOptions> = {},
 ) {
-  return githubVcs({ repository: REPOSITORY, runner, local, reports, ...options });
+  const pause = async () => {};
+  return githubVcs({ repository: REPOSITORY, runner, local, reports, pause, ...options });
 }
 
 export const ok = (stdout: string): Answer => ({ exit: 0, stdout });

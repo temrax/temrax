@@ -58,6 +58,8 @@ export interface GitHubVcsOptions {
   readonly local: LocalRepository;
   /** Where reports are kept; nothing is written to the platform. */
   readonly reports: ReportStore;
+  /** Waits between two reads after the write; the timer when absent. */
+  readonly pause?: (milliseconds: number) => Promise<unknown>;
 }
 
 export type GitHubAppVcsOptions = Omit<GitHubVcsOptions, 'runner' | 'host'> & GitHubAppOptions;
@@ -161,6 +163,9 @@ export function githubCapabilities(target: { readonly queue: boolean }): VcsCapa
   };
 }
 
+// GitHub can show the new tip seconds before it closes the pull request.
+const CONFIRMATION_WAITS_MS = [0, 500, 1000, 1500, 3000, 4000];
+
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
@@ -169,11 +174,12 @@ class GitHubAdapter implements Vcs {
   readonly #connection: Connection;
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
+  private readonly pause: NonNullable<GitHubVcsOptions['pause']>;
   readonly fastForward?: Vcs['merge'];
 
   constructor(
     platform: PlatformTarget,
-    options: Pick<GitHubVcsOptions, 'local' | 'reports'>,
+    options: Pick<GitHubVcsOptions, 'local' | 'reports' | 'pause'>,
     connection: Connection,
     personal = false,
   ) {
@@ -183,6 +189,7 @@ class GitHubAdapter implements Vcs {
     this.#connection = connection;
     this.local = options.local;
     this.reports = options.reports;
+    this.pause = options.pause ?? delay;
     if (personal) this.fastForward = (request) => this.advance(request);
   }
 
@@ -280,6 +287,7 @@ class GitHubAdapter implements Vcs {
           number: id,
         },
       );
+      if (exit !== 0 && landed !== null) throw new PlatformUnavailable('the GitHub read failed');
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
       const landing = landingRepository(document, request, landed, needsMerge, this.#target);
       this.#target = landing.branch;
@@ -295,9 +303,13 @@ class GitHubAdapter implements Vcs {
         head: target,
       });
       if (exit === 0 && updateAccepted(document)) {
-        for (const wait of [0, 500, 1000, 1500]) {
-          if (wait) await delay(wait);
-          const observed = await read(target);
+        for (const wait of CONFIRMATION_WAITS_MS) {
+          if (wait) await this.pause(wait);
+          const observed = await read(target).catch((error: unknown) => {
+            if (error instanceof PlatformUnavailable) return null;
+            throw error;
+          });
+          if (observed === null) continue;
           if (observed.id !== repository) break;
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };

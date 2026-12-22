@@ -154,8 +154,9 @@ still succeed after a competing push moved the base to an intermediate commit. T
 base prevents that. Success requires a successful write and a fresh read of the same repository,
 the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).
 GitHub can show the new tip before closing the PR. After an acknowledged update, if the
-same PR is still open without a merge commit and all other checks match, the adapter
-reads both again up to three times, waiting half a second, one second and then 1.5 seconds.
+same PR is still open without a merge commit and all other checks match, or if a read gets no answer,
+the adapter reads both again up to five times. It waits half a second, one, 1.5, three and then four
+seconds.
 A mismatch, missing acknowledgement or lack of confirmation gives `update_unconfirmed` and exit 2.
 Inspect the branch and PR before proceeding. The command never repeats the write.
 
