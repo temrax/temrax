@@ -28,7 +28,7 @@ export const COMMAND_OPTIONS = {
   '--test-environment': 'list',
 } as const satisfies OptionSpec;
 
-const MAXIMUM_COMMANDS = 32;
+export const MAXIMUM_COMMANDS = 64;
 const MAXIMUM_TEXT = 1024 * 1024;
 const HOW =
   'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".';

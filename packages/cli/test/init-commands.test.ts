@@ -8,7 +8,12 @@ import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
-import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
+import {
+  checkCommands,
+  COMMAND_OPTIONS,
+  namedCommands,
+  recognizedCommands,
+} from '../src/commands/setup.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
@@ -585,13 +590,39 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       ]),
     { code: 'stack_unknown' },
   );
+  const validCommand = {
+    ...sampleCommand,
+    args: ['--no-install', 'jest', '--outputFile={reports}/jest.json'],
+  };
+  const sixtyFour = recognizedCommands(
+    root,
+    [],
+    null,
+    Array.from({ length: 64 }, (_, index) => ({
+      folder: `pkg-${index}`,
+      preset: presetOf('Python', {
+        commands: [validCommand],
+        environment: [],
+        notes: ['Note'],
+      }),
+    })),
+  );
+  assert.equal(sixtyFour.setup?.commands.length, 64);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: sixtyFour.setup!.commands } },
+      }),
+    ),
+  );
   assert.throws(
     () =>
       recognizedCommands(
         root,
         [],
         null,
-        Array.from({ length: 33 }, (_, index) => ({
+        Array.from({ length: 65 }, (_, index) => ({
           folder: `pkg-${index}`,
           preset: presetOf('Python', {
             commands: [sampleCommand],
@@ -600,7 +631,11 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
           }),
         })),
       ),
-    { code: 'stack_unsupported' },
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Found 65 projects, and Temrax runs at most 64 test commands\./u.test(error.message),
   );
 
   // A refusal string from the root preset overrides the standard adapter and refuses directly.
