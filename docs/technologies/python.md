@@ -26,6 +26,9 @@ package is required.
 
 ## Discovery limits
 
+- Temrax runs what `pytest` alone runs in the project; test folders outside `testpaths` and tests
+  that `addopts` deselects are not run, and projects that have a second command for them (for
+  example `tests/integration`) configure both commands explicitly.
 - Folders holding environments, dependencies, examples, or test data (`.venv/`, `venv/`, `vendor/`,
   `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when
   looking for Python tests or nested lockfiles.
