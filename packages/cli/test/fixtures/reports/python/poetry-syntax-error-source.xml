@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="2" failures="0" skipped="0" tests="2" time="0.117" timestamp="2026-12-22T12:29:02.090765+00:00" hostname="64860499372c"><testcase classname="" name="tests.billing.test_billing" time="0.000"><error message="collection failure">/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/python.py:528: in importtestmodule
+    mod = import_path(
+/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/pathlib.py:640: in import_path
+    importlib.import_module(module_name)
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+&lt;frozen importlib._bootstrap&gt;:1387: in _gcd_import
+    ???
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1331: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:935: in _load_unlocked
+    ???
+/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:185: in exec_module
+    exec(co, module.__dict__)
+tests/billing/test_billing.py:1: in &lt;module&gt;
+    from billing.invoice import gross_total
+src/billing/__init__.py:1: in &lt;module&gt;
+    from .invoice import gross_total
+src/billing/invoice.py:1: in &lt;module&gt;
+    from tax.calc import vat_amount
+src/tax/__init__.py:1: in &lt;module&gt;
+    from .calc import vat_amount
+E     File "/tmp/proj-poetry/src/tax/calc.py", line 5
+E       def broken(:
+E                  ^
+E   SyntaxError: invalid syntax</error></testcase><testcase classname="" name="tests.tax.test_tax" time="0.000"><error message="collection failure">/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/python.py:528: in importtestmodule
+    mod = import_path(
+/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/pathlib.py:640: in import_path
+    importlib.import_module(module_name)
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+&lt;frozen importlib._bootstrap&gt;:1387: in _gcd_import
+    ???
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1331: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:935: in _load_unlocked
+    ???
+/root/.cache/pypoetry/virtualenvs/acme-poetry-TOa24ffy-py3.12/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:185: in exec_module
+    exec(co, module.__dict__)
+tests/tax/test_tax.py:2: in &lt;module&gt;
+    from tax.calc import vat_amount
+src/tax/__init__.py:1: in &lt;module&gt;
+    from .calc import vat_amount
+E     File "/tmp/proj-poetry/src/tax/calc.py", line 5
+E       def broken(:
+E                  ^
+E   SyntaxError: invalid syntax</error></testcase></testsuite></testsuites>
