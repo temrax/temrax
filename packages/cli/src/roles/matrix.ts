@@ -186,7 +186,7 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
 
 // Every family the file knows, and the family of each client Temrax works with: a review of work
 // from a family without a profile is refused, and the reader should see that before it happens.
-function authorsOf(config: EffectiveConfig): Author[] {
+export function authorsOf(config: EffectiveConfig): Author[] {
   const workers = new Set(workSettings(config).roles);
   const reading = new Set(
     config.router.assignments

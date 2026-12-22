@@ -1,14 +1,14 @@
 // What would stop a review or a QA plan, before the first one runs: the cause in a sentence, the
 // product's own code and the next step. Pure.
 import { enforcingCovers } from '@temrax/verify';
-import { labelOf, providerOf } from './computer.ts';
+import { labelOf, providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type { Hint, Pairing, RoleEntry, RoleMatrix } from './matrix.ts';
 
 const FILE = 'temrax.config.json';
-const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
+export const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
 // What the default of `router.timeoutMs` allows. Reviews at these efforts often need most of it.
-const LONG_REVIEW_MS = 1_800_000;
+export const LONG_REVIEW_MS = 1_800_000;
 
 const unitOf = ({ model, effort }: { readonly model: string; readonly effort: string }) =>
   `${model}:${effort}`;
@@ -23,7 +23,8 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
   };
 }
 
-function refusalOf(pairing: Pairing): Pick<Hint, 'cause' | 'next'> {
+/** `apply` is the command that makes the writer of this pairing known and finds it a reviewer. */
+function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' | 'next'> {
   const { role, author, code, reviewer } = pairing;
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
@@ -40,12 +41,12 @@ function refusalOf(pairing: Pairing): Pick<Hint, 'cause' | 'next'> {
     case 'author_unknown':
       return {
         cause: `${FILE} has no profile of the family ${author.family}, so work written by ${writerOf(pairing)} is refused.`,
-        next: `If ${writerOf(pairing)} writes here, add a profile of the family ${author.family} to models.`,
+        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a profile of the family ${author.family} to models`}.`,
       };
     default:
       return {
         cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the role ${role} is of its own family, ${author.family}.`,
-        next: `If ${writerOf(pairing)} writes here, add a model of another family to the role ${role}.`,
+        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a model of another family to the role ${role}`}.`,
       };
   }
 }
@@ -58,28 +59,40 @@ const LEADING = [
   'provider_data_unreleased',
 ];
 
-function reviewHints(pairings: readonly Pairing[]): Hint[] {
+const writerNameOf = ({ author }: Pairing) =>
+  Object.values(PROVIDERS).find(({ family }) => family === author.family)?.writer;
+
+function reviewHints({ pairings, setup }: Omit<RoleMatrix, 'hints'>): Hint[] {
   // A second review waits for the first one. Its file is not at fault.
   const judged = pairings.filter(({ code }) => code !== 'first_review_missing');
   return [...Map.groupBy(judged, ({ role }) => role)].flatMap(([role, rows]): Hint[] => {
     const stopped = rows.filter(({ code }) => code !== null);
+    const applyFor = (row: Pairing) => {
+      const writer = writerNameOf(row);
+      if (!writer) return null;
+      const known = rows.filter(({ author }) => author.named).flatMap((r) => writerNameOf(r) ?? []);
+      const writers = [...new Set([...known, writer])].join(',');
+      const chosen = setup === 'review-and-qa' ? setup : 'review';
+      return `temrax roles apply --setup ${chosen} --writers ${writers}`;
+    };
     if (stopped.length < rows.length)
       return stopped.map((row) => ({
         level: row.author.named || row.reviewer ? 'warning' : 'info',
         code: row.code,
-        ...refusalOf(row),
+        ...refusalOf(row, applyFor(row)),
       }));
     const leading =
       LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
       stopped.find(({ author }) => author.named);
-    if (leading) return [{ level: 'blocking', code: leading.code, ...refusalOf(leading) }];
+    if (leading)
+      return [{ level: 'blocking', code: leading.code, ...refusalOf(leading, applyFor(leading)) }];
     // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
     return [
       {
         level: 'blocking',
         code: 'author_unknown',
         cause: `Only the reviewers of the role ${role} have a profile, so every author is unknown or of their family.`,
-        next: 'Add a profile of the family that writes here to models, for example family "claude" for Claude Code.',
+        next: `Name who writes here, for example with temrax roles apply --setup ${setup === 'review-and-qa' ? setup : 'review'} --writers claude.`,
       },
     ];
   });
@@ -241,7 +254,7 @@ export function hintsOf(
   computer: Computer,
 ): Hint[] {
   const hints = [
-    ...reviewHints(matrix.pairings),
+    ...reviewHints(matrix),
     ...qaHints(matrix, plans),
     ...accessHints(matrix.roles, computer),
     ...modelHints(matrix),

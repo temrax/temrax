@@ -155,6 +155,56 @@ function computerLines({ clients, subscriptions, ci, keys }: Computer): string[]
   ];
 }
 
+export interface Notice {
+  /** Marked for the reader: a protection ends, or a provider receives more. */
+  readonly check: boolean;
+  readonly text: string;
+}
+
+export interface Applied {
+  /** Every difference in the file, from `changesOf`. */
+  readonly changes: readonly string[];
+  readonly notices: readonly Notice[];
+  readonly matrix: RoleMatrix;
+  readonly fingerprint: string;
+  /** The main branch, or `null` when Git has no record of it. */
+  readonly main: string | null;
+}
+
+// The commands work in PowerShell and in a POSIX shell alike.
+const DELIVERY = [
+  'git switch -c temrax-roles',
+  'git add temrax.config.json',
+  'git commit -m "Set who reviews changes"',
+  'git push -u origin temrax-roles',
+  'gh pr create --fill',
+  'temrax deliver',
+];
+
+export function appliedText({ changes, notices, matrix, fingerprint, main }: Applied): string {
+  if (changes.length === 0)
+    return [
+      'temrax.config.json has this setup already. Nothing was written.',
+      '',
+      ...matrixLines(matrix),
+      '',
+      'Run temrax roles to see whether it is in effect.',
+    ].join('\n');
+  return [
+    `Written: temrax.config.json (${fingerprint})`,
+    ...notices.map(({ check, text }) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`),
+    '',
+    'Changed in the file:',
+    ...changes.map((line) => `  ${line}`),
+    '',
+    'In the working folder now:',
+    ...matrixLines(matrix),
+    '',
+    `Not in effect yet. To bring the file to ${main ?? 'the main branch'}:`,
+    ...DELIVERY.map((line) => `  ${line}`),
+  ].join('\n');
+}
+
 export function rolesText({ inEffect, workingFolder, computer }: RolesReport): string {
   const { branch, commit } = inEffect;
   const place =
@@ -168,7 +218,10 @@ export function rolesText({ inEffect, workingFolder, computer }: RolesReport): s
             ? 'In the working folder: the file differs, the roles are the same.'
             : 'In the working folder: the same.',
         ]
-      : ['In the working folder, not in effect:', ...readingLines(workingFolder)];
+      : [
+          `In the working folder, not in effect${workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : ''}:`,
+          ...readingLines(workingFolder),
+        ];
   return [
     `In effect ${place}:`,
     ...readingLines(inEffect),

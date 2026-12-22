@@ -2,31 +2,17 @@
 // would block every review, and it neither writes nor shows a key.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
-import { assignReview } from '@temrax/review';
-import { candidate, inputOf } from '../../review/test/support/world.ts';
-import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { jobProfiles } from '../src/review.ts';
 import type { Computer } from '../src/roles/computer.ts';
 import { describeRoles } from '../src/roles/matrix.ts';
 import type { RolesReport } from '../src/roles/text.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
+import { gitPath } from './support/world.ts';
 
-const manual = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-/** The file the manual gives a user: Claude Code writes and Codex reviews. */
-const example = () =>
-  JSON.parse(/## Turn on review[\s\S]*?```json\r?\n([\s\S]*?)```/u.exec(manual)![1]!);
-
-const READY: Computer = {
-  clients: { claude: true, codex: true, agy: true },
-  subscriptions: ['anthropic', 'google', 'openai'],
-  ci: false,
-  keys: { TEMRAX_OPENAI_API_KEY: 'set' },
-};
 const describe = (file: object, computer = READY) =>
   describeRoles(resolveConfig({ project: JSON.stringify(file) }), computer);
 const hints = (file: object, computer = READY) =>
@@ -72,24 +58,12 @@ test('the reviewer shown for each author is the one review run would choose', ()
     const config = resolveConfig({ project: JSON.stringify(file) });
     const { pairings } = describeRoles(config, READY);
     assert.deepEqual(new Set(pairings.map(({ author }) => author.family)).size, 3);
-    for (const { author, reviewer, fallback, code } of pairings) {
-      const { family } = author;
-      const known = config.models.find((profile) => profile.family === family)?.model;
-      const model = author.model ?? known ?? 'example-model';
-      const answer = assignReview(
-        inputOf({
-          role: 'review',
-          authors: { candidate, entries: [{ kind: 'author', family, model }] },
-        }),
-        config,
-      );
-      const chosen = answer.status === 'assigned' ? jobProfiles(answer.eligible, null) : [];
+    for (const { role, author, reviewer, fallback, code } of pairings)
       assert.deepEqual(
         [reviewer?.id, fallback?.id, code],
-        [chosen[0]?.id, chosen[1]?.id, answer.status === 'blocked' ? answer.reason.code : null],
-        `${family} ${model}`,
+        chosenBy(config, role, author),
+        author.family,
       );
-    }
   }
 });
 
@@ -188,47 +162,6 @@ test('a model without a price, a wrong effort, a short limit and a gap in the pa
   assert.deepEqual(codes(wrongEffort), [['warning', 'unsupported_profile']]);
 });
 
-/** A clone whose main branch is `trunk`, with the given file on it. */
-function makeProject(t: TestContext, file: object) {
-  const world = makeHost(t, ['openai']);
-  const origin = join(world.root, 'origin.git');
-  const folder = join(world.root, 'project');
-  const git = (...args: string[]) =>
-    execFileSync(
-      gitPath(),
-      ['-c', 'user.name=Example', '-c', 'user.email=e@example.invalid', ...args],
-      {
-        stdio: 'pipe',
-      },
-    );
-  git('init', '--quiet', '--initial-branch', 'trunk', folder);
-  const write = (value: object) =>
-    writeFileSync(join(folder, 'temrax.config.json'), JSON.stringify(value, null, 2) + '\n');
-  write(file);
-  git('-C', folder, 'add', '--all');
-  git('-C', folder, 'commit', '--quiet', '--message', 'start');
-  git('clone', '--quiet', '--bare', folder, origin);
-  git('-C', folder, 'remote', 'add', 'origin', origin);
-  git('-C', folder, 'fetch', '--quiet');
-  // Newer versions of Git record the main branch on the first fetch, older ones on request.
-  const recordMain = (option: '--auto' | '--delete') =>
-    git('-C', folder, 'remote', 'set-head', 'origin', option);
-  recordMain('--auto');
-  const show = async (environment: Record<string, string> = {}, ...options: string[]) => {
-    const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
-    const exit = await run(['roles', '--repository', folder, ...options], host);
-    return { exit, text: world.lines.at(-1)! };
-  };
-  return { ...world, folder, write, recordMain, show };
-}
-
-const verifyOnly = {
-  schemaVersion: 7,
-  operation: { mode: 'single-user' },
-  evidence: { verify: { effectLevel: 'required' } },
-  mergeGovernance: { gate: { effectLevel: 'required' } },
-};
-
 test('the main branch and the working folder are shown apart, whatever the branch is called', async (t) => {
   const project = makeProject(t, verifyOnly);
   const fresh = await project.show();
@@ -243,7 +176,10 @@ test('the main branch and the working folder are shown apart, whatever the branc
   const changed = await project.show();
   assert.equal(changed.exit, EXIT.passed);
   // Model and effort stand as one word right behind the role.
-  assert.match(changed.text, /not in effect:[\s\S]*\n {2}review {2}gpt-6\.1-sol:xhigh {2}/u);
+  assert.match(
+    changed.text,
+    /not in effect \([0-9a-f]{12}\):[\s\S]*\n {2}review {2}gpt-6\.1-sol:xhigh {2}/u,
+  );
 
   const { exit, text } = await project.show({}, '--json');
   const report = JSON.parse(text) as RolesReport;

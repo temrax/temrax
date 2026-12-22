@@ -9,11 +9,26 @@ import type { Host } from '../host.ts';
 import { onPath } from '../init.ts';
 import { placesOf } from '../places.ts';
 
-/** The providers Temrax has adapters for, the client of each and the family its models carry. */
+/**
+ * The providers Temrax has adapters for, the client of each, the family its models carry and the name
+ * `--writers` takes for it.
+ */
 export const PROVIDERS = {
-  anthropic: { label: 'Anthropic', family: 'claude', client: 'Claude Code', program: 'claude' },
-  openai: { label: 'OpenAI', family: 'gpt', client: 'Codex', program: 'codex' },
-  google: { label: 'Google', family: 'gemini', client: 'Antigravity', program: 'agy' },
+  anthropic: {
+    label: 'Anthropic',
+    family: 'claude',
+    client: 'Claude Code',
+    writer: 'claude',
+    program: 'claude',
+  },
+  openai: { label: 'OpenAI', family: 'gpt', client: 'Codex', writer: 'codex', program: 'codex' },
+  google: {
+    label: 'Google',
+    family: 'gemini',
+    client: 'Antigravity',
+    writer: 'antigravity',
+    program: 'agy',
+  },
 } as const;
 type Program = (typeof PROVIDERS)[keyof typeof PROVIDERS]['program'];
 
