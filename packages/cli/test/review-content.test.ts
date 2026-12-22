@@ -496,15 +496,40 @@ test('the gate retains an earlier author conflict only for matching work', async
   );
 });
 
+const retired = JSON.stringify({
+  ...CONFIG,
+  models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
+  router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+  review: { ...CONFIG.review, required: [{ role: 'code-review', paths: [source] }] },
+});
+
+test('a red refresh by a new reviewer survives the merge of its base and costs nothing later', async (t) => {
+  const note = 'docs/note.md';
+  const { p } = await review(t, [source], { [note]: 'wrong' }, { red: true });
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': retired });
+  assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const refresh = p.verdicts().find((v) => v.binding.assignment.round === 2)!;
+  assert.deepEqual([refresh.binding.base, refresh.binding.head], [p.tip, p.head]);
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.deepEqual([p.last().plan.status, p.last().plan.digest], ['current', digest]);
+  // Only the first assessment was charged, so the correction is the second of two units.
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  const { status, round, delta } = p.last().plan;
+  assert.deepEqual([status, round, delta], ['review', 3, [note]]);
+});
+
 test('retiring a reviewer ID stales the verdict and admits the replacement', async (t) => {
   const { p, digest } = await review(t);
-  const config = {
-    ...CONFIG,
-    models: CONFIG.models.map((model) => (model.id === 'sol' ? { ...model, id: 'next' } : model)),
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
-    review: { ...CONFIG.review, required: [{ role: 'code-review', paths: [source] }] },
-  };
-  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': retired });
   const current = await decide(p);
   assert.ok(
     current.reasons.some((r) => r.code === 'record_stale' && r.record === digest),

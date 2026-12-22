@@ -88,14 +88,19 @@ own the red verdict would answer for ever.
   differs between the two heads. An empty commit, a rebase or a merge of the base that leaves these
   entries alone reopens nothing.
 - The verdict's stored `diff` digest is compared first. While it equals the digest of the pull
-  request's diff now, nothing was corrected and the reviewed head is not read.
+  request's diff now, nothing was corrected and the reviewed head is not read. The entries decide
+  all the same when the pull request changes a file only in its mode or changes a withheld file,
+  because an equal diff does not prove an equal object there.
 - The corrected files are the delta of round n + 1. The usual checks of a new job hold, such as
   `base_moved_in_view`. If the reviewed head cannot be read, no round is planned. `status` and
   `run` name the cause, `git_read_failed` for a missing commit, and exit with 2.
-- The round costs one unit, now and in every later count. A later count recognizes it from the
-  stored records alone: it follows a red verdict of the same pull request with an equal content key,
-  apart from the reviewer profile, and another `diff` digest. A grant at the limit binds the entries
-  of the corrected files, so it does not cover a later edit of them.
+- The round costs one unit, now and in every later count. While the content key stays equal apart
+  from the reviewer profile, only this rule or a changed reviewer profile opens the next round. A
+  later count therefore charges such a round unless the base it is bound to had removed or changed
+  the profile of the verdict before it. That round stays free. Neither the outcome nor today's
+  `review.fixLevels` matters for this count, and a base that cannot be read counts the round.
+- A grant at the limit binds the entries of the corrected files, so it does not cover a later edit
+  of them.
 - The gate reads nothing of this. The red verdict stays effective there and blocks with
   `changes_requested` until a newer round decides.
 

@@ -226,7 +226,7 @@ test('review counts changes across Git movements and a replacement, then spends 
 });
 
 test('a correction outside the judged files reopens a red verdict for one unit each', async (t) => {
-  const { p, state, read, records, invoke, check, exhausted } = setup(t);
+  const { p, state, read, records, invoke, check, exhausted, config } = setup(t);
   const note = 'docs/note.md';
   const finding = '\nFINDING: major | docs/note.md:1 | wrong statement';
   const repo = { repository: p.world.repository, git: gitPath() };
@@ -278,14 +278,26 @@ test('a correction outside the judged files reopens a red verdict for one unit e
   };
   p.head = read(...author, 'commit-tree', judged + '^{tree}', '-p', judged, '-m', 'unchanged');
   await same();
-  p.tip = p.commitOn(p.tip, { 'docs/elsewhere.md': 'unrelated' });
-  const merged = await mergeCommit(repo, p.tip, judged);
-  assert.ok('commit' in merged);
-  p.head = merged.commit;
+  p.head = judged;
+  const land = async (path: string, text: string) => {
+    p.tip = p.commitOn(p.tip, { [path]: text });
+    const merged = await mergeCommit(repo, p.tip, p.head);
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+  };
+  await land('docs/elsewhere.md', 'unrelated');
   await same();
 
   p.head = p.commitOn(p.head, { [note]: 'corrected' });
   await blocked(first);
+  // The base assigns another reviewer but keeps the first one configured, so round 2 counts.
+  const next = { ...config.models.find((model) => model.id === 'sol')!, id: 'next' };
+  const assigned = {
+    ...config,
+    models: [...config.models, next],
+    router: { ...config.router, assignments: [{ role: 'code-review', profiles: ['next'] }] },
+  };
+  await land('temrax.config.json', JSON.stringify(assigned));
   const plan = (await invoke('status', EXIT.passed)).plan;
   assert.deepEqual([plan.status, plan.round, plan.delta], ['review', 2, [note]]);
   // An approving line with a finding of a fix level asks for changes too.
@@ -315,6 +327,35 @@ test('a correction outside the judged files reopens a red verdict for one unit e
   assert.deepEqual([answer.status, answer.record.digest], ['current', approved]);
   assert.equal(p.api.requests, 3);
   assert.deepEqual((await decide()).inputs.verdicts, [approved]);
+});
+
+test('the fix levels of the base decide whether a verdict reopens, not whether it was charged', async (t) => {
+  const { p, config, invoke, exhausted } = setup(t);
+  const note = 'docs/note.md';
+  const levels = async (...fixLevels: string[]) => {
+    const review = { ...config.review, fixLevels };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify({ ...config, review }) });
+    const merged = await mergeCommit(
+      { repository: p.world.repository, git: gitPath() },
+      p.tip,
+      p.head,
+    );
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+  };
+  p.head = p.commitOn(p.head, { [note]: 'wrong' });
+  p.api.answer = 'VERDICT: APPROVE\nFINDING: major | docs/note.md:1 | wrong statement';
+  await invoke('run', EXIT.domainBlocked);
+  await levels('blocker', 'minor');
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  assert.equal((await invoke('run', EXIT.passed)).status, 'current');
+  await levels('blocker', 'major');
+  p.api.answer = 'VERDICT: REQUEST_CHANGES';
+  const again = await invoke('run', EXIT.domainBlocked);
+  assert.deepEqual([again.status, again.record.round], ['written', 2]);
+  await levels('blocker', 'minor');
+  p.head = p.commitOn(p.head, { [note]: 'corrected twice' });
+  await exhausted();
 });
 
 test('terminal grant uses the base list and a failed start still spends it', async (t) => {

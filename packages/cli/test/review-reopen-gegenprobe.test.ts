@@ -89,7 +89,7 @@ function commit(repository: string, files: Files, parents: readonly string[]): s
   return execFileSync(gitPath(), args, { encoding: 'utf8', input }).trim();
 }
 
-function walk(t: TestContext, limit: number) {
+function walk(t: TestContext, limit: number, start: Files = {}) {
   const required = [{ role: 'code-review', paths: [judged] }];
   const review = { ...CONFIG.review, rounds: limit, shortCheck: false, required };
   const config = { ...CONFIG, review };
@@ -104,7 +104,7 @@ function walk(t: TestContext, limit: number) {
     [elsewhere]: text(0),
   };
   let base = main;
-  let head: Files = { ...main, [judged]: text(1), [other]: text(1), [script]: text(1) };
+  let head: Files = { ...main, [judged]: text(1), [other]: text(1), [script]: text(1), ...start };
   const rounds: Round[] = [];
   p.tip = make(main, p.world.base);
   p.head = make(head, p.tip);
@@ -194,6 +194,16 @@ test('a red verdict outlives moves of main, and each correction costs a unit', a
   // Round 2 followed a correction outside the judged file and still counts.
   w.push({ [other]: text(2) });
   await w.run('green');
+});
+
+test('a file changed only in its mode counts by its entry', async (t) => {
+  const w = walk(t, 2, { [script]: text(0, '100755') });
+  await w.run('red');
+
+  // Main changes its text and the pull request takes that over: the diff stays the same.
+  w.land({ [script]: text(1) });
+  w.rebase({ [script]: text(1, '100755') });
+  await w.status();
 });
 
 test('the delta starts at the newest round, and an approval stays', async (t) => {

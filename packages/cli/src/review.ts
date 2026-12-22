@@ -32,6 +32,7 @@ import type { ReviewView } from '@temrax/router';
 import { providerDataOf, releaseFor, releaseRules, rulesDigest } from '@temrax/router';
 import {
   assignReview,
+  contentKey,
   correctedUnits,
   declaredFor,
   domainAnswer,
@@ -407,15 +408,14 @@ async function pastRounds(
       content = reviewContent(previous.review, config, target.role, target.contract);
     }
     seen.set(key, { record, content });
-    // Equal content opens a round after a red verdict only when another file was corrected.
-    // The stored diff digest tells that round from one opened by a changed profile.
+    // While the content is equal, only two causes open the next round: a changed reviewer profile,
+    // which is free, and a correction of another file, which costs a unit.
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const reopened =
       record.schemaVersion === 4 &&
       !!last &&
-      asksForChanges(last.record, config) &&
-      last.record.binding.diff !== record.binding.diff &&
-      isDeepStrictEqual(last.content, content);
+      isDeepStrictEqual(last.content, content) &&
+      (await keepsProfile(target, base, last));
     rows.push({
       digest,
       repository: target.name,
@@ -431,10 +431,35 @@ async function pastRounds(
   return rows;
 }
 
+// Whether the base still configured the record's reviewer profile unchanged. An unreadable base
+// counts as yes, so that a doubt never lifts the round limit.
+async function keepsProfile(
+  target: PullTarget,
+  base: string,
+  { record, content }: { readonly record: Recorded; readonly content: ReviewContent },
+): Promise<boolean> {
+  const config = await baseConfig(target, base, undefined).catch(() => null);
+  if (config === null) return true;
+  const { used } = record.profile;
+  const now = config.models.find((model) => model.id === used.id);
+  return !!now && contentKey(content, now).profile === contentKey(content, used).profile;
+}
+
 // Red as the gate reads it: by the verdict line and the findings of a fix level.
 const asksForChanges = (record: Recorded, config: EffectiveConfig): boolean =>
   record.kind === 'verdict' &&
   verdictOutcome(record, reviewSettings(config).fixLevels).outcome === 'changes';
+
+// Whether an equal diff digest proves equal entries. Git names no object for a file whose mode alone
+// changed, and a withheld file does not tell, so it counts as such a file.
+function diffNamesEntries({ changes, files }: ReviewView): boolean {
+  const [base, candidate] = [files.base, files.candidate].map(
+    (side) => new Map(side.map(({ path, id }) => [path, id])),
+  );
+  return changes.every(
+    ({ path, status }) => status !== 'modified' || base!.get(path) !== candidate!.get(path),
+  );
+}
 
 // The pull request's own files corrected since the record's head. Reading both heads from their
 // merge bases leaves out whatever only the base branch changed.
@@ -532,13 +557,13 @@ async function planReview(
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
   // The reviewer also reads files outside the judged list. Correcting one of them leaves the content
-  // key equal, so a red verdict must reopen here. An equal diff digest means nothing was corrected.
+  // key equal, so a red verdict must reopen here. An equal diff that names every entry corrected none.
   let corrected: Awaited<ReturnType<typeof corrections>> = [];
   if (
     validity?.status === 'effective' &&
     newest &&
     asksForChanges(newest.record, config) &&
-    newest.record.binding.diff !== read.diffSha256
+    (newest.record.binding.diff !== read.diffSha256 || !diffNamesEntries(read.view))
   ) {
     try {
       corrected = await corrections(target, newest.record, pull, config, viewOf);
