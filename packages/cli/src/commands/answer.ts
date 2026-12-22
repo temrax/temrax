@@ -21,7 +21,7 @@ import {
   readIndex,
   type ReportIndex,
 } from './judge.ts';
-import { leftoversOf, listProcesses, type ListedProcess } from './leftovers.ts';
+import { leftoversOf, listProcesses, type ListedProcess, type RunningStep } from './leftovers.ts';
 
 const SHOWN = 20;
 const WAIT_MS = 10_000;
@@ -111,12 +111,14 @@ export function watchCommands(
   root: string,
   commands: readonly AdapterCommand[],
   show: (line: string) => void,
+  /** The step that runs now. A command whose step has ended left nothing that anybody waits for. */
+  step: () => RunningStep | null,
   processes: () => Promise<readonly ListedProcess[]> = listProcesses,
   waitMs: number = WAIT_MS,
 ): CommandWatch {
   // Every other project: no timer and nothing in the answer.
   if (commands.length === 0) return { [Symbol.dispose]: () => undefined, answer: () => ({}) };
-  const running = new Map<string, readonly ListedProcess[]>();
+  const waitedFor = new Map<string, readonly ListedProcess[]>();
   const asked = new Set<string>();
   let busy = false;
   const look = async () => {
@@ -129,8 +131,10 @@ export function watchCommands(
         if (index?.process.command == null || asked.has(key)) continue;
         if (Date.now() < index.process.endedAt + waitMs) continue;
         asked.add(key);
-        const left = leftoversOf(index, await processes()).slice(0, SHOWN);
-        running.set(name, left);
+        const running = step();
+        if (running?.root !== index.process.runner) continue;
+        const left = leftoversOf(index.process, running, await processes()).slice(0, SHOWN);
+        waitedFor.set(name, left);
         if (left.length > 0)
           show(
             `The command "${name}" has ended, but ${left
@@ -168,7 +172,7 @@ export function watchCommands(
             failed: shown(failed),
             flaky: shown(flaky),
             problems: shown(problems),
-            stillRunning: (running.get(name) ?? []).map((entry) => ({
+            stillRunning: (waitedFor.get(name) ?? []).map((entry) => ({
               name: entry.name,
               pid: entry.pid,
             })),

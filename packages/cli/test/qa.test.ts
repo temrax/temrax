@@ -210,6 +210,31 @@ test(
 );
 
 test(
+  'a failed read check names the role, the client and the model, and what to do',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    w.stub.behave({ billing: 'subscription', answer: 'finished', leaky: true });
+    const { exit, line } = await w.invoke('qa');
+    assert.equal(exit, 2);
+    const [{ cause, message, state, plan }] = line.results;
+    assert.deepEqual([cause, state, plan], ['probe_failed', 'blocked', undefined]);
+    assert.match(message, /^Claude Code did not pass the read check for the role "qa" \(/u);
+    assert.match(message, /Run temrax qa once more\./u);
+    const [, client, model, effort] =
+      /temrax doctor --claude "(.+)" --claude-model (\S+) --claude-effort (\S+) --probe-profiles\./u.exec(
+        message,
+      )!;
+    assert.equal(client, w.stub.executable);
+    assert.ok(message.includes(`(${model}:${effort})`), message);
+    // The record is there and says what the check saw. Nothing was asked for beyond the check.
+    const [, file] = /The record of this job: (.+)$/u.exec(message)!;
+    assert.equal(JSON.parse(readFileSync(file!, 'utf8')).probes[0].outcome, 'failed');
+    assert.equal(w.stub.calls().length, 1);
+  },
+);
+
+test(
   'a refused order writes a block only after binding and sends nothing',
   compiledToyOptions(),
   async (t) => {

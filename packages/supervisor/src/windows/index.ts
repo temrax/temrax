@@ -315,6 +315,28 @@ const validTicket = (t: Ticket) =>
   nonce.test(t.token);
 export const inspect = reap;
 
+// Reads the numbers of the processes in a job object. It opens the job for queries alone, so nothing
+// here can change it, and the pinned keeper needs no verb for it.
+const MEMBERS = `import ctypes, sys
+kernel = ctypes.WinDLL("kernel32")
+kernel.OpenJobObjectW.restype = ctypes.c_void_p
+job = kernel.OpenJobObjectW(4, 0, sys.argv[1])
+if not job: sys.exit(3)
+ids = (ctypes.c_size_t * 4097)()
+kernel.QueryInformationJobObject(ctypes.c_void_p(job), 3, ids, ctypes.sizeof(ids), None)
+print(*ids[1 : 1 + (ids[0] >> 32)])`;
+
+/** The processes a job holds now, whoever their parent is. Empty when the system does not say. */
+export function members(ticket: Ticket): readonly number[] {
+  if (!nonce.test(ticket.token)) return [];
+  const { status, stdout } = spawnSync(
+    helperOfArtifact(provision()).checked(),
+    ['-I', '-S', '-B', '-c', MEMBERS, `Global\\Temrax.Job.${ticket.token}`],
+    { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+  );
+  return status === 0 ? (stdout.match(/[0-9]+/gu) ?? []).map(Number) : [];
+}
+
 function history(slot: string): Ticket[] {
   const tickets: Ticket[] = [];
   const generations = readdirSync(slot).filter((name) => name.startsWith('generation-'));

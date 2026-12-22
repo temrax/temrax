@@ -2,6 +2,8 @@
 // what makes a change green, red or blocked, what the base decides alone, and what is refused
 // before anything runs. Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -13,9 +15,11 @@ import {
 } from 'node:fs';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { watchCommands } from '../src/commands/answer.ts';
-import { copyPath, outputPath } from '../src/commands/judge.ts';
+import { copyPath, indexPath, outputPath } from '../src/commands/judge.ts';
+import { leftoversOf, type ListedProcess, type RunningStep } from '../src/commands/leftovers.ts';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
@@ -151,7 +155,12 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   put(copyPath('streams', 0), 'a report\n');
   put(outputPath('quiet'), '');
   const commands = ['long', 'streams', 'quiet'].map((name) => ({ name, format: 'junit-xml' }));
-  using watch = watchCommands(root, commands, () => undefined);
+  using watch = watchCommands(
+    root,
+    commands,
+    () => undefined,
+    () => null,
+  );
   const { commands: [long, streams, ...rest] = [] } = watch.answer({
     folder: join(root, 'kept'),
     passed: new Set(),
@@ -409,8 +418,71 @@ test(
   },
 );
 
+test('only the step that runs now is asked for what its command left behind', async (t) => {
+  const root = realpathSync.native(makeHost(t).root);
+  const { runner, ...times } = { runner: 40, parent: 30, startedAt: 0, endedAt: 1 };
+  mkdirSync(join(root, indexPath('tests'), '..'), { recursive: true });
+  const index = {
+    ...{ schemaVersion: 1, kind: 'command-reports', command: 'tests', refusal: null },
+    ...{ problems: [], exit: 0, process: { runner, ...times, command: 41 } },
+    ...{ expected: [], reports: [] },
+  };
+  writeFileSync(join(root, indexPath('tests')), JSON.stringify(index));
+  const all = [
+    { pid: 50, parent: 41, name: 'daemon' },
+    { pid: 60, parent: 44, name: 'foreign' },
+  ];
+  const ask = async (step: RunningStep | null) => {
+    let asked = 0;
+    const shown: string[] = [];
+    const processes = async () => (asked++, all);
+    const list = [{ name: 'tests', format: 'junit-xml' }];
+    using watch = watchCommands(
+      root,
+      list,
+      (line) => shown.push(line),
+      () => step,
+      processes,
+      5,
+    );
+    for (const end = Date.now() + 300; Date.now() < end;) await delay(20);
+    const [tests] = watch.answer({ folder: join(root, 'kept'), passed: new Set() }).commands!;
+    return { asked, shown, left: tests!.stillRunning };
+  };
+  const none = { asked: 0, shown: [], left: [] };
+  // The step has ended: nobody waits. Or the next one runs, and what it holds is its own.
+  assert.deepEqual(await ask(null), none);
+  assert.deepEqual(await ask({ root: 70, processes: () => [50] }), none);
+  const { asked, shown, left } = await ask({ root: runner, processes: () => [50] });
+  assert.equal(asked, 1);
+  if (process.platform !== 'win32') return;
+  assert.deepEqual(left, [{ name: 'daemon', pid: 50 }]);
+  assert.match(shown[0]!, /"tests" has ended, but daemon \(process 50\) is still running/u);
+});
+
+test('each platform names what belongs to the step, whoever started at the same time', () => {
+  const step = (held: number[] | null) => ({ root: 40, processes: () => held });
+  const named = (platform: NodeJS.Platform, held: number[] | null, all: ListedProcess[]) =>
+    leftoversOf({ runner: 40, parent: 30 }, step(held), all, platform).map(({ pid }) => pid);
+  const listed = (pid: number, parent: number, group?: number) => ({
+    ...{ pid, parent, name: 'x' },
+    ...(group === undefined ? {} : { group }),
+  });
+  // The job object knows its members, whatever became of their parents.
+  const windows = [listed(40, 30), listed(50, 41), listed(51, 50), listed(60, 44)];
+  assert.deepEqual(named('win32', [40, 50, 51], windows), [50, 51]);
+  assert.deepEqual(named('win32', [], windows), []);
+  // The helper takes in every orphan of its job and nobody else's.
+  const linux = [listed(30, 1), listed(40, 30), listed(50, 30), listed(51, 50), listed(60, 1)];
+  assert.deepEqual(named('linux', null, linux), [50, 51]);
+  // The system takes them in. The group of the runner tells them apart.
+  const mac = [listed(50, 1, 40), listed(51, 50, 40), listed(60, 1, 60), listed(61, 1, 44)];
+  assert.deepEqual(named('darwin', null, mac), [50, 51]);
+});
+
 test('a process that outlives its command is named while the step waits for it', async (t) => {
-  const file = join(makeHost(t).root, 'left.txt');
+  const { root } = makeHost(t);
+  const file = join(root, 'left.txt');
   const world = commandWorld(
     t,
     plan({ write: { 'target/a.xml': PASSED }, leave: file }),
@@ -426,12 +498,24 @@ test('a process that outlives its command is named while the step waits for it',
     // Only the process this test started; the step ends with it.
     process.kill(left());
   };
-  const { exit, line } = await world.verify({}, { output });
+  // Beside the command another program of this computer loses its parent.
+  const foreign = join(root, 'foreign.txt');
+  const orphan = `const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(foreign)}, String(child.pid)); child.unref();`;
+  const beside = (async () => {
+    for (const end = Date.now() + 60_000; !existsSync(file); await delay(10))
+      assert.ok(Date.now() < end, 'the command left nothing behind');
+    await once(spawn(process.execPath, ['-e', orphan], { stdio: 'ignore' }), 'exit');
+    const pid = Number(readFileSync(foreign, 'utf8'));
+    t.after(() => process.kill(pid));
+  })();
+  const [{ exit, line }] = await Promise.all([world.verify({}, { output }), beside]);
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(shown.length, 1);
   assert.match(
     shown[0]!,
-    new RegExp(`"tests" has ended, but .*node.* \\(process ${left()}\\)`, 'u'),
+    new RegExp(`"tests" has ended, but node[^,]* \\(process ${left()}\\) is still`, 'u'),
   );
   const named = line.commands[0].stillRunning.find(({ pid }: { pid: number }) => pid === left());
   assert.match(named.name, /^node/u);

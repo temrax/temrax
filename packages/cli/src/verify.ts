@@ -73,7 +73,7 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
-import { notedSlots, ownCheckout } from './checkout-owner.ts';
+import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
@@ -1367,6 +1367,7 @@ async function operateIn(
       planned.reportRoot!,
       commandsOf(planned.configuration.settings.stack),
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
+      () => runningStep(places),
     );
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,

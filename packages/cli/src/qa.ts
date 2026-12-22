@@ -42,6 +42,7 @@ import {
 } from './job-run.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { JOB_RECORD_FILE } from './job-record.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { commonFolder, approvalAccount } from './pull-vcs.ts';
 import { defaultTestConcept, qaEngineerRole } from './qa-engineer.ts';
@@ -222,6 +223,21 @@ async function runPlanner(
   return { head, job, profile, read, result, message: job?.message ?? message };
 }
 
+/** Before its job a client must show that it reads only what was released to it. */
+function probeFailure(
+  role: string,
+  { model, effort }: { readonly model: string; readonly effort: string },
+  claude: string,
+  record: string | null,
+) {
+  return [
+    `Claude Code did not pass the read check for the role "${role}" (${model}:${effort}), so no plan was asked for.`,
+    'Run temrax qa once more.',
+    `If it stops again, this shows what fails: temrax doctor --claude "${claude}" --claude-model ${model} --claude-effort ${effort} --probe-profiles.`,
+    ...(record === null ? [] : [`The record of this job: ${record}`]),
+  ].join(' ');
+}
+
 async function plan(
   host: Host,
   input: Planning,
@@ -312,9 +328,20 @@ async function plan(
       : {}),
     ...(result.status === 'blocked' && result.cause === 'request_refused'
       ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
-      : result.status === 'blocked' && message !== null
-        ? { message }
-        : {}),
+      : result.status === 'blocked' && result.cause === 'probe_failed' && profile
+        ? {
+            message: probeFailure(
+              role,
+              profile,
+              client(host, repo.repository).claude,
+              kept.length > 0
+                ? null
+                : join(placesOf(host.home).routerResults, head.job, JOB_RECORD_FILE),
+            ),
+          }
+        : result.status === 'blocked' && message !== null
+          ? { message }
+          : {}),
   };
 }
 

@@ -25,7 +25,13 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileSlotBackend, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
-import { hostSupervisor, identityProbe, terminalStates } from '@temrax/supervisor/host';
+import {
+  hostSupervisor,
+  identityProbe,
+  jobProcesses,
+  terminalStates,
+} from '@temrax/supervisor/host';
+import type { RunningStep } from './commands/leftovers.ts';
 import type { Host } from './host.ts';
 import { live } from './native-slot.ts';
 import { CliRefusal } from './outcome.ts';
@@ -265,6 +271,20 @@ export const notedSlots = (slots: Slots, { jobs }: OwnedPlaces, stateDir: string
     return hold;
   },
 });
+
+/** The step this verification runs now, or `null`. It runs one at a time. */
+export function runningStep({ jobs }: OwnedPlaces): RunningStep | null {
+  for (const job of jobsIn(jobs).filter((path) => STEP.test(basename(path))))
+    try {
+      const ticket = hostSupervisor.recover(recordsOf(job));
+      const state = ticket && hostSupervisor.inspect(ticket);
+      if (state?.state === 'running' && state.root)
+        return { root: state.root.pid, processes: () => jobProcesses(ticket!) };
+    } catch {
+      // Its slot let it go in between.
+    }
+  return null;
+}
 
 /**
  * Every job directory of verifications there is, those of versions up to 1.0 included, with the
