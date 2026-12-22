@@ -15,6 +15,7 @@ Works with Codex, Claude Code and Antigravity.
 - `init` sets up a single-user project.
 - `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
+- `roles` shows who reviews whom, with which model at which effort, and what would stop a review.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -32,7 +33,8 @@ Works with Codex, Claude Code and Antigravity.
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
 
-Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
+Help prints plain text, and so does `roles` without `--json`. Every other command writes one JSON
+line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
 never repeats an input value.
@@ -186,6 +188,48 @@ its usual location. A project can supply `.temrax/test-concept.md` at the merge 
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
+
+## `temrax roles`
+
+```text
+temrax roles [--json] [--repository <checkout>] [--git <file>]
+```
+
+Type `temrax roles` in the project folder to see who reviews whom before the first review runs. It
+changes nothing, uses no network and starts no client. The command is experimental.
+
+```text
+In effect on origin/main (6691591c68ae, as last fetched):
+  Review before merge.
+
+  Written by            Reviewed by                   If unavailable
+  Claude Code (claude)  gpt-6.1-sol:xhigh             -
+  Codex (gpt)           nobody (no_eligible_profile)  -
+  Antigravity (gemini)  nobody (author_unknown)       -
+
+  Role    Model:effort       What it does          Provider  Paid by       On this computer
+  review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
+  Each job: at most 30 minutes, no budget.
+
+  Provider  May receive for  Files               Attachments
+  OpenAI    review           base and candidate  no
+```
+
+- **Two states.** A review reads the configuration of the main branch, so that part is in effect. The
+  working folder is shown beside it and changes nothing until it lands. The main branch is the one
+  Git recorded for `origin`, whatever its name, as of the last `git fetch`.
+- **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
+  models of two families needs a reviewer of a third.
+- **On this computer** compares the role with the clients found, the subscriptions you allowed with
+  `temrax host` and the keys that are set. It does not check whether a client is signed in.
+- **Keys** appear by name only. A key that is not in the shell is `unknown` when
+  `~/.temrax/keys.env` exists, because only a job opens that file.
+- **Hints** name the cause, the reason code and the next step. `STOPS` marks what would block every
+  review or every QA plan.
+
+Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
+are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `roles`, `pairings`,
+`shares`, `limits` and `hints`.
 
 ## `temrax route`
 
@@ -450,6 +494,9 @@ Without an installed copy, write `npx temrax` for `temrax`.
 
    Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
    format to the prompt. Exit 1 means the reviewer asks for changes: fix, push and review again.
+
+To see who would review whom and what is missing on this computer, run [`temrax roles`](#temrax-roles)
+after step 2.
 
 To check before a review that a profile may review these authors, give `temrax review status`
 both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family.

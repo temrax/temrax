@@ -11,6 +11,7 @@ import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
+import { roles } from './roles.ts';
 import { route } from './route.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
@@ -19,6 +20,7 @@ const COMMANDS = {
   init,
   deliver,
   qa,
+  roles,
   route,
   doctor,
   observe,
@@ -36,6 +38,8 @@ const HELP = {
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
+  roles:
+    'temrax roles [--json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\nIt shows the main branch and the working folder, and changes nothing.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
@@ -88,6 +92,7 @@ export const USAGE = [
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
+  '  roles    show who reviews whom, with which model at which effort',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',

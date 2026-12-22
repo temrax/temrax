@@ -976,7 +976,7 @@ async function firstReview(
 }
 
 // A selection runs alone. The default may fall back within one provider.
-function jobProfiles(
+export function jobProfiles(
   eligible: readonly { readonly profile: ModelProfile }[],
   selected: string | null,
 ): ModelProfile[] {

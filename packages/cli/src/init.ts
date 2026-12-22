@@ -111,7 +111,7 @@ function prepare(root: string, name: string, content: string, append = false) {
   return { name, file, previous, stat, write };
 }
 
-function onPath(host: Host, name: string) {
+export function onPath(host: Host, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));

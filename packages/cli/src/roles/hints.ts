@@ -1,0 +1,252 @@
+// What would stop a review or a QA plan, before the first one runs: the cause in a sentence, the
+// product's own code and the next step. Pure.
+import { enforcingCovers } from '@temrax/verify';
+import { labelOf, providerOf } from './computer.ts';
+import type { Computer } from './computer.ts';
+import type { Hint, Pairing, RoleEntry, RoleMatrix } from './matrix.ts';
+
+const FILE = 'temrax.config.json';
+const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
+// What the default of `router.timeoutMs` allows. Reviews at these efforts often need most of it.
+const LONG_REVIEW_MS = 1_800_000;
+
+const unitOf = ({ model, effort }: { readonly model: string; readonly effort: string }) =>
+  `${model}:${effort}`;
+const listOf = (items: readonly string[]) => [...new Set(items)].join(', ');
+const minutesOf = (milliseconds: number) => `${Math.round(milliseconds / 6000) / 10} minutes`;
+const writerOf = ({ author }: Pairing) => author.client ?? `the family ${author.family}`;
+
+function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 'next'> {
+  return {
+    cause: `${labelOf(provider)} may not receive project data for ${operation}, so nothing is sent.`,
+    next: `Add ${provider} with the operation "${operation}" to security.providerData in ${FILE}.`,
+  };
+}
+
+function refusalOf(pairing: Pairing): Pick<Hint, 'cause' | 'next'> {
+  const { role, author, code, reviewer } = pairing;
+  if (reviewer) return releaseHint(reviewer.provider, 'review');
+  switch (code) {
+    case 'role_without_policy':
+      return {
+        cause: `The role ${role} has no family rule.`,
+        next: `Add ${role} with the policy "other-family" to review.familyPolicy.`,
+      };
+    case 'role_unassigned':
+      return {
+        cause: `No model is assigned to the role ${role}.`,
+        next: `Add ${role} with a profile to router.assignments.`,
+      };
+    case 'author_unknown':
+      return {
+        cause: `${FILE} has no profile of the family ${author.family}, so work written by ${writerOf(pairing)} is refused.`,
+        next: `If ${writerOf(pairing)} writes here, add a profile of the family ${author.family} to models.`,
+      };
+    default:
+      return {
+        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the role ${role} is of its own family, ${author.family}.`,
+        next: `If ${writerOf(pairing)} writes here, add a model of another family to the role ${role}.`,
+      };
+  }
+}
+
+// The code that explains why a role reviews nobody's work, the most basic one first.
+const LEADING = [
+  'role_without_policy',
+  'role_unassigned',
+  'provider_data_missing',
+  'provider_data_unreleased',
+];
+
+function reviewHints(pairings: readonly Pairing[]): Hint[] {
+  // A second review waits for the first one. Its file is not at fault.
+  const judged = pairings.filter(({ code }) => code !== 'first_review_missing');
+  return [...Map.groupBy(judged, ({ role }) => role)].flatMap(([role, rows]): Hint[] => {
+    const stopped = rows.filter(({ code }) => code !== null);
+    if (stopped.length < rows.length)
+      return stopped.map((row) => ({
+        level: row.author.named || row.reviewer ? 'warning' : 'info',
+        code: row.code,
+        ...refusalOf(row),
+      }));
+    const leading =
+      LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
+      stopped.find(({ author }) => author.named);
+    if (leading) return [{ level: 'blocking', code: leading.code, ...refusalOf(leading) }];
+    // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
+    return [
+      {
+        level: 'blocking',
+        code: 'author_unknown',
+        cause: `Only the reviewers of the role ${role} have a profile, so every author is unknown or of their family.`,
+        next: 'Add a profile of the family that writes here to models, for example family "claude" for Claude Code.',
+      },
+    ];
+  });
+}
+
+function qaHints(matrix: Omit<RoleMatrix, 'hints'>, required: readonly string[]): Hint[] {
+  return required.flatMap((role): Hint[] => {
+    const planner = matrix.roles.find((entry) => entry.role === role);
+    if (planner?.provider !== 'anthropic')
+      return [
+        {
+          level: 'blocking',
+          code: 'role_unassigned',
+          cause: `The first model of the role ${role} must be one of Anthropic. Only those write a QA plan.`,
+          next: `Put a profile of the provider anthropic first in the role ${role}.`,
+        },
+      ];
+    const share = matrix.shares.find(({ provider }) => provider === planner.provider);
+    if (share?.operations.includes('qa')) return [];
+    const code = matrix.shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing';
+    return [{ level: 'blocking', code, ...releaseHint(planner.provider, 'qa') }];
+  });
+}
+
+function accessHint(entry: RoleEntry, computer: Computer, wanted: readonly string[]) {
+  const label = labelOf(entry.provider);
+  const client = providerOf(entry.provider)?.client;
+  switch (entry.access.code) {
+    case 'key_missing':
+      return {
+        cause: `The key ${entry.access.keyName ?? `of ${label}`} is not set on this computer.`,
+        next: entry.access.keyName
+          ? `Set ${entry.access.keyName} in your shell or in ~/.temrax/keys.env.`
+          : `Name the key of ${entry.provider} in credentials.names.`,
+      };
+    case 'subscription_not_personal':
+      return {
+        cause: computer.ci
+          ? 'This is a CI run, which may not use a subscription.'
+          : `This computer is not marked for your ${label} subscription.`,
+        next: computer.ci
+          ? 'Run the review on your own computer, or pay by API key.'
+          : `Run temrax host mark-personal --subscription ${wanted.join(',')} once.`,
+      };
+    default:
+      return client
+        ? {
+            cause: `${client} was not found on this computer.`,
+            next: `Install ${client} and sign in.`,
+          }
+        : {
+            cause: `Temrax has no client for the provider ${entry.provider}.`,
+            next: 'Choose a model of OpenAI, Anthropic or Google.',
+          };
+  }
+}
+
+function accessHints(roles: readonly RoleEntry[], computer: Computer): Hint[] {
+  const refused = roles.filter(({ access }) => access.code !== null);
+  // The mark names every provider at once; a second call replaces the first.
+  const wanted = new Set([
+    ...computer.subscriptions,
+    ...refused
+      .filter(({ access }) => access.code === 'subscription_not_personal')
+      .map(({ provider }) => provider),
+  ]);
+  const groups = Map.groupBy(refused, ({ provider, access }) =>
+    JSON.stringify([provider, access.code, access.keyName]),
+  );
+  return [...groups.values()].map((entries) => {
+    const { cause, next } = accessHint(entries[0]!, computer, [...wanted]);
+    return {
+      level: 'warning',
+      code: entries[0]!.access.code,
+      cause: `${cause} It stops ${listOf(entries.map(({ role }) => role))} here.`,
+      next,
+    };
+  });
+}
+
+function modelHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
+  const units = [...Map.groupBy(roles, (entry) => unitOf(entry)).values()].map(
+    (group) => group[0]!,
+  );
+  return units.flatMap((entry): Hint[] => {
+    if (!entry.priced && entry.provider === 'google')
+      return [
+        {
+          level: 'warning',
+          code: 'unsupported_profile',
+          cause: `Temrax does not know the model ${entry.model}, and refuses an unknown one of Google.`,
+          next: 'Check the name, or choose a model that this version knows.',
+        },
+      ];
+    if (entry.effortAccepted === false)
+      return [
+        {
+          level: 'warning',
+          code: 'unsupported_profile',
+          cause: `${labelOf(entry.provider)} has no effort "${entry.effort}" for ${entry.model}.`,
+          next: `Correct the effort of the profile ${entry.id}.`,
+        },
+      ];
+    if (entry.priced) return [];
+    const stops =
+      entry.access.payment === 'api' && limits.maxBudgetUsd > 0 && limits.budgetPolicy === 'stop';
+    return [
+      {
+        level: 'warning',
+        code: stops ? 'budget' : null,
+        cause: `No price is known for ${entry.model}. Its cost is unknown, not zero.${stops ? ' With a budget its jobs do not start.' : ''}`,
+        next: stops
+          ? 'Set router.maxBudgetUsd to 0, or pay by subscription.'
+          : 'Nothing to do. A later version of Temrax can bring the price.',
+      },
+    ];
+  });
+}
+
+function limitHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
+  const long = roles.filter(({ duty, effort }) => duty !== 'work' && LONG_EFFORTS.has(effort));
+  if (long.length === 0 || limits.timeoutMs >= LONG_REVIEW_MS) return [];
+  return [
+    {
+      level: 'warning',
+      code: 'time_limit_exceeded',
+      cause: `A job may take ${minutesOf(limits.timeoutMs)}. ${listOf(long.map(unitOf))} often needs more.`,
+      next: `Set router.timeoutMs to ${LONG_REVIEW_MS} or more.`,
+    },
+  ];
+}
+
+function scopeHints(roles: readonly RoleEntry[]): Hint[] {
+  const scopes = roles.filter(({ duty }) => duty === 'review').map(({ required }) => required);
+  const named = scopes.filter((paths) => paths !== null);
+  if (
+    named.length === 0 ||
+    named.some(
+      (paths) => paths === 'repository' || paths.some((path) => enforcingCovers(path, FILE)),
+    )
+  )
+    return [];
+  return [
+    {
+      level: 'warning',
+      code: null,
+      cause: `A change of these roles needs no review, because ${FILE} is not among the reviewed paths.`,
+      next: `Add ${FILE} to the paths of review.required.`,
+    },
+  ];
+}
+
+const ORDER = ['blocking', 'warning', 'info'] as const;
+
+/** `plans` are the roles that must write a QA plan. */
+export function hintsOf(
+  matrix: Omit<RoleMatrix, 'hints'>,
+  plans: readonly string[],
+  computer: Computer,
+): Hint[] {
+  const hints = [
+    ...reviewHints(matrix.pairings),
+    ...qaHints(matrix, plans),
+    ...accessHints(matrix.roles, computer),
+    ...modelHints(matrix),
+    ...limitHints(matrix),
+    ...scopeHints(matrix.roles),
+  ];
+  return ORDER.flatMap((level) => hints.filter((hint) => hint.level === level));
+}

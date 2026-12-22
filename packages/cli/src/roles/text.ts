@@ -1,0 +1,181 @@
+// The matrix as text for a terminal. Model and effort stand right behind the role as one word, in
+// the form `temrax roles` reads them too: `<model>:<effort>`.
+import type { ExitCode } from '../outcome.ts';
+import { labelOf, PROVIDERS } from './computer.ts';
+import type { Computer } from './computer.ts';
+import type { Access, Hint, Pairing, RoleEntry, RoleMatrix, Setup } from './matrix.ts';
+
+/** One of the two configurations, as far as it could be read. */
+export type Reading =
+  | { readonly state: 'read'; readonly fingerprint: string; readonly matrix: RoleMatrix }
+  | {
+      /** `missing`: there is no file yet; `refused`: the reader of Temrax does not accept it. */
+      readonly state: 'missing' | 'refused' | 'unknown';
+      readonly code: string;
+      readonly cause: string;
+      readonly next: string;
+    };
+
+export interface RolesReport {
+  readonly command: 'roles';
+  readonly exit: ExitCode;
+  /** The main branch as last fetched. `branch` is `null` when Git has no record of it. */
+  readonly inEffect: { readonly branch: string | null; readonly commit: string | null } & Reading;
+  /** `differs` compares the files, `rolesDiffer` what they mean here. */
+  readonly workingFolder: Reading & {
+    readonly differs: boolean | null;
+    readonly rolesDiffer: boolean | null;
+  };
+  readonly computer: Computer;
+}
+
+const unitOf = ({ model, effort }: Setup) => `${model}:${effort}`;
+
+function table(rows: readonly (readonly string[])[]): string[] {
+  const widths = rows[0]!.map((_, column) =>
+    Math.max(...rows.map((row) => (row[column] ?? '').length)),
+  );
+  return rows.map(
+    (row) =>
+      '  ' +
+      row
+        .map((cell, column) => cell.padEnd(widths[column]!))
+        .join('  ')
+        .trimEnd(),
+  );
+}
+
+const SETUPS = {
+  verify: 'Verify only. Tests and the merge gate decide. No model reviews a change.',
+  review: 'Review before merge.',
+  qa: 'QA plan before work starts. No model reviews a change.',
+  'review-and-qa': 'Review before merge, and a QA plan before work starts.',
+} as const;
+
+const scopeOf = ({ required, duty }: RoleEntry) => {
+  if (duty === 'work') return ', when you start it';
+  if (required === null) return ', not required';
+  if (required === 'repository') return ' every change';
+  return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
+};
+const DUTIES = { review: 'reviews', qa: 'plans tests for', work: 'writes' } as const;
+
+function readyText({ ready, code }: Access): string {
+  if (code !== null) return `not ready (${code})`;
+  return ready === null ? 'unknown, see keys' : 'ready';
+}
+
+function rolesTable(roles: readonly RoleEntry[]): string[] {
+  const lists = new Set(roles.filter(({ place }) => place > 1).map(({ role }) => role));
+  return table([
+    ['Role', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
+    ...roles.map((entry) => [
+      lists.has(entry.role) ? `${entry.role} ${entry.place}` : entry.role,
+      unitOf(entry),
+      DUTIES[entry.duty] + scopeOf(entry),
+      labelOf(entry.provider),
+      entry.access.payment === 'api' ? 'API key' : 'subscription',
+      readyText(entry.access),
+    ]),
+  ]);
+}
+
+const writerOf = ({ client, family, model }: Pairing['author']) =>
+  `${client ?? 'Another client'} (${model ?? family})`;
+
+function pairingsTable(pairings: readonly Pairing[]): string[] {
+  const several = new Set(pairings.map(({ role }) => role)).size > 1;
+  return table([
+    ['Written by', 'Reviewed by', 'If unavailable', ...(several ? ['Role'] : [])],
+    ...pairings.map(({ role, author, reviewer, fallback, code }) => [
+      writerOf(author),
+      code === null ? unitOf(reviewer!) : `nobody (${code})`,
+      code === null && fallback ? unitOf(fallback) : '-',
+      ...(several ? [role] : []),
+    ]),
+  ]);
+}
+
+const sharesTable = (matrix: RoleMatrix) =>
+  table([
+    ['Provider', 'May receive for', 'Files', 'Attachments'],
+    ...matrix.shares.map(({ provider, operations, sides, attachments, withheld }) => [
+      labelOf(provider),
+      operations.join(', '),
+      sides.join(' and ') + (withheld.length > 0 ? `, without ${withheld.join(', ')}` : ''),
+      attachments ? 'yes' : 'no',
+    ]),
+  ]);
+
+const LEVELS = { blocking: 'STOPS', warning: 'Check', info: 'Note' } as const;
+const hintLines = ({ level, code, cause, next }: Hint) => [
+  `  ${LEVELS[level]}: ${cause}${code === null ? '' : ` (${code})`}`,
+  `    Next: ${next}`,
+];
+
+function limitsLine({ limits }: RoleMatrix): string {
+  const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
+  const budget =
+    maxBudgetUsd === 0
+      ? 'no budget'
+      : `${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`;
+  return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes, ${budget}.`;
+}
+
+function matrixLines(matrix: RoleMatrix): string[] {
+  const { roles, pairings, shares, hints } = matrix;
+  return [
+    `  ${SETUPS[matrix.setup]}`,
+    ...(pairings.length > 0 ? ['', ...pairingsTable(pairings)] : []),
+    ...(roles.length > 0 ? ['', ...rolesTable(roles), limitsLine(matrix)] : []),
+    ...(shares.length > 0 ? ['', ...sharesTable(matrix)] : []),
+    ...(hints.length > 0 ? ['', ...hints.flatMap(hintLines)] : []),
+  ];
+}
+
+const readingLines = (reading: Reading) =>
+  reading.state === 'read'
+    ? matrixLines(reading.matrix)
+    : [`  ${reading.cause} (${reading.code})`, `    Next: ${reading.next}`];
+
+function computerLines({ clients, subscriptions, ci, keys }: Computer): string[] {
+  const names = Object.entries(keys);
+  const words = { set: 'set', not_set: 'not set', unknown: 'unknown' } as const;
+  return [
+    `  Clients: ${Object.values(PROVIDERS)
+      .map(({ client, program }) => `${client} ${clients[program] ? 'found' : 'not found'}`)
+      .join(', ')}. Whether you are signed in is not checked.`,
+    `  Your subscriptions allowed here: ${ci ? 'none, this is a CI run' : subscriptions.map(labelOf).join(', ') || 'none'}`,
+    ...(names.length > 0
+      ? [`  Keys: ${names.map(([name, state]) => `${name} ${words[state]}`).join(', ')}`]
+      : []),
+    ...(names.some(([, state]) => state === 'unknown')
+      ? ['  Unknown: not in the shell. ~/.temrax/keys.env exists, but only a job opens it.']
+      : []),
+  ];
+}
+
+export function rolesText({ inEffect, workingFolder, computer }: RolesReport): string {
+  const { branch, commit } = inEffect;
+  const place =
+    branch === null
+      ? 'on the main branch'
+      : `on ${branch} (${commit?.slice(0, 12)}, as last fetched)`;
+  const folder =
+    workingFolder.rolesDiffer === false
+      ? [
+          workingFolder.differs
+            ? 'In the working folder: the file differs, the roles are the same.'
+            : 'In the working folder: the same.',
+        ]
+      : ['In the working folder, not in effect:', ...readingLines(workingFolder)];
+  return [
+    `In effect ${place}:`,
+    ...readingLines(inEffect),
+    '',
+    ...folder,
+    '',
+    'This computer:',
+    ...computerLines(computer),
+  ].join('\n');
+}
