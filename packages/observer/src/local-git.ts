@@ -34,6 +34,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-additions',
   'known-commits',
   'origin',
+  'checked-out',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -93,6 +94,18 @@ export async function githubOrigin(repository: string): Promise<string | null> {
     () => '',
   );
   return GITHUB_ORIGIN.exec(origin.trim())?.[1] ?? null;
+}
+
+/** The commit a checkout stands on. The caller names Git, so no file of the checkout is run. */
+export async function checkedOutCommit(
+  checkout: string,
+  git: string,
+  timeout: number,
+): Promise<string | null> {
+  checked(isAbsolute(git));
+  const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
+  const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
+  return fullId.test(head.trim()) ? head.trim() : null;
 }
 
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
