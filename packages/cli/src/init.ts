@@ -36,6 +36,7 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
@@ -228,8 +229,20 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp)
-    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths), notRun };
+  if (setup && !isSetUp) {
+    const readFile = (relative: string) => {
+      const full = join(root, relative);
+      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(full, 'utf8')
+        : null;
+    };
+    return {
+      ...withCommands(setup),
+      profiles: nextestProfiles(setup.commands, paths),
+      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      notRun,
+    };
+  }
   if (committed && own === 'unknown') throw noProject();
   return { ...standard, notCovered, notRun };
 }
@@ -242,6 +255,7 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
+  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
@@ -330,6 +344,7 @@ export async function init(argv: readonly string[], host: Host) {
           ]
         : []),
     ...notRun.map(notRunText),
+    ...(externalNote ? [externalNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
