@@ -255,6 +255,51 @@ test('composer.json without a test runner stops nobody else and multiple PHP fol
   );
 });
 
+test('discovered PHP test files without a config file or tests/ folder are refused instead of skipped', async (t) => {
+  // Runner declared, test file exists outside tests/test/, no phpunit config -> refuse with example.
+  const direct = commands(
+    project({
+      'composer.json': phpunitComposer,
+      'src/InvoiceTest.php': '<?php',
+    }),
+  );
+  assert.equal(typeof direct, 'string');
+  assert.match(direct as string, /src\/InvoiceTest\.php/u);
+  assert.match(direct as string, /--test-command/u);
+
+  // Runner declared but no test files -> still nothing to test.
+  assert.deepEqual(
+    commands(project({ 'composer.json': phpunitComposer, 'src/Invoice.php': '<?php' })),
+    { commands: [], environment: [] },
+  );
+
+  // Mixed repository: Node with tests + PHP folder with unstartable tests must be refused,
+  // naming the PHP folder in the refusal text.
+  const mixed = initProject(t, {
+    'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'web/test/sum.test.js': '',
+    'api/composer.json': phpunitComposer,
+    'api/src/InvoiceTest.php': '<?php',
+  });
+  const mixedRes = await mixed.init();
+  assert.equal(mixedRes.exit, EXIT.refused, JSON.stringify(mixedRes.answer));
+  assert.equal(mixedRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(mixedRes.answer.message), /PHP in "api"/u);
+  assert.match(String(mixedRes.answer.message), /src\/InvoiceTest\.php/u);
+  assert.match(String(mixedRes.answer.message), /--test-command/u);
+
+  // Root Node adapter with the same PHP folder does not stay silent either: it lists api as notCovered.
+  const rootNode = initProject(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/sum.test.js': '',
+    'api/composer.json': phpunitComposer,
+    'api/src/InvoiceTest.php': '<?php',
+  });
+  const rootNodeRes = await rootNode.init();
+  assert.equal(rootNodeRes.exit, EXIT.passed, JSON.stringify(rootNodeRes.answer));
+  assert.deepEqual(rootNodeRes.answer.notCovered, [{ technology: 'PHP', folder: 'api' }]);
+});
+
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'php');
 
 function judged(file: string, exit: number) {

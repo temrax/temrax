@@ -105,9 +105,11 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   const testFolder = conventionalTestFolders.find((folder) =>
     ownPaths.some((path) => path.startsWith(`${folder}/`) && path.endsWith('.php')),
   );
-  const hasTests = testFolder !== undefined || ownPaths.some((path) => testFile.test(path));
-  if (!hasTests || (configFile === undefined && testFolder === undefined))
+  const discoveredTest = ownPaths.find((path) => testFile.test(path));
+  if (testFolder === undefined && discoveredTest === undefined)
     return { commands: [], environment: [] };
+  if (configFile === undefined && testFolder === undefined)
+    return `Found PHP tests (${discoveredTest}), but neither a PHPUnit configuration file nor a tests/ or test/ folder. ${example}`;
 
   const binDir = binDirOf(manifest);
   if (binDir.outcome === 'refused')

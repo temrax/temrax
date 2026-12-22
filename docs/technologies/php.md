@@ -19,7 +19,9 @@ Details of what `temrax init` writes:
   from overriding the shared `.dist` file and silently dropping test suites.
 - **Without a PHPUnit config file:** When neither `phpunit.xml` nor `phpunit.xml.dist` is tracked,
   `temrax init` appends the discovered `tests` or `test` folder because bare PHPUnit prints help
-  and exits 1 without a config or target path.
+  and exits 1 without a config or target path. If a runner is declared and PHP test files exist
+  outside `tests/` or `test/` with no tracked config file, `temrax init` refuses instead of
+  silently skipping them.
 - **Custom `bin-dir`:** If `composer.json` sets `config.bin-dir` (for example `"bin"`), `temrax init`
   uses `<bin-dir>/phpunit` or `<bin-dir>/pest`.
 - **Pest projects:** Pest builds on PHPUnit and accepts the same `--do-not-cache-result`,
