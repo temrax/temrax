@@ -103,6 +103,52 @@ test('the configuration for Node and Python can be planned', async (t) => {
   assert.equal(line['outcome'], 'planned');
 });
 
+test('setup names untested folders once, relative to the project that owns them', () => {
+  const project = {
+    folder: 'services',
+    preset: {
+      title: 'Example',
+      markers: [],
+      commands: () => ({
+        commands: [{ name: 'check', tool: 'test', format: 'junit-xml', reports: 'stdout' }],
+        environment: [],
+        withoutTests: ['lib'],
+      }),
+    } satisfies Preset,
+  };
+  const expected = [{ technology: 'Example', folder: 'services/lib' }];
+  const all = recognizedCommands('.', [], null, [project]);
+  assert.deepEqual(all.setup?.withoutTests, expected);
+  assert.deepEqual(all.notCovered, expected);
+  const node = {
+    folder: '.',
+    preset: {
+      title: 'JavaScript',
+      markers: ['package.json'],
+      commands: () => ({ commands: [], environment: [] }),
+    } satisfies Preset,
+  };
+  const mixed = recognizedCommands('.', [], 'node', [node, project]);
+  assert.deepEqual(mixed.setup?.withoutTests, expected);
+  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'services' }]);
+
+  const empty = {
+    ...project,
+    preset: {
+      ...project.preset,
+      commands: () => ({ commands: [], environment: [], withoutTests: ['lib'] }),
+    },
+  };
+  assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
+    setup: null,
+    notCovered: expected,
+  });
+  assert.throws(() => recognizedCommands('.', [], null, [empty]), {
+    code: 'stack_unknown',
+    message: /no test in "services\/lib"/u,
+  });
+});
+
 test('setup places the commands of each preset and joins their variables', () => {
   const preset = (title: string, answer: PresetAnswer): Preset => ({
     ...{ title, markers: [] },
@@ -121,6 +167,7 @@ test('setup places the commands of each preset and joins their variables', () =>
   const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
   const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
   const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.equal(Object.hasOwn(setup!, 'withoutTests'), false);
   assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
   assert.deepEqual(
     setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),
