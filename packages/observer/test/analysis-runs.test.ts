@@ -12,7 +12,7 @@ import {
   type DeliveryFacts,
 } from '../src/index.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
-import { event, journal, routerResult, sha256, tokens } from './support/events.ts';
+import { event, journal, reviewRound, routerResult, sha256, tokens } from './support/events.ts';
 
 // Invented models and rates in USD per million tokens; amounts calculated by hand.
 const catalog = checkCatalog({
@@ -105,6 +105,47 @@ test('a run the attribution gives supersedes the router attempt of that run, and
   assert.deepEqual(delivery!.coverage.runs, {
     'toy-run': { adapters: ['codex-rollout', 'router-result'], gapEvents: {} },
   });
+});
+
+test('a stored review or QA run is one open cost of its part until its result is read', () => {
+  const at = '2026-02-01T00:00:00Z';
+  const [result, verdict] = reviewRound(1, 'TOY.1', at, 'c'.repeat(40), 'd'.repeat(40));
+  assert.ok(result && verdict?.schemaVersion === 2);
+  const { source, payload } = verdict;
+  // The record of a blocked run does not say whether a model was called before it ended.
+  const plan: ObserverEvent = {
+    ...verdict,
+    eventId: sha256('toy-plan'),
+    source: { ...source, adapter: 'role-result' },
+    payload: {
+      ...payload,
+      operation: 'qa',
+      verdict: null,
+      findings: null,
+      roleState: 'blocked',
+      result: sha256('toy-plan-result'),
+    },
+  };
+  function open(...events: ObserverEvent[]) {
+    const [row] = analyze({
+      ...base,
+      journalLines: journal(events),
+      attribution: { attributed: [] },
+    }).deliveries;
+    const { review, qa } = row!.costByPart;
+    const gaps = [review!, qa!, row!.cost].map((total) => total.gaps.missing_usage);
+    return [...gaps, row!.coverage.complete];
+  }
+  assert.deepEqual(open(verdict, plan), [1, 1, 2, false]);
+  // Another record of the same result adds nothing.
+  const again = { ...verdict, eventId: sha256('toy-verdict-again') };
+  assert.deepEqual(open(verdict, again), [1, 0, 1, false]);
+  // This result was read and shows no call.
+  for (const events of [
+    [result, verdict],
+    [verdict, result],
+  ])
+    assert.deepEqual(open(...events), [0, 0, 0, true]);
 });
 
 test('a priced turn covers its rollout once in either order and an unpriced one preserves a measured response', () => {

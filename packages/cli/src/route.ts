@@ -22,7 +22,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
+import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { readConfinement, requireReadRole, routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
@@ -30,7 +30,7 @@ import { workControl } from './work-control.ts';
 import { workRoute } from './work-route.ts';
 
 // The job helpers moved to the shared job runner; their names stay importable from here.
-export { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
+export { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 export {
   codexJobSettings,
   credentialFiles,
@@ -311,6 +311,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   const written = writeJobRecordOf(
+    await keeperFor(host, request),
     result.job,
     request.resultFile,
     resultText,
@@ -318,9 +319,10 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     { probes, probeExceptions, deny, job, timing },
     codexJob.confinement.kind,
   );
+  const warnings = [...(job?.warnings ?? []), ...written.warnings];
   host.write(
     JSON.stringify({
-      ...(job?.warnings ? { warnings: job.warnings } : {}),
+      ...(warnings.length ? { warnings } : {}),
       ...summary(
         result,
         request,

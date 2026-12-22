@@ -50,8 +50,14 @@ export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): s
   const verified = report.deliveries.filter((item) => item.state === 'checked');
   const counted = verified.filter((item) => item.cost.valued > 0);
   const left = verified.length - counted.length;
+  // Reviews, QA and other checks alone have a known cost where the writer's client gives no token
+  // counts.
+  const unwritten = counted.filter(
+    ({ costByPart: { worker, architect } }) => !worker?.valued && !architect?.valued,
+  ).length;
   const missing = [
     ...(left > 0 ? [`the cost of ${left} more verified ${changes(left)} is unknown`] : []),
+    ...(unwritten > 0 ? [`the cost of writing ${unwritten} ${changes(unwritten)} is unknown`] : []),
     ...(Object.keys(figure.total.gaps).length > 0
       ? ['part of the usage has no known price or no token counts']
       : figure.coverage.incomplete > 0
