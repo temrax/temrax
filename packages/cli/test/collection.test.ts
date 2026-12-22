@@ -2,11 +2,12 @@
 // None may lead the run to a program or a configuration of the project (docs/design/client-hooks.md).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { backgroundEnvironment } from '../src/collection.ts';
+import { fetchMain } from '../src/fetch-main.ts';
 import { git } from './support/observed.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
@@ -107,6 +108,25 @@ process.stdout.write(spawnSync(process.execPath, [process.argv[2]], { env }).std
     Object.entries(got).filter(([, value]) => value.includes('projects')),
     [],
   );
+});
+
+test('the fetch gets the certificates of the user and none of their Git settings', async (t) => {
+  // A script stands in for Git, which Windows does not start by itself.
+  if (windows) return;
+  const { root, beside } = world(t);
+  const [program, seen] = [join(root, 'git'), join(root, 'seen')];
+  writeFileSync(program, `#!/bin/sh\nenv > '${seen}'\n`, { mode: 0o755 });
+  const certificate = join(beside, 'company.pem');
+  const before = process.env.SSL_CERT_FILE;
+  t.after(() => {
+    if (before === undefined) delete process.env.SSL_CERT_FILE;
+    else process.env.SSL_CERT_FILE = before;
+  });
+  process.env.SSL_CERT_FILE = certificate;
+  await fetchMain(root, 'refs/remotes/origin/main', { git: program, gh: undefined }, null);
+  const lines = readFileSync(seen, 'utf8').split('\n');
+  for (const line of [`GIT_SSL_CAINFO=${certificate}`, 'GIT_CONFIG_GLOBAL=/dev/null'])
+    assert.ok(lines.includes(line), line);
 });
 
 test("the user's own places, sign-in and proxies reach the run", (t) => {

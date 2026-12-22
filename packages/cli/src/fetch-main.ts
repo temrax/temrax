@@ -90,6 +90,9 @@ export function fetchMain(
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !/^(?:GIT|GCM)_/iu.test(name)),
   );
+  // The certificates that the GitHub CLI was given. Git knows the same file by another name.
+  const { SSL_CERT_FILE: trusted } = process.env;
+  const certificates = trusted ? { GIT_SSL_CAINFO: trusted } : {};
   const origin = github === null ? 'origin' : `https://github.com/${github}.git`;
   const refspec = `+refs/heads/${branch}:${main}`;
   return new Promise((done) => {
@@ -99,7 +102,7 @@ export function fetchMain(
         [...[...SETTINGS, ...signIn(gh)], ...['fetch', ...ONE_BRANCH, origin, refspec]],
         {
           cwd: repository,
-          env: { ...environment, ...ALONE },
+          env: { ...environment, ...ALONE, ...certificates },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.
