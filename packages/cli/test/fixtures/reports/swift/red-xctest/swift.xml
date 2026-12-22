@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<testsuites>
+<testsuite name="TestResults" errors="0" tests="3" failures="1" time="0.029394471999999998">
+<testcase classname="BillingTests.InvoiceTests" name="testZeroQuantity" time="0.009777357">
+</testcase>
+<testcase classname="BillingTests.InvoiceTests" name="testMultiplies" time="0.009789111">
+<failure message="failure"></failure>
+</testcase>
+<testcase classname="BillingTests.InvoiceTests" name="testSkippedRounding" time="0.009828004">
+</testcase>
+</testsuite>
+</testsuites>
