@@ -2,8 +2,10 @@
 
 `dart test` and `flutter test` write structured test results as JSON lines
 (`--file-reporter json:<file>` / `--machine`), not JUnit XML. Because Temrax does not include a
-built-in Dart JSON-lines reader yet, `temrax init` refuses Dart and Flutter projects with tests,
-names every tested package member, and points to `junitreport`.
+built-in Dart JSON-lines reader yet, `temrax init` lists each tested Dart or Flutter package under
+`notRun` with the `junitreport` command line to copy. Standalone Dart or Flutter repositories stop
+with that reason; mixed repositories still configure their other technologies and keep the Dart or
+Flutter packages visible in `notRun`.
 
 ## Setup with `junitreport`
 
@@ -72,8 +74,8 @@ names every tested package member, and points to `junitreport`.
 ## Device integration tests and environment
 
 - Flutter tests under `integration_test/` require a connected device or emulator and do not run
-  under headless unit/widget test commands. `temrax init` names `integration_test/` folders in its
-  refusal when present.
+  under headless unit/widget test commands. `temrax init` notes `integration_test/` in the `notRun`
+  entry when present.
 - Pass `PUB_CACHE`, `DART_SDK`, and (for Flutter) `FLUTTER_ROOT` through `--test-environment` (and
   `CHROME_EXECUTABLE` if running browser tests).
 - Ignore `.dart_tool/` and `build/` in `.gitignore` so temporary build artifacts do not trigger

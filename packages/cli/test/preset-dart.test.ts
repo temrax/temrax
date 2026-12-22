@@ -15,23 +15,27 @@ const project = (files: Readonly<Record<string, string>>) => ({
   read: (path: string) => files[path] ?? null,
 });
 
-test('single Dart package refuses honestly with junitreport line', () => {
+test('single Dart package names itself under notRun with the junitreport line', () => {
   const answer = commands(
     project({
       'pubspec.yaml': 'name: billing\nenvironment:\n  sdk: ^3.6.0\n',
       'test/invoice_test.dart': 'void main() {}',
     }),
   );
-  assert.equal(typeof answer, 'string');
-  assert.match(answer as string, /`dart test`.*junitreport.*root \(Dart\)/u);
+  assert.equal(typeof answer, 'object');
+  if (typeof answer === 'string') return;
+  assert.deepEqual(answer.commands, []);
+  assert.equal(answer.notRun?.length, 1);
+  assert.equal(answer.notRun![0]!.folder, '.');
+  assert.equal(answer.notRun![0]!.file, 'pubspec.yaml');
   assert.match(
-    answer as string,
-    /temrax init --test-command 'dart run tool\/test_junit\.dart \{reports\}\/junit\.xml' --test-reports '\{reports\}\/junit\.xml' --test-environment PUB_CACHE --test-environment DART_SDK/u,
+    answer.notRun![0]!.reason,
+    /`dart test`.*junitreport.*temrax init --test-command 'dart run tool\/test_junit\.dart \{reports\}\/junit\.xml' --test-reports '\{reports\}\/junit\.xml' --test-environment PUB_CACHE --test-environment DART_SDK/u,
   );
-  assert.doesNotMatch(answer as string, /FLUTTER_ROOT/u);
+  assert.doesNotMatch(answer.notRun![0]!.reason, /FLUTTER_ROOT/u);
 });
 
-test('Pub workspace with Dart and Flutter members names every tested member and integration_test', () => {
+test('Pub workspace with Dart and Flutter members emits one notRun entry per tested member', () => {
   const answer = commands(
     project({
       'pubspec.yaml':
@@ -48,19 +52,25 @@ test('Pub workspace with Dart and Flutter members names every tested member and 
       'packages/app/example/test/ex_test.dart': 'void main() {}',
     }),
   );
-  assert.equal(typeof answer, 'string');
-  const text = answer as string;
-  assert.match(text, /`dart test` and `flutter test`/u);
-  assert.match(text, /packages\/app \(Flutter\)/u);
-  assert.match(text, /packages\/core \(Dart\)/u);
-  assert.doesNotMatch(text, /no_tests/u);
-  assert.doesNotMatch(text, /example/u);
-  assert.match(text, /packages\/app\/integration_test\//u);
-  assert.match(text, /FLUTTER_ROOT/u);
-  assert.match(text, /--test-folder for each member \(packages\/app, packages\/core\)/u);
+  assert.equal(typeof answer, 'object');
+  if (typeof answer === 'string') return;
+  assert.deepEqual(answer.commands, []);
+  assert.deepEqual(
+    answer.notRun?.map((item) => item.folder),
+    ['packages/app', 'packages/core'],
+  );
+  const [app, core] = answer.notRun!;
+  assert.equal(app!.file, 'packages/app/pubspec.yaml');
+  assert.match(
+    app!.reason,
+    /`flutter test`.*integration_test\/.*--test-folder packages\/app.*FLUTTER_ROOT/u,
+  );
+  assert.equal(core!.file, 'packages/core/pubspec.yaml');
+  assert.match(core!.reason, /`dart test`.*--test-folder packages\/core/u);
+  assert.doesNotMatch(core!.reason, /FLUTTER_ROOT/u);
 });
 
-test('Dart package without *_test.dart returns no commands so mixed repos stay unblocked', () => {
+test('Dart package without *_test.dart returns no commands and no notRun', () => {
   assert.deepEqual(
     commands(
       project({
@@ -72,23 +82,44 @@ test('Dart package without *_test.dart returns no commands so mixed repos stay u
   );
 });
 
-test('mixed repository: green Node root plus Flutter subfolder refuses instead of silent skip', async (t) => {
+test('standalone Flutter repository stops in init with notRun reason', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'repo');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
   commitAll(folder, {
-    'package.json': JSON.stringify({
-      name: 'web',
-      scripts: { test: 'node --test "test/**/*.test.js"' },
-    }),
-    'test/index.test.js': 'import test from "node:test"; test("ok", () => {});',
-    'mobile/pubspec.yaml': 'name: mobile\ndependencies:\n  flutter:\n    sdk: flutter\n',
-    'mobile/test/mobile_test.dart': 'void main() {}',
+    'pubspec.yaml': 'name: mobile\ndependencies:\n  flutter:\n    sdk: flutter\n',
+    'test/mobile_test.dart': 'void main() {}',
   });
   const exit = await run(['init', '--repository', folder], host);
   assert.equal(exit, EXIT.refused);
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
-  assert.equal(answer.refusal, 'stack_unsupported');
-  assert.match(answer.message, /Dart or Flutter.*mobile.*junitreport/u);
+  assert.equal(answer.refusal, 'stack_unknown');
+  assert.match(answer.message, /pubspec\.yaml.*junitreport.*FLUTTER_ROOT/u);
+});
+
+test('mixed repository: Java Maven back end beside a Flutter app configures Maven and names Flutter in notRun', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'repo');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, {
+    'backend/pom.xml':
+      '<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>api</artifactId><version>1.0</version></project>',
+    'backend/src/test/java/AppTest.java': 'class AppTest {}',
+    'mobile/pubspec.yaml': 'name: mobile\ndependencies:\n  flutter:\n    sdk: flutter\n',
+    'mobile/test/mobile_test.dart': 'void main() {}',
+  });
+  const exit = await run(['init', '--repository', folder], host);
+  assert.equal(exit, EXIT.passed);
+  const answer = JSON.parse(lines.at(-1)!) as {
+    commands?: { name: string }[];
+    notRun?: { technology: string; folder: string; file: string; reason: string }[];
+  };
+  assert.ok((answer.commands?.length ?? 0) >= 1);
+  assert.deepEqual(
+    answer.notRun?.map(({ technology, folder: dir, file }) => ({ technology, folder: dir, file })),
+    [{ technology: 'Dart or Flutter', folder: 'mobile', file: 'mobile/pubspec.yaml' }],
+  );
+  assert.match(answer.notRun![0]!.reason, /junitreport.*FLUTTER_ROOT/u);
 });
