@@ -231,13 +231,21 @@ export function recognizedCommands(
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
-  const others =
-    adapter === null
-      ? []
-      : [...refused, ...covered]
-          .filter(({ project }) => project.preset.title !== own[adapter])
-          .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
-  if (adapter !== null && (others.length === 0 || refused.length > 0))
+  const stays =
+    adapter !== null &&
+    found.some(
+      ({ project, answer }) =>
+        project.folder === '.' &&
+        project.preset.title === own[adapter] &&
+        typeof answer !== 'string' &&
+        answer.keepAdapter !== false,
+    );
+  const others = !stays
+    ? []
+    : [...refused, ...covered]
+        .filter(({ project }) => project.preset.title !== own[adapter])
+        .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
+  if (stays && (others.length === 0 || refused.length > 0))
     return { setup: null, notCovered: others };
   if (refused.length > 0)
     throw new CliRefusal(

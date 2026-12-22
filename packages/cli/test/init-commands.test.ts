@@ -421,3 +421,98 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.deepEqual((await other.init()).answer.notCovered, [{ technology: 'Ruby', folder: 'ios' }]);
   assert.equal(other.read(), NODE_BEFORE);
 });
+
+test('recognizedCommands honors keepAdapter and lets root presets replace or refuse standard adapters', (t) => {
+  const { root } = makeHost(t);
+  const presetOf = (title: string, answer: PresetAnswer): Preset => ({
+    title,
+    markers: ['marker'],
+    commands: () => answer,
+  });
+  const sampleCommand = {
+    name: 'jest',
+    tool: 'npx',
+    args: ['--no-install', 'jest'],
+    format: 'jest-json',
+    reports: [{ files: '{reports}/jest.json' }],
+  };
+
+  // Explicit keepAdapter: true and omitted keepAdapter keep the root adapter.
+  for (const answer of [
+    { commands: [sampleCommand], environment: [], keepAdapter: true },
+    { commands: [sampleCommand], environment: [] },
+  ] as const) {
+    assert.deepEqual(
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', answer) },
+      ]),
+      { setup: null, notCovered: [] },
+    );
+  }
+
+  // keepAdapter: false hands over to the preset's commands even for a solo root Node or Python repo.
+  const handedOver = recognizedCommands(root, [], 'node', [
+    {
+      folder: '.',
+      preset: presetOf('JavaScript', {
+        commands: [sampleCommand],
+        environment: ['PLAYWRIGHT_BROWSERS_PATH'],
+        keepAdapter: false,
+      }),
+    },
+  ]);
+  assert.deepEqual(handedOver, {
+    setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
+    notCovered: [],
+  });
+
+  // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'python', [
+        {
+          folder: '.',
+          preset: presetOf('Python', { commands: [], environment: [], keepAdapter: false }),
+        },
+      ]),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unknown' &&
+      /Python in the repository root, but no test/u.test(error.message),
+  );
+
+  // A refusal string from the root preset overrides the standard adapter and refuses directly.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', 'Yarn PnP is not supported.') },
+      ]),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Yarn PnP is not supported/u.test(error.message),
+  );
+
+  // When keepAdapter is false and another folder refuses, setup refuses instead of falling back.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'node', [
+        {
+          folder: '.',
+          preset: presetOf('JavaScript', {
+            commands: [sampleCommand],
+            environment: [],
+            keepAdapter: false,
+          }),
+        },
+        { folder: 'api', preset: presetOf('PHP', 'Found unstartable PHP tests.') },
+      ]),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /PHP in "api"/u.test(error.message),
+  );
+});
