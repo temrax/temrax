@@ -421,7 +421,11 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
     ['Node plus refused second technology', NODE],
     ['Python plus refused second technology', PYTHON],
   ] as const) {
-    const blocked = project(t, { ...rootFiles, 'ios/Gemfile': '' });
+    const blocked = project(t, {
+      ...rootFiles,
+      'ios/Gemfile': '',
+      'ios/test/app_test.rb': 'class AppTest < Minitest::Test; end\n',
+    });
     const res = await blocked.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
     assert.equal(res.answer.refusal, 'stack_unsupported', label);
