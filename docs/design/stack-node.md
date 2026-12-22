@@ -181,7 +181,12 @@ the plan).
 `--test-reporter-destination=<report>` and `--` before the step's members, and reads that report: Node's own JUnit reporter
 (<https://nodejs.org/api/test.html#test-reporters>), so a project on `node --test` needs no other
 test runner. Its test files are the ones its `test` script `node --test <patterns…>` names, found
-as Node's test runner finds them (the same glob with `node_modules` excluded); a file whose path
+as Node's test runner finds them (the same glob with `node_modules` excluded). The script
+`node --test` with nothing behind it stands for Node's default patterns
+(<https://nodejs.org/api/test.html#running-tests-from-the-command-line>), the same in 24.12 and later
+and in 26: `test`, `test-*`, `*.test`, `*-test`, `*_test` and every file below a `test` folder, each
+with `js`, `mjs`, `cjs`, `ts`, `mts` and `cts`. Node leaves the TypeScript names out only under
+`--no-strip-types`, an option the script form does not carry. A file whose path
 starts with `-` (Node hands each file to a child process, which would read it as an option), a
 `node --test`
 script of another shape, any other script or a broken manifest is unknown; only a project without
