@@ -2,33 +2,9 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
-export interface PresetProject {
-  /** The tracked files below the project folder, relative to it, with `/`. */
-  readonly paths: readonly string[];
-  /** The text of a small tracked file. */
-  read(path: string): string;
-}
+import type { PresetAnswer, PresetProject } from './types.ts';
 
-export interface PresetReport {
-  readonly files: string;
-  readonly modules?: readonly string[];
-  readonly optional?: true;
-}
-
-export interface PresetCommand {
-  readonly name: string;
-  readonly tool: string;
-  readonly wrapper?: readonly string[];
-  readonly args: readonly string[];
-  readonly format: 'junit-xml';
-  readonly reports: readonly PresetReport[];
-}
-
-export type PresetAnswer =
-  | { readonly commands: readonly PresetCommand[]; readonly environment: readonly string[] }
-  | { readonly refusal: string };
-
-export const title = 'Java or Kotlin with Maven or Gradle';
+export const title = 'Java or Kotlin';
 
 const mavenMarker = 'pom.xml';
 const gradleMarkers = [
@@ -46,7 +22,7 @@ const maven = {
   name: 'maven',
   program: 'mvn',
   script: 'mvnw',
-  wrapper: ['.mvn/wrapper/', 'mvnw', 'mvnw.cmd'],
+  wrapperFolder: '.mvn/wrapper/',
   args: [
     '--batch-mode',
     '--no-transfer-progress',
@@ -80,7 +56,7 @@ const gradle = {
   name: 'gradle',
   program: 'gradle',
   script: 'gradlew',
-  wrapper: ['gradle/wrapper/', 'gradlew', 'gradlew.bat'],
+  wrapperFolder: 'gradle/wrapper/',
   args: [
     '--no-daemon',
     '--console=plain',
@@ -115,15 +91,34 @@ function isAndroid({ paths, read }: PresetProject): boolean {
   return paths.some(
     (path) =>
       androidManifest.test(path) ||
-      (gradleBuildFile.test(path) && /\bcom\.android\./u.test(read(path))),
+      (gradleBuildFile.test(path) && /\bcom\.android\./u.test(read(path) ?? '')),
   );
 }
 
 type BuildTool = typeof maven | typeof gradle;
 
-const isWrapped = (tool: BuildTool, paths: readonly string[]) => paths.includes(tool.script);
-const toolName = (tool: BuildTool, paths: readonly string[]) =>
-  isWrapped(tool, paths) ? `./${tool.script}` : tool.program;
+/** The wrapper script as Git spells it; `undefined` without one. */
+const scriptOf = (tool: BuildTool, paths: readonly string[]) =>
+  paths.includes(tool.script)
+    ? tool.script
+    : paths.find((path) => path.toLowerCase() === tool.script);
+
+/** The script, its Windows twin and the folder it loads from, each as far as Git tracks it. */
+function wrapperOf(tool: BuildTool, paths: readonly string[]): readonly string[] {
+  const { script, wrapperFolder: folder } = tool;
+  const files = paths.filter(
+    (path) => path.toLowerCase().replace(/\.(?:cmd|bat)$/u, '') === script,
+  );
+  const folders = paths
+    .filter((path) => path.toLowerCase().startsWith(folder))
+    .map((path) => path.slice(0, folder.length));
+  return [...new Set([...files, ...folders])].sort();
+}
+
+const toolName = (tool: BuildTool, paths: readonly string[]) => {
+  const script = scriptOf(tool, paths);
+  return script === undefined ? tool.program : `./${script}`;
+};
 
 /** Single quotes, because a refusal is printed as JSON, which would escape double ones. */
 function setupLine(tool: BuildTool, paths: readonly string[]): string {
@@ -138,7 +133,8 @@ function buildTool(project: PresetProject): BuildTool | string {
     return (
       'This project has build files for Maven and for Gradle. Choose the build that counts. ' +
       `For Maven run \`${setupLine(maven, project.paths)}\`, ` +
-      `for Gradle run \`${setupLine(gradle, project.paths)}\`.`
+      `for Gradle run \`${setupLine(gradle, project.paths)}\`. ` +
+      'For a folder below the repository root add --test-folder with its name.'
     );
   if (!usesGradle) return maven;
   if (isAndroid(project))
@@ -150,17 +146,16 @@ function buildTool(project: PresetProject): BuildTool | string {
 
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
-  if (typeof tool === 'string') return { refusal: tool };
+  if (typeof tool === 'string') return tool;
   if (!project.paths.some((path) => tool.testFile.test(path)))
-    return {
-      refusal: 'No test below src/test was found. A project without tests cannot be verified.',
-    };
+    return { commands: [], environment: [] };
+  const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
   return {
     commands: [
       {
         name: tool.name,
         tool: toolName(tool, project.paths),
-        ...(isWrapped(tool, project.paths) ? { wrapper: tool.wrapper } : {}),
+        ...(wrapper ? { wrapper } : {}),
         args: tool.args,
         format: 'junit-xml',
         reports: tool.reports,
