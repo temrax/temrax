@@ -97,6 +97,7 @@ export {
   trackedEntries,
   treeOf,
   treePaths,
+  untrackedAdditions,
   untrustedConfigurationKeys,
   gitEnvironment,
   gitSettings,

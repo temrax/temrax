@@ -288,6 +288,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const racing = hostFor([row]);
   await assert.rejects(deliverProject(racing, await project(racing, work, gitPath())), {
     code: 'dirty_tree',
+    message: `The checkout changed after verification. ${cures.untracked(['after-lookup'])}`,
   });
   assert.equal(service.advances().length, advances);
   rmSync(late);
@@ -345,6 +346,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
   assert.equal(world.last().reason, 'dirty_tree');
+  assert.equal(world.last().hint, cures.untracked(['foreign-file']));
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);

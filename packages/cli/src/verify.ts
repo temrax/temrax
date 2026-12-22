@@ -76,7 +76,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { cures, runCure } from './cures.ts';
+import { cures, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -592,13 +592,17 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
-  const cure = runCure(
-    verification.result.reason,
-    launchers
-      .filter(({ outcome }) => outcome !== 'bound')
-      .map((entry) => entry.package ?? entry.tool),
-    answer.commands,
-  );
+  const { reason, candidate } = verification.result;
+  const cure =
+    reason === 'dirty_tree'
+      ? await untrackedCure(planned.candidate, candidate)
+      : runCure(
+          reason,
+          launchers
+            .filter(({ outcome }) => outcome !== 'bound')
+            .map((entry) => entry.package ?? entry.tool),
+          answer.commands,
+        );
   return {
     ...(cure === null ? {} : { hint: cure }),
     ...(await redSteps(verification, basePlan.steps, places.evidence)),

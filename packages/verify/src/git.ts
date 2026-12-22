@@ -373,9 +373,21 @@ export async function workingTreeDifference(
 ): Promise<TreeDifference> {
   const difference = await trackedDifference(target, commit);
   if (difference === 'dirty_tree') return difference;
+  return (await untrackedAdditions(target, commit)).length === 0 ? difference : 'dirty_tree';
+}
+
+/**
+ * What lies beside the commit's tree and makes a checkout unclean: each untracked file and folder
+ * that the `.gitignore` files of the working tree do not ignore. A folder that holds nothing
+ * tracked is one entry ending in `/`, also an empty one, which `git status` does not show.
+ */
+export async function untrackedAdditions(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
   const index = commitIndex(target, commit);
   try {
-    return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
+    return await index.untrackedFiles(true);
   } finally {
     await index.close();
   }

@@ -1,8 +1,10 @@
 // What a user does next when Temrax stops: one sentence for each stop a new project meets first.
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
+import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import type { CommandAnswer } from './commands/answer.ts';
 
+const NAMED = 5;
 const AGAIN = 'repair the cause, commit and run Temrax again.';
 
 export const cures = {
@@ -23,6 +25,11 @@ export const cures = {
     'A test command gave no usable report: read "problems", then correct the command or its "reports" in temrax.config.json.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
+  untracked: (paths: readonly string[]) => {
+    const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
+    const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
+    return `The checkout holds what is neither committed nor ignored: ${names.join(', ')}${more}. Remove it, or add it to .gitignore and commit that. Git status does not show an empty folder.`;
+  },
   redTest: `A test failed: read the file this answer names, ${AGAIN}`,
   redCommand: `A test command failed and reported no failed test: read the end of the file under "output", ${AGAIN}`,
 } as const;
@@ -46,5 +53,16 @@ export function runCure(
         : cures.redCommand;
     default:
       return null;
+  }
+}
+
+/** Names what lies beside the commit in an unclean checkout; `null` when only tracked files differ. */
+export async function untrackedCure(target: GitRepository, commit: string): Promise<string | null> {
+  try {
+    const paths = await untrackedAdditions(target, commit);
+    return paths.length === 0 ? null : cures.untracked(paths);
+  } catch {
+    // The checkout is refused already; only its names are lost.
+    return null;
   }
 }

@@ -144,7 +144,10 @@ export function judgeReports(
       for (const module of modules)
         if (!places.some((place, number) => place === module && counts[number]! > 0))
           problems.push(
-            `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`,
+            // A build that failed says nothing about a module it did not reach.
+            index.exit === 0
+              ? `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`
+              : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${files}".`,
           );
     }
   const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);

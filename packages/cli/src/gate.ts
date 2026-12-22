@@ -55,6 +55,7 @@ import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
+import { untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -752,8 +753,11 @@ async function decide(
   if (expected) {
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-    if (!(await isWorkingTreeClean(delivery.repository, expected.head)))
-      throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
+    if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
+      const cure = await untrackedCure(delivery.repository, expected.head);
+      const changed = 'The checkout changed after verification.';
+      throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
+    }
   }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(

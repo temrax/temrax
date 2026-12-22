@@ -4,12 +4,13 @@
 // value is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
@@ -172,13 +173,26 @@ test('two first runs keep a new Node project clean and foreign files still block
       original,
     );
   }
-  for (const path of ['notes.txt', '.temrax/reports/node.xml']) {
+  // Git does not show an empty folder that a build tool left, but it counts.
+  const left = join(w.repository, '.kotlin');
+  mkdirSync(join(left, 'sessions'), { recursive: true });
+  assert.equal(status(), '');
+  assert.equal(await verify(), EXIT.domainBlocked);
+  assert.deepEqual([w.line().reason, w.line().hint], ['dirty_tree', cures.untracked(['.kotlin/'])]);
+  rmSync(left, { recursive: true });
+  assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
+  assert.equal(w.line().hint, undefined);
+  for (const [path, named] of [
+    ['notes.txt', 'notes.txt'],
+    ['.temrax/reports/node.xml', '.temrax/'],
+  ] as const) {
     const foreign = join(w.repository, path);
     mkdirSync(dirname(foreign), { recursive: true });
     writeFileSync(foreign, 'foreign');
     assert.equal(status(), '?? ' + path);
     assert.equal(await verify(), EXIT.domainBlocked);
     const answer = w.line();
+    assert.equal(answer.hint, cures.untracked([named]));
     assert.deepEqual(answer.admission, { outcome: 'refused', reason: 'dirty_tree' });
     assert.equal(answer.reason, 'dirty_tree');
     assert.doesNotMatch(JSON.stringify(answer), /git clone -c core\.autocrlf=false/u);

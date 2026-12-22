@@ -159,24 +159,35 @@ test('a red command beside a green one is red, wherever the change lies', async 
   assert.equal(green!.line.outcome, 'passed', JSON.stringify(green!.line));
 });
 
-test('a module without a report is named with the way to take it out', async (t) => {
+test('a module without a report is named with the way to take it out, unless the build failed', async (t) => {
   const marks = '{module}/src/*.java';
-  const run = (modules: string[]) =>
+  const run = (modules: string[], build: ToolPlan = {}) =>
     commandWorld(
       t,
       {
-        ...plan({ write: { 'services/a/target/TEST-a.xml': PASSED } }),
+        ...plan({ write: { 'services/a/target/TEST-a.xml': PASSED }, ...build }),
         'services/a/src/A.java': '',
         'services/legacy/src/B.java': '',
       },
       configuration([command({ reports: [{ files: '{module}/target/TEST-*.xml', modules }] })]),
     ).verify();
-  const [missing, without] = await Promise.all([run([marks]), run([marks, '!services/legacy'])]);
+  const [missing, without, broken] = await Promise.all([
+    run([marks]),
+    run([marks, '!services/legacy']),
+    run([marks], { exit: 1, print: 'B.java:3: error: cannot find symbol' }),
+  ]);
   assert.equal(missing!.line.reason, 'no_results', JSON.stringify(missing!.line));
   assert.equal(missing!.line.green, null);
   const [problem] = missing!.line.commands[0].problems;
   assert.match(problem, /"services\/legacy" has no report.*add "!services\/legacy"/u);
   assert.equal(without!.exit, EXIT.passed, JSON.stringify(without!.line));
+
+  assert.equal(broken!.line.reason, 'red_evidence', JSON.stringify(broken!.line));
+  const [failed] = broken!.line.commands;
+  assert.deepEqual(failed.problems, [
+    'The command ended with exit code 1 before the module "services/legacy" had a report with a test at "{module}/target/TEST-*.xml".',
+  ]);
+  assert.match(readFileSync(failed.output, 'utf8'), /cannot find symbol/u);
 });
 
 test('the base decides the command and the variables that judge a change', async (t) => {

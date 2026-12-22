@@ -121,7 +121,9 @@ names what the user has to know, at most 20 entries of each kind:
 
 - `failed`: the failed cases
 - `flaky`: the cases that passed only when the project's own tool ran them again
-- `problems`: a report that is missing or unreadable, with the folder and the way out
+- `problems`: a report that is missing or unreadable, with the folder and the way out. After a
+  command that failed, a module without a report has the exit code there instead: the build may
+  never have reached its tests.
 - `stillRunning`: the processes that were alive ten seconds after the command had ended
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
 
