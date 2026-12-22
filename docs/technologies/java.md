@@ -13,8 +13,9 @@ Run `temrax init` in the project folder. It recognizes `pom.xml`, `settings.grad
 - Gradle: `gradle --no-daemon --console=plain --continue --no-build-cache check`
 
 A tracked `mvnw` or `gradlew` is used instead of the installed program. Further arguments keep the
-Kotlin compiler inside the build and turn off Maven's build cache extension. Keep them: a process
-that outlives the build blocks the run, and a cached result is no test run.
+Kotlin compiler inside the build, put Kotlin's project folder below `build/` and turn off Maven's
+build cache extension. Keep them: a process that outlives the build blocks the run, and a cached
+result is no test run.
 
 Two kinds of project need a choice:
 
@@ -36,7 +37,7 @@ own test task and report folder.
 - A test that fails first and passes when Surefire repeats it counts as passed. The result names it.
 
 If a module has test sources but runs no tests on purpose, take it out in `temrax.config.json` with
-an entry that starts with `!`, such as `"!e2e/src/test/java/**/*Test.java"`.
+an entry under `modules` that starts with `!` and names its folder, such as `"!e2e"`.
 
 ## Environment
 
@@ -55,3 +56,9 @@ there, download the libraries before Temrax runs.
   report pattern in `temrax.config.json` or restore the default.
 - On Linux and macOS the wrapper script must be executable. If it was committed on Windows, run
   `git update-index --chmod=+x gradlew` or the same for `mvnw`.
+- On Windows Temrax finds `mvnw.cmd` and `gradlew.bat` only in small letters. If Git holds another
+  spelling, such as `mvnw.CMD`, verification stops with `tool_missing`. Rename the file with
+  `git mv`.
+- If you run Gradle with Kotlin yourself in the same checkout, add `.kotlin/` to `.gitignore`.
+  Kotlin leaves an empty folder there that `git status` does not show, and Temrax then reports
+  `dirty_tree`.
