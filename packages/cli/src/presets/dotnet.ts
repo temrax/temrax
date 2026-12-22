@@ -16,6 +16,11 @@ export const markers = [
   'Directory.Build.props',
 ];
 
+// Test projects often live under tests/ without a solution above them. Use
+// the same exclusions when locating a project and when scanning its children.
+export const projectPath = (path: string) =>
+  !/(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules)\//iu.test(path);
+
 const environment = [
   'DOTNET_ROOT',
   'DOTNET_ROOT_X64',
@@ -187,11 +192,7 @@ function testCommand(name: string, file: string, target: string, native: boolean
 export function commands(project: PresetProject): PresetAnswer {
   const commands: PresetCommand[] = [];
   for (const file of project.paths) {
-    if (
-      !/\.(?:cs|fs|vb)proj$/iu.test(file) ||
-      /(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules)\//iu.test(file)
-    )
-      continue;
+    if (!/\.(?:cs|fs|vb)proj$/iu.test(file) || !projectPath(file)) continue;
     try {
       const test = settings(project, file);
       if (!test) continue;

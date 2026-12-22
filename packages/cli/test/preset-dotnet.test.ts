@@ -90,6 +90,67 @@ test('a second test project gets a command or a named refusal before setup write
   assert.ok(!existsSync(join(folder, 'AGENTS.md')));
 });
 
+test('without a solution a test folder still contributes its own SDK project', async (t) => {
+  const files = {
+    'src/A.Tests/A.csproj': project('xunit'),
+    'tests/B.Tests/B.fsproj': project('nunit'),
+  };
+  const settings = JSON.parse(await initialize(t, files));
+  assert.equal(settings.schemaVersion, 10);
+  const { commands } = settings.evidence.stack;
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0].cwd, 'src/A.Tests');
+  assert.equal(commands[0].args[1], './A.csproj');
+  assert.equal(commands[1].cwd, 'tests/B.Tests');
+  assert.equal(commands[1].args[1], './B.fsproj');
+});
+
+test('SDK discovery skips the documented copies with and without a solution', async (t) => {
+  const folders = [
+    'bin',
+    'obj',
+    'node_modules',
+    'vendor',
+    'fixtures',
+    'example',
+    'examples',
+    'sample',
+    'samples',
+  ];
+  const files = {
+    ...Object.fromEntries(folders.map((folder) => [folder + '/Copy.fsproj', project('nunit')])),
+    'tests/A.csproj': project('xunit'),
+  };
+  for (const tree of [files, { ...files, 'App.sln': '' }]) {
+    const { commands } = JSON.parse(await initialize(t, tree)).evidence.stack;
+    assert.equal(commands.length, 1);
+    assert.match(commands[0].args[1], /\/A\.csproj$/u);
+  }
+});
+
+test('a shared test package reference counts beside directly declared SDK projects', () => {
+  const { commands } = configured({
+    'App.sln': '',
+    'src/App.csproj': library,
+    'tests/A.csproj': project('xunit'),
+    'tests/B/B.fsproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+    'tests/B/Directory.Build.props':
+      '<Project><ItemGroup><PackageReference Include="NUnit3TestAdapter"/></ItemGroup></Project>',
+    'tests/C.vbproj': project('mstest'),
+  });
+  assert.deepEqual(
+    commands.map((command) => command.args?.[1]),
+    ['./tests/A.csproj', './tests/B/B.fsproj', './tests/C.vbproj'],
+  );
+  for (const [index, command] of commands.entries()) {
+    assert.equal(command.tool, 'dotnet');
+    assert.equal(command.format, 'trx');
+    assert.equal(command.wrapper, undefined);
+    assert.deepEqual(command.reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+  }
+});
+
 test('each target needs a separate report, including targets from shared properties', async (t) => {
   const multi = project('xunit').replace(
     '<TargetFramework>net10.0</TargetFramework>',

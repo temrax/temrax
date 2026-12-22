@@ -48,8 +48,9 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
           'u',
         ),
     );
+    const candidates = preset === dotnet ? paths.filter(dotnet.projectPath) : own;
     const folders = new Set(
-      own
+      candidates
         .filter((path) => markers.some((marker) => marker.test(posix.basename(path))))
         .map((path) => posix.dirname(path)),
     );

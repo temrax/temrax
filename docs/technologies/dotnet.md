@@ -40,9 +40,9 @@ summary or unsupported result such as nested test results makes a report unreada
 
 ## Discovery limits
 
-Keep a solution or other .NET marker at the root when test projects are under
-`tests/`. Setup scans the project tree, including test projects outside a solution's
-membership. It looks for test SDKs, test adapters or `IsTestProject` and literal
+Setup finds test projects under `tests/` even without a solution file. It also
+checks projects outside a solution's membership. It looks for test SDKs,
+test adapters or `IsTestProject` and literal
 `TargetFramework` or `TargetFrameworks` values, including declarations in nearby
 `Directory.Build.props` and `Directory.Build.targets`. Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
