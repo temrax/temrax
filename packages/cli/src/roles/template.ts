@@ -36,6 +36,11 @@ export interface Choice {
 export const OWN_FILE = 'temrax.config.json';
 /** What one job may cost over an API key, in USD, when the project has not said. */
 export const BUDGET_USD = 10;
+/**
+ * How often a role may review a change when the project has not said. The default of two holds one
+ * correction, and a single user has no approver who could allow another review.
+ */
+export const REVIEW_ROUNDS = 4;
 const SOL = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' };
 const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-5', effort: 'high' };
 const FABLE = { ...OPUS, model: 'claude-fable-5-2' };
@@ -240,7 +245,12 @@ function withoutReview(file: ConfigFile): ConfigFile {
       ...file.security,
       providerData: releasesOf(file, bare, { review: reviewRoleOf(file), qa: qaRoleOf(file) }),
     },
-    review: { ...file.review, familyPolicy: policies, required: undefined },
+    review: {
+      ...file.review,
+      rounds: file.review?.rounds === REVIEW_ROUNDS ? undefined : file.review?.rounds,
+      familyPolicy: policies,
+      required: undefined,
+    },
     qa: undefined,
     mergeGovernance: { ...file.mergeGovernance, verdict: undefined },
   };
@@ -369,6 +379,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
           ? withRole(reviewed, roles.qa, null)
           : reviewed,
       required: [{ role: roles.review, paths }],
+      rounds: file.review?.rounds ?? REVIEW_ROUNDS,
     },
     qa: plans ? { required: [{ role: roles.qa, paths }] } : undefined,
     // Once review is on, the levels are the project's own decision.
