@@ -50,6 +50,7 @@ function setup(t: TestContext, team = false, rounds = 2) {
     shown: '',
     expectClaim: false,
     role: false,
+    delta: file,
   };
   const read = (...args: string[]) => git(p.world.repository, args);
   const records = () =>
@@ -75,7 +76,7 @@ function setup(t: TestContext, team = false, rounds = 2) {
         state.shown = text;
       },
       ask: async () => {
-        assert.ok(state.shown.includes(file));
+        assert.ok(state.shown.includes(state.delta));
         state.asked++;
         return state.reply;
       },
@@ -222,6 +223,93 @@ test('review counts changes across Git movements and a replacement, then spends 
   p.tip = second;
   p.head = p.commitOn(second, edit(4));
   await check(7, 1);
+});
+
+test('a correction outside the judged files reopens a red verdict for one unit each', async (t) => {
+  const { p, state, read, records, invoke, check, exhausted } = setup(t);
+  const note = 'docs/note.md';
+  const red = 'VERDICT: REQUEST_CHANGES\nFINDING: major | docs/note.md:1 | wrong statement';
+  const repo = { repository: p.world.repository, git: gitPath() };
+  const decide = async () => {
+    const merged = await mergeCommit(repo, p.tip, p.head);
+    assert.ok('commit' in merged);
+    const answer = await judgeGate({
+      git: repo,
+      subject: {
+        repository: NAME,
+        pullRequest: 7,
+        base: p.tip,
+        head: p.head,
+        merge: merged.commit,
+      },
+      contract: recordDigest(repositoryHead()),
+      green: null,
+      verification: null,
+      viewOf: pairViews(p.host, placesOf(p.world.home), repo),
+    });
+    assert.equal(answer.status, 'decided', JSON.stringify(answer));
+    return answer.decision;
+  };
+  const blocked = async (digest: string) => {
+    const { inputs, reasons } = await decide();
+    assert.deepEqual(inputs.verdicts, []);
+    const own = reasons.filter((reason) => reason.record === digest);
+    assert.deepEqual(
+      own.map((reason) => reason.code),
+      ['changes_requested'],
+    );
+  };
+  const finds = async (round: number) => {
+    p.api.answer = red;
+    const answer = await invoke('run', EXIT.domainBlocked);
+    assert.equal(answer.status, 'written');
+    assert.equal(answer.record.round, round);
+    assert.equal(p.api.requests, round);
+    return answer.record.digest as string;
+  };
+
+  p.head = p.commitOn(p.head, { [note]: 'wrong' });
+  const first = await finds(1);
+  const judged = p.head;
+  const same = async () => {
+    const answer = await invoke('run', EXIT.domainBlocked);
+    assert.deepEqual([answer.status, answer.record.digest], ['current', first]);
+    assert.equal(p.api.requests, 1);
+  };
+  p.head = read(...author, 'commit-tree', judged + '^{tree}', '-p', judged, '-m', 'unchanged');
+  await same();
+  p.tip = p.commitOn(p.tip, { 'docs/elsewhere.md': 'unrelated' });
+  const merged = await mergeCommit(repo, p.tip, judged);
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  await same();
+
+  p.head = p.commitOn(p.head, { [note]: 'corrected' });
+  await blocked(first);
+  const plan = (await invoke('status', EXIT.passed)).plan;
+  assert.deepEqual([plan.status, plan.round, plan.delta], ['review', 2, [note]]);
+  const second = await finds(2);
+  await blocked(second);
+
+  p.head = p.commitOn(p.head, { [note]: 'corrected twice' });
+  const granted = p.head;
+  await exhausted();
+  state.delta = note;
+  await invoke('authorize', EXIT.passed);
+  p.head = p.commitOn(granted, { [note]: 'corrected after the permission' });
+  await exhausted();
+  await invoke('authorize', EXIT.domainBlocked);
+  p.head = granted;
+  assert.deepEqual((await invoke('status', EXIT.passed)).plan.scope, [`candidate:${note}`]);
+  p.api.answer = 'VERDICT: APPROVE';
+  await check(3, 3);
+  assert.equal(records().length, 2);
+  const approved = p.last().record.digest;
+  p.head = p.commitOn(p.head, { [note]: 'edited after the approval' });
+  const answer = await invoke('run', EXIT.passed);
+  assert.deepEqual([answer.status, answer.record.digest], ['current', approved]);
+  assert.equal(p.api.requests, 3);
+  assert.deepEqual((await decide()).inputs.verdicts, [approved]);
 });
 
 test('terminal grant uses the base list and a failed start still spends it', async (t) => {

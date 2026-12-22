@@ -32,6 +32,23 @@ test('one unit for either judged side or a withheld item, zero for other inputs'
   }
 });
 
+test('a round reopened by another corrected file costs one unit, now and later', () => {
+  const corrected = [{ path: 'note', base: null, candidate: 'fixed' }];
+  const now = roundBudget({ ...original, corrected }, [first]);
+  assert.deepEqual([now.units, now.delta], [2, ['note']]);
+  const second = { ...first, digest: 'second', reopened: true };
+  assert.equal(roundBudget(original, [first, second]).units, 2);
+  assert.equal(roundBudget({ ...original, corrected }, [first, second]).units, 3);
+  // A judged edit in the same step is still one unit.
+  const edited = [{ path: 'a', base: 'old', candidate: 'newer' }, original.judged[1]!];
+  const both = roundBudget({ ...original, judged: edited, corrected }, [first]);
+  assert.deepEqual([both.units, both.delta], [2, ['a', 'note']]);
+  assert.equal(
+    roundBudget({ ...original, judged: edited }, [first, { ...second, judged: edited }]).units,
+    2,
+  );
+});
+
 test('returning to the same path after several replacements retains intervening charges', () => {
   const second = { ...first, digest: 'second', pullRequest: 5, judged: first.judged.slice(1) };
   const third = {

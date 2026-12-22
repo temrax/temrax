@@ -11,6 +11,7 @@ import {
 } from './review-grant.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import {
   ConfigRefusal,
   loadConfig,
@@ -31,6 +32,7 @@ import type { ReviewView } from '@temrax/router';
 import { providerDataOf, releaseFor, releaseRules, rulesDigest } from '@temrax/router';
 import {
   assignReview,
+  correctedUnits,
   declaredFor,
   domainAnswer,
   planRound,
@@ -54,7 +56,7 @@ import type {
   DomainAnswer,
   DomainBlockCode,
   Locale,
-  RoundWork,
+  ReviewContent,
   RoundInput,
   RoundPlan,
   Validity,
@@ -83,7 +85,13 @@ import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { factsBlock, reviewFacts } from './review-input.ts';
-import { reviewContent, recordValidity, deriveRequired, qaResults } from '@temrax/gate';
+import {
+  reviewContent,
+  recordValidity,
+  deriveRequired,
+  qaResults,
+  ValidityFailureError,
+} from '@temrax/gate';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { pairViews } from './gate-views.ts';
 import { personalHostPlace } from './host.ts';
@@ -376,16 +384,18 @@ async function pastRounds(
   viewOf: ReturnType<typeof pairViews>,
 ) {
   const rows = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, { record: Recorded; content: ReviewContent } | null>();
   for (const { digest, record } of history) {
     const { pullRequest, assignment, base, head } = record.binding;
     const key = pullRequest + '/' + assignment.round;
     if (seen.has(key))
       throw new CliRefusal('store_refused', 'the review history has a duplicate round');
-    seen.add(key);
-    let content: Pick<RoundWork, 'order' | 'judged'> | null =
-      record.schemaVersion === 4 ? record.contentKey : null;
-    if (!content) {
+    seen.set(key, null);
+    let content: ReviewContent;
+    if (record.schemaVersion === 4) {
+      const { profile: _profile, ...rest } = record.contentKey;
+      content = rest;
+    } else {
       // Earlier formats carry no order. Never claim they identify another PR.
       if (pullRequest !== target.number) continue;
       const previous = await viewOf(
@@ -396,6 +406,16 @@ async function pastRounds(
         throw new CliRefusal('store_refused', 'cannot reconstruct the prior review budget');
       content = reviewContent(previous.review, config, target.role, target.contract);
     }
+    seen.set(key, { record, content });
+    // Equal content opens a round after a red verdict only when another file was corrected.
+    // The stored diff digest tells that round from one opened by a changed profile.
+    const last = seen.get(pullRequest + '/' + (assignment.round - 1));
+    const reopened =
+      record.schemaVersion === 4 &&
+      !!last &&
+      asksForChanges(last.record, config) &&
+      last.record.binding.diff !== record.binding.diff &&
+      isDeepStrictEqual(last.content, content);
     rows.push({
       digest,
       repository: target.name,
@@ -405,9 +425,35 @@ async function pastRounds(
       order: content.order,
       legacy: record.schemaVersion !== 4,
       judged: content.judged,
+      reopened,
     });
   }
   return rows;
+}
+
+// Red as the gate reads it: by the verdict line and the findings of a fix level.
+const asksForChanges = (record: Recorded, config: EffectiveConfig): boolean =>
+  record.kind === 'verdict' &&
+  verdictOutcome(record, reviewSettings(config).fixLevels).outcome === 'changes';
+
+// The pull request's own files corrected since the record's head. Reading both heads from their
+// merge bases leaves out whatever only the base branch changed.
+async function corrections(
+  target: PullTarget,
+  record: Recorded,
+  pull: PullRequest,
+  config: EffectiveConfig,
+  viewOf: ReturnType<typeof pairViews>,
+) {
+  const { provider } = record.profile.used;
+  const own = async ({ base, head }: Pair) => {
+    const fork = await mergeBase(git(target), base, head);
+    if (fork === null) throw new Error('no merge base');
+    const read = await viewOf({ base: fork, head, provider, operation: 'review' }, config);
+    if (!read.review) throw new Error('review content unavailable');
+    return read.review;
+  };
+  return correctedUnits(await own(record.binding), await own(pull));
 }
 
 interface Planned {
@@ -466,7 +512,7 @@ async function planReview(
   const settings = reviewSettings(config);
   const repository = git(target);
   const viewOf = pairViews(host, places, repository, { view: read.view, deadline });
-  const validity =
+  let validity =
     newest === null
       ? null
       : await recordValidity(newest.record, pull, {
@@ -485,6 +531,30 @@ async function planReview(
       plan: null,
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
+  // The reviewer also reads files outside the judged list. Correcting one of them leaves the content
+  // key equal, so a red verdict must reopen here. An equal diff digest means nothing was corrected.
+  let corrected: Awaited<ReturnType<typeof corrections>> = [];
+  if (
+    validity?.status === 'effective' &&
+    newest &&
+    asksForChanges(newest.record, config) &&
+    newest.record.binding.diff !== read.diffSha256
+  ) {
+    try {
+      corrected = await corrections(target, newest.record, pull, config, viewOf);
+    } catch (error) {
+      const cause = error instanceof ValidityFailureError ? error.failure.cause : 'git_read_failed';
+      return { ...planned, plan: null, cause };
+    }
+    if (corrected.length > 0) {
+      const paths = corrected.map((unit) => unit.path);
+      validity = {
+        status: 'stale',
+        reasons: [{ code: 'head_changed', paths }],
+        delta: { role: target.role, paths },
+      };
+    }
+  }
   if (validity?.status === 'effective' && newest && reviewMode(newest.record, config) === 'team') {
     if (!(await matchesReviewAccount(vcs, newest.record)))
       throw new CliRefusal(
@@ -530,6 +600,7 @@ async function planReview(
     pullRequest: target.number,
     order,
     judged,
+    ...(corrected.length > 0 ? { corrected } : {}),
   };
   const past = await pastRounds(target, history, config, viewOf);
   const next = await budgetedPlan(repository, config, input, work, past, { imports, rules });

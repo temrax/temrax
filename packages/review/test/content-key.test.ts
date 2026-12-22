@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildView } from '@temrax/router';
 import { memoryObjects, type FileSpec } from '../../router/test/support/objects.ts';
-import { contentKey, reviewedFiles } from '../src/index.ts';
+import { contentKey, correctedUnits, reviewedFiles } from '../src/index.ts';
 import { profiles } from './support/world.ts';
 
 // Expected relations are independent of the serialized key. Vary one Git fact at a time.
@@ -46,6 +46,42 @@ test('name, mode, both blobs, withheld bytes, direct imports, release rules and 
     contentKey(current, profiles.sol),
     contentKey(current, { ...profiles.sol, effort: 'low' }),
   );
+});
+test('corrected files are the own files of either head whose entry moved between the heads', async () => {
+  const objects = memoryObjects();
+  const view = (base: Files, files: Files) =>
+    buildView({
+      objects,
+      base: objects.commit(base),
+      candidate: objects.commit(files),
+      security: { exclude: ['hidden.txt', 'vault'], secretPatterns: [] },
+    });
+  const start = { 'a.md': 'a', 'gone.md': 'x', 'hidden.txt': '1', 'main.md': 'm', 'mode.md': 'm' };
+  const first = { ...start, 'a.md': 'b', 'hidden.txt': '2', 'new.md': 'n', 'still.md': 's' };
+  const { 'gone.md': _gone, ...withoutGone } = first;
+  const before = await view(start, withoutGone);
+  const paths = async (base: Files, files: Files) =>
+    correctedUnits(before, await view(base, files)).map((unit) => unit.path);
+  // Only the base moved: its new content reaches the head, and it drops a file the head dropped too.
+  const { 'gone.md': _dropped, ...moved } = { ...start, 'main.md': 'other' };
+  assert.deepEqual(await paths(moved, { ...withoutGone, 'main.md': 'other' }), []);
+  const { 'new.md': _new, ...fixed } = withoutGone;
+  const corrected: Files = {
+    ...fixed,
+    'a.md': 'a',
+    'gone.md': 'x',
+    'hidden.txt': '3',
+    'mode.md': { executable: 'm' },
+    'vault/key.txt': 'k',
+  };
+  assert.deepEqual(await paths(start, corrected), [
+    'a.md',
+    'gone.md',
+    'hidden.txt',
+    'mode.md',
+    'new.md',
+    'vault/',
+  ]);
 });
 test('an unimported neighbour is not a dependency', async () => {
   assert.deepEqual(
