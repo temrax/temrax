@@ -7,16 +7,13 @@ const places = ['binding', 'attempt-0-cost'] as const;
 const gapId = (adapter: string, digest: string, place: string) =>
   sha256([adapter, digest, 'gap', place].join('\n'));
 
-const isVersionGap = (event: ObserverEvent): event is Gap =>
-  event.kind === 'gap' &&
-  event.payload.dimension === 'source' &&
-  event.payload.reason === 'unknown_format_version';
-const readLaterId = (gap: ObserverEvent) => gapId(gap.source.adapter, gap.eventId, 'version');
+const isGap = (event: ObserverEvent): event is Gap => event.kind === 'gap';
+const readLaterId = (gap: Gap) => gapId(gap.source.adapter, gap.eventId, 'read');
 
 /**
- * The notes that a record with a version gap in the journal has been read since. `readable` holds
- * the ids that the gaps of the records read now would have, each from the SHA-256 of its bytes. A
- * note repeats the gap with the gap's own id as its record identity, so it names that one record.
+ * The notes that something with a gap in the journal has been read since. `readable` holds the ids
+ * that the gaps of what is read now would have, each from the identity of its record and its place
+ * there. A note repeats the gap with the gap's own id as its record identity, so it names that one.
  */
 export function readLaterNotes(
   events: readonly ObserverEvent[],
@@ -24,13 +21,14 @@ export function readLaterNotes(
   observedAt: string,
 ): Gap[] {
   return events
-    .filter((event) => isVersionGap(event) && readable.has(event.eventId))
-    .map((gap) => ({ ...(gap as Gap), eventId: readLaterId(gap), observedAt }));
+    .filter(isGap)
+    .filter((gap) => readable.has(gap.eventId))
+    .map((gap) => ({ ...gap, eventId: readLaterId(gap), observedAt }));
 }
 
-/** The version gaps with such a note, and the notes themselves. Nothing of them is missing now. */
+/** The gaps with such a note, and the notes themselves. Nothing of them is missing now. */
 export function readLater(events: readonly ObserverEvent[]): Set<string> {
-  const gaps = events.filter(isVersionGap);
+  const gaps = events.filter(isGap);
   const ids = new Set(gaps.map((gap) => gap.eventId));
   return new Set(
     gaps.flatMap((gap) => (ids.has(readLaterId(gap)) ? [gap.eventId, readLaterId(gap)] : [])),
@@ -45,7 +43,9 @@ function versionGaps(events: readonly ObserverEvent[]) {
     (event) =>
       event.source.adapter === 'router-result' &&
       event.source.formatVersion === '2' &&
-      isVersionGap(event),
+      event.kind === 'gap' &&
+      event.payload.dimension === 'source' &&
+      event.payload.reason === 'unknown_format_version',
   );
 }
 

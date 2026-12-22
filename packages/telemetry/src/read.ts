@@ -110,20 +110,30 @@ function admitted(
   return { lines: checked, accepted };
 }
 
+/** A caller's context that also learns what a reading has read completely. */
+export interface ReadingContext extends TelemetryContext {
+  /**
+   * Takes the ids of gaps that an older reader left for what is read now: for a versioned record its
+   * version gap, for a structure reading the gaps that its adapter names.
+   */
+  readonly readable?: Set<string>;
+}
+
 // Apply the same boundary to individual records and to events formed across records.
 // Only a complete, admitted reading may contribute evidence to another reading.
 export function readStructureEvents(
   source: Extract<TelemetrySource, { reading: 'structure' }>,
   recordDigest: string,
-  caller: TelemetryContext,
-  decode: (telemetry: TelemetryContext, report: OutsideReading) => string[],
+  caller: ReadingContext,
+  decode: (telemetry: ReadingContext, report: OutsideReading) => string[],
   outside?: OutsideReading,
 ) {
   const frame = checkedFrame(source, recordDigest, snapshotOf(caller));
+  const readable = new Set<string>();
   const names: (readonly string[])[] = [];
   let result;
   try {
-    const decoded = decode(frame.telemetry, (members) => {
+    const decoded = decode(Object.freeze({ ...frame.telemetry, readable }), (members) => {
       names.push(Array.isArray(members) ? members.filter((name) => typeof name === 'string') : []);
     });
     result = admitted(decoded, source, null, frame);
@@ -131,13 +141,8 @@ export function readStructureEvents(
     result = { lines: [gapOf(frame, 'record')], accepted: false };
   }
   if (outside !== undefined) for (const members of names) outside(members);
+  if (result.accepted) for (const id of readable) caller.readable?.add(id);
   return result;
-}
-
-/** A caller's context that also learns which versioned records were read completely. */
-export interface ReadingContext extends TelemetryContext {
-  /** Takes for each such record the id its version gap has where an older reader left one. */
-  readonly readable?: Set<string>;
 }
 
 /**

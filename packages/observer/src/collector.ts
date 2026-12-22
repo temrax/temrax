@@ -81,7 +81,7 @@ export interface CollectOptions {
   readonly assignmentRoles?: readonly string[];
   /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
   readonly workResults?: ReadonlyMap<string, string>;
-  /** For each record read completely this turn, the id its version gap has in the journal. */
+  /** The ids of the gaps that an older reader would have left for what was read this turn. */
   readonly readable?: ReadonlySet<string>;
   /** Git evidence for the session markers of this stream, including earlier collections. */
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
