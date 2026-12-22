@@ -18,7 +18,13 @@ import { commandWorld, commitAll, writeFiles, type Files } from './support/test-
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
-  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const { root, host: plain, lines } = makeHost(t);
+  const terminal = () => ({
+    show: (text: string) => void shown.push(text),
+    ask: async () => assert.fail('setup never prompts'),
+  });
+  const host = { ...plain, terminal };
   const folder = join(root, 'project');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
@@ -27,6 +33,7 @@ function project(t: TestContext, files: Files) {
   return {
     folder,
     read,
+    shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
@@ -525,6 +532,34 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
+  const off = '<project><properties><skipTests>true</skipTests></properties></project>';
+  const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
+  const notRun = {
+    ...{ technology: 'Java or Kotlin', folder: 'e2e', file: 'e2e/pom.xml' },
+    reason: 'sets <skipTests>true</skipTests>',
+  };
+  const text =
+    'Java or Kotlin tests in "e2e" do not run: "e2e/pom.xml" sets <skipTests>true</skipTests>.';
+  // Below a build that runs, and beside another technology.
+  for (const files of [java('<project/>'), { ...NODE, ...PYTHON }]) {
+    const world = project(t, { ...files, ...moved('e2e', java(off)) });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(answer.notRun, [notRun]);
+    assert.ok(world.shown.join('\n').split('\n').includes(text), world.shown.join('\n'));
+  }
+  const alone = project(t, moved('e2e', java(off)));
+  const refused = await alone.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unknown');
+  assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.ok(alone.untouched());
+  const running = project(t, java('<project/>'));
+  assert.equal((await running.init()).answer.notRun, undefined);
+  assert.ok(!running.shown.join('\n').includes('do not run'));
+});
+
 // The exact files `temrax init` wrote before test commands existed.
 const before = (stack: string) => `{
   "schemaVersion": 7,
@@ -568,6 +603,11 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
+  // Setup refuses while the file is there, so the way out begins with it.
+  assert.match(
+    world.shown.join('\n'),
+    /does not test Python .* delete temrax\.config\.json and run/u,
+  );
   // A refused second technology is never swallowed by a root Node or Python adapter.
   for (const [label, rootFiles] of [
     ['Node plus refused second technology', NODE],
