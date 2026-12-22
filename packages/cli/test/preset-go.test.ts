@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands } from '../src/presets/go.ts';
-import { makeRepository, type Files } from './support/test-command.ts';
+import { commitAll, makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
 const setup = (...paths: string[]) =>
@@ -112,6 +112,25 @@ test('an empty Go module leaves the Node adapter in place and is still named', a
   });
   assert.equal(settings.schemaVersion, 7);
   assert.deepEqual(answer.notCovered, [{ technology: 'Go', folder: '.' }]);
+});
+
+test('an existing adapter names the whole Go project once, even with testless modules', async (t) => {
+  for (const marker of ['package.json', 'pyproject.toml']) {
+    const { root, host, lines } = makeHost(t);
+    const folder = makeRepository(root, { [marker]: marker === 'package.json' ? '{}' : '' });
+    const init = () => run(['init', '--repository', folder], host);
+    assert.equal(await init(), EXIT.passed);
+    const before = readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+    commitAll(folder, {
+      'go.mod': 'module example.com/app',
+      'lib/go.mod': 'module example.com/lib',
+      'api/go.mod': 'module example.com/api',
+      'api/api_test.go': 'package api',
+    });
+    assert.equal(await init(), EXIT.passed);
+    assert.equal(readFileSync(join(folder, 'temrax.config.json'), 'utf8'), before);
+    assert.deepEqual(JSON.parse(lines.at(-1)!).notCovered, [{ technology: 'Go', folder: '.' }]);
+  }
 });
 
 test('a Go file, go.sum or vendored module leaves a Node project alone', async (t) => {
