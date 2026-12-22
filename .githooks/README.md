@@ -30,6 +30,10 @@ hook and the Codex local environment run the bootstrap for every new session or 
 | `commit-msg`                     | the whole message against the search list and gitleaks                                                                                                                                                                                                                                                                                                                                                                                         |
 | `pre-push`                       | ref names; no update or deletion of an existing remote tag, no non-fast-forward update, no unknown remote state; the record refs below (Record refs); for every commit the destination does not have: message, author and committer address (a GitHub `noreply` address), names and content; for every annotated tag a pushed ref names, nested ones included: name, headers, tagger (a GitHub `noreply` address) and message (Annotated tags) |
 
+`post-commit` checks nothing and cannot stop a commit. It notes which client session made it, so the
+observer can count that session's cost for the change
+([session marks](../docs/design/client-hooks.md#marks-of-the-commands)).
+
 ### Record refs
 
 The gate in the merge queue run judges from records published below `refs/temrax/`
