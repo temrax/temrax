@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/workspace/project/phpunit.xml.dist" tests="5" assertions="3" errors="0" failures="0" skipped="1" time="0.003018">
+    <testsuite name="Tax" tests="2" assertions="0" errors="0" failures="0" skipped="1" time="0.002708">
+      <testsuite name="Example\Tests\Tax\CalculatorTest" file="/workspace/project/tests/Tax/CalculatorTest.php" tests="2" assertions="0" errors="0" failures="0" skipped="1" time="0.002708">
+        <testcase name="testIncomplete" file="/workspace/project/tests/Tax/CalculatorTest.php" line="6" class="Example\Tests\Tax\CalculatorTest" classname="Example.Tests.Tax.CalculatorTest" assertions="0" time="0.002497">
+          <skipped/>
+        </testcase>
+        <testcase name="testRiskyNoAssertions" file="/workspace/project/tests/Tax/CalculatorTest.php" line="7" class="Example\Tests\Tax\CalculatorTest" classname="Example.Tests.Tax.CalculatorTest" assertions="0" time="0.000210"/>
+      </testsuite>
+    </testsuite>
+    <testsuite name="Billing" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.000310">
+      <testsuite name="Example\Tests\Billing\InvoiceTest" file="/workspace/project/tests/Billing/InvoiceTest.php" tests="3" assertions="3" errors="0" failures="0" skipped="0" time="0.000310">
+        <testcase name="testEmpty" file="/workspace/project/tests/Billing/InvoiceTest.php" line="11" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="1" time="0.000228"/>
+        <testcase name="testSingle" file="/workspace/project/tests/Billing/InvoiceTest.php" line="16" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="1" time="0.000050"/>
+        <testcase name="testMultiple" file="/workspace/project/tests/Billing/InvoiceTest.php" line="21" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="1" time="0.000033"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

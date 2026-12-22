@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/workspace/project/phpunit.xml.dist" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.002055">
+    <testsuite name="Unit" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.002055">
+      <testsuite name="Tests\Unit\MathTest" file="tests/Unit/MathTest.php" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.002055">
+        <testcase name="adds positive numbers" file="tests/Unit/MathTest.php::adds positive numbers" class="Tests\Unit\MathTest" classname="Tests.Unit.MathTest" assertions="1" time="0.001953"/>
+        <testcase name="adds zero" file="tests/Unit/MathTest.php::adds zero" class="Tests\Unit\MathTest" classname="Tests.Unit.MathTest" assertions="1" time="0.000102"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,328 @@
+// PHP preset (`docs/technologies/php.md`): Composer projects with PHPUnit or Pest, tracked
+// configuration pinning, multiple Composer folders, mixed repositories, tracked `vendor/`, and
+// real PHPUnit 11.5.58 / Pest 3.8.7 JUnit XML reports.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
+import { run } from '../src/cli.ts';
+import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { expectedReports, judgeReports } from '../src/commands/judge.ts';
+import { EXIT } from '../src/outcome.ts';
+import { commands, markers } from '../src/presets/php.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
+
+const project = (files: Readonly<Record<string, string>>) => ({
+  paths: Object.keys(files).sort(),
+  read: (path: string) => files[path] ?? null,
+});
+
+function initProject(t: TestContext, files: Files) {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, files);
+  const read = () => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+  return {
+    folder,
+    read,
+    stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
+    async init(...options: string[]) {
+      const exit = await run(['init', '--repository', folder, ...options], host);
+      return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+  };
+}
+
+const phpunitComposer = JSON.stringify({
+  name: 'example/billing',
+  'require-dev': { 'phpunit/phpunit': '11.5.*' },
+});
+
+const pestComposer = JSON.stringify({
+  name: 'example/pest-app',
+  'require-dev': { 'pestphp/pest': '3.8.*' },
+});
+
+const basePhpunitFiles: Readonly<Record<string, string>> = {
+  'composer.json': phpunitComposer,
+  'phpunit.xml.dist': '<phpunit/>',
+  'tests/Tax/CalculatorTest.php': '<?php',
+};
+
+function commandOf(files: Readonly<Record<string, string>>) {
+  const answer = commands(project(files));
+  assert.ok(typeof answer !== 'string', `expected command, got refusal: ${String(answer)}`);
+  assert.equal(answer.commands.length, 1);
+  return { ...answer.commands[0]!, environment: answer.environment };
+}
+
+test('PHPUnit project pins tracked config file and disables result cache', () => {
+  assert.deepEqual(markers, ['composer.json']);
+  const command = commandOf(basePhpunitFiles);
+  assert.equal(command.name, 'phpunit');
+  assert.equal(command.tool, 'php');
+  assert.deepEqual(command.args, [
+    'vendor/bin/phpunit',
+    '--do-not-cache-result',
+    '--configuration',
+    'phpunit.xml.dist',
+    '--log-junit',
+    '{reports}/phpunit.xml',
+  ]);
+  assert.equal(command.format, 'junit-xml');
+  assert.deepEqual(command.reports, [{ files: '{reports}/phpunit.xml' }]);
+  assert.deepEqual(command.environment, []);
+});
+
+test('PHPUnit configuration precedence picks phpunit.xml over phpunit.dist.xml over phpunit.xml.dist', () => {
+  const both = commandOf({ ...basePhpunitFiles, 'phpunit.xml': '<phpunit/>' });
+  assert.equal(both.args![both.args!.indexOf('--configuration') + 1], 'phpunit.xml');
+
+  const distXml = commandOf({ ...basePhpunitFiles, 'phpunit.dist.xml': '<phpunit/>' });
+  assert.equal(distXml.args![distXml.args!.indexOf('--configuration') + 1], 'phpunit.dist.xml');
+});
+
+test('PHPUnit project without config file passes conventional tests or test folder', () => {
+  const withTests = commandOf({
+    'composer.json': phpunitComposer,
+    'tests/CalculatorTest.php': '<?php',
+  });
+  assert.deepEqual(withTests.args, [
+    'vendor/bin/phpunit',
+    '--do-not-cache-result',
+    '--log-junit',
+    '{reports}/phpunit.xml',
+    'tests',
+  ]);
+
+  const withTest = commandOf({
+    'composer.json': phpunitComposer,
+    'test/CalculatorTest.php': '<?php',
+  });
+  assert.deepEqual(withTest.args, [
+    'vendor/bin/phpunit',
+    '--do-not-cache-result',
+    '--log-junit',
+    '{reports}/phpunit.xml',
+    'test',
+  ]);
+});
+
+test('Pest project selects vendor/bin/pest via composer.json or composer.lock', () => {
+  const fromManifest = commandOf({
+    'composer.json': pestComposer,
+    'phpunit.xml.dist': '<phpunit/>',
+    'tests/Unit/MathTest.php': '<?php',
+  });
+  assert.equal(fromManifest.name, 'pest');
+  assert.equal(fromManifest.tool, 'php');
+  assert.deepEqual(fromManifest.args, [
+    'vendor/bin/pest',
+    '--do-not-cache-result',
+    '--configuration',
+    'phpunit.xml.dist',
+    '--log-junit',
+    '{reports}/pest.xml',
+  ]);
+  assert.deepEqual(fromManifest.reports, [{ files: '{reports}/pest.xml' }]);
+
+  const fromLock = commandOf({
+    'composer.json': JSON.stringify({ name: 'example/locked' }),
+    'composer.lock': JSON.stringify({ 'packages-dev': [{ name: 'pestphp/pest' }] }),
+    'phpunit.xml.dist': '<phpunit/>',
+    'tests/Feature/OrderTest.php': '<?php',
+  });
+  assert.equal(fromLock.name, 'pest');
+  assert.equal(fromLock.args![0], 'vendor/bin/pest');
+});
+
+test('custom config.bin-dir is respected and invalid bin-dir or unreadable composer.json is refused', () => {
+  const custom = commandOf({
+    ...basePhpunitFiles,
+    'composer.json': JSON.stringify({
+      name: 'example/custom-bin',
+      'require-dev': { 'phpunit/phpunit': '11.5.*' },
+      config: { 'bin-dir': './tools/bin/' },
+    }),
+  });
+  assert.equal(custom.args![0], 'tools/bin/phpunit');
+
+  for (const badBin of ['/usr/bin', '../bin', 'bin|bad', 'C:\\bin', '']) {
+    const refusal = commands(
+      project({
+        ...basePhpunitFiles,
+        'composer.json': JSON.stringify({
+          name: 'example/bad-bin',
+          'require-dev': { 'phpunit/phpunit': '11.5.*' },
+          config: { 'bin-dir': badBin },
+        }),
+      }),
+    );
+    assert.equal(typeof refusal, 'string', `expected refusal for bin-dir=${badBin}`);
+    assert.match(refusal as string, /bin-dir/u);
+  }
+
+  const badJson = commands(project({ 'composer.json': '{not-json' }));
+  assert.equal(typeof badJson, 'string');
+  assert.match(badJson as string, /composer\.json is unreadable/u);
+});
+
+test('tracked vendor/ files are ignored during setup and never mistaken for project tests', () => {
+  // Only vendor/ holds test files: no repository test -> empty commands.
+  const onlyVendor = commands(
+    project({
+      'composer.json': phpunitComposer,
+      'vendor/bin/phpunit': '<?php',
+      'vendor/phpunit/phpunit/tests/SelfTest.php': '<?php',
+    }),
+  );
+  assert.deepEqual(onlyVendor, { commands: [], environment: [] });
+
+  // Tracked vendor/ beside real project tests still sets up cleanly.
+  const committedVendor = commandOf({
+    ...basePhpunitFiles,
+    'vendor/autoload.php': '<?php',
+    'vendor/bin/phpunit': '<?php',
+  });
+  assert.equal(committedVendor.tool, 'php');
+  assert.equal(committedVendor.args![0], 'vendor/bin/phpunit');
+});
+
+test('no argument holds a character that the Windows command interpreter changes', () => {
+  for (const files of [
+    basePhpunitFiles,
+    {
+      'composer.json': pestComposer,
+      'phpunit.xml.dist': '<phpunit/>',
+      'tests/Unit/MathTest.php': '<?php',
+    },
+  ]) {
+    for (const arg of commandOf(files).args!) assert.doesNotMatch(arg, /["%!^&|<>]/u);
+  }
+});
+
+test('composer.json without a test runner stops nobody else and multiple PHP folders each get a command', async (t) => {
+  // Solo composer.json with no test runner refuses cleanly with stack_unknown.
+  const solo = initProject(t, {
+    'composer.json': JSON.stringify({ name: 'example/library', require: { php: '>=8.3' } }),
+    'src/Helper.php': '<?php',
+  });
+  const soloRes = await solo.init();
+  assert.equal(soloRes.exit, EXIT.refused);
+  assert.equal(soloRes.answer.refusal, 'stack_unknown');
+
+  // Untested composer.json beside a plain Node project keeps the Node adapter without refusing.
+  const mixed = initProject(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/sum.test.js': '',
+    'api/composer.json': JSON.stringify({ name: 'example/api-lib' }),
+    'api/src/Helper.php': '<?php',
+  });
+  const mixedRes = await mixed.init();
+  assert.equal(mixedRes.exit, EXIT.passed, JSON.stringify(mixedRes.answer));
+  assert.equal(mixedRes.answer.stack, 'node');
+
+  // Multiple sibling composer.json folders: tested folders each get a command; untested folder does not block.
+  const multi = initProject(t, {
+    'billing/composer.json': phpunitComposer,
+    'billing/phpunit.xml.dist': '<phpunit/>',
+    'billing/tests/InvoiceTest.php': '<?php',
+    'tax/composer.json': phpunitComposer,
+    'tax/phpunit.xml.dist': '<phpunit/>',
+    'tax/tests/CalculatorTest.php': '<?php',
+    'shared/composer.json': JSON.stringify({ name: 'example/shared' }),
+    'shared/src/Money.php': '<?php',
+  });
+  const multiRes = await multi.init();
+  assert.equal(multiRes.exit, EXIT.passed, JSON.stringify(multiRes.answer));
+  assert.equal(multiRes.answer.stack, 'command');
+  const stack = multi.stack();
+  assert.equal(stack.adapter, 'command');
+  assert.ok(stack.commands !== undefined);
+  assert.deepEqual(
+    stack.commands.map((cmd) => [cmd.name, cmd.cwd, cmd.tool]),
+    [
+      ['phpunit', 'billing', 'php'],
+      ['phpunit-tax', 'tax', 'php'],
+    ],
+  );
+});
+
+const saved = join(import.meta.dirname, 'fixtures', 'reports', 'php');
+
+function judged(file: string, exit: number) {
+  const bytes = readFileSync(join(saved, file));
+  const reportPath = '{reports}/phpunit.xml';
+  return judgeReports(
+    {
+      schemaVersion: 1,
+      kind: 'command-reports',
+      command: 'phpunit',
+      refusal: null,
+      problems: [],
+      exit,
+      process: { runner: 1, parent: 1, command: 1, startedAt: 0, endedAt: 0 },
+      expected: [expectedReports({ files: reportPath }, [])],
+      reports: [
+        {
+          path: reportPath,
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        },
+      ],
+    },
+    junitXml,
+    () => bytes,
+  );
+}
+
+test('real PHPUnit 11.5.58 and Pest 3.8.7 JUnit XML reports are judged accurately', () => {
+  const green = judged('phpunit-green-nocache.xml', 0);
+  assert.deepEqual([green.passed, green.skipped, green.failed, green.problems], [5, 0, [], []]);
+
+  const red = judged('phpunit-red-failure.xml', 1);
+  assert.equal(red.passed, 4);
+  assert.deepEqual(red.failed, [
+    'Example.Tests.Tax.CalculatorTest testAddTax with data set "hundred"',
+  ]);
+
+  const error = judged('phpunit-runtime-error.xml', 2);
+  assert.equal(error.passed, 4);
+  assert.deepEqual(error.failed, ['Example.Tests.Billing.InvoiceTest testSingle']);
+
+  const syntaxSrc = judged('phpunit-syntax-error-src.xml', 2);
+  assert.equal(syntaxSrc.passed, 0);
+  assert.equal(syntaxSrc.failed.length, 5);
+
+  const empty = judged('phpunit-empty-default.xml', 0);
+  assert.deepEqual([empty.passed, empty.skipped, empty.failed], [0, 0, []]);
+
+  const allSkipped = judged('phpunit-all-skipped.xml', 0);
+  assert.deepEqual([allSkipped.passed, allSkipped.skipped, allSkipped.failed], [0, 2, []]);
+
+  const mixed = judged('phpunit-mixed-skipped.xml', 0);
+  assert.deepEqual([mixed.passed, mixed.skipped, mixed.failed], [3, 1, []]);
+
+  const incompleteRisky = judged('phpunit-incomplete-and-risky-default.xml', 0);
+  assert.deepEqual(
+    [incompleteRisky.passed, incompleteRisky.skipped, incompleteRisky.failed],
+    [4, 1, []],
+  );
+
+  const pestGreen = judged('pest-green.xml', 0);
+  assert.deepEqual(
+    [pestGreen.passed, pestGreen.skipped, pestGreen.failed, pestGreen.problems],
+    [2, 0, [], []],
+  );
+
+  const pestRed = judged('pest-red.xml', 1);
+  assert.equal(pestRed.passed, 1);
+  assert.deepEqual(pestRed.failed, ['Tests.Unit.MathTest adds positive numbers']);
+});
