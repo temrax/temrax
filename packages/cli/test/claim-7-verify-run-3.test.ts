@@ -54,11 +54,13 @@ test('claim 7: the name of the calling session never changes a verify run', asyn
   assert.deepEqual(marksOf(join(world.root, 'home-absent')), []);
   const [mark, ...others] = marksOf(join(world.root, 'home-healthy'));
   assert.deepEqual(others, []);
-  const { client, session: caller, worktree, head, at, ...rest } = JSON.parse(mark!);
+  const { client, session: caller, worktree, head, at, project, ...rest } = JSON.parse(mark!);
   assert.deepEqual([client, head], ['claude-code', world.candidate]);
-  assert.deepEqual(rest, { schemaVersion: 1, kind: 'session-mark' });
+  const unnamed = { role: null, pullRequest: null };
+  assert.deepEqual(rest, { schemaVersion: 2, kind: 'session-mark', ...unnamed });
   // Neither the session's name nor a folder is readable in a mark.
-  for (const digest of [caller, worktree]) assert.match(digest, /^[0-9a-f]{64}$/u);
+  for (const digest of [caller, worktree, project.folder]) assert.match(digest, /^[0-9a-f]{64}$/u);
+  assert.equal(project.name, null);
   assert.equal(new Date(at).toISOString(), at);
 
   // A name that is empty or malformed leaves no mark. A client that another one started inherits its

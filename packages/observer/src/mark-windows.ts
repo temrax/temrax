@@ -15,6 +15,8 @@ export interface PlacedMark {
   readonly worktree: string | null;
   readonly head: string;
   readonly at: string;
+  /** It was left in another project, so it only ends what the session did here before. */
+  readonly elsewhere?: boolean;
   /** What the session says about itself. */
   readonly role?: string | null;
   readonly pullRequest?: number | null;
@@ -88,10 +90,9 @@ async function readAims(repository: string, input: MarkInput) {
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
   return (mark: PlacedMark): Aim => {
+    if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
-      // The number means something here only when the mark was left in this project.
-      const here = known.has(mark.head) || (mark.worktree && input.roots.has(mark.worktree));
-      const own = here ? merges.filter((merge) => merge.pullRequest === mark.pullRequest) : [];
+      const own = merges.filter((merge) => merge.pullRequest === mark.pullRequest);
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
       return open ?? (own.length > 0 ? 'past' : null);
     }

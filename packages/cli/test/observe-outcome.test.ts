@@ -730,3 +730,37 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   t.after(() => delete process.env.GIT_DIR);
   assert.equal(await collected(), 1);
 });
+
+test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const origin = (owner: string) => `https://github.com/${owner}/toy-repo.git`;
+  git(repository, null, 'remote', 'add', 'origin', origin('toy-org'));
+  const head = git(worktree, null, 'rev-parse', 'HEAD');
+  const clone = (name: string, owner: string) => {
+    const folder = join(world.root, name);
+    git(world.root, null, 'clone', '--quiet', repository, folder);
+    git(folder, null, 'checkout', '--quiet', '--detach', head);
+    git(folder, null, 'remote', 'set-url', 'origin', origin(owner));
+    return folder;
+  };
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const mark = (folder: string, at: string) =>
+    markCaller({ ...world.host, environment, now: () => new Date(at) }, [
+      ...['verify', 'run', '--repository', folder],
+    ]);
+  const observe = async () => {
+    const { line } = await typed(t, world, repository);
+    const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const store = join(placesOf(world.home).state, 'observation', place!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(store, line.reportJson), 'utf8'),
+    );
+    return report.deliveries[0]!.costByPart.worker!.valued;
+  };
+  sessionElsewhere(world, { '02:50': 100_000, '02:54': 100_000 });
+  await mark(clone('fork', 'another-org'), '2030-01-02T02:52:00Z');
+  assert.equal(await observe(), 0);
+  // Another clone of the same repository is the same project. The work before the fork's mark stays out.
+  await mark(clone('second', 'Toy-Org'), '2030-01-02T02:56:00Z');
+  assert.equal(await observe(), 1);
+});

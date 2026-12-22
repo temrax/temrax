@@ -40,11 +40,11 @@ names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, 
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
-A mark is one file in `<home>/.temrax/state/session-marks` with exactly `schemaVersion` 1, `kind`
-(`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session and the worktree are
-the digests a hook record holds. No path, name or text is kept. All projects of a host share the
-folder, because a session can serve several. A command never waits for a mark longer than Git needs
-to name the commit (two seconds at most) and runs the same without one.
+A mark is one file in `<home>/.temrax/state/session-marks`. The one of a commit has exactly
+`schemaVersion` 1, `kind` (`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session
+and the worktree are the digests a hook record holds. No path, name or text is kept. All projects of a
+host share the folder, because a session can serve several. A command waits until Git has named the
+commit and the project, ten seconds at most, and runs the same without a mark.
 
 The collector reads the marks of each session in time:
 
@@ -59,8 +59,12 @@ The collector reads the marks of each session in time:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
 configuration knows it. The name holds until the session gives another one. Work without a named role
 counts as the author's (`author`), so `implementer` is always the session's own word. `temrax-spec` and
-`temrax-define` name the architect, `temrax-ship` the implementer. Such a mark has `schemaVersion` 2
-with the members `role` and `pullRequest` (each can be null).
+`temrax-define` name the architect, `temrax-ship` the implementer.
+
+**The project.** A repository and its fork can hold the same commit on one computer. So the mark of a
+command has `schemaVersion` 2 with three more members: `project`, the digests that `project.json` keeps
+beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. Each of them can be
+null. A mark of another project counts nothing here and only ends what the session did before it.
 
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until

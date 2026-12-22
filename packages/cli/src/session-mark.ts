@@ -23,10 +23,12 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { projectIdentity } from './project-identity.ts';
 import { gitExecutable } from './settings.ts';
 
 type MarkHost = Pick<Host, 'platform' | 'environment' | 'home' | 'now'>;
 type Named = Required<Pick<SessionMark, 'role' | 'pullRequest'>>;
+const UNNAMED: Named = { role: null, pullRequest: null };
 
 export const MARK_SOURCE = 'session-mark';
 const GIT_TIMEOUT_MS = 2000;
@@ -49,7 +51,7 @@ function keep(host: MarkHost, mark: SessionMark | JobMark): boolean {
 export async function markSession(
   host: MarkHost,
   folder: string,
-  named?: Named,
+  named = UNNAMED,
 ): Promise<'marked' | 'no_session' | 'not_marked'> {
   try {
     const caller = callingSession(host.environment);
@@ -58,12 +60,14 @@ export async function markSession(
     const checkout = checkoutOf(realpathSync.native(resolve(folder)));
     if (checkout === null) return 'not_marked';
     const git = gitExecutable(host, parseOptions([], {}));
-    const head = await checkedOutCommit(checkout, git, GIT_TIMEOUT_MS);
+    const [head, project] = await Promise.all([
+      checkedOutCommit(checkout, git, GIT_TIMEOUT_MS),
+      projectIdentity(host.platform, checkout, null, git),
+    ]);
     if (head === null) return 'not_marked';
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
-    const schemaVersion = named === undefined ? 1 : 2;
-    const place = { worktree, head, at };
-    const mark = { schemaVersion, kind: 'session-mark', ...caller, ...place, ...named } as const;
+    const place = { worktree, head, at, project };
+    const mark = { schemaVersion: 2, kind: 'session-mark', ...caller, ...place, ...named } as const;
     return keep(host, mark) ? 'marked' : 'not_marked';
   } catch {
     // Observation is optional. Even a message could disclose where the project is.

@@ -1320,20 +1320,26 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     const key = hookWorktree(request.platform, worktree, realpathSync.native);
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
-  const { sessions: marks, jobs, refused } = readMarks(host);
+  const { sessions, jobs, refused } = readMarks(host);
   for (const mark of refused) {
     tally(collected, SESSION_MARKS).refused++;
     collected.lines.push(
       recordGap(SESSION_MARKS, { ...telemetry, context: {} }, mark, 'invalid_record'),
     );
   }
-  // The marks of every project stand together. Only a session that worked here is read.
-  const here = await knownCommits(request.repository, [...new Set(marks.map(({ head }) => head))]);
-  const marked = new Set(
-    marks
-      .filter(({ head, worktree }) => here.has(head) || (worktree !== null && roots.has(worktree)))
-      .map(({ session }) => session),
-  );
+  // The marks of every project stand together. Only a session that worked here is read. A mark of a
+  // commit hook names no project, so its commit or its worktree does.
+  const here = await knownCommits(request.repository, [
+    ...new Set(sessions.map(({ head }) => head)),
+  ]);
+  const marks = sessions.map((mark) => {
+    const { project, head, worktree } = mark;
+    const own = project
+      ? namesProject(JSON.stringify(project), request.project)
+      : here.has(head) || (worktree !== null && roots.has(worktree));
+    return { ...mark, elsewhere: !own };
+  });
+  const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
   readClients(host, request, worktrees, marked, collected, telemetry);
   const github =
     request.github === null

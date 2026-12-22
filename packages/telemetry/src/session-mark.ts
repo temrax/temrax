@@ -4,6 +4,7 @@ import { lstatSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TelemetryRecord } from '@temrax/core/observation';
 import {
+  isPlainObject,
   isUtcTimestamp,
   pseudonym,
   readJsonObject,
@@ -19,6 +20,13 @@ export const antigravityConversationPseudonym = (id: string) =>
 
 export type MarkClient = 'claude-code' | 'codex' | 'antigravity';
 
+/** Digests only: a commit can stand in two projects of one user, such as a repository and its fork. */
+export interface MarkedProject {
+  readonly schemaVersion: 1;
+  readonly name: string | null;
+  readonly folder: string | null;
+}
+
 /** One moment at which a client session worked on a commit. It holds no path and no text. */
 export interface SessionMark {
   readonly schemaVersion: 1 | 2;
@@ -30,6 +38,8 @@ export interface SessionMark {
   readonly worktree: string | null;
   readonly head: string;
   readonly at: string;
+  /** Version 2: the project as `project.json` names it beside a kept result, `null` for unknown. */
+  readonly project?: MarkedProject | null;
   /** Version 2, both: what the session says about itself. `null` says nothing. */
   readonly role?: string | null;
   readonly pullRequest?: number | null;
@@ -101,12 +111,23 @@ export function fileSession(client: 'claude-code' | 'codex', name: string): stri
 
 const isDigest = (value: unknown): value is string =>
   typeof value === 'string' && digest.test(value);
+const isDigestOrNull = (value: unknown) => value === null || isDigest(value);
+const isProject = (value: unknown) =>
+  value === null ||
+  (isPlainObject(value) &&
+    Object.keys(value).length === 3 &&
+    value.schemaVersion === 1 &&
+    isDigestOrNull(value.name) &&
+    isDigestOrNull(value.folder));
 const isRole = (value: unknown): value is string =>
   typeof value === 'string' && markedRole.test(value);
 const keysOf = {
   'job-mark 1': ['job', 'role'],
   'session-mark 1': ['client', 'session', 'worktree', 'head', 'at'],
-  'session-mark 2': ['client', 'session', 'worktree', 'head', 'at', 'role', 'pullRequest'],
+  'session-mark 2': [
+    ...['client', 'session', 'worktree', 'head', 'at'],
+    ...['project', 'role', 'pullRequest'],
+  ],
 } as const;
 
 /** Reads a mark in one of its closed forms. */
@@ -120,7 +141,7 @@ export function parseMark(record: TelemetryRecord): SessionMark | JobMark {
     !keys.every((key) => Object.hasOwn(document, key))
   )
     throw new TelemetryRecordRefusal();
-  const { job, client, session, worktree, head, at, role, pullRequest } = document;
+  const { job, client, session, worktree, head, at, project, role, pullRequest } = document;
   if (form === 'job-mark 1') {
     if (!isDigest(job) || !isRole(role)) throw new TelemetryRecordRefusal();
     return { schemaVersion: 1, kind: 'job-mark', job, role };
@@ -129,7 +150,8 @@ export function parseMark(record: TelemetryRecord): SessionMark | JobMark {
     typeof client !== 'string' ||
     !Object.hasOwn(clients, client) ||
     !isDigest(session) ||
-    !(worktree === null || isDigest(worktree)) ||
+    !isDigestOrNull(worktree) ||
+    !isProject(project ?? null) ||
     typeof head !== 'string' ||
     !commit.test(head) ||
     !isUtcTimestamp(at) ||
