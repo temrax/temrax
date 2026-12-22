@@ -624,8 +624,8 @@ test('each exceeded limit is a structured cause in the result', async () => {
     extra: Parameters<typeof context>[1] = {},
   ) => {
     const { registry, calls } = scripted(script);
-    const { result } = await runJob(job(fields), context(registry, extra));
-    return { result, calls };
+    const { result, message } = await runJob(job(fields), context(registry, extra));
+    return { result, calls, message };
   };
   const small = (changes: Partial<typeof LIMITS.limits>) => ({
     ...LIMITS,
@@ -666,6 +666,7 @@ test('each exceeded limit is a structured cause in the result', async () => {
   const zero = { ...LIMITS, budgetUsd: { job: 0 } };
   outcome = await run({ operation: 'review', limits: zero }, {});
   assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['budget_exceeded', 0]);
+  assert.match(outcome.message!, /"maxBudgetUsd" under "router" .* for example 10 /u);
   outcome = await run(
     { operation: 'review', limits: zero, configuredRoute: 'subscription-only' },
     { openaiSubscription: [answer('VERDICT: APPROVE')] },
@@ -682,6 +683,7 @@ test('each exceeded limit is a structured cause in the result', async () => {
     },
   );
   assert.equal(blocked(outcome.result), 'budget_exceeded');
+  assert.equal(outcome.message, null);
   // API, then the subscription; the fallback profile's API attempt is never started.
   assert.deepEqual(outcome.calls, [
     'openai/api:example-gpt-large',

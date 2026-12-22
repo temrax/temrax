@@ -15,6 +15,7 @@ import {
   readPersonalHost,
   refusedResult,
   resultText,
+  RouterRefusal,
   routerLimits,
   STATE_FORMAT,
 } from '@temrax/router';
@@ -155,6 +156,7 @@ async function runPlanner(
   let job: JobRun | undefined;
   let read: JobView | undefined;
   let cause = 'qa_failed';
+  let message: string | null = null;
   try {
     requireReadRole(config, role);
     if (!profile || profile.provider !== 'anthropic')
@@ -193,9 +195,15 @@ async function runPlanner(
       },
     );
   } catch (error) {
-    if (error instanceof CliRefusal) cause = error.code;
+    if (error instanceof CliRefusal || error instanceof RouterRefusal) cause = error.code;
+    // Only fixed texts. Any other message could name a key or a folder of this computer.
+    message =
+      error instanceof CliRefusal || error instanceof RouterRefusal
+        ? error.message
+        : `Unexpected failure (${error instanceof Error ? error.name : 'unknown'}). Run temrax doctor to check the installation.`;
   }
-  return { head, job, profile, read, result: job?.result ?? refusedResult(head, null, cause) };
+  const result = job?.result ?? refusedResult(head, null, cause);
+  return { head, job, profile, read, result, message: job?.message ?? message };
 }
 
 async function plan(
@@ -205,7 +213,12 @@ async function plan(
   required: readonly RequiredReview[],
 ) {
   const { config, repo, repository, pullRequest, base, order } = input;
-  const { head, job, profile, read, result } = await runPlanner(host, input, role, required);
+  const { head, job, profile, read, result, message } = await runPlanner(
+    host,
+    input,
+    role,
+    required,
+  );
   const state =
     result.status === 'finished' && 'reportState' in result ? result.reportState : 'blocked';
   const body = result.status === 'finished' && job?.text ? job.text : 'blocked';
@@ -271,7 +284,9 @@ async function plan(
       : {}),
     ...(result.status === 'blocked' && result.cause === 'request_refused'
       ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
-      : {}),
+      : result.status === 'blocked' && message !== null
+        ? { message }
+        : {}),
   };
 }
 

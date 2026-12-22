@@ -163,6 +163,26 @@ test(
 );
 
 test(
+  'QA without a configured budget runs on the subscription and names the field for a paid call',
+  compiledToyOptions(),
+  async (t) => {
+    const without = (route: 'subscription-only' | 'api-first') =>
+      setup(t, false, 2, ['src/'], undefined, undefined, false, false, route);
+    const subscription = await without('subscription-only');
+    assert.ok(!('maxBudgetUsd' in JSON.parse(JSON.stringify(subscription.config)).router));
+    await subscription.finish();
+    assert.ok(!subscription.calls()[0]!.args.includes('--max-budget-usd'));
+
+    const paid = await without('api-first');
+    const { exit, line } = await paid.invoke('qa');
+    assert.equal(exit, 2);
+    assert.equal(line.results[0].cause, 'budget_exceeded');
+    assert.match(line.results[0].message, /"maxBudgetUsd" under "router" .* for example 10 /u);
+    assert.deepEqual(paid.calls(), []);
+  },
+);
+
+test(
   'an answer without a readable state is shown and never counts as a plan',
   compiledToyOptions(),
   async (t) => {

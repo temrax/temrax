@@ -544,8 +544,8 @@ minutes (1800000 ms). Each exceedance is a cause in the result:
 `prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
 job's deadline passes, also for an answer that completed after it; `budget_exceeded` when the API
 attempts have spent the job budget (no further API attempt starts, and the job halts before any
-restore, so a writing job keeps its partial state; a zero budget allows none) or a finished
-attempt went above it;
+restore, so a writing job keeps its partial state; a zero budget, the default, allows none, and
+the job's `message` names the field to set) or a finished attempt went above it;
 `answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
 `limit_exceeded`.
 

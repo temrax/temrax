@@ -27,6 +27,7 @@ export async function setup(
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
   inventory = false,
   omissions = false,
+  unlimited?: 'subscription-only' | 'api-first',
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -45,6 +46,8 @@ export async function setup(
       ...template.router,
       route: budget ? 'api-first' : 'subscription-only',
       ...(budget ? { maxBudgetUsd: 0.00001 } : {}),
+      // As a user writes it who never heard of the field.
+      ...(unlimited ? { route: unlimited, maxBudgetUsd: undefined } : {}),
       ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
       assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
     },
@@ -112,7 +115,7 @@ export async function setup(
   let platformCalls = 0;
   const host: typeof w.host = {
     ...w.host,
-    ...(budget
+    ...(budget || unlimited === 'api-first'
       ? { environment: { ...w.host.environment, [KEY_NAME]: 'invented-test-value' } }
       : {}),
     github: () => ({
@@ -136,7 +139,7 @@ export async function setup(
     ].join('\n'),
   );
   const stub = claudeStub(join(world.home, '.local', 'bin'), {
-    billing: budget ? 'api' : 'subscription',
+    billing: budget || unlimited === 'api-first' ? 'api' : 'subscription',
     answer,
     during: { script: inspect, args: [capture] },
   });
