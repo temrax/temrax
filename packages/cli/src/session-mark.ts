@@ -15,6 +15,7 @@ import {
   TelemetryRecordRefusal,
   type JobMark,
   type SessionMark,
+  workJobPseudonym,
 } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { checkoutOf, rootState } from './observe-root.ts';
@@ -108,9 +109,10 @@ export async function nameSession(argv: readonly string[], host: Host): Promise<
   return EXIT.passed;
 }
 
-/** Notes the configured role of a work job. `job` is its name in the events. */
-export function markJob(host: MarkHost, job: string, role: string): void {
+/** Notes the configured role of a work job. It never throws. */
+export function markJob(host: MarkHost, id: string, role: string): void {
   try {
+    const job = workJobPseudonym(id);
     if (markedRole.test(role)) keep(host, { schemaVersion: 1, kind: 'job-mark', job, role });
   } catch {
     // The page then says that a routed worker ran, without its key.

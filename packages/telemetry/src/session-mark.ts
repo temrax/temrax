@@ -46,6 +46,9 @@ export interface JobMark {
 
 export const MARK_BYTES = 4 * 1024;
 
+/** A work job as its events name it in `context.run`. */
+export const workJobPseudonym = (job: string) => pseudonym('work-job', job);
+
 // The name a client gives each command it starts, equal to the name of its own session file.
 const clients = {
   'claude-code': { variable: 'CLAUDE_CODE_SESSION_ID', pseudonym: claudeSessionPseudonym },

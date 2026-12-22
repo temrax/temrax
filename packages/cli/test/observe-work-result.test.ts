@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   cpSync,
   linkSync,
@@ -170,11 +170,7 @@ test('an earlier work head binds to the landing, charges one attempt beside the 
   marker('started', 0);
   marker('ended', 12);
   // The result does not say which configured role ran. Its mark does.
-  markJob(
-    world.host,
-    createHash('sha256').update(`work-job\n${work.job}`).digest('hex'),
-    'work-codex',
-  );
+  markJob(world.host, work.job, 'work-codex');
   const { delivery, gaps, report } = await collect();
   assert.ok(delivery.process.roles?.some(({ role }) => role === 'work-codex'));
   assert.equal(delivery.delivery, 'TOY.1');

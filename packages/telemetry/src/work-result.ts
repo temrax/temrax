@@ -3,6 +3,7 @@ import { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import { isUtcTimestamp, recordText, TelemetryRecordRefusal } from './record.ts';
 import { attemptLines, routerResultSource } from './router-result.ts';
+import { workJobPseudonym } from './session-mark.ts';
 
 const adapter = 'router-work-result';
 const adapterVersion = 1;
@@ -11,7 +12,7 @@ const maximumResultBytes = 1024 * 1024;
 /** Only the entry layer can resolve this head to a delivery and read this job's clock. */
 export function workResultBinding(record: TelemetryRecord) {
   const { binding, job } = readWork(record);
-  return { head: binding.head, delivery: binding.delivery, job, run: pseudonym('work-job', job) };
+  return { head: binding.head, delivery: binding.delivery, job, run: workJobPseudonym(job) };
 }
 
 function readWork(record: TelemetryRecord) {
@@ -69,7 +70,7 @@ export function workResultSourceFor(times: WorkTimes | null): VersionedTelemetry
         conversation,
         binding,
       } = readWork(record);
-      const run = pseudonym('work-job', job);
+      const run = workJobPseudonym(job);
       const frame: RecordFrame = {
         schemaVersion: 2,
         adapter,
