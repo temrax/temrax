@@ -50,6 +50,38 @@ test('a project with its own test command is set up, verified and merged', async
   assert.equal(git(world.work, ['status', '--porcelain']), '');
 });
 
+test('a project with its own test command goes into the merge queue of main, and a red one does not', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'command', true);
+  const exit = await deliverProject(hostFor([row]), target);
+  const line = JSON.parse(world.world.lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(line));
+  assert.equal(line.outcome, 'enqueued');
+  // The queue gets exactly the verified head, and nothing moves main directly.
+  assert.deepEqual(
+    service.enqueues().map((call) => call.variables.head),
+    [world.head],
+  );
+  assert.deepEqual(service.advances(), []);
+  // The queue takes no branch that is behind main, not even with an unrelated change.
+  row.base = world.commitOn(world.base, { 'docs/other.md': 'Unrelated.\n' }, 'Unrelated change');
+  git(world.work, ['checkout', '--quiet', row.branch]);
+  await assert.rejects(deliverProject(hostFor([row]), target), {
+    code: 'base_changed',
+    message: /through this merge path/u,
+  });
+  assert.equal(service.enqueues().length, 1);
+
+  const red = await setup(t, 'failing-command', true);
+  assert.equal(await deliverProject(red.hostFor([red.row]), red.target), EXIT.domainBlocked);
+  const stopped = JSON.parse(red.world.world.lines.at(-1)!);
+  assert.equal(stopped.outcome, 'blocked');
+  assert.deepEqual(
+    stopped.commands.map((command: { failed: string[] }) => command.failed),
+    [[], ['keeps']],
+  );
+  assert.deepEqual([red.service.enqueues(), red.service.advances()], [[], []]);
+});
+
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
   assert.equal(await run(['deliver', '--green', '0'.repeat(64)], world.host), EXIT.refused);

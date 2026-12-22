@@ -11,9 +11,13 @@ Read these limits alongside the [guarantees](guarantees.md). The
   The whole suite then runs for every change. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
-- **Project test commands in a merge queue.** A merge queue refuses their plan
-  as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
-  failed cases of a red command but does not show its output.
+- **Project test commands inside a merge queue.** `temrax deliver` works
+  [with your merge queue](your-merge-queue.md), and your own CI tests the project
+  there. The [server check](../design/queue-gate.md) that runs Temrax inside the
+  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
+  requires that check, so it does not support project test commands yet.
+- **Output of a red test command.** The answer names the failed cases of a red
+  command but does not show its output.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
