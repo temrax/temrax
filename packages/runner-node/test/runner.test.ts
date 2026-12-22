@@ -95,7 +95,11 @@ test('the test script is read by its grammar; any other shape is unknown, never 
     patterns: ['test/*.test.mjs', 'src/**/*.test.ts'],
   });
   for (const script of [
-    'node --test',
+    'node --test ',
+    ' node --test',
+    'node  --test',
+    'node --test && echo done',
+    'NODE_OPTIONS=--no-strip-types node --test',
     'node  --test "test/*.test.mjs"',
     'node --enable-source-maps --test "test/*.test.mjs"',
     'node --test --import=./setup.mjs "test/*.test.mjs"',
@@ -121,6 +125,21 @@ test('the test script is read by its grammar; any other shape is unknown, never 
     assert.deepEqual(readNodeTestScript(script), { outcome: 'other' }, String(script));
 });
 
+/** Ask the authority: the files Node itself runs in `root` for `node --test <patterns…>`. */
+function filesNodeRuns(root: string, patterns: readonly string[]): readonly string[] {
+  const env = { ...process.env };
+  delete env['NODE_TEST_CONTEXT'];
+  spawnSync(
+    process.execPath,
+    ['--test', '--test-reporter=junit', '--test-reporter-destination=ran.xml', ...patterns],
+    { cwd: root, env },
+  );
+  const ran = readJUnit(readFileSync(join(root, 'ran.xml'))).cases.map((entry) =>
+    relative(root, entry.file!).split(sep).join('/'),
+  );
+  return [...new Set(ran)].sort();
+}
+
 test('test files are found as Node finds them, node_modules left out', (t) => {
   const root = project(t, {
     'package.json': JSON.stringify({
@@ -134,27 +153,50 @@ test('test files are found as Node finds them, node_modules left out', (t) => {
   });
   const found = findNodeTestFiles(root, ['test/**/*.test.mjs', 'src/*.test.ts']);
   assert.deepEqual(found, ['src/d.test.ts', 'test/a.test.mjs', 'test/deep/b.test.mjs']);
-  // Ask the authority: the files Node itself runs for the same patterns.
-  const env = { ...process.env };
-  delete env['NODE_TEST_CONTEXT'];
-  spawnSync(
-    process.execPath,
-    [
-      '--test',
-      '--test-reporter=junit',
-      '--test-reporter-destination=ran.xml',
-      'test/**/*.test.mjs',
-      'src/*.test.ts',
-    ],
-    { cwd: root, env },
-  );
-  const ran = readJUnit(readFileSync(join(root, 'ran.xml'))).cases.map((entry) =>
-    relative(root, entry.file!).split(sep).join('/'),
-  );
-  assert.deepEqual([...new Set(ran)].sort(), found);
+  assert.deepEqual(filesNodeRuns(root, ['test/**/*.test.mjs', 'src/*.test.ts']), found);
   assert.deepEqual(nodeRunner({ root }).tests(), {
     outcome: 'found',
     files: found,
+    definite: true,
+  });
+});
+
+test('node --test alone finds exactly the files Node runs by default', (t) => {
+  // From Node's documentation: every name shape and every extension, at the root and below.
+  const documented = [
+    'packages/b/test.mjs',
+    'src/a-test.cts',
+    'src/a.test.ts',
+    'src/a_test.cjs',
+    'src/test-a.mts',
+    'test.js',
+    'test/label.js',
+    'test/support/deep/helper.ts',
+  ];
+  const similar = [
+    '.config/hidden.test.js',
+    '__tests__/a.js',
+    'node_modules/dep/dep.test.js',
+    'packages/b/node_modules/dep/test/a.js',
+    'src/a.spec.js',
+    'src/a.test.jsx',
+    'src/a.test.tsx',
+    'src/a.tests.js',
+    'src/atest.js',
+    'src/test_a.js',
+    'src/testing.js',
+    'test/data.json',
+    'tests/a.js',
+  ];
+  const root = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    // An empty file is a module of either kind; Node reports each file it ran, also without a test.
+    ...Object.fromEntries([...documented, ...similar].map((path) => [path, ''])),
+  });
+  assert.deepEqual(filesNodeRuns(root, []), documented);
+  assert.deepEqual(nodeRunner({ root }).tests(), {
+    outcome: 'found',
+    files: documented,
     definite: true,
   });
 });

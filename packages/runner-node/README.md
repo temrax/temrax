@@ -7,7 +7,9 @@ entry layer composes it with `@temrax/stack-node`. Design:
 [docs/design/stack-node.md](../../docs/design/stack-node.md).
 
 - **Tests:** the files the project's `test` script `node --test <patterns…>` names, found as Node's
-  test runner finds them; any other script or a broken manifest is unknown; only a project without
+  test runner finds them. The script `node --test` alone stands for
+  [Node's default patterns](https://nodejs.org/api/test.html#running-tests-from-the-command-line),
+  the TypeScript names included. Any other script or a broken manifest is unknown; only a project without
   a `test` script, or whose script plainly runs `vitest` or `playwright`, has none of its tests.
   In a workspace (`@temrax/core/workspaces`) an unread declaration, or a member whose own `test`
   script is anything but absent or plainly another runner's tool, is unknown (`member_tests`): the
