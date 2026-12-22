@@ -89,6 +89,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -326,13 +327,28 @@ function verifyRequest(
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
   tools.set('node', { executable: toolPath(host, options, '--node') ?? host.node, args: [] });
-  for (const [tool, name] of [
-    ['python', '--python'],
-    ['playwright', '--playwright'],
-  ] as const) {
-    const path = toolPath(host, options, name);
-    if (path !== null) tools.set(tool, { executable: path, args: [] });
+  const pythonGiven = options.value('--python');
+  if (pythonGiven !== undefined) {
+    const path = hostPath(host, pythonGiven, '--python');
+    let checked;
+    try {
+      checked = checkedPythonEnvironment(repository, path, host.platform);
+    } catch (error) {
+      if (error instanceof CliRefusal)
+        throw new CliRefusal(
+          'invalid_option',
+          'option --python names no trusted external Python interpreter',
+        );
+      throw error;
+    }
+    tools.set('python', {
+      executable: checked.executable,
+      args: [],
+      ...(checked.files.length > 0 ? { files: checked.files } : {}),
+    });
   }
+  const playwright = toolPath(host, options, '--playwright');
+  if (playwright !== null) tools.set('playwright', { executable: playwright, args: [] });
   let approving: Approving | null = null;
   if (operation === 'approve' || operation === 'confirm') {
     const profile = requiredValue(options, '--approver-profile');

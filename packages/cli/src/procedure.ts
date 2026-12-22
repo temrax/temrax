@@ -122,14 +122,6 @@ List minors in the pull request. Obtain any required acceptance for this head.
 
 const firstStable = withQa(singleUserProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-];
-
 const planning = `## SPEC
 
 For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
@@ -161,6 +153,21 @@ Take each role's model and effort from \`clientRoles\` in \`temrax.config.json\`
   .replace(
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
     "Watch the merge and main's checks. Fix or revert a broken delivery first.",
+  )
+  .replace(
+    `For Python, activate a trusted external \`venv --copies\` with pytest.
+Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
+    `For Python, activate a trusted external virtual environment with pytest.
+\`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
   );
 
 export const procedure = ship + planning;
+
+// What a published version wrote. A text that was only ever on main needs no place here.
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+];

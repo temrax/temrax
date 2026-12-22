@@ -1,5 +1,5 @@
-import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { githubDefaultBranch, isBranchName, mergeTree } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
@@ -23,6 +23,7 @@ import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -40,30 +41,14 @@ export function installedProgram(paths: readonly string[]) {
   }
 }
 
-// The verifier hashes a regular file. Resolving an environment's link to its base
-// interpreter would run a different set of packages.
+// Keep the virtual environment's own interpreter path so PEP 405 argv[0] selects its packages.
 export function pythonProgram(host: Host, root: string) {
   const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
   const program =
     TEMRAX_PYTHON ??
     (VIRTUAL_ENV &&
       join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
-  if (program && isAbsolute(program)) {
-    try {
-      checkProvenance(root, [
-        { role: 'adapter', location: dirname(program) },
-        { role: 'adapter', location: program },
-      ]);
-      accessSync(program, constants.X_OK);
-      if (lstatSync(program).isFile()) return program;
-    } catch {
-      // Do not disclose local paths.
-    }
-  }
-  throw new CliRefusal(
-    'missing_python',
-    'Activate a trusted external Python environment made with venv --copies. Use a regular interpreter file.',
-  );
+  return checkedPythonEnvironment(root, program, host.platform).executable;
 }
 
 function githubProgram(host: Host) {

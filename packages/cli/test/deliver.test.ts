@@ -280,6 +280,54 @@ test('an activated Python environment keeps its own interpreter path', async (t)
   );
 });
 
+test('a linked external PEP 405 Python environment is accepted while checkout-linked ones are refused', async (t) => {
+  const { world } = await setup(t, 'python');
+  const baseDir = join(world.world.root, 'base-python');
+  mkdirSync(baseDir, { recursive: true });
+  const baseBin = join(baseDir, process.platform === 'win32' ? 'python.exe' : 'python3');
+  writeFileSync(baseBin, 'base-interpreter', { mode: 0o700 });
+  const venv = join(world.world.root, 'linked-venv');
+  const bin = join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(bin, { recursive: true });
+  const link = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
+  try {
+    symlinkSync(baseBin, link, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('host does not allow creating file symlinks');
+      return;
+    }
+    throw error;
+  }
+  writeFileSync(join(venv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+  const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
+  assert.equal(pythonProgram(host, world.work), link);
+
+  // An in-checkout .venv symlink pointing to the same external base interpreter is refused.
+  const localVenv = join(world.work, '.venv');
+  const localBin = join(localVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(localBin, { recursive: true });
+  const localLink = join(localBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, localLink, 'file');
+  writeFileSync(join(localVenv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+  assert.throws(
+    () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: localVenv } }, world.work),
+    { code: 'missing_python' },
+  );
+
+  // An external venv whose pyvenv.cfg home points into the checkout is refused.
+  const poisonedVenv = join(world.world.root, 'poisoned-venv');
+  const poisonedBin = join(poisonedVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(poisonedBin, { recursive: true });
+  const poisonedLink = join(poisonedBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, poisonedLink, 'file');
+  writeFileSync(join(poisonedVenv, 'pyvenv.cfg'), `home = ${world.work}\n`);
+  assert.throws(
+    () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: poisonedVenv } }, world.work),
+    { code: 'missing_python' },
+  );
+});
+
 test('delivery keeps the original result for identical trees and a test-neutral advance', async (t) => {
   const { world, hostFor, row, service, onRead, listings } = await setup(t, 'counted');
   const { work } = world;
