@@ -33,7 +33,11 @@ import {
   measurementLine,
   readCollectionState,
   readCommitDeliveries,
+  landedCommits,
+  outcomeLevels,
   readDecisionCommits,
+  readDecisions,
+  readLandedLines,
   processChanges,
   readMainLine,
   readReportHistory,
@@ -48,6 +52,7 @@ import {
   createInbox,
   GitReadFailure,
   type CollectResult,
+  type DecisionReader,
   type DeliveryMerge,
   type RunFacts,
 } from '@temrax/observer';
@@ -152,7 +157,6 @@ const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 /** Any identifier the event schema allows as a delivery id. */
-export const DEFAULT_DELIVERY_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
 const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
@@ -168,7 +172,8 @@ interface ObserveRequest {
   readonly root: string;
   readonly stream: ObservationStream;
   readonly main: string;
-  readonly deliveryPattern: string;
+  /** `null`: a delivery is named by its pull request number. */
+  readonly deliveryPattern: string | null;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
   readonly antigravityConversations: readonly string[];
@@ -268,10 +273,12 @@ function observeRequest(
   const { repository } = base;
   const root = folderOption(host, options, '--root', `${prefix}ROOT`, repository);
   const { main } = base;
-  const deliveryPattern = options.value('--delivery-pattern') ?? DEFAULT_DELIVERY_PATTERN;
+  // Without a pattern a delivery is named by its pull request number.
+  const deliveryPattern = options.value('--delivery-pattern') ?? null;
   try {
-    if (deliveryPattern.length === 0 || deliveryPattern.length > 200) throw new SyntaxError();
-    new RegExp(deliveryPattern, 'u');
+    if (deliveryPattern?.length === 0 || (deliveryPattern?.length ?? 0) > 200)
+      throw new SyntaxError();
+    if (deliveryPattern !== null) new RegExp(deliveryPattern, 'u');
   } catch {
     throw new CliRefusal(
       'invalid_option',
@@ -745,7 +752,7 @@ async function readResults(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
   places: ResultPlaces,
-  decided: ReadonlyMap<string, string>,
+  commits: Record<'decided' | 'landed', ReadonlyMap<string, string>>,
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
 ): Promise<number> {
   const records: (ResultReading & {
@@ -788,7 +795,7 @@ async function readResults(
           commits: candidates,
           merges,
           main: request.main,
-          decided,
+          decided: commits.decided,
         });
   let awaiting = 0;
   const verify = kind.adapter === verifyResultSource.adapter;
@@ -798,6 +805,7 @@ async function readResults(
       candidate === null
         ? null
         : (bound.get(candidate) ??
+          commits.landed.get(candidate) ??
           (verify
             ? witnesses.queueDelivery(record, candidate)
             : work
@@ -947,11 +955,17 @@ function readJobRecords(
   return awaiting;
 }
 
-// The gate decision record's exact reader (claim 8): the pull request and the head it names.
-const readDecision = (text: string) => {
+// The gate decision record's exact reader (claim 8): the pull request and the head it names, and
+// what a decision to merge counted. The gate counts a verdict only for a review the base requires.
+const readDecision: DecisionReader = (text) => {
   try {
-    const { subject } = parseGovernanceRecord(text, 'gate-decision');
-    return { pullRequest: subject.pullRequest, head: subject.head };
+    const { subject, decision, inputs } = parseGovernanceRecord(text, 'gate-decision');
+    const { pullRequest, head, base, tree } = subject;
+    const merge =
+      decision === 'merge' && inputs.verify !== null
+        ? { base, tree, verify: inputs.verify, reviewed: inputs.verdicts.length > 0 }
+        : null;
+    return { pullRequest, head, merge };
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return null;
     throw error;
@@ -1079,13 +1093,15 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   );
   const observedAt = new Date().toISOString();
   const telemetry = { stream: request.stream, observedAt };
+  const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
   try {
-    merges = await readMainLine(request.repository, {
-      main: request.main,
-      idPattern: request.deliveryPattern,
-    });
+    merges = await readMainLine(
+      request.repository,
+      { main: request.main, idPattern: request.deliveryPattern },
+      decisions,
+    );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
     if (error instanceof GitReadFailure)
@@ -1098,17 +1114,16 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   // A head binds to its delivery through the gate decision record written at submit.
   let decided: ReadonlyMap<string, string>;
   try {
-    decided = (
-      await readDecisionCommits(request.repository, {
-        merges: merges.merges,
-        main: request.main,
-        read: readDecision,
-      })
-    ).commits;
+    decided = await readDecisionCommits(request.repository, {
+      merges: merges.merges,
+      main: request.main,
+      decisions,
+    });
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
     decided = new Map();
   }
+  const landed = await readLandedLines(request.repository, merges.merges);
   const collected: Collected = {
     oldestUnstored: null,
     lines: [],
@@ -1203,7 +1218,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       collected,
       telemetry,
       resultPlaces,
-      decided,
+      { decided, landed: landedCommits(landed) },
       witnesses,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
@@ -1274,6 +1289,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       main: request.main,
       merges: merges.merges,
       decided,
+      landed,
       sessions: collected.sessions,
       filePlaces: collected.filePlaces,
       primary:
@@ -1344,7 +1360,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       : request.reportVersion === '3'
         ? reportVersion3(current)
         : current;
-  const written = writeReport(request.root, local, report);
+  const written = writeReport(request.root, local, report, outcomeLevels(analysis));
   let companion;
   if (account && measurements && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);

@@ -3,7 +3,12 @@ import { createHash } from 'node:crypto';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { git } from './observed.ts';
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
-export function store(repository: string, ref: string, records: readonly string[]) {
+export function store(
+  repository: string,
+  ref: string,
+  records: readonly string[],
+  at = '2030-01-02T00:00:00Z',
+) {
   const write = (args: string[], input: string) =>
     execFileSync(testGit, args, { cwd: repository, input, encoding: 'utf8' }).trim();
   const entries = records.map(
@@ -11,7 +16,7 @@ export function store(repository: string, ref: string, records: readonly string[
       '100644 blob ' + write(['hash-object', '-w', '--stdin'], text) + '\t' + sha(text) + '\n',
   );
   const tree = write(['mktree'], entries.join(''));
-  const commit = git(repository, '2030-01-02T00:00:00Z', 'commit-tree', tree, '-m', 'toy record');
+  const commit = git(repository, at, 'commit-tree', tree, '-m', 'toy record');
   git(repository, null, 'update-ref', 'refs/temrax/' + ref, commit);
 }
 

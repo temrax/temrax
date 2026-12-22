@@ -10,20 +10,46 @@ import {
   GitReadFailure,
   recordBlob,
   recordStore,
+  recordTimes,
   refName,
 } from './local-git.ts';
 
 /** The local store of gate decision records (`governanceRefs['gate-decision']` of the schema). */
 export const DECISION_STORE = 'refs/temrax/decisions';
 
+/** What a required gate's decision to merge proves about the merged tree. */
+export interface MergeProof {
+  readonly base: string;
+  readonly tree: string;
+  /** The digest of the test result the gate counted. */
+  readonly verify: string;
+  /** The gate counted at least one required review. */
+  readonly reviewed: boolean;
+}
+
+export interface GateDecisionFacts {
+  readonly pullRequest: number;
+  readonly head: string;
+  /** `null`: the gate only observed, or it blocked. */
+  readonly merge: MergeProof | null;
+}
+
 /**
  * The exact reader of a gate decision record, given by the caller (the entry layer holds the
- * schema's governance reader): the pull request and head the record names, or `null` for a record
- * it refuses.
+ * schema's governance reader), or `null` for a record it refuses.
  */
-export type DecisionReader = (
-  text: string,
-) => { readonly pullRequest: number; readonly head: string } | null;
+export type DecisionReader = (text: string) => GateDecisionFacts | null;
+
+export interface StoredDecision extends GateDecisionFacts {
+  /** When the store took the record; the record itself holds no time. */
+  readonly decidedAt: string | null;
+}
+
+export interface StoredDecisions {
+  readonly decisions: readonly StoredDecision[];
+  /** Records the reader refused (not named by their digest, or refused by the record reader). */
+  readonly refused: number;
+}
 
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -50,52 +76,59 @@ export async function* storedRecords(repository: string, ref: string) {
   }
 }
 
-export interface DecisionCommits {
-  /** Each commit off the main line that a decided head holds, with the one delivery it serves. */
-  readonly commits: ReadonlyMap<string, string>;
-  /** Records the reader refused (not named by their digest, or refused by the record reader). */
-  readonly refused: number;
+/** The gate decisions of the local store. No store holds none. */
+export async function readDecisions(
+  repository: string,
+  read: DecisionReader,
+): Promise<StoredDecisions> {
+  if (typeof read !== 'function') throw new TypeError('read must be a decision reader');
+  const decisions: StoredDecision[] = [];
+  let refused = 0;
+  try {
+    const times = await recordTimes(repository, DECISION_STORE);
+    for await (const { digest, text } of storedRecords(repository, DECISION_STORE)) {
+      // A record is read only under its own digest, by the exact reader of its kind.
+      const decision = text === null ? null : read(text);
+      if (decision === null || !fullId.test(decision.head)) refused += 1;
+      else decisions.push({ ...decision, decidedAt: times.get(digest) ?? null });
+    }
+  } catch (error) {
+    if (error instanceof GitReadFailure) return { decisions: [], refused: 0 };
+    throw error;
+  }
+  return { decisions, refused };
 }
 
 /**
- * The commits of decided heads, by delivery: every gate decision record of the local store whose
- * pull request the main line merged binds its head, and each commit off the main line that head
- * holds, to that merge's delivery. A commit that two deliveries' heads hold binds to neither. A
- * head whose commits Git no longer has binds only itself. No store, no binding: nothing is guessed.
+ * The commits of decided heads, by delivery: every gate decision whose pull request the main line
+ * merged binds its head, and each commit off the main line that head holds, to that merge's
+ * delivery. A commit that two deliveries' heads hold binds to neither. A head whose commits Git no
+ * longer has binds only itself. No decision, no binding: nothing is guessed.
  */
 export async function readDecisionCommits(
   repository: string,
   input: {
     readonly merges: readonly DeliveryMerge[];
     readonly main: string;
-    readonly read: DecisionReader;
+    readonly decisions: readonly StoredDecision[];
   },
-): Promise<DecisionCommits> {
-  if (typeof input?.read !== 'function') throw new TypeError('read must be a decision reader');
+): Promise<ReadonlyMap<string, string>> {
   if (typeof input?.main !== 'string' || !refName.test(input.main))
     throw new TypeError('main must be a branch ref');
+  // A head on the main line is no sign of work: every later branch and pull holds it too.
+  // `readOutcomeWindows` binds its commits by when a worktree held them.
   const byPull = new Map(
-    checkMerges(input.merges).map((merge) => [merge.pullRequest, merge.delivery]),
+    checkMerges(input.merges)
+      .filter((merge) => !merge.decision?.headOnMain)
+      .map((merge) => [merge.pullRequest, merge.delivery]),
   );
   const heads = new Map<string, Set<string>>();
-  let refused = 0;
-  try {
-    for await (const { text } of storedRecords(repository, DECISION_STORE)) {
-      // A record is read only under its own digest, by the exact reader of its kind.
-      const record = text === null ? null : input.read(text);
-      if (record === null || !fullId.test(record.head)) {
-        refused += 1;
-        continue;
-      }
-      const delivery = byPull.get(record.pullRequest);
-      if (delivery === undefined) continue;
-      const deliveries = heads.get(record.head) ?? new Set<string>();
-      deliveries.add(delivery);
-      heads.set(record.head, deliveries);
-    }
-  } catch (error) {
-    if (error instanceof GitReadFailure) return { commits: new Map(), refused: 0 };
-    throw error;
+  for (const { pullRequest, head } of input.decisions) {
+    const delivery = byPull.get(pullRequest);
+    if (delivery === undefined) continue;
+    const deliveries = heads.get(head) ?? new Set<string>();
+    deliveries.add(delivery);
+    heads.set(head, deliveries);
   }
   const bound = new Map<string, Set<string>>();
   const bind = (commit: string, deliveries: ReadonlySet<string>) => {
@@ -120,5 +153,5 @@ export async function readDecisionCommits(
   const commits = new Map<string, string>();
   for (const [commit, deliveries] of bound)
     if (deliveries.size === 1) commits.set(commit, [...deliveries][0]!);
-  return { commits, refused };
+  return commits;
 }

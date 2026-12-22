@@ -58,6 +58,11 @@ export interface HeldCommit {
   readonly tree: string;
 }
 
+interface TimedCommit extends HeldCommit {
+  /** When `HEAD` moved to it. */
+  readonly at: string;
+}
+
 /** One stretch of a worktree's history between two moves to another line (checkout, reset). */
 export interface Stretch {
   /** The first record of the stretch: the move that began it, or the oldest entry still held. */
@@ -66,6 +71,10 @@ export interface Stretch {
   readonly to: string | null;
   /** Every commit `HEAD` held during the stretch. */
   readonly held: readonly HeldCommit[];
+}
+
+interface TimedStretch extends Omit<Stretch, 'held'> {
+  readonly held: readonly TimedCommit[];
 }
 
 const ADAPTER = 'git-work-window';
@@ -92,6 +101,14 @@ const comparable = (folder: string) => {
   const resolved = realpathSync.native(folder);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 };
+/** The one name of a folder that exists, or `null`. */
+export function folderKey(folder: string): string | null {
+  try {
+    return comparable(folder);
+  } catch {
+    return null;
+  }
+}
 const isoOf = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
 // A delivery id as an event identifier carries it.
 const DELIVERY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -105,8 +122,16 @@ const isCommitId = (value: unknown): value is string =>
  * no record, so no stretch covers that time, and an empty reflog gives none.
  */
 export function stretchesOf(reflogText: string): readonly Stretch[] {
-  const stretches: Stretch[] = [];
-  let held: HeldCommit[] = [];
+  return timedStretches(reflogText).map((stretch) => ({
+    ...stretch,
+    held: stretch.held.map(({ commit, tree }) => ({ commit, tree })),
+  }));
+}
+
+/** The stretches with the time `HEAD` moved to each commit. */
+export function timedStretches(reflogText: string): readonly TimedStretch[] {
+  const stretches: TimedStretch[] = [];
+  let held: TimedCommit[] = [];
   let to: string | null = null;
   let oldest: string | null = null;
   for (const line of reflogText.split('\n')) {
@@ -116,7 +141,7 @@ export function stretchesOf(reflogText: string): readonly Stretch[] {
       continue;
     const at = isoOf(unix);
     oldest = at;
-    held.push({ commit, tree });
+    held.push({ commit, tree, at });
     if (KEEPS_LINE.test(subject)) continue;
     stretches.push({ from: at, to, held });
     held = [];
@@ -190,20 +215,25 @@ const isSessionPlace = (place: unknown): place is SessionPlace => {
   );
 };
 
-function edgeLine(
-  input: WorkWindowInput,
-  span: string,
-  delivery: string,
-  place: SessionPlace,
-  edge: 'start' | 'end',
-  at: string,
+export interface WindowEdge {
+  readonly span: string;
+  readonly delivery: string;
+  readonly place: SessionPlace;
+  readonly edge: 'start' | 'end';
+  readonly at: string;
+  /** Each end is an event of its own, so an earlier one can still close the window. */
+  readonly ownEnd: boolean;
+}
+
+/** One checked edge of a work window as an event line. */
+export function windowEdge(
+  input: Pick<WorkWindowInput, 'observedAt' | 'stream'>,
+  { span, delivery, place, edge, at, ownEnd }: WindowEdge,
 ): string {
   const line = JSON.stringify({
     schemaVersion: 1,
     kind: 'time_span',
-    eventId: sha256(
-      [ADAPTER, span, edge, ...(place.hook && edge === 'end' ? [at] : [])].join('\n'),
-    ),
+    eventId: sha256([ADAPTER, span, edge, ...(ownEnd && edge === 'end' ? [at] : [])].join('\n')),
     occurredAt: at,
     observedAt: input.observedAt,
     stream: input.stream,
@@ -304,8 +334,9 @@ export async function readWorkWindows(
         ? visitSpan(place.session, place.hook, start)
         : sha256(visited.has(original) ? original + '\n' + instant(start) : original);
       visited.add(original);
-      lines.push(edgeLine(input, span, delivery, place, 'start', start));
-      if (end !== null) lines.push(edgeLine(input, span, delivery, place, 'end', end));
+      const window = { span, delivery, place, ownEnd: place.hook !== undefined };
+      lines.push(windowEdge(input, { ...window, edge: 'start', at: start }));
+      if (end !== null) lines.push(windowEdge(input, { ...window, edge: 'end', at: end }));
       windows += 1;
     }
     if (windows > 0) placed.add(place.hook ? place.session : pseudonym('session', place.session));
