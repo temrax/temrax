@@ -527,7 +527,7 @@ export async function runBoundJob(
     );
     return {
       timing:
-        input.operation === 'review'
+        input.operation !== 'role'
           ? { startedAt, endedAt: new Date().toISOString(), slot: slotTime }
           : undefined,
       result: job.result,

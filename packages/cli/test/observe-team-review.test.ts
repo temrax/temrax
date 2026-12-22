@@ -44,7 +44,13 @@ async function review(account: string) {
         if (ref === 'refs/temrax/verdicts') yield { digest: hash(text), text };
       },
     },
-    { repository: '.', recordRepository: repository, queueRuns: [], verifyEvidence: [] },
+    {
+      repository: '.',
+      recordRepository: repository,
+      recordsNamed: true,
+      queueRuns: [],
+      verifyEvidence: [],
+    },
     [merge],
     { repository, pullRequest: 7, commit: merge.commit, head: '2'.repeat(40) },
     accounts,

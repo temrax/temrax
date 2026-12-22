@@ -14,14 +14,16 @@ process; the entry layer composes it with `@temrax/stack-node`. Design:
   holds a Vitest configuration or workspace file. Anything else is unknown with a reason
   (`readVitestSuites`): a broken manifest, an unread workspace declaration, Vitest at the root and
   in a member, a configuration file without a declaration, nested members, an unresolved Vitest
-  launcher, or a suite that finds no candidate. With a root lockfile the CLI plans the tool
-  from the declaring project and checks the installation before listing and running cases.
+  launcher, one that names no version, or a suite that finds no candidate. With a root lockfile the
+  CLI plans the tool from the declaring project and checks the installation before listing and
+  running cases.
 - **Command (whole suite, in the suite's folder):** `node node_modules/vitest/vitest.mjs run --root=.
 --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
 --retry=0 --allowOnly=false` (root bound to the folder, so its outputs stay there); listing `… list
---json --allowOnly=false` on stdout under the configuration's own root. Vitest's configuration
-  selects the files; each listed file must be a member, else the inventory fails, and the report
-  must equal the listing case by case.
+--json --allowOnly=false` on stdout under the configuration's own root, from Vitest 4.1.0 on with
+  `--staticParse=false`, so that Vitest 5 names every case of `test.each` as the report does.
+  Vitest's configuration selects the files; each listed file must be a member, else the inventory
+  fails, and the report must equal the listing case by case.
 - **Listing format.** Vitest 5.1.2 can add a source location. Accept it only with both
   `line` and `column` as non-negative safe integers. Coordinates do not identify a case.
   Unknown fields in an entry or location invalidate the listing.

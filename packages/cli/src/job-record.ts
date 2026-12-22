@@ -1,7 +1,7 @@
-// The router job record of one job (v2 or a timed v3 review): every
+// The router job record of one job (v2, or v3 with the times of a review or a QA job): every
 // profile probe of the job with its model call (usage and cost, as an attempt of `result.json`
 // holds them), the probes that threw, the deny paths left out or missing, and the digest of the
-// job's `result.json`. `route`, `review run` and `doctor --probe-profiles` write it for every job
+// job's `result.json`. `route`, `review run`, `qa` and `doctor --probe-profiles` write it for every job
 // without an option; the observer reads it through the telemetry adapter `router-job-record`. A
 // record that cannot be written leaves the job's result and exit as they are (claim 7).
 import { createHash } from 'node:crypto';

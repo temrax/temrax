@@ -8,7 +8,14 @@ type Source = { stream: ObservationStream; observedAt: string; delivery: string 
 const hash = (...parts: (string | number)[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 type Phase =
-  'review' | 'review_wait' | 'gate' | 'group_ci' | 'gate_estimated' | 'group_ci_estimated';
+  | 'review'
+  | 'review_wait'
+  | 'qa'
+  | 'qa_wait'
+  | 'gate'
+  | 'group_ci'
+  | 'gate_estimated'
+  | 'group_ci_estimated';
 
 function envelope(input: Source, adapter: string, formatVersion: string) {
   return {
@@ -22,12 +29,18 @@ function envelope(input: Source, adapter: string, formatVersion: string) {
 
 export function timingGap(
   input: Source,
-  adapter: 'ci-disabled' | 'review-timing' | 'group-timing' | 'group-gate-gap' | 'group-ci-gap',
+  adapter:
+    | 'ci-disabled'
+    | 'review-timing'
+    | 'qa-timing'
+    | 'group-timing'
+    | 'group-gate-gap'
+    | 'group-ci-gap',
   key: string,
   reason: 'missing_source' | 'missing_time' | 'invalid_record',
 ) {
   return JSON.stringify({
-    ...envelope(input, adapter, adapter === 'review-timing' ? '3' : '1'),
+    ...envelope(input, adapter, adapter === 'review-timing' || adapter === 'qa-timing' ? '3' : '1'),
     ...(adapter === 'group-gate-gap' || adapter === 'group-ci-gap'
       ? { context: { delivery: input.delivery, run: key } }
       : {}),
@@ -40,12 +53,13 @@ export function timingGap(
 
 function interval(input: Source, phase: Phase, run: string, times: JobInterval, attempts?: number) {
   const review = attempts !== undefined;
-  const adapter = review ? 'review-timing' : 'group-timing';
-  const base = envelope(input, adapter, review ? '3' : '1');
+  const qa = phase === 'qa' || phase === 'qa_wait';
+  const adapter = review ? 'review-timing' : qa ? 'qa-timing' : 'group-timing';
+  const base = envelope(input, adapter, review || qa ? '3' : '1');
   const digest = hash(adapter, run, phase);
   const span = review ? attempts + '-' + digest.slice(0, 60) : digest;
   const activity =
-    phase === 'review_wait'
+    phase === 'review_wait' || phase === 'qa_wait'
       ? ({ activity: 'wait', waitReason: 'slot' } as const)
       : ({ activity: 'work', waitReason: null } as const);
   return (['start', 'end'] as const).map((edge) =>
@@ -64,6 +78,13 @@ export function reviewTimes(input: Source, result: string, timing: ReviewTiming,
   return [
     ...interval(input, 'review', result, timing, attempts),
     ...(timing.slot ? interval(input, 'review_wait', result, timing.slot, attempts) : []),
+  ];
+}
+
+export function qaTimes(input: Source, result: string, timing: ReviewTiming) {
+  return [
+    ...interval(input, 'qa', result, timing),
+    ...(timing.slot ? interval(input, 'qa_wait', result, timing.slot) : []),
   ];
 }
 
