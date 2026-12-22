@@ -196,7 +196,7 @@ export async function setup(
       .replaceAll(built.id, counted);
     return { ...result, stdout };
   };
-  const hostFor = (rows: unknown): Host => ({
+  const hostFor = (rows: unknown, closedRows: unknown = [], onClosed?: () => void): Host => ({
     ...world.host,
     execution: (slot) => {
       if (mode === 'counted' && basename(slot) === 'listing') {
@@ -259,11 +259,19 @@ export async function setup(
       run: async (args, input, limit) => {
         if (args[0] === 'api' && args[1] === '--hostname') {
           assert.equal(args[2], 'github.com');
-          assert.equal(
-            args[3],
-            'repos/' + NAME + '/pulls?state=open&per_page=2&head=example-org%3Afeature%2Ffirst',
-          );
-          return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+          if (
+            args[3] ===
+            'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'
+          )
+            return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+          if (
+            args[3] ===
+            'repos/' + NAME + '/pulls?state=closed&per_page=10&head=example-org%3Afeature%2Ffirst'
+          ) {
+            onClosed?.();
+            return { exit: 0, stdout: Buffer.from(JSON.stringify(closedRows)) };
+          }
+          assert.fail('unexpected GitHub API call: ' + args[3]);
         }
         return service.runner.run(args, input, limit);
       },

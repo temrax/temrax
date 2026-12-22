@@ -15,6 +15,7 @@ import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -54,7 +55,10 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
+import { programOnPath } from './commands/profile.ts';
+import { commandsOf } from './commands/settings.ts';
 import { instructionFile, procedureState } from './init.ts';
+import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -121,6 +125,11 @@ export interface Check {
   readonly detail: Readonly<Record<string, unknown>>;
 }
 
+export interface CommandToolFinding {
+  readonly command: string;
+  readonly tool: string;
+}
+
 export interface DoctorReport {
   readonly procedure: ReturnType<typeof procedureState> | 'unreadable';
   readonly command: 'doctor';
@@ -138,6 +147,8 @@ export interface DoctorReport {
     readonly launchers: readonly LauncherName[];
     readonly clients: readonly string[];
   };
+  // Configured test commands whose program is not on PATH outside the checkout; informational only.
+  readonly missingCommandTools: readonly CommandToolFinding[];
   // What the operator must do; Temrax changes no host or distribution setting.
   readonly operatorSteps: readonly string[];
   // The router job record of the profile probes that ran, or null when none ran or it could not be
@@ -574,6 +585,45 @@ async function installationConfig(
   }
 }
 
+// Project configuration is read safely for informational findings; never crashes or blocks doctor.
+function readProjectConfig(directory: string): EffectiveConfig | null {
+  try {
+    const file = join(directory, 'temrax.config.json');
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return null;
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fstatSync(fd);
+      if (stat.dev !== current.dev || stat.ino !== current.ino || current.nlink !== 1) return null;
+      return resolveConfig({ project: readFileSync(fd, 'utf8') });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Informational finding for configured test commands whose program is not on PATH outside the
+// checkout. Never spawns the tool and never adds a failed check.
+function missingCommandToolsOf(
+  host: Host,
+  config: EffectiveConfig | null,
+  projectDir: string,
+): CommandToolFinding[] {
+  if (config === null) return [];
+  const commands = commandsOf(evidenceSettings(config).stack);
+  if (commands.length === 0) return [];
+  const pathValue = stepEnvironment(host.platform, host.environment)?.['PATH'];
+  const missing: CommandToolFinding[] = [];
+  for (const command of commands) {
+    if (command.tool.startsWith('./')) continue;
+    if (programOnPath(host.platform, pathValue, command.tool, projectDir) === null)
+      missing.push({ command: command.name, tool: command.tool });
+  }
+  return missing;
+}
+
 // Project instructions are an observation. They never change the exit code.
 function readProcedure(platform: NodeJS.Platform, directory: string): DoctorReport['procedure'] {
   try {
@@ -940,13 +990,21 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     jobRecord: string | null,
   ): ExitCode {
     const configDir = options.value('--config-dir');
+    const projectDir =
+      verifyRequest?.candidate.repository ??
+      (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
+    const projectConfig = base?.read?.config ?? installed ?? readProjectConfig(projectDir);
+    const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
+    const operatorSteps = [
+      ...steps,
+      ...missingCommandTools.map(
+        ({ command, tool }) =>
+          `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,
+      ),
+    ];
     const report: DoctorReport = {
       command: 'doctor',
-      procedure: readProcedure(
-        host.platform,
-        verifyRequest?.candidate.repository ??
-          (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd()),
-      ),
+      procedure: readProcedure(host.platform, projectDir),
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },
       places: {
@@ -957,7 +1015,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks,
       environmentProbes,
       supportMatrix,
-      operatorSteps: steps,
+      missingCommandTools,
+      operatorSteps,
       jobRecord,
     };
     host.write(JSON.stringify(report));

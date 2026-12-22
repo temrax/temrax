@@ -3,7 +3,7 @@
 // expected head, and keeps reports in the local records repository. Only the single-user gate
 // can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
-import type { GhRunner } from '@temrax/core';
+import { classifyGhFailure, type GhFailure, type GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
   MergeRequest,
@@ -114,14 +114,23 @@ export async function graphqlCall(
   runner: GitHubRunner,
   host: string,
   fields: readonly string[],
-): Promise<{ readonly exit: number; readonly document: ReturnType<typeof decodeAnswer> }> {
+): Promise<{
+  readonly exit: number;
+  readonly document: ReturnType<typeof decodeAnswer>;
+  readonly failure?: GhFailure;
+}> {
   const answer = await runner.run(
     ['api', 'graphql', '--hostname', host, ...fields],
     null,
     ANSWER_LIMIT,
   );
   if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
-  return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
+  const failure = answer.failure ?? classifyGhFailure(answer.exit, answer.stdout);
+  return {
+    exit: answer.exit,
+    document: decodeAnswer(answer.stdout),
+    ...(failure === undefined ? {} : { failure }),
+  };
 }
 
 /** Also used by verification, which can approve a plan before a pull request exists. */
@@ -137,7 +146,7 @@ export async function githubDefaultBranch(
   options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'>,
 ) {
   const { owner, name, host } = platformTarget(options);
-  const { exit, document } = await graphqlCall(options.runner, host, [
+  const { exit, document, failure } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${DEFAULT_BRANCH_QUERY}`,
     '-f',
@@ -145,7 +154,7 @@ export async function githubDefaultBranch(
     '-f',
     `name=${name}`,
   ]);
-  if (exit !== 0) throw new PlatformUnavailable('the GitHub default branch read failed');
+  if (exit !== 0) throw new PlatformUnavailable('the GitHub default branch read failed', failure);
   if (document === null) throw new AdapterRefusal('invalid_record');
   return readDefaultBranch(document);
 }

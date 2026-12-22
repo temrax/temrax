@@ -309,30 +309,36 @@ test('delivery keeps the original result for identical trees and a test-neutral 
 
   const branchBase = row.base;
   const advances = service.advances().length;
-  for (const [path, reason] of [
-    ['src/a.ts', 'merge_conflict'],
-    ['src/other.ts', 'verify_stale'],
-  ] as const) {
-    row.base = world.commitOn(world.base, { [path]: 'export const a = 99;\n' }, 'Move the base');
-    git(work, ['checkout', '--quiet', row.branch]);
-    const host = hostFor([row]);
-    const exit = await deliverProject(host, await project(host, work, gitPath()));
-    const answer = world.last();
-    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
-    if (reason === 'merge_conflict') {
-      assert.equal(answer.merge.refused, reason);
-      assert.equal(answer.judgements, 0);
-    } else
-      assert.ok(
-        answer.decision.reasons.some((r: { code: string }) => r.code === reason),
-        JSON.stringify(answer),
-      );
-    assert.equal(service.advances().length, advances);
-    assert.equal(starts(), initial);
-    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
-    assert.equal(git(work, ['status', '--porcelain']), '');
-    assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
-  }
+  row.base = world.commitOn(world.base, { 'src/a.ts': 'export const a = 99;\n' }, 'Move the base');
+  git(work, ['checkout', '--quiet', row.branch]);
+  const conflictHost = hostFor([row]);
+  const conflictExit = await deliverProject(
+    conflictHost,
+    await project(conflictHost, work, gitPath()),
+  );
+  const conflictAnswer = world.last();
+  assert.equal(conflictExit, EXIT.domainBlocked, JSON.stringify(conflictAnswer));
+  assert.equal(conflictAnswer.merge.refused, 'merge_conflict');
+  assert.equal(conflictAnswer.judgements, 0);
+  assert.equal(service.advances().length, advances);
+  assert.equal(starts(), initial);
+
+  row.base = world.commitOn(
+    world.base,
+    { 'src/other.ts': 'export const a = 99;\n' },
+    'Move the base',
+  );
+  git(work, ['checkout', '--quiet', row.branch]);
+  const staleHost = hostFor([row]);
+  await assert.rejects(deliverProject(staleHost, await project(staleHost, work, gitPath())), {
+    code: 'base_changed',
+    message: /behind main .*git fetch origin && git merge origin\/main/u,
+  });
+  assert.equal(service.advances().length, advances);
+  assert.equal(starts(), initial);
+  assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+  assert.equal(git(work, ['status', '--porcelain']), '');
+  assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
   row.base = branchBase;
 
   const late = join(work, 'after-lookup');

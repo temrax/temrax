@@ -2,12 +2,18 @@
 // field by field: every object must hold exactly the fields asked for, a missing, foreign,
 // duplicated or malformed field refuses, and nothing of an answer is used before it passed its
 // reader. `docs/design/vcs-github.md` is the note.
+import type { GhFailure } from '@temrax/core';
 import { AdapterRefusal, isAppAccount, isVcsAccount, type MergeRequest } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
 /** A platform call that did not complete or failed in a way no answer names. */
 export class PlatformUnavailable extends Error {
   override readonly name = 'PlatformUnavailable';
+  readonly failure?: GhFailure;
+  constructor(message: string, failure?: GhFailure) {
+    super(message);
+    if (failure !== undefined) this.failure = failure;
+  }
 }
 
 export const ACCOUNT_QUERY = 'query { viewer { login } }';
