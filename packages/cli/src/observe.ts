@@ -1419,7 +1419,7 @@ async function readProject(
     base,
     observationNamespace(settings).variablePrefix,
   );
-  const observedAt = (host.now?.() ?? new Date()).toISOString();
+  const observedAt = new Date().toISOString();
   const team = operationSettings(config).mode === 'team';
   const since = request.allHistory
     ? undefined

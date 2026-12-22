@@ -14,6 +14,9 @@ import { makeWorld } from './support/world.ts';
 
 const V2 = { schemaVersion: 2, observation: { predicate: 'merged-router-approval' } };
 const MAIN = 'refs/heads/main';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) =>
+  new Date(Date.now() - days * DAY_MS).toISOString().replace(/\.\d{3}Z$/u, 'Z');
 
 function gitAt(cwd: string, at: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -35,23 +38,22 @@ function makeHistoryRepo(t: test.TestContext) {
   const repo = world.repository;
   const store = join(world.root, 'store');
   mkdirSync(store, { recursive: true });
-  gitAt(repo, '2026-01-01T10:00:00Z', 'commit', '--amend', '--no-edit');
+  gitAt(repo, daysAgo(240), 'commit', '--amend', '--no-edit');
   writeFileSync(join(repo, 'old.txt'), 'old\n');
-  gitAt(repo, '2026-03-01T10:00:00Z', 'add', 'old.txt');
-  gitAt(repo, '2026-03-01T10:00:00Z', 'commit', '-m', 'Old feature (#10)');
+  gitAt(repo, daysAgo(150), 'add', 'old.txt');
+  gitAt(repo, daysAgo(150), 'commit', '-m', 'Old feature (#10)');
   writeFileSync(join(repo, 'recent.txt'), 'recent\n');
-  gitAt(repo, '2026-09-20T10:00:00Z', 'add', 'recent.txt');
-  gitAt(repo, '2026-09-20T10:00:00Z', 'commit', '-m', 'Recent feature (#20)');
+  gitAt(repo, daysAgo(10), 'add', 'recent.txt');
+  gitAt(repo, daysAgo(10), 'commit', '-m', 'Recent feature (#20)');
   return { world, repo, store };
 }
 
-function captureHost(world: ReturnType<typeof makeWorld>, now: () => Date) {
+function captureHost(world: ReturnType<typeof makeWorld>) {
   const stderr: string[] = [];
   return {
     stderr,
     host: {
       ...world.host,
-      now,
       output(stream: 'stdout' | 'stderr', bytes: Uint8Array) {
         if (stream === 'stderr') stderr.push(Buffer.from(bytes).toString('utf8'));
         world.host.output(stream, bytes);
@@ -62,7 +64,7 @@ function captureHost(world: ReturnType<typeof makeWorld>, now: () => Date) {
 
 test('observe defaults to a 90-day main-line window, names cut-off figures, and --all-history reads all', async (t) => {
   const { world, repo, store } = makeHistoryRepo(t);
-  const { host, stderr } = captureHost(world, () => new Date('2026-10-01T12:00:00Z'));
+  const { host, stderr } = captureHost(world);
 
   const exitDefault = await run(
     ['observe', '--repository', repo, '--main', MAIN, '--root', store],
@@ -77,7 +79,9 @@ test('observe defaults to a 90-day main-line window, names cut-off figures, and 
     cutOffFigures: string[];
   };
   assert.equal(windowInfo.truncated, true);
-  assert.equal(windowInfo.since, '2026-07-03T12:00:00.000Z');
+  const expectedDay = windowInfo.since.slice(0, 10);
+  const ageDays = (Date.now() - Date.parse(windowInfo.since)) / DAY_MS;
+  assert.ok(ageDays >= 89.9 && ageDays <= 90.2, `expected ~90 days ago, got ${ageDays}`);
   assert.ok(windowInfo.cutOffFigures.includes('cost_per_checked_delivery'));
   assert.ok(windowInfo.cutOffFigures.includes('full_cost_per_successful_delivery'));
   const reportDefault = JSON.parse(
@@ -90,10 +94,10 @@ test('observe defaults to a 90-day main-line window, names cut-off figures, and 
   const markdownDefault = readFileSync(join(store, lineDefault.report as string), 'utf8');
   assert.match(markdownDefault, /history window cut-off:/u);
   assert.match(markdownDefault, /`--all-history`/u);
-  assert.match(stderr.join(''), /2026-07-03/u);
+  assert.ok(stderr.join('').includes(expectedDay));
   assert.match(stderr.join(''), /--all-history/u);
 
-  const allHost = captureHost(world, () => new Date('2026-10-01T12:00:05Z')).host;
+  const allHost = captureHost(world).host;
   const exitAll = await run(
     ['observe', '--repository', repo, '--main', MAIN, '--root', store, '--all-history'],
     allHost,
@@ -113,9 +117,11 @@ test('observe defaults to a 90-day main-line window, names cut-off figures, and 
 
 test('default window stretches back to the oldest open outcome recorded in the journal and surfaces in UI', async (t) => {
   const { world, repo, store } = makeHistoryRepo(t);
-  const { host } = captureHost(world, () => new Date('2026-10-01T12:00:00Z'));
+  const { host } = captureHost(world);
+  const openAt = daysAgo(165);
+  const openAtMs = new Date(openAt).toISOString();
 
-  // Emit an open span for delivery 10 from 2026-02-15 (earlier than both 90 days ago and the #10 merge).
+  // Emit an open span for delivery 10 from 165 days ago (earlier than both 90 days ago and the #10 merge).
   const emitExit = await run(
     [
       'observe',
@@ -139,7 +145,7 @@ test('default window stretches back to the oldest open outcome recorded in the j
       '--phase',
       'delivery',
       '--at',
-      '2026-02-15T08:00:00Z',
+      openAt,
     ],
     host,
   );
@@ -152,8 +158,8 @@ test('default window stretches back to the oldest open outcome recorded in the j
   );
   assert.equal(firstExit, EXIT.passed);
 
-  // Second default collection sees the open outcome from 2026-02-15 in the journal and stretches the window back to include #10.
-  const secondHost = captureHost(world, () => new Date('2026-10-01T12:01:00Z')).host;
+  // Second default collection sees the open outcome from 165 days ago in the journal and stretches the window back to include #10.
+  const secondHost = captureHost(world).host;
   const secondExit = await run(
     ['observe', '--repository', repo, '--main', MAIN, '--root', store],
     secondHost,
@@ -161,7 +167,7 @@ test('default window stretches back to the oldest open outcome recorded in the j
   assert.equal(secondExit, EXIT.passed);
   const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
   const windowInfo = line.historyWindow as { since: string; truncated: boolean };
-  assert.equal(windowInfo.since, '2026-02-15T08:00:00.000Z');
+  assert.equal(windowInfo.since, openAtMs);
   assert.equal(windowInfo.truncated, true);
   const report = JSON.parse(
     readFileSync(join(store, line.reportJson as string), 'utf8'),
@@ -177,21 +183,21 @@ test('default window stretches back to the oldest open outcome recorded in the j
   const view = await opened.stored();
   assert.ok(view !== null);
   const model = costModel(view);
-  assert.deepEqual(model.historyWindow, { since: '2026-02-15T08:00:00.000Z', truncated: true });
+  assert.deepEqual(model.historyWindow, { since: openAtMs, truncated: true });
   const html = renderPage({
     format: 'temrax-ui/1',
-    generatedAt: '2026-10-01T12:01:00Z',
+    generatedAt: new Date().toISOString(),
     project: { name: 'toy', github: null },
     journal: { state: 'stored', code: null, message: null, lastCollection: null },
     cost: model,
   });
   assert.match(html, /historyWindowNote/u);
-  assert.match(html, /2026-02-15T08:00:00\.000Z/u);
+  assert.ok(html.includes(openAtMs));
 
   // `temrax ui --no-open --all-history` accepts `--all-history` cleanly.
   const uiExit = await run(
     ['ui', '--repository', repo, '--main', MAIN, '--root', store, '--no-open', '--all-history'],
-    captureHost(world, () => new Date('2026-10-01T12:02:00Z')).host,
+    captureHost(world).host,
   );
   assert.equal(uiExit, EXIT.passed);
 });
