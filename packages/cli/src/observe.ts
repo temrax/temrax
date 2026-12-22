@@ -1321,11 +1321,9 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
   const { sessions, jobs, refused } = readMarks(host);
-  for (const mark of refused) {
+  for (const { digest, reason } of refused) {
     tally(collected, SESSION_MARKS).refused++;
-    collected.lines.push(
-      recordGap(SESSION_MARKS, { ...telemetry, context: {} }, mark, 'invalid_record'),
-    );
+    collected.lines.push(recordGap(SESSION_MARKS, { ...telemetry, context: {} }, digest, reason));
   }
   // The marks of every project stand together. Only a session that worked here is read. A mark of a
   // commit hook names no project, so its commit or its worktree does.

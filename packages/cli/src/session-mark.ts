@@ -123,11 +123,11 @@ export function markJob(host: MarkHost, id: string, role: string): void {
   }
 }
 
-/** Every mark on this host, and the names of the files that hold none. */
+/** Every mark on this host, and the names of the files that hold none that can be read. */
 export function readMarks(host: MarkHost) {
   const sessions: SessionMark[] = [];
   const jobs = new Map<string, string>();
-  const refused: string[] = [];
+  const refused: { digest: string; reason: 'invalid_record' | 'unknown_format_version' }[] = [];
   const read = { sessions, jobs, refused };
   let folder: string;
   let names: string[];
@@ -140,13 +140,15 @@ export function readMarks(host: MarkHost) {
   }
   for (const name of names) {
     if (!MARK_FILE.test(name)) continue;
+    const digest = name.slice(0, -'.json'.length);
     try {
       const mark = parseMark(readRecordFile(folder, join(folder, name), MARK_BYTES));
-      if (mark.kind === 'job-mark') jobs.set(mark.job, mark.role);
+      if (mark === null) refused.push({ digest, reason: 'unknown_format_version' });
+      else if (mark.kind === 'job-mark') jobs.set(mark.job, mark.role);
       else sessions.push(mark);
     } catch (error) {
       if (!(error instanceof TelemetryRecordRefusal)) throw error;
-      refused.push(name.slice(0, -'.json'.length));
+      refused.push({ digest, reason: 'invalid_record' });
     }
   }
   return read;

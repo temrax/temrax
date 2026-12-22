@@ -33,6 +33,8 @@ function project(t: TestContext) {
     read: (name: string) => readFileSync(path(name), 'utf8'),
     answer: () => JSON.parse(lines.at(-1)!),
     init: () => run(['init', '--repository', dir], host),
+    /** Runs a command of this project as its text says. */
+    type: (command: string) => run([...command.split(' ').slice(1), '--repository', dir], host),
   };
 }
 
@@ -80,6 +82,18 @@ test('the three commands are the same for every client and wait for the user', a
   const p = project(t);
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, files);
+  // Each one names what its session works as, with a call that this project accepts.
+  for (const [name, role] of [
+    ['temrax-spec', 'architect'],
+    ['temrax-define', 'architect'],
+    ['temrax-ship', 'implementer'],
+  ]) {
+    const [call] =
+      /temrax observe session [^`]+/u.exec(p.read(`.agents/skills/${name}/SKILL.md`)) ?? [];
+    assert.equal(call, `temrax observe session --role ${role}`);
+    assert.equal(await p.type(call!), EXIT.passed);
+    assert.equal(p.answer().session, 'no_session');
+  }
   const guard = 'disable-model-invocation: true\n';
   for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
     const claude = p.read(`.claude/skills/${name}/SKILL.md`);
