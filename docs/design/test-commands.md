@@ -210,7 +210,9 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 | `report_tracked`       | a tracked file lies where a report is expected                                                    |
 | `wrapper_changed`      | a wrapper file changed together with another file                                                 |
 
-A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+`temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
+your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
+Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
 
 ## Environment
 
